@@ -54,6 +54,40 @@ class ParseSClientTest(unittest.TestCase):
         self.assertFalse(p.handshake_ok)
 
 
+class MldsaCertificateTest(unittest.TestCase):
+    def test_signature_is_parsed(self):
+        p = pqlitmus.Probe(peer="reference", peer_args=[])
+        pqlitmus.parse_s_client((FIXTURES / "s_client-3.5-mldsa65.txt").read_text(), p)
+        self.assertTrue(p.handshake_ok)
+        self.assertEqual(p.signature, "mldsa65")
+
+    def test_cert_fallback(self):
+        classical = ok_probe("X25519MLKEM768")
+        classical.signature = "ecdsa_secp256r1_sha256"
+        check = pqlitmus.check_cert_fallback(classical, "mldsa65")
+        self.assertEqual(check.status, "pass")
+        self.assertIn("ecdsa_secp256r1_sha256", check.summary)
+        missing = pqlitmus.check_cert_fallback(failed_probe(), "mldsa65")
+        self.assertEqual(missing.status, "fail")
+        self.assertIn("two ssl_certificate", missing.details)
+        impossible = ok_probe("X25519MLKEM768")
+        impossible.signature = "mldsa65"
+        self.assertEqual(pqlitmus.check_cert_fallback(impossible, "mldsa65").status, "fail")
+
+    def test_failed_handshakes_point_at_an_mldsa_only_certificate(self):
+        def result(check_id, status, ok):
+            return pqlitmus.CheckResult(check_id, "t", status, "s", "d", {"handshake_ok": ok})
+        checks = [result("server.fallback", "fail", False),
+                  result("server.peer.go-default", "fail", False),
+                  result("server.peer.rustls-default", "pass", True),
+                  result("server.downgrade", "fail", True)]
+        pqlitmus._blame_mldsa_only_certificate(checks)
+        self.assertIn("only an ML-DSA certificate", checks[0].details)
+        self.assertIn("only an ML-DSA certificate", checks[1].details)
+        self.assertEqual(checks[2].details, "d")
+        self.assertEqual(checks[3].details, "d")
+
+
 class ParseServerTraceTest(unittest.TestCase):
     def parse(self, name):
         return pqlitmus.parse_server_trace((FIXTURES / name).read_text())
