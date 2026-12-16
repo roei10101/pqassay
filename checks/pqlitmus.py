@@ -585,6 +585,9 @@ class Probe:
     # Server role interop only: the other post-quantum groups the application
     # accepted when HYBRID_GROUP alone failed (see OTHER_HYBRID_GROUPS).
     accepted_pq_groups: list[str] = field(default_factory=list)
+    # Client role, OpenSSL servers only: the groups in the application's first
+    # ClientHello (supported_groups), in its order of preference.
+    offered_groups: list[str] = field(default_factory=list)
     peer_desc: str = ""
     # Peer matrix only: what the peer reported about itself, e.g.
     # "go1.27.5 crypto/tls", and whether a HelloRetryRequest was needed.
@@ -691,6 +694,12 @@ def run_peer_probe(network: str, profile: PeerProfile, host: str, port: int) -> 
 TRACE_GROUP_NAMES = {
     "ecdh_x25519": "X25519", "ecdh_x448": "X448", "secp256r1 (P-256)": "secp256r1",
 }
+# IANA codepoints of the post-quantum groups, for traces of OpenSSL versions
+# that print them as "UNKNOWN (<codepoint>)".
+PQ_GROUP_CODEPOINTS = {
+    512: "MLKEM512", 513: "MLKEM768", 514: "MLKEM1024",
+    4587: "SecP256r1MLKEM768", 4588: "X25519MLKEM768", 4589: "SecP384r1MLKEM1024",
+}
 RECORD_RE = re.compile(r"^(Sent|Received) (?:TLS )?Record")
 MESSAGE_RE = re.compile(r"^\s{4}(\w+), Length=")
 
@@ -707,19 +716,39 @@ def parse_server_trace(trace: str) -> list[dict]:
     handshakes: list[dict] = []
     direction = None
     message = None
+    in_groups = False
     for line in trace.splitlines():
         m = RECORD_RE.match(line)
         if m:
-            direction, message = m.group(1), None
+            direction, message, in_groups = m.group(1), None, False
             continue
+        if direction == "Received" and message == "ClientHello" and handshakes:
+            if "extension_type=" in line:
+                # Only the first ClientHello: after a HelloRetryRequest the
+                # client repeats the list.
+                in_groups = ("extension_type=supported_groups(10)" in line
+                             and not handshakes[-1]["offered"])
+                continue
+            m = re.match(r"^\s+(\S.*?) \((\d+)\)\s*$", line)
+            if in_groups and m:
+                name, codepoint = m.group(1).strip(), int(m.group(2))
+                if name == "UNKNOWN":
+                    name = PQ_GROUP_CODEPOINTS.get(codepoint, f"unknown ({codepoint})")
+                name = TRACE_GROUP_NAMES.get(name, re.sub(r" \(P-\d+\)$", "", name))
+                handshakes[-1].setdefault("offered_next", []).append(name)
+                continue
         m = MESSAGE_RE.match(line)
         if m:
             message = m.group(1)
             if direction == "Received" and message == "ClientHello":
                 # The second ClientHello after a HelloRetryRequest belongs to
                 # the same handshake.
+                if handshakes:
+                    handshakes[-1]["offered"] = (handshakes[-1]["offered"]
+                                                 or handshakes[-1].pop("offered_next", []))
                 if not (handshakes and handshakes[-1].pop("hrr", False)):
-                    handshakes.append({"group": None, "tls13": False, "completed": False})
+                    handshakes.append({"group": None, "tls13": False, "completed": False,
+                                       "offered": []})
             elif direction == "Received" and message == "Finished" and handshakes:
                 handshakes[-1]["completed"] = True
             continue
@@ -735,6 +764,9 @@ def parse_server_trace(trace: str) -> list[dict]:
             handshakes[-1]["group"] = TRACE_GROUP_NAMES.get(name, name)
         elif re.search(r"^\s+TLS 1\.3 \(772\)\s*$", line):
             handshakes[-1]["tls13"] = True
+    for h in handshakes:
+        h["offered"] = h["offered"] or h.pop("offered_next", [])
+        h.pop("offered_next", None)
     return handshakes
 
 
@@ -742,6 +774,8 @@ def fill_client_probe(probe: Probe, trace: str, app_exit: int, app_output: str) 
     probe.app_exit = app_exit
     probe.app_output = "\n".join(app_output.strip().splitlines()[-25:])
     handshakes = parse_server_trace(trace)
+    if handshakes:
+        probe.offered_groups = handshakes[0]["offered"]
     completed = [h for h in handshakes if h["completed"]]
     if completed:
         first = completed[0]
@@ -805,28 +839,37 @@ def check_interop(p: Probe) -> CheckResult:
     return CheckResult("server.interop", title, status, summary, details, asdict(p))
 
 
-def _other_pq_groups_note(accepted: list[str]) -> str:
-    """Explain which other post-quantum groups the server accepted instead."""
-    hybrid = [g for g in accepted if g in OTHER_HYBRID_GROUPS]
-    pure = [g for g in accepted if g in PURE_MLKEM_GROUPS]
-    if not accepted:
+def _other_pq_groups_note(groups: list[str], role: str = "server") -> str:
+    """Explain the other post-quantum groups the application supports instead
+    of HYBRID_GROUP: those a server accepted, or those a client offered."""
+    hybrid = [g for g in groups if g in OTHER_HYBRID_GROUPS]
+    pure = [g for g in groups if g in PURE_MLKEM_GROUPS]
+    if role == "server":
+        it, verb, peers, peer_verb, sep = "The server", "accepts", "clients", "offer", " / "
+    else:
+        it, verb, peers, peer_verb, sep = "The client", "offers", "servers", "accept", ":"
+    if not groups:
         tried = ", ".join((*OTHER_HYBRID_GROUPS, *PURE_MLKEM_GROUPS))
-        return f"It does not accept any other post-quantum group OpenSSL 3.5 implements ({tried}) either."
+        return (f"It does not {verb[:-1]} any other post-quantum group OpenSSL 3.5 implements "
+                f"({tried}) either.")
     notes = []
     if hybrid:
+        # Verified with OpenSSL 3.5.5, Go 1.27.5, rustls 0.23.49, Java 27.0.1
+        # and BoringSSL 7ed38a89a1a4 in both roles, each with default settings.
         notes.append(
-            f"The server does accept {_join(hybrid)}: a standard hybrid group that pairs "
-            "ML-KEM with a NIST curve instead of X25519. Of the reference clients, only Go "
-            "offers it by default; BoringSSL (Chrome's TLS library), rustls, Java 27 and a "
-            f"default OpenSSL 3.5 client offer {HYBRID_GROUP} only, so they fall back to a "
-            "classical group or fail (see the peer matrix rows). If a policy needs the "
-            "NIST-curve group (CNSA 2.0, for example, requires ML-KEM-1024), keep it and add "
-            f"{HYBRID_GROUP} before it, e.g. \"{HYBRID_GROUP}:{hybrid[0]} / X25519:P-256\".")
+            f"{it} does {verb[:-1]} {_join(hybrid)}: a standard hybrid group that pairs "
+            "ML-KEM with a NIST curve instead of X25519. Of the reference "
+            f"{peers}, only Go {peer_verb}s it by default; BoringSSL (Chrome's TLS library), "
+            f"rustls, Java 27 and a default OpenSSL 3.5 {peers[:-1]} {peer_verb} "
+            f"{HYBRID_GROUP} only, so they fall back to a classical group or fail (see the "
+            "peer matrix rows). If a policy needs the NIST-curve group (CNSA 2.0, for "
+            f"example, requires ML-KEM-1024), keep it and add {HYBRID_GROUP} before it, "
+            f"e.g. \"{HYBRID_GROUP}:{hybrid[0]}{sep}X25519:P-256\".")
     if pure:
         notes.append(
-            f"The server accepts {_join(pure)}: pure ML-KEM without a classical component. "
-            "None of the reference clients offers pure ML-KEM by default. Offer "
-            f"{HYBRID_GROUP} as well (first, unless a policy requires pure ML-KEM).")
+            f"{it} {verb} {_join(pure)}: pure ML-KEM without a classical component. "
+            f"None of the reference {peers} {peer_verb}s pure ML-KEM by default. "
+            f"Offer {HYBRID_GROUP} as well (first, unless a policy requires pure ML-KEM).")
     return " ".join(notes)
 
 
@@ -1024,6 +1067,12 @@ def check_client_interop(p: Probe) -> CheckResult:
                    f"hybrid group {HYBRID_GROUP} (codepoint 0x11EC). Check its group list and "
                    f"the exact spelling '{HYBRID_GROUP}' (pure 'MLKEM768' or draft Kyber groups "
                    "are different groups).")
+        if p.offered_groups:
+            details += f" The application offered: {', '.join(p.offered_groups)}."
+            other = [g for g in p.offered_groups
+                     if g in (*OTHER_HYBRID_GROUPS, *PURE_MLKEM_GROUPS)]
+            if other:
+                details += " " + _other_pq_groups_note(other, "client")
     elif p.protocol != "TLSv1.3" or not _is_hybrid(p.group):
         status = "fail"
         summary = f"Connected with {p.protocol}, group {p.group or 'unknown'}."
@@ -1065,6 +1114,12 @@ def check_client_downgrade(p: Probe) -> CheckResult:
         status = "fail"
         summary = "Could not connect to a server that supports both hybrid and classical groups."
         details = "Unexpected: this server accepts X25519MLKEM768, X25519 and P-256."
+    elif not _is_hybrid(p.group) and p.offered_groups and HYBRID_GROUP not in p.offered_groups:
+        status = "fail"
+        summary = f"Negotiated {p.group or 'unknown'}: the client does not offer {HYBRID_GROUP}."
+        details = (f"The server prefers {HYBRID_GROUP}, but the application offered only "
+                   f"{', '.join(p.offered_groups)} (see the interoperability check), so the "
+                   "connection used a classical group.")
     elif not _is_hybrid(p.group) or any(not _is_hybrid(g) for g in p.other_groups):
         groups = ", ".join([p.group or "unknown", *p.other_groups])
         status = "fail"
