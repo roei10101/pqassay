@@ -216,6 +216,41 @@ public final class TlsProbe {
         return ctx;
     }
 
+    /**
+     * Behave like openssl s_server -www after the handshake: read the client's
+     * request (until a blank line, the end of the stream or a short timeout),
+     * answer with one line and close. Closing before the client has sent its
+     * request would make the client's write fail, which pqlitmus would wrongly
+     * blame on the client.
+     */
+    static void answer(SSLSocket socket) {
+        try {
+            socket.setSoTimeout(2_000);
+            ByteArrayOutputStream request = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            while (request.size() < 16384) {
+                String text = request.toString(StandardCharsets.ISO_8859_1);
+                if (text.contains("\n\r\n") || text.contains("\n\n")) {
+                    break;
+                }
+                int n = socket.getInputStream().read(buf);
+                if (n < 0) {
+                    break;
+                }
+                request.write(buf, 0, n);
+            }
+        } catch (IOException e) {
+            // Timeout or a closed connection: answer anyway.
+        }
+        try {
+            socket.getOutputStream().write(
+                    "HTTP/1.0 200 OK\r\n\r\npqlitmus tls-probe\n".getBytes(StandardCharsets.US_ASCII));
+            socket.getOutputStream().flush();
+        } catch (IOException e) {
+            // The client has gone; the handshake result is already recorded.
+        }
+    }
+
     static void serve(int port, String certFile, String keyFile, String groups) throws Exception {
         SSLContext ctx = serverContext(certFile, keyFile);
         try (SSLServerSocket server = (SSLServerSocket) ctx.getServerSocketFactory().createServerSocket(port)) {
@@ -231,11 +266,7 @@ public final class TlsProbe {
                     result.ok = true;
                     result.version = socket.getSession().getProtocol();
                     result.cipher = socket.getSession().getCipherSuite();
-                    // Like openssl s_server -www: answer one line, so that a
-                    // client that waits for data does not hang.
-                    socket.getOutputStream().write(
-                            "HTTP/1.0 200 OK\r\n\r\npqlitmus tls-probe\n".getBytes(StandardCharsets.US_ASCII));
-                    socket.getOutputStream().flush();
+                    answer(socket);
                 } catch (Exception e) {
                     result.error = e.toString();
                 }

@@ -278,6 +278,46 @@ fn serve(args: &Args, port: u16) -> Result<(), String> {
     Ok(())
 }
 
+fn describe_server(conn: &ServerConnection, outcome: &mut Outcome) {
+    outcome.ok = true;
+    outcome.version = conn.protocol_version().map(version_name);
+    outcome.group = conn.negotiated_key_exchange_group().map(|g| group_name(g.name()));
+    outcome.cipher = conn.negotiated_cipher_suite().map(|s| format!("{:?}", s.suite()));
+    outcome.hello_retry_request =
+        conn.handshake_kind() == Some(HandshakeKind::FullWithHelloRetryRequest);
+}
+
+/// Behave like `openssl s_server -www` after the handshake: read the
+/// client's request (until a blank line, the end of the stream or a short
+/// timeout), answer with one line and close. Closing before the client has
+/// sent its request would make the client's write fail, which pqlitmus would
+/// wrongly blame on the client.
+fn answer(conn: &mut ServerConnection, sock: &mut TcpStream) {
+    use std::io::Read;
+    let _ = sock.set_read_timeout(Some(Duration::from_secs(2)));
+    let mut request = Vec::new();
+    let mut buf = [0u8; 4096];
+    while request.len() < 16384
+        && !request.windows(3).any(|w| w == b"\n\r\n")
+        && !request.windows(2).any(|w| w == b"\n\n")
+    {
+        match conn.reader().read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => request.extend_from_slice(&buf[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                match conn.complete_io(sock) {
+                    Ok((0, 0)) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    let _ = conn.writer().write_all(b"HTTP/1.0 200 OK\r\n\r\npqlitmus tls-probe\n");
+    conn.send_close_notify();
+    let _ = conn.complete_io(sock);
+}
+
 fn serve_one(config: Arc<ServerConfig>, mut sock: TcpStream, outcome: &mut Outcome) -> Result<(), String> {
     let timeout = Some(Duration::from_secs(10));
     sock.set_read_timeout(timeout).map_err(|e| e.to_string())?;
@@ -286,12 +326,8 @@ fn serve_one(config: Arc<ServerConfig>, mut sock: TcpStream, outcome: &mut Outco
     while conn.is_handshaking() {
         conn.complete_io(&mut sock).map_err(|e| e.to_string())?;
     }
-    // Like openssl s_server -www: answer one line, so that a client that
-    // waits for data does not hang.
-    let _ = conn.writer().write_all(b"HTTP/1.0 200 OK\r\n\r\npqlitmus tls-probe\n");
-    conn.send_close_notify();
-    let _ = conn.complete_io(&mut sock);
-    describe(&Connection::Server(conn), outcome);
+    describe_server(&conn, outcome);
+    answer(&mut conn, &mut sock);
     Ok(())
 }
 
