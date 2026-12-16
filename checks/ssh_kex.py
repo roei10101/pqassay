@@ -499,15 +499,20 @@ def wait_for_sshd(name: str) -> None:
 
 def make_ssh_keys(image: str, server_dir: Path, app_dir: Path) -> None:
     """Create a throwaway host key and client key, plus authorized_keys and known_hosts."""
+    owner = f"{os.getuid()}:{os.getgid()}"
     for directory, name in ((server_dir, "ssh_host_ed25519_key"), (app_dir, "id_ed25519")):
-        core.docker("run", "--rm", "--network", "none", "--user",
-                    f"{os.getuid()}:{os.getgid()}", "--volume", f"{directory}:/out",
-                    "--entrypoint", "ssh-keygen", image,
-                    "-q", "-t", "ed25519", "-N", "", "-C", "pqlitmus", "-f", f"/out/{name}",
+        # ssh-keygen refuses to run under a uid without a passwd entry (such
+        # as the runner's uid inside the image), so it runs as the image's
+        # root and hands the files to the caller afterwards. The private key
+        # is made readable for the containers' own users: OpenSSH only
+        # rejects readable private keys owned by the user that loads them,
+        # which these are not.
+        core.docker("run", "--rm", "--network", "none", "--volume", f"{directory}:/out",
+                    "--entrypoint", "sh", image, "-c",
+                    f'ssh-keygen -q -t ed25519 -N "" -C pqlitmus -f "/out/{name}" '
+                    f'&& chown {owner} "/out/{name}" "/out/{name}.pub" '
+                    f'&& chmod 0644 "/out/{name}"',
                     timeout=60)
-        # Read by the containers' own users. OpenSSH only rejects readable
-        # private keys owned by the user that loads them, which these are not.
-        (directory / name).chmod(0o644)
     (server_dir / "authorized_keys").write_bytes((app_dir / "id_ed25519.pub").read_bytes())
     host_key = (server_dir / "ssh_host_ed25519_key.pub").read_text().split()
     (app_dir / "known_hosts").write_text(
