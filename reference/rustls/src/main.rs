@@ -1,28 +1,36 @@
-//! tls-probe: one TLS handshake with rustls, reported as JSON.
+//! tls-probe: TLS handshakes with rustls, reported as JSON.
 //!
-//! This is a pqlitmus reference peer. It connects once to the application
-//! under test with rustls' default configuration (aws-lc-rs provider), or
-//! with the key exchange groups given by `-groups`, and prints a single JSON
-//! object on stdout in the format shared by all non-OpenSSL peers:
+//! This is a pqlitmus reference peer with two modes, both using rustls'
+//! default configuration (aws-lc-rs provider) or the key exchange groups
+//! given by `-groups`:
+//!
+//! * client (`-connect host:port`): connects once to the application under
+//!   test and prints one JSON object describing the handshake.
+//! * server (`-accept port -cert file -key file`): accepts connections from
+//!   the application until it is stopped, prints `ACCEPT` on stderr once it
+//!   is listening, and prints one JSON object per handshake.
+//!
+//! The JSON format is shared by all non-OpenSSL peers:
 //!
 //!   {"peer": "...", "ok": true, "version": "TLSv1.3", "group": "X25519MLKEM768",
 //!    "cipher": "...", "hello_retry_request": false, "error": ""}
 //!
-//! The exit status is 0 whenever the result was printed. The certificate is
-//! not verified, like `openssl s_client` without -verify_return_error:
-//! pqlitmus judges key exchange, not the certificate.
+//! The exit status is 0 whenever a result was printed. In client mode the
+//! certificate is not verified, like `openssl s_client` without
+//! -verify_return_error: pqlitmus judges key exchange, not the certificate.
 
 use std::io::Write;
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 use std::time::Duration;
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{aws_lc_rs, CryptoProvider};
-use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::{
-    ClientConfig, ClientConnection, DigitallySignedStruct, HandshakeKind, NamedGroup,
-    ProtocolVersion, SignatureScheme,
+    ClientConfig, ClientConnection, Connection, DigitallySignedStruct, HandshakeKind,
+    NamedGroup, ProtocolVersion, ServerConfig, ServerConnection, SignatureScheme,
 };
 
 const PEER: &str = "rustls 0.23.49 (aws-lc-rs)";
@@ -144,14 +152,18 @@ impl ServerCertVerifier for NoVerification {
     }
 }
 
+#[derive(Default)]
 struct Args {
     connect: String,
     server_name: Option<String>,
     groups: Option<String>,
+    accept: Option<u16>,
+    cert: Option<String>,
+    key: Option<String>,
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args = Args { connect: String::new(), server_name: None, groups: None };
+    let mut args = Args::default();
     let mut it = std::env::args().skip(1);
     while let Some(flag) = it.next() {
         let value = it.next().ok_or_else(|| format!("missing value for {flag}"))?;
@@ -159,11 +171,14 @@ fn parse_args() -> Result<Args, String> {
             "connect" => args.connect = value,
             "servername" => args.server_name = Some(value),
             "groups" => args.groups = Some(value),
+            "accept" => args.accept = Some(value.parse().map_err(|_| "invalid -accept port")?),
+            "cert" => args.cert = Some(value),
+            "key" => args.key = Some(value),
             _ => return Err(format!("unknown argument {flag}")),
         }
     }
-    if args.connect.is_empty() {
-        return Err("-connect host:port is required".into());
+    if args.connect.is_empty() && args.accept.is_none() {
+        return Err("-connect host:port or -accept port is required".into());
     }
     Ok(args)
 }
@@ -218,19 +233,79 @@ fn handshake(args: &Args, outcome: &mut Outcome) -> Result<(), String> {
     while conn.is_handshaking() {
         conn.complete_io(&mut sock).map_err(|e| e.to_string())?;
     }
+    describe(&Connection::Client(conn), outcome);
+    Ok(())
+}
+
+fn describe(conn: &Connection, outcome: &mut Outcome) {
     outcome.ok = true;
     outcome.version = conn.protocol_version().map(version_name);
     outcome.group = conn.negotiated_key_exchange_group().map(|g| group_name(g.name()));
     outcome.cipher = conn.negotiated_cipher_suite().map(|s| format!("{:?}", s.suite()));
-    outcome.hello_retry_request = conn.handshake_kind() == Some(HandshakeKind::FullWithHelloRetryRequest);
+    outcome.hello_retry_request =
+        conn.handshake_kind() == Some(HandshakeKind::FullWithHelloRetryRequest);
+}
+
+/// Server mode: report every handshake until the process is stopped.
+fn serve(args: &Args, port: u16) -> Result<(), String> {
+    let cert_file = args.cert.as_deref().ok_or("-cert is required with -accept")?;
+    let key_file = args.key.as_deref().ok_or("-key is required with -accept")?;
+    let certs = CertificateDer::pem_file_iter(cert_file)
+        .and_then(|it| it.collect::<Result<Vec<_>, _>>())
+        .map_err(|e| format!("{cert_file}: {e}"))?;
+    let key = PrivateKeyDer::from_pem_file(key_file).map_err(|e| format!("{key_file}: {e}"))?;
+    let provider = Arc::new(provider(args.groups.as_deref())?);
+    let config = Arc::new(
+        ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|e| e.to_string())?
+            .with_no_client_auth()
+            .with_single_cert(certs, key)
+            .map_err(|e| e.to_string())?,
+    );
+    let listener = TcpListener::bind(("0.0.0.0", port)).map_err(|e| e.to_string())?;
+    eprintln!("ACCEPT");
+    for stream in listener.incoming() {
+        let mut outcome = Outcome::default();
+        if let Err(e) = stream
+            .map_err(|e| e.to_string())
+            .and_then(|sock| serve_one(config.clone(), sock, &mut outcome))
+        {
+            outcome.error = Some(e);
+        }
+        println!("{}", outcome.to_json());
+    }
+    Ok(())
+}
+
+fn serve_one(config: Arc<ServerConfig>, mut sock: TcpStream, outcome: &mut Outcome) -> Result<(), String> {
+    let timeout = Some(Duration::from_secs(10));
+    sock.set_read_timeout(timeout).map_err(|e| e.to_string())?;
+    sock.set_write_timeout(timeout).map_err(|e| e.to_string())?;
+    let mut conn = ServerConnection::new(config).map_err(|e| e.to_string())?;
+    while conn.is_handshaking() {
+        conn.complete_io(&mut sock).map_err(|e| e.to_string())?;
+    }
+    // Like openssl s_server -www: answer one line, so that a client that
+    // waits for data does not hang.
+    let _ = conn.writer().write_all(b"HTTP/1.0 200 OK\r\n\r\npqlitmus tls-probe\n");
     conn.send_close_notify();
     let _ = conn.complete_io(&mut sock);
+    describe(&Connection::Server(conn), outcome);
     Ok(())
 }
 
 fn main() {
     let mut outcome = Outcome::default();
     match parse_args() {
+        Ok(Args { accept: Some(port), .. }) => {
+            let args = parse_args().expect("parsed above");
+            if let Err(e) = serve(&args, port) {
+                eprintln!("{e}");
+                std::process::exit(2);
+            }
+            return;
+        }
         Ok(args) => {
             if let Err(e) = handshake(&args, &mut outcome) {
                 outcome.error = Some(e);
