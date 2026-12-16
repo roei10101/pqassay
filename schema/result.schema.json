@@ -51,8 +51,8 @@
         "properties": {
           "id": {
             "type": "string",
-            "pattern": "^(server|client|ssh-server)\\.[a-z0-9.-]+$",
-            "description": "Stable identifier, e.g. server.interop, client.fallback or ssh-server.downgrade."
+            "pattern": "^(server|client|ssh-server|ssh-client)\\.[a-z0-9.-]+$",
+            "description": "Stable identifier, e.g. server.interop, client.fallback, ssh-server.downgrade or ssh-client.interop."
           },
           "title": {
             "type": "string"
@@ -92,7 +92,8 @@
                 "enum": [
                   "server",
                   "client",
-                  "ssh-server"
+                  "ssh-server",
+                  "ssh-client"
                 ]
               },
               "handshake_ok": {
@@ -164,6 +165,17 @@
               },
               "client_pq_warning": {
                 "type": "boolean"
+              },
+              "client_kex": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "SSH client role only: the key exchange methods the application offered."
+              },
+              "authenticated": {
+                "type": "boolean",
+                "description": "SSH client role only: the reference server accepted the application's login."
               }
             }
           }
@@ -172,9 +184,15 @@
     },
     "environment": {
       "type": "object",
-      "description": "Versions of the peers that were used, keyed by peer id (reference, legacy, openssh-10, ...). peers holds the TLS peer matrix.",
+      "description": "Versions of the peers that were used, keyed by peer id (reference, legacy, openssh-10, ...). peers holds the TLS peer matrix, ssh_peers the SSH peer matrix.",
       "properties": {
         "peers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "ssh_peers": {
           "type": "object",
           "additionalProperties": {
             "type": "string"
