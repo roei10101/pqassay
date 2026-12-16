@@ -84,6 +84,17 @@ class ParseSshClientLogTest(unittest.TestCase):
         self.assertEqual(result.status, "fail")
         self.assertIn("derived different keys", result.details)
 
+    def test_wrong_hybrid_secret_fails_signature_check(self):
+        # Real log against examples/ssh-broken-hybrid-secret (SHA3-256 combiner).
+        p = probe("ssh-10-mlkem-bad-signature.txt")
+        self.assertFalse(p.handshake_ok)
+        self.assertEqual(p.group, "mlkem768x25519-sha256")
+        self.assertTrue(any("incorrect signature" in e for e in p.errors))
+        result = ssh_kex.check_ssh_interop(p)
+        self.assertEqual(result.status, "fail")
+        self.assertIn("did not verify", result.details)
+        self.assertIn("SHA-256", result.details)
+
 
 class SshChecksTest(unittest.TestCase):
     def test_interop(self):

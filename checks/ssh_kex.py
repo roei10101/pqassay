@@ -140,6 +140,18 @@ def run_ssh_probe(network: str, image: str, peer: str, host: str, port: int,
 # --------------------------------------------------------------------------
 
 def _failed_kex_details(p: SshProbe, what: str) -> str:
+    if p.group and any("incorrect signature" in e for e in p.errors):
+        details = (f"{what} Both sides agreed on {p.group} and the server answered, but its "
+                   "signature over the exchange hash did not verify. Unless the server's host "
+                   "key signing is itself broken, the server computed a different shared "
+                   f"secret or exchange hash than OpenSSH: its implementation of {p.group} is "
+                   "incompatible.")
+        if p.group == MLKEM_KEX:
+            details += (" RFC 10042 requires the ML-KEM-768 and X25519 shared secrets to be "
+                        "concatenated in that order and hashed with SHA-256, and the result "
+                        "to be encoded as an SSH string. Check those steps in the server's "
+                        "SSH library.")
+        return details
     if p.keys_unconfirmed:
         return (f"{what} The algorithm {p.group} was agreed and both sides switched to the new "
                 "keys, but the client never received a message it could decrypt with them. "

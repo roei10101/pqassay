@@ -992,8 +992,11 @@ def render_markdown(result: dict) -> str:
         out += [f"### {ICONS[c['status']]}: {c['title']}", "", c["details"], ""]
         out.append(f"- Reference {peer_kind.lower()}: {p['peer_desc']}")
         if ssh:
-            out.append(f"- Key exchange: {'completed' if p['handshake_ok'] else 'failed'}"
-                       + (f", {p['group']}" if p["handshake_ok"] else ""))
+            if p["handshake_ok"]:
+                out.append(f"- Key exchange: completed, {p['group']}")
+            else:
+                out.append("- Key exchange: failed"
+                           + (f" after agreeing on {p['group']}" if p["group"] else ""))
             if p.get("server_kex"):
                 out.append(f"- Server offered: `{','.join(p['server_kex'])}`")
         else:

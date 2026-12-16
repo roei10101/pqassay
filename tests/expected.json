@@ -21,5 +21,6 @@
   "ssh-broken-interop": {"exit": 1, "checks": {"ssh-server.interop": "fail", "ssh-server.fallback": "pass", "ssh-server.downgrade": "pass", "ssh-server.ntru-clients": "pass"}},
   "ssh-broken-downgrade": {"exit": 1, "checks": {"ssh-server.interop": "fail", "ssh-server.fallback": "pass", "ssh-server.downgrade": "fail", "ssh-server.ntru-clients": "warn"}},
   "ssh-weak-no-ntru": {"exit": 0, "checks": {"ssh-server.interop": "pass", "ssh-server.fallback": "pass", "ssh-server.downgrade": "pass", "ssh-server.ntru-clients": "warn"}},
-  "ssh-weak-no-ntru/pqlitmus.strict.yml": {"exit": 1, "checks": {"ssh-server.interop": "pass", "ssh-server.fallback": "pass", "ssh-server.downgrade": "pass", "ssh-server.ntru-clients": "fail"}}
+  "ssh-weak-no-ntru/pqlitmus.strict.yml": {"exit": 1, "checks": {"ssh-server.interop": "pass", "ssh-server.fallback": "pass", "ssh-server.downgrade": "pass", "ssh-server.ntru-clients": "fail"}},
+  "ssh-broken-hybrid-secret": {"exit": 1, "checks": {"ssh-server.interop": "fail", "ssh-server.fallback": "pass", "ssh-server.downgrade": "fail", "ssh-server.ntru-clients": "warn"}}
 }
