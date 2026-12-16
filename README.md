@@ -88,6 +88,7 @@ workflow fails if any example's result differs from
 | `broken-no-fallback` | `X25519MLKEM768` | fallback fails |
 | `broken-downgrade` | `X25519:X25519MLKEM768:P-256` with server preference | downgrade fails |
 | `broken-interop` | `MLKEM768 / X25519:P-256` (pure ML-KEM, not the hybrid) | interop fails |
+| `broken-tls12-only` | `X25519MLKEM768 / X25519:P-256`, but capped at TLS 1.2 | interop and downgrade fail, fallback warns |
 | `weak-flat-list` | `X25519MLKEM768:X25519:P-256` | passes with a key-share preference warning |
 
 ## What is tested
