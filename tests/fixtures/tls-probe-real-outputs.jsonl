@@ -3,3 +3,4 @@
 {"peer":"rustls 0.23.49 (aws-lc-rs)","ok":true,"version":"TLSv1.3","group":"X25519","cipher":"TLS13_AES_256_GCM_SHA384","hello_retry_request":true}
 {"peer":"Java 21.0.13.1+2-LTS SunJSSE","ok":true,"version":"TLSv1.3","group":"X448","cipher":"TLS_AES_256_GCM_SHA384","hello_retry_request":true}
 {"peer":"Java 27.0.1.1+4 SunJSSE","ok":true,"version":"TLSv1.2","cipher":"TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384","hello_retry_request":false}
+{"peer":"BoringSSL 7ed38a89a1a4","ok":false,"hello_retry_request":false,"error":"error:1000010a:SSL routines:OPENSSL_internal:NO_SHARED_GROUP"}
