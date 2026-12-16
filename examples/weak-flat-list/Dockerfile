@@ -1,0 +1,21 @@
+# Build and run demo-tls-server against the system OpenSSL of Ubuntu 26.04.
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS build
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gcc libc6-dev libssl-dev openssl \
+ && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY server.c .
+RUN gcc -O2 -Wall -Wextra -Werror -o demo-tls-server server.c -lssl -lcrypto \
+ && openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+      -keyout key.pem -out cert.pem -subj /CN=demo-tls-server -days 3650
+
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libssl3t64 \
+ && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY --from=build /src/demo-tls-server /src/cert.pem /src/key.pem /app/
+RUN chmod 0444 /app/key.pem
+USER nobody
+EXPOSE 4433
+ENTRYPOINT ["/app/demo-tls-server", "4433"]
