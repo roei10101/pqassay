@@ -151,7 +151,20 @@ ssh-client:                # optional; the application as an SSH client
 ```
 
 At least one of `server`, `client`, `ssh-server` and `ssh-client` is
-required. The client image is run
+required. `dockerfile` and `context` default to `Dockerfile` and the directory
+of `pqlitmus.yml`; paths are relative to that directory and must stay inside
+the repository.
+Unknown or repeated keys are errors, with a suggestion for likely typos, so a
+misspelled option never goes unnoticed.
+
+For completion and checking in editors that use the YAML language server
+(VS Code, JetBrains, Neovim), start the file with:
+
+```yaml
+# yaml-language-server: $schema=https://raw.githubusercontent.com/roei10101/pqproof/main/schema/pqlitmus.schema.json
+```
+
+The client image is run
 once per check with these environment variables, and must connect once and
 exit 0 only if the TLS handshake succeeded:
 

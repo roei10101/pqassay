@@ -21,6 +21,7 @@ Only the Python standard library and the docker CLI are required.
 from __future__ import annotations
 
 import argparse
+import difflib
 import hashlib
 import json
 import os
@@ -234,6 +235,11 @@ def parse_config_text(text: str) -> dict:
         if not m:
             raise ConfigError(f"line {lineno}: expected 'key: value', got {line.strip()!r}")
         key, value = m.group(1), m.group(2)
+        target = data if indent == 0 else current
+        if target is not None and key in target:
+            # YAML parsers keep only the last of two equal keys; a second
+            # server: section must not silently replace the first.
+            raise ConfigError(f"line {lineno}: duplicate key '{key}'")
         if indent == 0:
             if value == "":
                 current = {}
@@ -250,6 +256,15 @@ def parse_config_text(text: str) -> dict:
     return data
 
 
+def _unknown_keys_message(where: str, unknown: set[str], allowed: set[str]) -> str:
+    parts = []
+    for key in sorted(unknown):
+        close = difflib.get_close_matches(key, sorted(allowed), n=1, cutoff=0.6)
+        parts.append(f"'{key}'" + (f" (did you mean '{close[0]}'?)" if close else ""))
+    return (f"unknown keys {where}: {', '.join(parts)}. "
+            f"Allowed: {', '.join(sorted(allowed))}")
+
+
 def _inside(path: Path, root: Path) -> bool:
     try:
         path.relative_to(root)
@@ -262,10 +277,10 @@ def _load_role(base: Path, root: Path, name: str, section: object,
                needs_port: bool) -> RoleConfig:
     if not isinstance(section, dict):
         raise ConfigError(f"'{name}' must be a section with indented keys")
-    allowed = {"dockerfile", "context"} | ({"port"} if needs_port else set())
+    allowed = ROLE_KEYS[name]
     unknown = set(section) - allowed
     if unknown:
-        raise ConfigError(f"unknown keys in '{name}': {', '.join(sorted(unknown))}")
+        raise ConfigError(_unknown_keys_message(f"in '{name}'", unknown, allowed))
     context = (base / section.get("context", ".")).resolve()
     dockerfile = (base / section.get("dockerfile", "Dockerfile")).resolve()
     # resolve() follows symlinks, so a context that is (or passes through) a
@@ -289,6 +304,14 @@ def _load_role(base: Path, root: Path, name: str, section: object,
     return RoleConfig(dockerfile=dockerfile, context=context, port=port)
 
 
+TOP_LEVEL_KEYS = {"version", "server", "client", "ssh-server", "ssh-client", "strict"}
+# Keys of each section; schema/pqlitmus.schema.json must list the same.
+ROLE_KEYS = {"server": {"dockerfile", "context", "port"},
+             "client": {"dockerfile", "context"},
+             "ssh-server": {"dockerfile", "context", "port"},
+             "ssh-client": {"dockerfile", "context"}}
+
+
 def load_config(path: Path, source_root: Path | None = None) -> Config:
     """Load pqlitmus.yml.
 
@@ -304,9 +327,9 @@ def load_config(path: Path, source_root: Path | None = None) -> Config:
     if not path.is_file():
         raise ConfigError(f"configuration file not found: {path}")
     data = parse_config_text(path.read_text(encoding="utf-8"))
-    unknown = set(data) - {"version", "server", "client", "ssh-server", "ssh-client", "strict"}
+    unknown = set(data) - TOP_LEVEL_KEYS
     if unknown:
-        raise ConfigError(f"unknown top-level keys: {', '.join(sorted(unknown))}")
+        raise ConfigError(_unknown_keys_message("at the top level", unknown, TOP_LEVEL_KEYS))
     if str(data.get("version")) != "0":
         raise ConfigError("'version: 0' is required (only format version 0 exists)")
     strict_raw = str(data.get("strict", "false")).lower()
