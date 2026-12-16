@@ -1186,6 +1186,38 @@ def _comparison_headline(comparison: dict) -> str:
     return "Compared with the base branch, this PR " + ", ".join(parts) + "."
 
 
+# Text from the application under test (its output, build log and source
+# lines) is untrusted. It only ever goes into fenced code blocks, with a
+# fence longer than any backtick run in the text so it cannot close the
+# block early and inject Markdown, HTML or links into the comment. Terminal
+# escape sequences and other control characters are removed, and lines are
+# capped so one long line cannot push the comment past GitHub's size limit.
+_ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-_]")
+_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+MAX_LINE_CHARS = 400
+MAX_BLOCK_LINES = 60
+
+
+def _clean_line(line: str) -> str:
+    line = _CONTROL_RE.sub("", _ANSI_RE.sub("", line.rstrip("\r")))
+    if len(line) > MAX_LINE_CHARS:
+        line = line[:MAX_LINE_CHARS] + " [line truncated]"
+    return line
+
+
+def code_block(lines) -> list[str]:
+    """A fenced code block that untrusted text cannot break out of."""
+    if isinstance(lines, str):
+        lines = lines.splitlines()
+    lines = [_clean_line(str(l)) for l in lines]
+    if len(lines) > MAX_BLOCK_LINES:
+        # Logs end with the part that matters, so keep the tail.
+        lines = [f"[{len(lines) - MAX_BLOCK_LINES} earlier lines omitted]"] + lines[-MAX_BLOCK_LINES:]
+    longest = max((len(run) for l in lines for run in re.findall(r"`+", l)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return [fence, *lines, fence]
+
+
 def render_markdown(result: dict) -> str:
     out = [REPORT_MARKER, "## pqlitmus: post-quantum TLS migration check", ""]
     overall = result["overall"]
@@ -1204,7 +1236,7 @@ def render_markdown(result: dict) -> str:
     out.append("")
 
     if overall == "error":
-        out += ["```", result.get("error", "unknown error"), "```", ""]
+        out += [*code_block(result.get("error", "unknown error")), ""]
         return "\n".join(out) + "\n"
 
     changes = comparison.get("changes", {}) if comparison else {}
@@ -1236,21 +1268,21 @@ def render_markdown(result: dict) -> str:
         if p["role"] == "client" and p["app_exit"] is not None:
             out.append(f"- Application exit code: {p['app_exit']}")
         if p["errors"]:
-            out += ["", f"<details><summary>{peer_kind} errors</summary>", "", "```"]
-            out += p["errors"][:10]
-            out += ["```", "</details>"]
+            out += ["", f"<details><summary>{peer_kind} errors</summary>", ""]
+            out += code_block(p["errors"][:10])
+            out += ["</details>"]
         if p["role"] == "client" and p["app_output"]:
-            out += ["", "<details><summary>Application output</summary>", "", "```"]
-            out += p["app_output"].splitlines()[-15:]
-            out += ["```", "</details>"]
+            out += ["", "<details><summary>Application output</summary>", ""]
+            out += code_block(p["app_output"].splitlines()[-15:])
+            out += ["</details>"]
         out.append("")
 
     if problems and result.get("config_hints"):
         out += ["### Where to look", "",
                 "Lines that look like TLS group configuration (found by a text search, so "
-                "this list may be incomplete or include unrelated lines):", "", "```"]
-        out += result["config_hints"]
-        out += ["```", ""]
+                "this list may be incomplete or include unrelated lines):", ""]
+        out += code_block(result["config_hints"])
+        out += [""]
 
     env = result["environment"]
     out += [
