@@ -1,0 +1,25 @@
+Peer signing digest: SHA256
+Peer signature type: ecdsa_secp256r1_sha256
+Peer Temp Key: ECDH, prime256v1, 256 bits
+---
+SSL handshake has read 900 bytes and written 2005 bytes
+Verification error: self-signed certificate
+---
+New, TLSv1.3, Cipher is TLS_AES_256_GCM_SHA384
+Protocol: TLSv1.3
+Server public key is 256 bit
+This TLS version forbids renegotiation.
+Compression: NONE
+Expansion: NONE
+No ALPN negotiated
+Early data was not sent
+Verify return code: 18 (self-signed certificate)
+---
+
+Connecting to 172.23.0.2
+depth=0 CN=python-ssl-example
+verify error:num=18:self-signed certificate
+verify return:1
+depth=0 CN=python-ssl-example
+verify return:1
+DONE

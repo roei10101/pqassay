@@ -639,9 +639,14 @@ def parse_s_client(output: str, probe: Probe) -> None:
     if m:
         probe.signature = m.group(1)
     if probe.group is None:
-        m = re.search(r"^(?:Peer|Server) Temp Key: ([^,\s]+)", output, re.M)
+        # "Server Temp Key: X25519, 253 bits", but for NIST curves and
+        # finite-field groups "ECDH, prime256v1, 256 bits" / "DH, ffdhe2048, ...":
+        # there the second field is the group.
+        m = re.search(r"^(?:Peer|Server) Temp Key: ([^,\s]+)(?:, ([^,\s]+), \d+ bits)?",
+                      output, re.M)
         if m:
-            probe.group = m.group(1)
+            probe.group = m.group(2) if m.group(1) in ("ECDH", "DH") and m.group(2) \
+                else m.group(1)
     for line in output.splitlines():
         if re.search(r":error:|alert|handshake failure|connect:errno", line):
             probe.errors.append(line.strip())

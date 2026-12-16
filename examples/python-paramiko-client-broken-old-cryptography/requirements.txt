@@ -1,0 +1,13 @@
+# BROKEN: paramiko was bumped to 5.1, but this lock file still pins
+# cryptography 47, which has no ML-KEM. paramiko then leaves
+# mlkem768x25519-sha256 out of its offer without any error or warning.
+# The fix is to bump cryptography to 48 or later as well.
+# Pinned with hashes (pip --require-hashes). Wheels for CPython 3.15 on
+# x86_64 Linux; regenerate with `pip download` + `pip hash` for other targets.
+paramiko==5.1.0 --hash=sha256:d9fe6d67a9d0bbf3eb85b051d26ab850b678c02d060f32915b944e5ca6d0d9e1
+bcrypt==5.1.0 --hash=sha256:fccf7eba8e03af36a77895b9e321aaadac745b5b265fd1a6c571ab1c584819fe
+cffi==2.1.1 --hash=sha256:aeae0e330c9f6acd681f647d46cefd30c29f93e3392882e792e82080c9691399
+cryptography==47.0.0 --hash=sha256:4e1de79e047e25d6e9f8cea71c86b4a53aced64134f0f003bbcbf3655fd172c8
+invoke==3.0.3 --hash=sha256:f11327165e5cbb89b2ad1d88d3292b5113332c43b8553b494da435d6ec6f5053
+pycparser==3.12 --hash=sha256:a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e
+pynacl==1.6.2 --hash=sha256:c8a231e36ec2cab018c4ad4358c386e36eede0319a0c41fed24f840b1dac59f6
