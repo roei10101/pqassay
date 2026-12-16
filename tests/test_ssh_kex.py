@@ -1,0 +1,179 @@
+"""Unit tests for checks/ssh_kex.py that do not need Docker.
+
+The fixtures are real `ssh -vv` logs of the reference clients against the
+SSH examples in examples/ssh-*.
+
+Run with: python3 -m unittest discover -s tests
+"""
+
+import sys
+import tempfile
+import unittest
+from dataclasses import asdict
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "checks"))
+
+import pqlitmus  # noqa: E402
+import ssh_kex  # noqa: E402
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+
+
+def probe(name, peer="openssh-10", args=()):
+    p = ssh_kex.SshProbe(peer=peer, peer_args=list(args))
+    ssh_kex.parse_ssh_client_log((FIXTURES / name).read_text(), p)
+    return p
+
+
+class ParseSshClientLogTest(unittest.TestCase):
+    def test_mlkem_key_exchange(self):
+        p = probe("ssh-10-mlkem-ok.txt")
+        self.assertTrue(p.handshake_ok)
+        self.assertEqual(p.protocol, "SSH-2.0")
+        self.assertEqual(p.group, "mlkem768x25519-sha256")
+        self.assertEqual(p.server_kex[0], "mlkem768x25519-sha256")
+        self.assertNotIn("ext-info-s", p.server_kex)
+        self.assertNotIn("kex-strict-s-v00@openssh.com", p.server_kex)
+        self.assertTrue(p.server_software.startswith("OpenSSH_10.2"))
+        self.assertEqual(p.errors, [])
+        self.assertFalse(p.client_pq_warning)
+
+    def test_ntru_class_client(self):
+        p = probe("ssh-9.6-sntrup-ok.txt", peer="openssh-9.6")
+        self.assertTrue(p.handshake_ok)
+        self.assertEqual(p.group, "sntrup761x25519-sha512@openssh.com")
+
+    def test_classical_on_old_client(self):
+        p = probe("ssh-8.9-classic-ok.txt", peer="openssh-8.9")
+        self.assertTrue(p.handshake_ok)
+        self.assertEqual(p.group, "curve25519-sha256")
+
+    def test_classical_on_openssh_10_records_user_warning(self):
+        p = probe("ssh-10-classic-ok.txt")
+        self.assertTrue(p.handshake_ok)
+        self.assertEqual(p.group, "curve25519-sha256")
+        self.assertTrue(p.client_pq_warning)
+
+    def test_no_matching_method_keeps_server_offer(self):
+        p = probe("ssh-10-no-match.txt")
+        self.assertFalse(p.handshake_ok)
+        self.assertIsNone(p.group)
+        self.assertEqual(p.server_kex, ["sntrup761x25519-sha512@openssh.com",
+                                        "curve25519-sha256", "curve25519-sha256@libssh.org"])
+        self.assertTrue(any("Unable to negotiate" in e for e in p.errors))
+
+    def test_unreachable_server(self):
+        p = probe("ssh-10-unreachable.txt")
+        self.assertFalse(p.handshake_ok)
+        self.assertEqual(p.server_kex, [])
+        self.assertTrue(any("Could not resolve" in e for e in p.errors))
+
+    def test_newkeys_without_service_accept_is_not_a_completed_exchange(self):
+        # The algorithm was agreed and NEWKEYS arrived, but the connection broke
+        # before any message under the new keys: the keys did not match.
+        text = (FIXTURES / "ssh-10-mlkem-ok.txt").read_text()
+        cut = text.split("debug1: SSH2_MSG_SERVICE_ACCEPT received")[0]
+        cut = cut.split("debug1: SSH2_MSG_EXT_INFO received")[0]
+        p = ssh_kex.SshProbe(peer="openssh-10", peer_args=[])
+        ssh_kex.parse_ssh_client_log(cut + "Corrupted MAC on input.\n", p)
+        self.assertFalse(p.handshake_ok)
+        self.assertTrue(p.keys_unconfirmed)
+        result = ssh_kex.check_ssh_interop(p)
+        self.assertEqual(result.status, "fail")
+        self.assertIn("derived different keys", result.details)
+
+    def test_wrong_hybrid_secret_fails_signature_check(self):
+        # Real log against examples/ssh-broken-hybrid-secret (SHA3-256 combiner).
+        p = probe("ssh-10-mlkem-bad-signature.txt")
+        self.assertFalse(p.handshake_ok)
+        self.assertEqual(p.group, "mlkem768x25519-sha256")
+        self.assertTrue(any("incorrect signature" in e for e in p.errors))
+        result = ssh_kex.check_ssh_interop(p)
+        self.assertEqual(result.status, "fail")
+        self.assertIn("did not verify", result.details)
+        self.assertIn("SHA-256", result.details)
+
+
+class SshChecksTest(unittest.TestCase):
+    def test_interop(self):
+        self.assertEqual(ssh_kex.check_ssh_interop(probe("ssh-10-mlkem-ok.txt")).status, "pass")
+        failed = ssh_kex.check_ssh_interop(probe("ssh-10-no-match.txt"))
+        self.assertEqual(failed.status, "fail")
+        self.assertIn("is not in the server's list", failed.details)
+
+    def test_fallback(self):
+        ok = probe("ssh-8.9-classic-ok.txt", peer="openssh-8.9")
+        self.assertEqual(ssh_kex.check_ssh_fallback(ok).status, "pass")
+        locked_out = probe("ssh-8.9-no-match.txt", peer="openssh-8.9")
+        result = ssh_kex.check_ssh_fallback(locked_out)
+        self.assertEqual(result.status, "fail")
+        self.assertIn("locked out", result.details)
+
+    def test_downgrade(self):
+        self.assertEqual(ssh_kex.check_ssh_downgrade(probe("ssh-10-mlkem-ok.txt")).status, "pass")
+        self.assertEqual(ssh_kex.check_ssh_downgrade(probe("ssh-10-sntrup-ok.txt")).status, "pass")
+        classical = ssh_kex.check_ssh_downgrade(probe("ssh-10-classic-ok.txt"))
+        self.assertEqual(classical.status, "fail")
+        self.assertIn("WARNING", classical.details)
+
+    def test_ntru_clients_warn_by_default_and_fail_when_strict(self):
+        ok = probe("ssh-9.6-sntrup-ok.txt", peer="openssh-9.6")
+        self.assertEqual(ssh_kex.check_ssh_ntru_clients(ok).status, "pass")
+        weak = probe("ssh-9.6-classic-ok.txt", peer="openssh-9.6")
+        self.assertEqual(ssh_kex.check_ssh_ntru_clients(weak).status, "warn")
+        self.assertEqual(ssh_kex.check_ssh_ntru_clients(weak, strict=True).status, "fail")
+
+    def test_peer_description(self):
+        p = ssh_kex.SshProbe(peer="openssh-8.9", peer_args=ssh_kex.LEGACY_CLASSICAL_ONLY)
+        self.assertIn("OpenSSH 8.9", p.peer_desc)
+        self.assertIn("KexAlgorithms=-sntrup761x25519-sha512@openssh.com", p.peer_desc)
+
+
+class SshConfigTest(unittest.TestCase):
+    def write(self, text):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        (Path(tmp.name) / "Dockerfile").write_text("FROM scratch\n")
+        path = Path(tmp.name) / "pqlitmus.yml"
+        path.write_text(text)
+        return path
+
+    def test_ssh_server_section_alone(self):
+        cfg = pqlitmus.load_config(self.write(
+            "version: 0\nssh-server:\n  dockerfile: Dockerfile\n  port: 2222\n"))
+        self.assertIsNone(cfg.server)
+        self.assertIsNone(cfg.client)
+        self.assertEqual(cfg.ssh_server.port, 2222)
+
+    def test_ssh_server_with_tls_server(self):
+        cfg = pqlitmus.load_config(self.write(
+            "version: 0\nserver:\n  port: 4433\nssh-server:\n  port: 22\n"))
+        self.assertEqual(cfg.server.port, 4433)
+        self.assertEqual(cfg.ssh_server.port, 22)
+
+    def test_ssh_server_requires_port(self):
+        with self.assertRaises(pqlitmus.ConfigError):
+            pqlitmus.load_config(self.write("version: 0\nssh-server:\n  context: .\n"))
+
+
+class SshReportTest(unittest.TestCase):
+    def test_report_shows_key_exchange_and_server_offer(self):
+        check = ssh_kex.check_ssh_interop(probe(
+            "ssh-10-no-match.txt", args=["-o", "KexAlgorithms=mlkem768x25519-sha256"]))
+        result = {"overall": "fail", "scope": "MVP 0: SSH", "strict": False,
+                  "checks": [asdict(check)], "environment": {"openssh-10": "OpenSSH_10.2p1"},
+                  "config_hints": []}
+        report = pqlitmus.render_markdown(result)
+        self.assertIn("- Reference client: OpenSSH 10.2 `ssh -o KexAlgorithms="
+                      "mlkem768x25519-sha256`", report)
+        self.assertIn("- Key exchange: failed", report)
+        self.assertIn("- Server offered: `sntrup761x25519-sha512@openssh.com,"
+                      "curve25519-sha256,curve25519-sha256@libssh.org`", report)
+        self.assertIn("- SSH client: OpenSSH_10.2p1", report)
+        self.assertIn("<summary>Client errors</summary>", report)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -11,8 +11,12 @@ by an AI migration agent.
 
 ## What MVP 0 checks
 
-One protocol: **TLS 1.3 with the hybrid group `X25519MLKEM768`**. The
-application can be tested as a TLS **server**, as a TLS **client**, or both.
+Two protocols:
+
+- **TLS 1.3 with the hybrid group `X25519MLKEM768`**. The application can be
+  tested as a TLS **server**, as a TLS **client**, or both.
+- **SSH key exchange with `mlkem768x25519-sha256`** (RFC 10042). The
+  application can be tested as an SSH **server**.
 
 Application as a server:
 
@@ -62,12 +66,29 @@ from the reference server's protocol trace (`openssl s_server -trace`). The
 client's exit code must agree with it: a client that exits 0 without a
 completed handshake fails, so swallowed errors are caught.
 
-The downgrade checks look at which group honest peers end up with. They do
-not simulate an active attacker on the network.
+Application as an SSH server:
+
+| Check | Reference peer | Passes when |
+| --- | --- | --- |
+| Interoperability | OpenSSH 10.2 client offering only `mlkem768x25519-sha256` | the key exchange completes with `mlkem768x25519-sha256` |
+| Classic fallback | OpenSSH 8.9 client without `sntrup761x25519` (classical methods only) | the key exchange completes with a classical method |
+| No downgrade | OpenSSH 10.2 client, default settings | the negotiated method is post-quantum |
+| OpenSSH 9.x clients (warning; failure with `strict: true`) | OpenSSH 9.6 client, default settings (`sntrup761x25519` hybrid, no ML-KEM) | the negotiated method is post-quantum |
+
+An SSH key exchange counts as completed only when the reference client logs
+`SSH2_MSG_SERVICE_ACCEPT`, the first message the server sends under the new
+keys. A server that negotiates `mlkem768x25519-sha256` but derives the wrong
+shared secret therefore fails, and the report says so. The clients never log
+in. In SSH the client's preference order decides (RFC 4253, section 7.1), so
+the server's order of `KexAlgorithms` cannot downgrade a client; what can is a
+server list without any post-quantum method, which the downgrade check catches.
+
+The downgrade checks look at which group or method honest peers end up with.
+They do not simulate an active attacker on the network.
 
 The result is a single comment on the pull request with pass/fail, an
 explanation for every failure, and the source lines that look like TLS group
-configuration.
+or SSH key exchange configuration.
 
 ## Usage
 
@@ -83,9 +104,13 @@ server:
 client:                    # optional; the client role
   dockerfile: Dockerfile.client
   context: .
+ssh-server:                # optional; the application as an SSH server
+  dockerfile: Dockerfile.ssh
+  context: .
+  port: 2222               # port the SSH server listens on inside the container
 ```
 
-At least one of `server` and `client` is required. The client image is run
+At least one of `server`, `client` and `ssh-server` is required. The client image is run
 once per check with these environment variables, and must connect once and
 exit 0 only if the TLS handshake succeeded:
 
@@ -243,21 +268,37 @@ Client role:
 | `client-broken-interop` | `MLKEM768:X25519:P-256` (pure ML-KEM) | interop and hybrid preference fail |
 | `client-broken-ignores-errors` | `X25519MLKEM768`, always exits 0 | fallback fails despite exit code 0 |
 
+SSH server role (OpenSSH servers unless noted):
+
+| Example | Server key exchange | Expected |
+| --- | --- | --- |
+| `ssh-baseline` | OpenSSH 9.6 defaults (Ubuntu 24.04, `sntrup761x25519` but no ML-KEM) | interop fails |
+| `ssh-good-migration` | OpenSSH 10.2 defaults | all pass |
+| `ssh-broken-no-fallback` | `mlkem768x25519-sha256` only | fallback fails, OpenSSH 9.x locked out |
+| `ssh-broken-interop` | `sntrup761x25519-sha512@openssh.com` and classical, no ML-KEM | interop fails |
+| `ssh-broken-downgrade` | OpenSSH 10.2 with a pre-PQC hardening `KexAlgorithms` line | interop and downgrade fail |
+| `ssh-broken-hybrid-secret` | Go `x/crypto/ssh` patched to combine the secrets with SHA3-256 | interop and downgrade fail ("incorrect signature") |
+| `ssh-weak-no-ntru` | `mlkem768x25519-sha256` and classical, no `sntrup761x25519` | passes with an OpenSSH 9.x warning; fails with `strict: true` |
+
 ## What is tested
 
 - Unit tests for parsing real `openssl s_client` output and for each check's
   decision logic: `python3 -m unittest discover -s tests`.
 - Parsing of real `openssl s_server -trace` output from OpenSSL 3.5 and 3.0,
   including a HelloRetryRequest.
+- Parsing of real `ssh -vv` logs from OpenSSH 10.2, 9.6 and 8.9: completed,
+  refused, unreachable, and a wrong hybrid secret.
 - Parsing of real output of the Go, rustls and Java peers, and the peer
   matrix decision logic.
 - End-to-end runs of every example against OpenSSL 3.5.5 (Ubuntu 26.04),
-  OpenSSL 3.0.2 (Ubuntu 22.04) and the peer matrix (Go 1.27.5, rustls
-  0.23.49, Java 27.0.1, Java 21.0.13): `python3 tests/run_examples.py`.
+  OpenSSL 3.0.2 (Ubuntu 22.04), the peer matrix (Go 1.27.5, rustls 0.23.49,
+  Java 27.0.1, Java 21.0.13), and OpenSSH 10.2p1, 9.6p1 and 8.9p1 (Ubuntu
+  26.04, 24.04, 22.04): `python3 tests/run_examples.py`.
 
 ## Known limitations
 
-- Only TLS 1.3 and only `X25519MLKEM768`.
+- Only TLS 1.3 and only `X25519MLKEM768`; for SSH, only key exchange, with
+  OpenSSH as the only client implementation, and only the server role.
 - For TLS 1.2 handshakes in the client role, the group is not reported.
 - The reference peer is the Ubuntu 26.04 OpenSSL package, not a build from an
   upstream release.
@@ -267,8 +308,8 @@ Client role:
 - The peer matrix covers the server role only. In the client role the
   application is still tested against OpenSSL servers only.
 - BoringSSL (Chrome) is not in the peer matrix yet.
-- Not covered yet: SSH, ML-DSA signatures, liboqs as a peer, and known-answer
-  tests (ACVP, Wycheproof).
+- Not covered yet: the SSH client role, ML-DSA signatures, liboqs as a peer,
+  and known-answer tests (ACVP, Wycheproof).
 
 ## License
 
