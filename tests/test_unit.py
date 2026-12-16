@@ -82,10 +82,16 @@ class CheckLogicTest(unittest.TestCase):
         self.assertEqual(pqproof.check_downgrade(ok_probe(None)).status, "fail")
         self.assertEqual(pqproof.check_downgrade(failed_probe()).status, "fail")
 
-    def test_keyshare_preference_never_fails(self):
+    def test_keyshare_preference_warns_by_default(self):
         self.assertEqual(pqproof.check_keyshare_preference(ok_probe("X25519MLKEM768")).status, "pass")
         self.assertEqual(pqproof.check_keyshare_preference(ok_probe("X25519")).status, "warn")
         self.assertEqual(pqproof.check_keyshare_preference(failed_probe()).status, "warn")
+
+    def test_keyshare_preference_fails_in_strict_mode(self):
+        check = pqproof.check_keyshare_preference
+        self.assertEqual(check(ok_probe("X25519MLKEM768"), strict=True).status, "pass")
+        self.assertEqual(check(ok_probe("X25519"), strict=True).status, "fail")
+        self.assertEqual(check(failed_probe(), strict=True).status, "fail")
 
 
 class ConfigTest(unittest.TestCase):
@@ -105,6 +111,19 @@ class ConfigTest(unittest.TestCase):
         cfg = pqproof.load_config(ROOT / "examples" / "good-migration" / "pqproof.yml")
         self.assertEqual(cfg.port, 4433)
         self.assertTrue(cfg.dockerfile.is_file())
+
+    def test_strict_flag(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "pqproof.yml"
+            (Path(d) / "Dockerfile").write_text("FROM scratch\n")
+            path.write_text("version: 0\nserver:\n  port: 1\n")
+            self.assertFalse(pqproof.load_config(path).strict)
+            path.write_text("version: 0\nstrict: true\nserver:\n  port: 1\n")
+            self.assertTrue(pqproof.load_config(path).strict)
+            path.write_text("version: 0\nstrict: yes\nserver:\n  port: 1\n")
+            with self.assertRaises(pqproof.ConfigError):
+                pqproof.load_config(path)
 
     def test_rejects_unknown_keys(self):
         import tempfile

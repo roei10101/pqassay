@@ -19,7 +19,7 @@ application under test acting as the TLS **server**.
 | Interoperability | OpenSSL 3.5 client offering only `X25519MLKEM768` | TLS 1.3 handshake completes with `X25519MLKEM768` |
 | Classic fallback | OpenSSL 3.0 client (no PQC) | TLS 1.3 handshake completes with a classical group |
 | No downgrade | OpenSSL 3.5 client, default settings | the negotiated group is `X25519MLKEM768` |
-| Key-share preference (warning only) | OpenSSL 3.5 client listing `X25519` first but supporting `X25519MLKEM768` | the server still selects `X25519MLKEM768` |
+| Key-share preference (warning; failure with `strict: true`) | OpenSSL 3.5 client listing `X25519` first but supporting `X25519MLKEM768` | the server still selects `X25519MLKEM768` |
 
 The downgrade checks look at which group the server selects for honest
 clients. They do not simulate an active attacker on the network.
@@ -34,6 +34,7 @@ Add `pqproof.yml` to your repository:
 
 ```yaml
 version: 0
+strict: false              # optional; true turns warnings into failures
 server:
   dockerfile: Dockerfile   # builds an image that starts your TLS server
   context: .
@@ -89,7 +90,7 @@ workflow fails if any example's result differs from
 | `broken-downgrade` | `X25519:X25519MLKEM768:P-256` with server preference | downgrade fails |
 | `broken-interop` | `MLKEM768 / X25519:P-256` (pure ML-KEM, not the hybrid) | interop fails |
 | `broken-tls12-only` | `X25519MLKEM768 / X25519:P-256`, but capped at TLS 1.2 | interop and downgrade fail, fallback warns |
-| `weak-flat-list` | `X25519MLKEM768:X25519:P-256` | passes with a key-share preference warning |
+| `weak-flat-list` | `X25519MLKEM768:X25519:P-256` | passes with a key-share preference warning; fails with `strict: true` |
 
 ## What is tested
 

@@ -74,6 +74,8 @@ class ServerConfig:
     dockerfile: Path
     context: Path
     port: int
+    # strict: findings that are warnings by default become failures.
+    strict: bool = False
 
 
 def _parse_scalar(raw: str) -> str:
@@ -123,11 +125,14 @@ def load_config(path: Path) -> ServerConfig:
     if not path.is_file():
         raise ConfigError(f"configuration file not found: {path}")
     data = parse_config_text(path.read_text(encoding="utf-8"))
-    unknown = set(data) - {"version", "server"}
+    unknown = set(data) - {"version", "server", "strict"}
     if unknown:
         raise ConfigError(f"unknown top-level keys: {', '.join(sorted(unknown))}")
     if str(data.get("version")) != "0":
         raise ConfigError("'version: 0' is required (only format version 0 exists)")
+    strict_raw = str(data.get("strict", "false")).lower()
+    if strict_raw not in ("true", "false"):
+        raise ConfigError("'strict' must be true or false")
     server = data.get("server")
     if not isinstance(server, dict):
         raise ConfigError("a 'server:' section is required")
@@ -147,7 +152,8 @@ def load_config(path: Path) -> ServerConfig:
         raise ConfigError(f"build context is not a directory: {context}")
     if not dockerfile.is_file():
         raise ConfigError(f"Dockerfile not found: {dockerfile}")
-    return ServerConfig(dockerfile=dockerfile, context=context, port=port)
+    return ServerConfig(dockerfile=dockerfile, context=context, port=port,
+                        strict=strict_raw == "true")
 
 
 # --------------------------------------------------------------------------
@@ -347,7 +353,7 @@ def check_downgrade(p: Probe) -> CheckResult:
     return CheckResult("downgrade", title, status, summary, details, asdict(p))
 
 
-def check_keyshare_preference(p: Probe) -> CheckResult:
+def check_keyshare_preference(p: Probe, strict: bool = False) -> CheckResult:
     title = "Hybrid preferred when the client's first key share is classical"
     if p.handshake_ok and _is_hybrid(p.group):
         status = "pass"
@@ -356,14 +362,20 @@ def check_keyshare_preference(p: Probe) -> CheckResult:
     elif p.handshake_ok:
         status = "warn"
         summary = f"Server accepted {p.group or 'an unknown group'} although the client also supports {HYBRID_GROUP}."
+        if strict:
+            status = "fail"
+            severity = ("This repository sets 'strict: true' in pqproof.yml, so this is "
+                        "reported as a failure.")
+        else:
+            severity = ("This respects the client's stated preference, so it is a warning, not "
+                        "a failure. Set 'strict: true' in pqproof.yml to treat it as a failure.")
         details = ("The client listed X25519 first and sent only an X25519 key share, but also "
                    f"advertised {HYBRID_GROUP}. The server took the classical key share instead "
-                   f"of requesting {HYBRID_GROUP} with a HelloRetryRequest. This respects the "
-                   "client's stated preference, so it is a warning, not a failure. With OpenSSL "
-                   "3.5, putting the hybrid group in its own tuple "
+                   f"of requesting {HYBRID_GROUP} with a HelloRetryRequest. " + severity +
+                   " With OpenSSL 3.5, putting the hybrid group in its own tuple "
                    f"(\"{HYBRID_GROUP} / X25519:P-256\") makes the server prefer it.")
     else:
-        status = "warn"
+        status = "fail" if strict else "warn"
         summary = "Handshake failed for a client preferring X25519 but supporting the hybrid group."
         details = "Unexpected: this client supports both a classical and the hybrid group."
     return CheckResult("keyshare-preference", title, status, summary, details, asdict(p))
@@ -463,12 +475,13 @@ def run_checks(cfg: ServerConfig, ref_image: str, legacy_image: str, app_image: 
         docker("network", "rm", network, check=False)
 
     checks = [check_interop(interop), check_fallback(fallback),
-              check_downgrade(downgrade), check_keyshare_preference(keyshare)]
+              check_downgrade(downgrade), check_keyshare_preference(keyshare, cfg.strict)]
     statuses = {c.status for c in checks}
     overall = "fail" if "fail" in statuses else "pass"
     return {
         "tool": "pqproof",
         "scope": "MVP 0: TLS 1.3, X25519MLKEM768, application as server",
+        "strict": cfg.strict,
         "overall": overall,
         "checks": [asdict(c) for c in checks],
         "environment": {
@@ -497,7 +510,8 @@ def render_markdown(result: dict) -> str:
     else:
         out.append("**Result: ⛔ pqproof could not run the checks.** Nothing was verified.")
     out.append("")
-    out.append(f"Scope: {result['scope']}.")
+    out.append(f"Scope: {result['scope']}."
+               + (" Strict mode is on." if result.get("strict") else ""))
     out.append("")
 
     if overall == "error":
