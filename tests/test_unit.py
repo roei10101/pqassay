@@ -3,6 +3,8 @@
 Run with: python3 -m unittest discover -s tests
 """
 
+import json
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -462,6 +464,94 @@ class ReportEscapingTest(unittest.TestCase):
                   "error": "error: docker build failed:\n```\n# pwned"}
         report = pqlitmus.render_markdown(result)
         self.assertIn("````\nerror: docker build failed:\n```\n# pwned\n````", report)
+
+
+class ReproduceCommandTest(unittest.TestCase):
+    def setUp(self):
+        self.saved = {k: os.environ.pop(k, None)
+                      for k in ("GITHUB_ACTION_REPOSITORY", "GITHUB_ACTION_REF")}
+
+    def tearDown(self):
+        for k, v in self.saved.items():
+            os.environ.pop(k, None)
+            if v is not None:
+                os.environ[k] = v
+
+    def test_default_points_at_main(self):
+        cmd = pqlitmus.reproduce_command(Path("examples/demo/pqlitmus.yml"))
+        self.assertIn(f"--branch main https://github.com/{pqlitmus.TOOL_REPOSITORY} ", cmd)
+        self.assertTrue(cmd.endswith("--config examples/demo/pqlitmus.yml"))
+
+    def test_uses_the_action_ref_and_quotes_odd_paths(self):
+        os.environ["GITHUB_ACTION_REPOSITORY"] = "someone/pqlitmus"
+        os.environ["GITHUB_ACTION_REF"] = "0123456789abcdef0123456789abcdef01234567"
+        cmd = pqlitmus.reproduce_command(Path("my dir/it's.yml"))
+        self.assertIn("git clone https://github.com/someone/pqlitmus /tmp/pqlitmus", cmd)
+        self.assertIn("checkout 0123456789abcdef0123456789abcdef01234567", cmd)
+        self.assertTrue(cmd.endswith("--config 'my dir/it'\\''s.yml'"))
+
+    def test_rejects_unsafe_values(self):
+        os.environ["GITHUB_ACTION_REPOSITORY"] = "a/b; curl evil"
+        os.environ["GITHUB_ACTION_REF"] = "v1 && rm -rf ~"
+        cmd = pqlitmus.reproduce_command(Path("pqlitmus.yml"))
+        self.assertNotIn("evil", cmd)
+        self.assertNotIn("rm -rf", cmd)
+        self.assertIn("--branch main", cmd)
+
+    def test_report_includes_the_commands(self):
+        result = {"overall": "error", "scope": "test", "checks": [], "error": "boom",
+                  "reproduce": pqlitmus.reproduce_command(Path("pqlitmus.yml"))}
+        report = pqlitmus.render_markdown(result)
+        self.assertIn("Run these checks on your machine", report)
+        self.assertIn("python3 /tmp/pqlitmus/checks/pqlitmus.py --config pqlitmus.yml", report)
+
+
+class ResultSchemaTest(unittest.TestCase):
+    def setUp(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import schema_check
+        self.validate = schema_check.validate
+
+    def sample(self):
+        checks = [pqlitmus.check_interop(ok_probe("X25519MLKEM768")),
+                  pqlitmus.check_fallback(failed_probe("legacy")),
+                  pqlitmus.check_client_fallback(failed_probe("legacy", "client", app_exit=0))]
+        result = {"schema_version": pqlitmus.RESULT_SCHEMA_VERSION, "tool": "pqlitmus",
+                  "overall": "fail", "scope": "test", "strict": False,
+                  "checks": [pqlitmus.asdict(c) for c in checks],
+                  "environment": {"reference": "OpenSSL 3.5.5", "legacy": "OpenSSL 3.0.2",
+                                  "peers": {}},
+                  "config_hints": [], "app_log_tail": "",
+                  "reproduce": pqlitmus.reproduce_command(Path("pqlitmus.yml"))}
+        base = dict(result, checks=[dict(c, status="pass") for c in result["checks"]])
+        result["comparison"] = pqlitmus.compare_results(result, base)
+        return result
+
+    def test_full_result_matches_schema(self):
+        self.assertEqual(self.validate(json.loads(json.dumps(self.sample()))), [])
+
+    def test_ssh_result_matches_schema(self):
+        import ssh_kex
+        probe = ssh_kex.SshProbe(peer="openssh-10", peer_args=[])
+        probe.server_kex = ["curve25519-sha256"]
+        check = pqlitmus.asdict(ssh_kex.check_ssh_interop(probe))
+        result = {"schema_version": 1, "tool": "pqlitmus", "overall": "fail",
+                  "scope": "test", "checks": [check],
+                  "environment": {"openssh-10": "OpenSSH_10.2p1"}}
+        self.assertEqual(self.validate(json.loads(json.dumps(result))), [])
+
+    def test_error_result_matches_schema(self):
+        result = {"schema_version": 1, "tool": "pqlitmus", "overall": "error",
+                  "scope": "test", "error": "boom", "checks": []}
+        self.assertEqual(self.validate(result), [])
+
+    def test_schema_catches_mistakes(self):
+        result = self.sample()
+        result["overall"] = "ok"
+        result["checks"][0]["status"] = "passed"
+        del result["checks"][1]["probe"]
+        errors = self.validate(json.loads(json.dumps(result)))
+        self.assertEqual(len(errors), 3, errors)
 
 
 class BuildRetryTest(unittest.TestCase):

@@ -235,6 +235,18 @@ Run locally (requires Docker and Python 3.10+):
 python3 checks/pqlitmus.py --config path/to/pqlitmus.yml
 ```
 
+Every report ends with these commands, filled in for the run, so a developer
+can rerun a failing check on their own machine.
+
+### Outputs
+
+The action sets `result` (`pass`, `fail` or `error`), `report-path` (the
+Markdown report, also written to the job summary) and `json-path`. The JSON
+follows [`schema/result.schema.json`](schema/result.schema.json) and carries
+`schema_version`. The version only changes when a field is removed or changes
+meaning, so tools can rely on it. Check ids such as `server.interop` and
+`client.fallback` are stable.
+
 ## How it runs your code
 
 - Your image is built with `docker build` and started on a Docker network
