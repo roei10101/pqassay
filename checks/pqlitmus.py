@@ -92,6 +92,8 @@ class Config:
     client: RoleConfig | None
     # strict: findings that are warnings by default become failures.
     strict: bool = False
+    # Directory that holds the code under test; report paths are relative to it.
+    source_root: Path = field(default_factory=Path.cwd)
 
 
 def _parse_scalar(raw: str) -> str:
@@ -137,7 +139,16 @@ def parse_config_text(text: str) -> dict:
     return data
 
 
-def _load_role(base: Path, name: str, section: object, needs_port: bool) -> RoleConfig:
+def _inside(path: Path, root: Path) -> bool:
+    try:
+        path.relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
+def _load_role(base: Path, root: Path, name: str, section: object,
+               needs_port: bool) -> RoleConfig:
     if not isinstance(section, dict):
         raise ConfigError(f"'{name}' must be a section with indented keys")
     allowed = {"dockerfile", "context"} | ({"port"} if needs_port else set())
@@ -146,6 +157,12 @@ def _load_role(base: Path, name: str, section: object, needs_port: bool) -> Role
         raise ConfigError(f"unknown keys in '{name}': {', '.join(sorted(unknown))}")
     context = (base / section.get("context", ".")).resolve()
     dockerfile = (base / section.get("dockerfile", "Dockerfile")).resolve()
+    # resolve() follows symlinks, so a context that is (or passes through) a
+    # symlink out of the source tree is caught here. Otherwise a pull request
+    # could send arbitrary runner files to docker build as the build context.
+    for label, target in (("build context", context), ("Dockerfile", dockerfile)):
+        if not _inside(target, root):
+            raise ConfigError(f"{name}: the {label} must be inside {root}, got {target}")
     if not context.is_dir():
         raise ConfigError(f"{name}: build context is not a directory: {context}")
     if not dockerfile.is_file():
@@ -161,7 +178,18 @@ def _load_role(base: Path, name: str, section: object, needs_port: bool) -> Role
     return RoleConfig(dockerfile=dockerfile, context=context, port=port)
 
 
-def load_config(path: Path) -> Config:
+def load_config(path: Path, source_root: Path | None = None) -> Config:
+    """Load pqlitmus.yml.
+
+    Without source_root, paths in the file are relative to the file itself and
+    must stay inside the current working directory (or, for a file outside it,
+    inside the file's own directory).
+
+    With source_root (secure mode), the configuration file comes from the
+    trusted base revision, while the code under test is a separate checkout of
+    the pull request at source_root. Paths are then resolved against the same
+    relative directory inside source_root, and must stay inside it.
+    """
     if not path.is_file():
         raise ConfigError(f"configuration file not found: {path}")
     data = parse_config_text(path.read_text(encoding="utf-8"))
@@ -175,10 +203,29 @@ def load_config(path: Path) -> Config:
         raise ConfigError("'strict' must be true or false")
     if "server" not in data and "client" not in data:
         raise ConfigError("at least one of the 'server:' or 'client:' sections is required")
-    base = path.resolve().parent
-    server = _load_role(base, "server", data["server"], True) if "server" in data else None
-    client = _load_role(base, "client", data["client"], False) if "client" in data else None
-    return Config(server=server, client=client, strict=strict_raw == "true")
+    if source_root is None:
+        base = path.resolve().parent
+        root = Path.cwd().resolve()
+        if not _inside(base, root):
+            root = base
+    else:
+        root = source_root.resolve()
+        if not root.is_dir():
+            raise ConfigError(f"source directory not found: {source_root}")
+        try:
+            relative_dir = path.resolve().parent.relative_to(Path.cwd().resolve())
+        except ValueError:
+            raise ConfigError("with --source, the configuration file must be inside the "
+                              "current working directory") from None
+        base = root / relative_dir
+    if not _inside(base.resolve(), root):
+        raise ConfigError(f"the configuration file must be inside {root}")
+    server = (_load_role(base, root, "server", data["server"], True)
+              if "server" in data else None)
+    client = (_load_role(base, root, "client", data["client"], False)
+              if "client" in data else None)
+    return Config(server=server, client=client, strict=strict_raw == "true",
+                  source_root=root)
 
 
 # --------------------------------------------------------------------------
@@ -629,13 +676,17 @@ def check_client_downgrade(p: Probe) -> CheckResult:
 # Source hints
 # --------------------------------------------------------------------------
 
-def find_config_hints(root: Path, limit: int = 15) -> list[str]:
+def find_config_hints(root: Path, source_root: Path, limit: int = 15) -> list[str]:
     pattern = re.compile("|".join(CONFIG_HINT_PATTERNS))
     hints: list[str] = []
     for path in sorted(root.rglob("*")):
         if len(hints) >= limit:
             break
-        if not path.is_file() or ".git" in path.parts:
+        # Never follow symlinks: in secure mode the tree comes from the pull
+        # request and a link could point at files of the runner.
+        if path.is_symlink() or not path.is_file() or ".git" in path.parts:
+            continue
+        if any(parent.is_symlink() for parent in path.parents if _inside(parent, root)):
             continue
         if path.suffix.lower() not in HINT_FILE_SUFFIXES and path.name != "Dockerfile":
             continue
@@ -647,10 +698,10 @@ def find_config_hints(root: Path, limit: int = 15) -> list[str]:
             continue
         for lineno, line in enumerate(lines, start=1):
             if pattern.search(line):
-                # Paths relative to the working directory (the repository
-                # root in CI) so they can be found in the pull request diff.
+                # Paths relative to the repository root, as they appear in
+                # the pull request diff.
                 try:
-                    rel = path.relative_to(Path.cwd())
+                    rel = path.relative_to(source_root)
                 except ValueError:
                     rel = path.relative_to(root)
                 hints.append(f"{rel}:{lineno}: {line.strip()[:160]}")
@@ -839,7 +890,8 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
     contexts = sorted({r.context for r in (cfg.server, cfg.client) if r is not None})
     hints: list[str] = []
     for context in contexts:
-        hints += [h for h in find_config_hints(context) if h not in hints]
+        hints += [h for h in find_config_hints(context, cfg.source_root)
+                  if h not in hints]
     return {
         "tool": "pqlitmus",
         "scope": f"MVP 0: TLS 1.3, X25519MLKEM768, application as {' and '.join(roles)}",
@@ -931,6 +983,9 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--config", default="pqlitmus.yml", type=Path,
                     help="path to pqlitmus.yml (default: ./pqlitmus.yml)")
+    ap.add_argument("--source", type=Path, default=None,
+                    help="secure mode: directory with a checkout of the code under test; "
+                         "the config file is read from the current (trusted) checkout")
     ap.add_argument("--json-out", type=Path, help="write the JSON result here")
     ap.add_argument("--markdown-out", type=Path, help="write the Markdown report here")
     ap.add_argument("--ref-image", default="pqlitmus/reference:openssl-3.5")
@@ -955,7 +1010,7 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("--no-build requires --app-image")
     run_tag = uuid.uuid4().hex[:12]
     try:
-        cfg = load_config(args.config)
+        cfg = load_config(args.config, args.source)
         server_image = args.app_image or f"pqlitmus/app-under-test:server-{run_tag}"
         client_image = (args.client_app_image
                         or (args.app_image if cfg.server is None else None)
