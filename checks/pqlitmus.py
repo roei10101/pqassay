@@ -1,0 +1,990 @@
+#!/usr/bin/env python3
+"""pqlitmus MVP 0: TLS 1.3 X25519MLKEM768 migration checks.
+
+Builds the application under test from its pqlitmus.yml, starts it in an
+isolated Docker network and runs TLS handshakes against it from reference
+peers:
+
+  * OpenSSL 3.5 (reference/openssl-3.5), which supports X25519MLKEM768
+  * OpenSSL 3.0 (reference/legacy), which has no post-quantum key exchange
+
+The result is written as JSON and as a Markdown report. Exit status:
+0 = all checks passed (warnings allowed), 1 = at least one check failed,
+2 = pqlitmus could not run the checks (configuration or infrastructure).
+
+Only the Python standard library and the docker CLI are required.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+HYBRID_GROUP = "X25519MLKEM768"
+# Groups a TLS stack may legitimately use for a classical fallback.
+CLASSICAL_GROUPS = {
+    "X25519", "X448", "secp256r1", "prime256v1", "P-256", "secp384r1",
+    "P-384", "secp521r1", "P-521", "ffdhe2048", "ffdhe3072", "ffdhe4096",
+    "ffdhe6144", "ffdhe8192", "brainpoolP256r1tls13", "brainpoolP384r1tls13",
+    "brainpoolP512r1tls13",
+}
+REPO_ROOT = Path(__file__).resolve().parent.parent
+REPORT_MARKER = "<!-- pqlitmus-report -->"
+# Prebuilt reference images, published by .github/workflows/publish-reference.yml.
+# The tag is derived from the build directory's content, so a pulled image
+# always matches the Dockerfile in this checkout; if no such tag exists, the image is
+# built locally instead.
+REFERENCE_REGISTRY = "ghcr.io/roei10101/pqlitmus"
+REFERENCE_IMAGES = {"reference": "openssl-3.5", "legacy": "legacy"}
+PROBE_TIMEOUT_S = 30
+READY_TIMEOUT_S = 30
+
+# Source patterns that usually configure TLS key exchange groups. Used only
+# to point the reader at likely relevant lines; never to decide pass/fail.
+CONFIG_HINT_PATTERNS = [
+    r"set1_groups", r"set1_curves", r"set_groups", r"Groups\s*=",
+    r"Curves\s*=", r"-groups\b", r"-curves\b", r"ssl_ecdh_curve",
+    r"ssl_conf_command\s+Groups", r"CurvePreferences", r"ecdh_curve",
+    r"SSLOpenSSLConfCmd\s+(Groups|Curves)", r"SSL_OP_CIPHER_SERVER_PREFERENCE",
+    r"ServerPreference", r"\bTLS_GROUPS\b",
+]
+HINT_FILE_SUFFIXES = {
+    ".c", ".h", ".cc", ".cpp", ".hpp", ".go", ".rs", ".py", ".java", ".kt",
+    ".js", ".ts", ".rb", ".php", ".cs", ".conf", ".cnf", ".cfg", ".ini",
+    ".yml", ".yaml", ".toml", ".json", ".sh", ".env",
+}
+
+
+class ConfigError(Exception):
+    """The user's pqlitmus.yml is missing or invalid."""
+
+
+class InfraError(Exception):
+    """pqlitmus itself could not run (docker, build, app start-up...)."""
+
+
+# --------------------------------------------------------------------------
+# Configuration
+# --------------------------------------------------------------------------
+
+@dataclass
+class RoleConfig:
+    """How to build (and for servers, reach) the application in one role."""
+
+    dockerfile: Path
+    context: Path
+    port: int | None = None
+
+
+@dataclass
+class Config:
+    server: RoleConfig | None
+    client: RoleConfig | None
+    # strict: findings that are warnings by default become failures.
+    strict: bool = False
+
+
+def _parse_scalar(raw: str) -> str:
+    raw = raw.strip()
+    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "'\"":
+        return raw[1:-1]
+    return raw
+
+
+def parse_config_text(text: str) -> dict:
+    """Parse the small YAML subset used by pqlitmus.yml format version 0.
+
+    Supported: comments, top-level "key: value", and one level of nested
+    mappings indented by spaces. Anything else is rejected, so a config is
+    never half-understood.
+    """
+    data: dict = {}
+    current: dict | None = None
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        stripped = line.split("#", 1)[0].rstrip() if "#" in line else line.rstrip()
+        if not stripped.strip():
+            continue
+        if "\t" in line[: len(line) - len(line.lstrip())]:
+            raise ConfigError(f"line {lineno}: tabs are not allowed for indentation")
+        indent = len(stripped) - len(stripped.lstrip(" "))
+        m = re.fullmatch(r"\s*([A-Za-z_][A-Za-z0-9_-]*)\s*:\s*(.*)", stripped)
+        if not m:
+            raise ConfigError(f"line {lineno}: expected 'key: value', got {line.strip()!r}")
+        key, value = m.group(1), m.group(2)
+        if indent == 0:
+            if value == "":
+                current = {}
+                data[key] = current
+            else:
+                data[key] = _parse_scalar(value)
+                current = None
+        else:
+            if current is None:
+                raise ConfigError(f"line {lineno}: unexpected indentation")
+            if value == "":
+                raise ConfigError(f"line {lineno}: nesting deeper than one level is not supported")
+            current[key] = _parse_scalar(value)
+    return data
+
+
+def _load_role(base: Path, name: str, section: object, needs_port: bool) -> RoleConfig:
+    if not isinstance(section, dict):
+        raise ConfigError(f"'{name}' must be a section with indented keys")
+    allowed = {"dockerfile", "context"} | ({"port"} if needs_port else set())
+    unknown = set(section) - allowed
+    if unknown:
+        raise ConfigError(f"unknown keys in '{name}': {', '.join(sorted(unknown))}")
+    context = (base / section.get("context", ".")).resolve()
+    dockerfile = (base / section.get("dockerfile", "Dockerfile")).resolve()
+    if not context.is_dir():
+        raise ConfigError(f"{name}: build context is not a directory: {context}")
+    if not dockerfile.is_file():
+        raise ConfigError(f"{name}: Dockerfile not found: {dockerfile}")
+    port = None
+    if needs_port:
+        try:
+            port = int(section.get("port", ""))
+        except ValueError:
+            raise ConfigError(f"'{name}.port' must be an integer") from None
+        if not 1 <= port <= 65535:
+            raise ConfigError(f"'{name}.port' must be between 1 and 65535")
+    return RoleConfig(dockerfile=dockerfile, context=context, port=port)
+
+
+def load_config(path: Path) -> Config:
+    if not path.is_file():
+        raise ConfigError(f"configuration file not found: {path}")
+    data = parse_config_text(path.read_text(encoding="utf-8"))
+    unknown = set(data) - {"version", "server", "client", "strict"}
+    if unknown:
+        raise ConfigError(f"unknown top-level keys: {', '.join(sorted(unknown))}")
+    if str(data.get("version")) != "0":
+        raise ConfigError("'version: 0' is required (only format version 0 exists)")
+    strict_raw = str(data.get("strict", "false")).lower()
+    if strict_raw not in ("true", "false"):
+        raise ConfigError("'strict' must be true or false")
+    if "server" not in data and "client" not in data:
+        raise ConfigError("at least one of the 'server:' or 'client:' sections is required")
+    base = path.resolve().parent
+    server = _load_role(base, "server", data["server"], True) if "server" in data else None
+    client = _load_role(base, "client", data["client"], False) if "client" in data else None
+    return Config(server=server, client=client, strict=strict_raw == "true")
+
+
+# --------------------------------------------------------------------------
+# Docker helpers
+# --------------------------------------------------------------------------
+
+def docker(*args: str, timeout: float | None = None, check: bool = True,
+           stdin: str | None = None) -> subprocess.CompletedProcess:
+    cmd = ["docker", *args]
+    try:
+        proc = subprocess.run(cmd, input=stdin, capture_output=True, text=True,
+                              timeout=timeout)
+    except FileNotFoundError:
+        raise InfraError("the docker CLI is not installed") from None
+    except subprocess.TimeoutExpired as exc:
+        raise InfraError(f"docker command timed out: {' '.join(cmd[:4])} ...") from exc
+    if check and proc.returncode != 0:
+        tail = (proc.stderr + proc.stdout).strip().splitlines()[-60:]
+        raise InfraError(f"docker {args[0]} failed:\n" + "\n".join(tail))
+    return proc
+
+
+def log(message: str) -> None:
+    """Progress output for CI logs; the report itself goes to stdout."""
+    print(f"[pqlitmus] {message}", file=sys.stderr, flush=True)
+
+
+# Registries that serve the Docker official images under the same digests.
+# Dockerfiles that declare ARG PQLITMUS_BASE_REGISTRY get the next one when a
+# registry refuses or rate-limits the pull; digest pins keep the result
+# identical.
+BASE_REGISTRIES = ["mirror.gcr.io/library", "public.ecr.aws/docker/library",
+                   "docker.io/library"]
+REGISTRY_ERROR_RE = re.compile(
+    r"toomanyrequests|429 Too Many Requests|failed to resolve source metadata|"
+    r"failed to authorize|failed to fetch oauth token|unexpected status code|"
+    r"i/o timeout|TLS handshake timeout|connection reset", re.I)
+
+
+def build_image(tag: str, context: Path, dockerfile: Path | None = None) -> None:
+    """docker build, retrying with another base registry on registry errors."""
+    started = time.monotonic()
+    log(f"building {tag} from {context}")
+    attempts = BASE_REGISTRIES + BASE_REGISTRIES[:1]
+    for attempt, registry in enumerate(attempts, start=1):
+        args = ["build", "--progress=plain", "--tag", tag,
+                "--build-arg", f"PQLITMUS_BASE_REGISTRY={registry}"]
+        if dockerfile is not None:
+            args += ["--file", str(dockerfile)]
+        args.append(str(context))
+        try:
+            docker(*args, timeout=900)
+        except InfraError as exc:
+            if attempt == len(attempts) or not REGISTRY_ERROR_RE.search(str(exc)):
+                raise
+            log(f"registry error with {registry}; retrying with "
+                f"{attempts[attempt]} (attempt {attempt + 1}/{len(attempts)})")
+            time.sleep(5 * attempt)
+            continue
+        log(f"built {tag} in {time.monotonic() - started:.1f}s")
+        return
+
+
+def reference_image_tag(name: str) -> str:
+    """Registry reference for a prebuilt reference image, e.g.
+    ghcr.io/roei10101/pqlitmus/openssl-3.5:<16 hex digits>. The tag is a hash of
+    every file in the image's build directory, names included."""
+    directory = REFERENCE_IMAGES[name]
+    root = REPO_ROOT / "reference" / directory
+    digest = hashlib.sha256()
+    for path in sorted(p for p in root.rglob("*") if p.is_file()):
+        digest.update(path.relative_to(root).as_posix().encode() + b"\0")
+        digest.update(path.read_bytes() + b"\0")
+    return f"{REFERENCE_REGISTRY}/{directory}:{digest.hexdigest()[:16]}"
+
+
+def ensure_reference_image(name: str, local_tag: str, allow_pull: bool) -> None:
+    """Pull the prebuilt image for this exact Dockerfile, or build it locally."""
+    if allow_pull:
+        remote = reference_image_tag(name)
+        started = time.monotonic()
+        pulled = docker("pull", "--quiet", remote, timeout=300, check=False)
+        if pulled.returncode == 0:
+            docker("tag", remote, local_tag)
+            log(f"pulled {remote} in {time.monotonic() - started:.1f}s")
+            return
+        log(f"no prebuilt image {remote}; building it")
+    build_image(local_tag, REPO_ROOT / "reference" / REFERENCE_IMAGES[name])
+
+
+def openssl_version(image: str) -> str:
+    proc = docker("run", "--rm", "--network", "none", image, "version", timeout=60)
+    return proc.stdout.strip()
+
+
+# --------------------------------------------------------------------------
+# Probes
+# --------------------------------------------------------------------------
+
+@dataclass
+class Probe:
+    """One TLS handshake between a reference peer and the application.
+
+    role is the application's role: for "server" the reference peer runs
+    openssl s_client with peer_args; for "client" it runs openssl s_server
+    with peer_args and the application connects to it.
+    """
+
+    peer: str            # "reference" or "legacy"
+    peer_args: list[str]
+    role: str = "server"
+    handshake_ok: bool = False
+    protocol: str | None = None
+    group: str | None = None
+    cipher: str | None = None
+    errors: list[str] = field(default_factory=list)
+    raw_tail: str = ""
+    # Client role only: the application's exit code and output, and the
+    # groups of any further handshakes the application completed.
+    app_exit: int | None = None
+    app_output: str = ""
+    other_groups: list[str] = field(default_factory=list)
+    peer_desc: str = ""
+
+    def __post_init__(self) -> None:
+        name = "OpenSSL 3.5" if self.peer == "reference" else "OpenSSL 3.0 (no PQC)"
+        tool = "s_client" if self.role == "server" else "s_server"
+        args = " ".join(self.peer_args) if self.peer_args else "(default groups)"
+        self.peer_desc = f"{name} `{tool} {args}`"
+
+
+def parse_s_client(output: str, probe: Probe) -> None:
+    """Fill a Probe from `openssl s_client` output.
+
+    s_client prints "Protocol: TLSv1.3" even when the handshake fails, so the
+    handshake is only considered successful when a real cipher was agreed.
+    """
+    m = re.search(r"^New, (\S+), Cipher is (\S+)", output, re.M)
+    if m and m.group(2) != "(NONE)":
+        probe.handshake_ok = True
+        probe.protocol = m.group(1).rstrip(",")
+        probe.cipher = m.group(2)
+    m = re.search(r"^Negotiated TLS1\.3 group: (\S+)", output, re.M)
+    if m and m.group(1) != "<NULL>":
+        probe.group = m.group(1)
+    if probe.group is None:
+        m = re.search(r"^(?:Peer|Server) Temp Key: ([^,\s]+)", output, re.M)
+        if m:
+            probe.group = m.group(1)
+    for line in output.splitlines():
+        if re.search(r":error:|alert|handshake failure|connect:errno", line):
+            probe.errors.append(line.strip())
+    probe.raw_tail = "\n".join(output.strip().splitlines()[-25:])
+
+
+def run_probe(network: str, image: str, peer: str, host: str, port: int,
+              client_args: list[str]) -> Probe:
+    probe = Probe(peer=peer, peer_args=client_args)
+    proc = docker(
+        "run", "--rm", "-i", "--network", network, "--cap-drop", "ALL",
+        "--security-opt", "no-new-privileges", image,
+        "s_client", "-connect", f"{host}:{port}", "-servername", host,
+        *client_args,
+        timeout=PROBE_TIMEOUT_S, check=False, stdin="",
+    )
+    parse_s_client(proc.stdout + "\n" + proc.stderr, probe)
+    return probe
+
+
+# OpenSSL trace names for classical groups -> the names used in reports.
+TRACE_GROUP_NAMES = {
+    "ecdh_x25519": "X25519", "ecdh_x448": "X448", "secp256r1 (P-256)": "secp256r1",
+}
+RECORD_RE = re.compile(r"^(Sent|Received) (?:TLS )?Record")
+MESSAGE_RE = re.compile(r"^\s{4}(\w+), Length=")
+
+
+def parse_server_trace(trace: str) -> list[dict]:
+    """Split `openssl s_server -trace` output into handshakes.
+
+    Returns one dict per ClientHello the server received, in order:
+    {"group": key_share group the server chose, "tls13": bool, "completed":
+    True once the client's Finished message was received}. A ClientHello that
+    answers a HelloRetryRequest is counted as part of the same handshake.
+    Works with the trace formats of OpenSSL 3.0 and 3.5.
+    """
+    handshakes: list[dict] = []
+    direction = None
+    message = None
+    for line in trace.splitlines():
+        m = RECORD_RE.match(line)
+        if m:
+            direction, message = m.group(1), None
+            continue
+        m = MESSAGE_RE.match(line)
+        if m:
+            message = m.group(1)
+            if direction == "Received" and message == "ClientHello":
+                # The second ClientHello after a HelloRetryRequest belongs to
+                # the same handshake.
+                if not (handshakes and handshakes[-1].pop("hrr", False)):
+                    handshakes.append({"group": None, "tls13": False, "completed": False})
+            elif direction == "Received" and message == "Finished" and handshakes:
+                handshakes[-1]["completed"] = True
+            continue
+        if not handshakes or direction != "Sent" or message != "ServerHello":
+            continue
+        # A HelloRetryRequest is traced as a ServerHello whose key_share holds
+        # only the 2-byte group id, without a key.
+        if re.search(r"extension_type=key_share\(51\), length=2\s*$", line):
+            handshakes[-1]["hrr"] = True
+        m = re.search(r"NamedGroup: (.+?) \(\d+\)\s*$", line)
+        if m:
+            name = m.group(1).strip()
+            handshakes[-1]["group"] = TRACE_GROUP_NAMES.get(name, name)
+        elif re.search(r"^\s+TLS 1\.3 \(772\)\s*$", line):
+            handshakes[-1]["tls13"] = True
+    return handshakes
+
+
+def fill_client_probe(probe: Probe, trace: str, app_exit: int, app_output: str) -> None:
+    probe.app_exit = app_exit
+    probe.app_output = "\n".join(app_output.strip().splitlines()[-25:])
+    handshakes = parse_server_trace(trace)
+    completed = [h for h in handshakes if h["completed"]]
+    if completed:
+        first = completed[0]
+        probe.handshake_ok = True
+        probe.protocol = "TLSv1.3" if first["tls13"] else "TLSv1.2 or older"
+        probe.group = first["group"]
+        probe.other_groups = [h["group"] or "unknown" for h in completed[1:]]
+    elif handshakes:
+        probe.errors.append(f"the server received {len(handshakes)} ClientHello(s) but no "
+                            "handshake completed")
+    else:
+        probe.errors.append("the server never received a ClientHello from the application")
+    for line in trace.splitlines():
+        if re.search(r":error:|description=(?!close notify)", line):
+            probe.errors.append(line.strip())
+    probe.raw_tail = "\n".join(trace.strip().splitlines()[-25:])
+
+
+# --------------------------------------------------------------------------
+# Checks
+# --------------------------------------------------------------------------
+
+@dataclass
+class CheckResult:
+    id: str              # "<role>.<check>", e.g. "server.interop"
+    title: str
+    status: str          # pass | fail | warn
+    summary: str
+    details: str
+    probe: dict
+
+
+def _is_hybrid(group: str | None) -> bool:
+    return group == HYBRID_GROUP
+
+
+def _is_pq(group: str | None) -> bool:
+    return bool(group) and "MLKEM" in group.upper()
+
+
+def check_interop(p: Probe) -> CheckResult:
+    title = "Server: Interoperability with OpenSSL 3.5 (hybrid only)"
+    if not p.handshake_ok:
+        status, summary = "fail", f"Handshake failed when the client offered only {HYBRID_GROUP}."
+        details = (f"An OpenSSL 3.5 client that offers only {HYBRID_GROUP} could not complete "
+                   "a TLS handshake with the application. The server does not accept the "
+                   f"standard hybrid group {HYBRID_GROUP} (codepoint 0x11EC). Check that it is "
+                   "enabled in the server's group list and that it is spelled exactly "
+                   f"'{HYBRID_GROUP}' (pure 'MLKEM768' or draft Kyber groups are different "
+                   "groups and do not interoperate with it).")
+    elif p.protocol != "TLSv1.3":
+        status, summary = "fail", f"Connected with {p.protocol}, not TLS 1.3."
+        details = "Hybrid ML-KEM key exchange is only defined for TLS 1.3."
+    elif not _is_hybrid(p.group):
+        status, summary = "fail", f"Negotiated {p.group or 'an unknown group'} instead of {HYBRID_GROUP}."
+        details = "The client offered only the hybrid group, but a different group was reported."
+    else:
+        status, summary = "pass", f"TLS 1.3 handshake completed with {HYBRID_GROUP}."
+        details = ""
+    return CheckResult("server.interop", title, status, summary, details, asdict(p))
+
+
+def check_fallback(p: Probe) -> CheckResult:
+    title = "Server: Classic fallback for a client without PQC (OpenSSL 3.0)"
+    if not p.handshake_ok:
+        status = "fail"
+        summary = "A client without post-quantum support cannot connect."
+        details = ("An OpenSSL 3.0 client, which supports only classical key exchange, could not "
+                   "complete a handshake. Clients that have not migrated yet are locked out. Keep "
+                   f"a classical group (for example X25519) available after {HYBRID_GROUP}, "
+                   f"e.g. the OpenSSL group list \"{HYBRID_GROUP} / X25519:P-256\".")
+    elif _is_pq(p.group):
+        status = "fail"
+        summary = f"Legacy client reported a post-quantum group ({p.group})."
+        details = "This should be impossible for OpenSSL 3.0; please report it as a pqlitmus bug."
+    elif p.protocol != "TLSv1.3":
+        status = "warn"
+        summary = f"Legacy client connected, but with {p.protocol} and {p.group or 'an unknown group'}."
+        details = ("The fallback works, but not over TLS 1.3. MVP 0 only covers TLS 1.3, so this "
+                   "result is reported without being judged.")
+    elif p.group not in CLASSICAL_GROUPS:
+        status = "warn"
+        summary = f"Legacy client connected with an unrecognised group ({p.group})."
+        details = "The handshake succeeded, but pqlitmus does not recognise the reported group."
+    else:
+        status = "pass"
+        summary = f"Legacy client connected over TLS 1.3 with {p.group}."
+        details = ""
+    return CheckResult("server.fallback", title, status, summary, details, asdict(p))
+
+
+def check_downgrade(p: Probe) -> CheckResult:
+    title = "Server: No downgrade when both sides support the hybrid group"
+    if not p.handshake_ok:
+        status = "fail"
+        summary = "Handshake failed for a default OpenSSL 3.5 client."
+        details = "A client with the OpenSSL 3.5 default group list could not connect at all."
+    elif not _is_hybrid(p.group):
+        status = "fail"
+        summary = f"Negotiated {p.group or 'an unknown group'} although both sides support {HYBRID_GROUP}."
+        details = ("An OpenSSL 3.5 client with its default settings prefers and sends a key share "
+                   f"for {HYBRID_GROUP}, and the server supports it, yet the connection used a "
+                   "classical group. The usual cause is a server group order that lists a "
+                   "classical group first while server preference is enabled "
+                   "(SSL_OP_CIPHER_SERVER_PREFERENCE or equivalent). Put the hybrid group first, "
+                   f"ideally in its own tuple: \"{HYBRID_GROUP} / X25519:P-256\".")
+    else:
+        status = "pass"
+        summary = f"Default OpenSSL 3.5 client negotiated {HYBRID_GROUP}."
+        details = ""
+    return CheckResult("server.downgrade", title, status, summary, details, asdict(p))
+
+
+def check_keyshare_preference(p: Probe, strict: bool = False) -> CheckResult:
+    title = "Server: Hybrid preferred when the client's first key share is classical"
+    if p.handshake_ok and _is_hybrid(p.group):
+        status = "pass"
+        summary = f"Server selected {HYBRID_GROUP} although the client's only key share was X25519."
+        details = ""
+    elif p.handshake_ok:
+        status = "warn"
+        summary = f"Server accepted {p.group or 'an unknown group'} although the client also supports {HYBRID_GROUP}."
+        if strict:
+            status = "fail"
+            severity = ("This repository sets 'strict: true' in pqlitmus.yml, so this is "
+                        "reported as a failure.")
+        else:
+            severity = ("This respects the client's stated preference, so it is a warning, not "
+                        "a failure. Set 'strict: true' in pqlitmus.yml to treat it as a failure.")
+        details = ("The client listed X25519 first and sent only an X25519 key share, but also "
+                   f"advertised {HYBRID_GROUP}. The server took the classical key share instead "
+                   f"of requesting {HYBRID_GROUP} with a HelloRetryRequest. " + severity +
+                   " With OpenSSL 3.5, putting the hybrid group in its own tuple "
+                   f"(\"{HYBRID_GROUP} / X25519:P-256\") makes the server prefer it.")
+    else:
+        status = "fail" if strict else "warn"
+        summary = "Handshake failed for a client preferring X25519 but supporting the hybrid group."
+        details = "Unexpected: this client supports both a classical and the hybrid group."
+    return CheckResult("server.keyshare-preference", title, status, summary, details, asdict(p))
+
+
+def _client_outcome(p: Probe) -> tuple[str, str, str] | None:
+    """Failures shared by all client-role checks, or None if the handshake is usable."""
+    if p.handshake_ok and p.app_exit not in (0, None):
+        return ("fail", f"The handshake completed, but the application exited with code {p.app_exit}.",
+                "The reference server saw a completed handshake, yet the application reported "
+                "failure. pqlitmus requires the client to exit 0 after a successful connection.")
+    if not p.handshake_ok and p.app_exit == 0:
+        return ("fail", "The application exited 0, but no TLS handshake completed.",
+                "The reference server never received the client's Finished message, so the "
+                "application's success cannot be confirmed. pqlitmus does not trust an exit code "
+                "alone.")
+    return None
+
+
+def check_client_interop(p: Probe) -> CheckResult:
+    title = "Client: interoperability with an OpenSSL 3.5 server (hybrid only)"
+    common = _client_outcome(p)
+    if common:
+        status, summary, details = common
+    elif not p.handshake_ok:
+        status = "fail"
+        summary = f"Could not connect to a server that accepts only {HYBRID_GROUP}."
+        details = (f"An OpenSSL 3.5 server that accepts only {HYBRID_GROUP} could not complete "
+                   "a handshake with the application. The client does not offer the standard "
+                   f"hybrid group {HYBRID_GROUP} (codepoint 0x11EC). Check its group list and "
+                   f"the exact spelling '{HYBRID_GROUP}' (pure 'MLKEM768' or draft Kyber groups "
+                   "are different groups).")
+    elif p.protocol != "TLSv1.3" or not _is_hybrid(p.group):
+        status = "fail"
+        summary = f"Connected with {p.protocol}, group {p.group or 'unknown'}."
+        details = f"The server accepts only {HYBRID_GROUP} over TLS 1.3."
+    else:
+        status, summary, details = "pass", f"TLS 1.3 handshake completed with {HYBRID_GROUP}.", ""
+    return CheckResult("client.interop", title, status, summary, details, asdict(p))
+
+
+def check_client_fallback(p: Probe) -> CheckResult:
+    title = "Client: classic fallback against a server without PQC (OpenSSL 3.0)"
+    common = _client_outcome(p)
+    if common:
+        status, summary, details = common
+    elif not p.handshake_ok:
+        status = "fail"
+        summary = "Cannot connect to a server without post-quantum support."
+        details = ("The application could not complete a handshake with an OpenSSL 3.0 server, "
+                   "which supports only classical key exchange. Servers that have not migrated "
+                   f"are unreachable. Keep classical groups after {HYBRID_GROUP} in the client's "
+                   f"list, e.g. \"{HYBRID_GROUP}:X25519:P-256\".")
+    elif p.protocol != "TLSv1.3":
+        status, summary = "warn", f"Connected, but with {p.protocol}."
+        details = "The fallback works, but not over TLS 1.3, which is all MVP 0 judges."
+    elif p.group not in CLASSICAL_GROUPS:
+        status, summary = "warn", f"Connected with an unrecognised group ({p.group})."
+        details = "The handshake succeeded, but pqlitmus does not recognise the reported group."
+    else:
+        status, summary, details = "pass", f"Connected over TLS 1.3 with {p.group}.", ""
+    return CheckResult("client.fallback", title, status, summary, details, asdict(p))
+
+
+def check_client_downgrade(p: Probe) -> CheckResult:
+    title = "Client: prefers the hybrid group when the server supports both"
+    common = _client_outcome(p)
+    if common:
+        status, summary, details = common
+    elif not p.handshake_ok:
+        status = "fail"
+        summary = "Could not connect to a server that supports both hybrid and classical groups."
+        details = "Unexpected: this server accepts X25519MLKEM768, X25519 and P-256."
+    elif not _is_hybrid(p.group) or any(not _is_hybrid(g) for g in p.other_groups):
+        groups = ", ".join([p.group or "unknown", *p.other_groups])
+        status = "fail"
+        summary = f"Negotiated {groups} although both sides support {HYBRID_GROUP}."
+        details = ("The server was configured to follow the client's preference, and the "
+                   f"client ended up with a classical group although it supports {HYBRID_GROUP}. "
+                   "The client lists a classical group before the hybrid one (or retried with a "
+                   f"classical group). List {HYBRID_GROUP} first.")
+    else:
+        status, summary, details = "pass", f"Negotiated {HYBRID_GROUP}.", ""
+    return CheckResult("client.downgrade", title, status, summary, details, asdict(p))
+
+
+# --------------------------------------------------------------------------
+# Source hints
+# --------------------------------------------------------------------------
+
+def find_config_hints(root: Path, limit: int = 15) -> list[str]:
+    pattern = re.compile("|".join(CONFIG_HINT_PATTERNS))
+    hints: list[str] = []
+    for path in sorted(root.rglob("*")):
+        if len(hints) >= limit:
+            break
+        if not path.is_file() or ".git" in path.parts:
+            continue
+        if path.suffix.lower() not in HINT_FILE_SUFFIXES and path.name != "Dockerfile":
+            continue
+        try:
+            if path.stat().st_size > 512 * 1024:
+                continue
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        for lineno, line in enumerate(lines, start=1):
+            if pattern.search(line):
+                # Paths relative to the working directory (the repository
+                # root in CI) so they can be found in the pull request diff.
+                try:
+                    rel = path.relative_to(Path.cwd())
+                except ValueError:
+                    rel = path.relative_to(root)
+                hints.append(f"{rel}:{lineno}: {line.strip()[:160]}")
+                if len(hints) >= limit:
+                    break
+    return hints
+
+
+# --------------------------------------------------------------------------
+# Orchestration
+# --------------------------------------------------------------------------
+
+def wait_until_ready(network: str, probe_image: str, app: str, host: str, port: int) -> None:
+    deadline = time.monotonic() + READY_TIMEOUT_S
+    while time.monotonic() < deadline:
+        state = docker("inspect", "--format", "{{.State.Running}}", app, check=False)
+        if state.stdout.strip() != "true":
+            logs = docker("logs", "--tail", "30", app, check=False)
+            raise InfraError("the application container exited during start-up:\n"
+                             + (logs.stdout + logs.stderr).strip())
+        proc = docker("run", "--rm", "--network", network, "--entrypoint", "bash",
+                      probe_image, "-c", f"exec 3<>/dev/tcp/{host}/{port}",
+                      timeout=20, check=False)
+        if proc.returncode == 0:
+            return
+        time.sleep(1)
+    raise InfraError(f"the application did not accept TCP connections on port {port} "
+                     f"within {READY_TIMEOUT_S} seconds")
+
+
+def _hardened_run_args() -> list[str]:
+    """docker run flags applied to every application container."""
+    return ["--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+            "--pids-limit", "256", "--memory", "512m", "--read-only", "--tmpfs", "/tmp"]
+
+
+def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
+                    app_image: str, strict: bool) -> tuple[list[CheckResult], str]:
+    run_id = uuid.uuid4().hex[:12]
+    network = f"pqlitmus-{run_id}"
+    app = f"pqlitmus-app-{run_id}"
+    host = "app-under-test"
+    # --internal: no route to the outside world. The app can only talk to the
+    # reference peers on this network.
+    docker("network", "create", "--internal", network)
+    try:
+        docker("run", "--detach", "--name", app, "--network", network,
+               "--network-alias", host, *_hardened_run_args(), app_image, timeout=120)
+        started = time.monotonic()
+        wait_until_ready(network, ref_image, app, host, role.port)
+        log(f"server role: application ready after {time.monotonic() - started:.1f}s")
+        started = time.monotonic()
+        interop = run_probe(network, ref_image, "reference", host, role.port,
+                            ["-groups", HYBRID_GROUP])
+        fallback = run_probe(network, legacy_image, "legacy", host, role.port, [])
+        downgrade = run_probe(network, ref_image, "reference", host, role.port, [])
+        keyshare = run_probe(network, ref_image, "reference", host, role.port,
+                             ["-groups", f"X25519:{HYBRID_GROUP}"])
+        app_logs = docker("logs", "--tail", "50", app, check=False)
+        log(f"server role: probes finished in {time.monotonic() - started:.1f}s")
+    finally:
+        docker("rm", "--force", app, check=False)
+        docker("network", "rm", network, check=False)
+    checks = [check_interop(interop), check_fallback(fallback),
+              check_downgrade(downgrade), check_keyshare_preference(keyshare, strict)]
+    return checks, (app_logs.stdout + app_logs.stderr).strip()
+
+
+SERVER_HOST = "pqlitmus-server"
+
+
+def wait_for_listening_server(name: str) -> None:
+    """Wait until s_server prints ACCEPT, without opening a connection to it.
+
+    A TCP readiness probe would show up in the trace as a broken handshake.
+    """
+    deadline = time.monotonic() + READY_TIMEOUT_S
+    while time.monotonic() < deadline:
+        logs = docker("logs", name, check=False)
+        if "ACCEPT" in logs.stdout + logs.stderr:
+            return
+        state = docker("inspect", "--format", "{{.State.Running}}", name, check=False)
+        if state.stdout.strip() != "true":
+            raise InfraError("the reference server exited during start-up:\n"
+                             + (logs.stdout + logs.stderr).strip()[-2000:])
+        time.sleep(0.2)
+    raise InfraError(f"the reference server did not start within {READY_TIMEOUT_S} seconds")
+
+SERVER_PORT = 4433
+
+
+def run_client_probe(network: str, peer_image: str, peer: str, server_args: list[str],
+                     app_image: str, server_dir: Path, ca_dir: Path) -> Probe:
+    """Start a reference server, let the application connect once, read the trace."""
+    probe = Probe(peer=peer, peer_args=server_args, role="client")
+    name = f"pqlitmus-server-{uuid.uuid4().hex[:12]}"
+    docker("run", "--detach", "--name", name, "--network", network,
+           "--network-alias", SERVER_HOST, "--cap-drop", "ALL",
+           "--security-opt", "no-new-privileges",
+           "--volume", f"{server_dir}:/pqlitmus:ro",
+           # s_server writes its trace through stdio; without stdbuf the end of
+           # the handshake stays in the buffer and never reaches the logs.
+           "--entrypoint", "stdbuf", peer_image, "-o0", "-e0", "openssl",
+           "s_server", "-accept", str(SERVER_PORT), "-www", "-trace",
+           "-cert", "/pqlitmus/cert.pem", "-key", "/pqlitmus/key.pem", *server_args,
+           timeout=60)
+    try:
+        wait_for_listening_server(name)
+        try:
+            proc = docker("run", "--rm", "--network", network, *_hardened_run_args(),
+                          "--env", f"PQLITMUS_HOST={SERVER_HOST}",
+                          "--env", f"PQLITMUS_PORT={SERVER_PORT}",
+                          "--env", "PQLITMUS_CA_FILE=/pqlitmus/ca.pem",
+                          "--volume", f"{ca_dir}:/pqlitmus:ro", app_image,
+                          timeout=PROBE_TIMEOUT_S, check=False)
+            app_exit, app_output = proc.returncode, proc.stdout + proc.stderr
+        except InfraError:
+            app_exit, app_output = -1, f"the application did not exit within {PROBE_TIMEOUT_S}s"
+        trace = docker("logs", name, check=False)
+        fill_client_probe(probe, trace.stdout + trace.stderr, app_exit, app_output)
+    finally:
+        docker("rm", "--force", name, check=False)
+    return probe
+
+
+def make_server_certificate(ref_image: str, server_dir: Path, ca_dir: Path) -> None:
+    """Create a throwaway self-signed P-256 certificate for the reference servers."""
+    docker("run", "--rm", "--network", "none", "--user", f"{os.getuid()}:{os.getgid()}",
+           "--volume", f"{server_dir}:/out", ref_image,
+           "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+           "-keyout", "/out/key.pem", "-out", "/out/cert.pem", "-days", "2",
+           "-subj", f"/CN={SERVER_HOST}", "-addext", f"subjectAltName=DNS:{SERVER_HOST}",
+           timeout=60)
+    # The certificate is self-signed, so it is also the CA the client trusts.
+    (ca_dir / "ca.pem").write_bytes((server_dir / "cert.pem").read_bytes())
+    (server_dir / "key.pem").chmod(0o644)  # read by the peer containers' own users
+
+
+def run_client_role(ref_image: str, legacy_image: str, app_image: str) -> list[CheckResult]:
+    network = f"pqlitmus-{uuid.uuid4().hex[:12]}"
+    with tempfile.TemporaryDirectory(prefix="pqlitmus-") as tmp:
+        server_dir, ca_dir = Path(tmp) / "server", Path(tmp) / "ca"
+        server_dir.mkdir()
+        ca_dir.mkdir()
+        make_server_certificate(ref_image, server_dir, ca_dir)
+        docker("network", "create", "--internal", network)
+        try:
+            started = time.monotonic()
+            interop = run_client_probe(network, ref_image, "reference",
+                                       ["-groups", HYBRID_GROUP], app_image, server_dir, ca_dir)
+            fallback = run_client_probe(network, legacy_image, "legacy", [], app_image,
+                                        server_dir, ca_dir)
+            # A single tuple with client preference: the client's own order decides.
+            downgrade = run_client_probe(network, ref_image, "reference",
+                                         ["-groups", f"{HYBRID_GROUP}:X25519:P-256"],
+                                         app_image, server_dir, ca_dir)
+            log(f"client role: probes finished in {time.monotonic() - started:.1f}s")
+        finally:
+            docker("network", "rm", network, check=False)
+    return [check_client_interop(interop), check_client_fallback(fallback),
+            check_client_downgrade(downgrade)]
+
+
+def run_checks(cfg: Config, ref_image: str, legacy_image: str,
+               app_images: dict[str, str], build: bool, allow_pull: bool = True) -> dict:
+    if build:
+        ensure_reference_image("reference", ref_image, allow_pull)
+        ensure_reference_image("legacy", legacy_image, allow_pull)
+        for role_name, role in (("server", cfg.server), ("client", cfg.client)):
+            if role is not None:
+                build_image(app_images[role_name], role.context, role.dockerfile)
+
+    checks: list[CheckResult] = []
+    app_log = ""
+    roles = []
+    if cfg.server is not None:
+        server_checks, app_log = run_server_role(cfg.server, ref_image, legacy_image,
+                                                 app_images["server"], cfg.strict)
+        checks += server_checks
+        roles.append("server")
+    if cfg.client is not None:
+        checks += run_client_role(ref_image, legacy_image, app_images["client"])
+        roles.append("client")
+
+    statuses = {c.status for c in checks}
+    contexts = sorted({r.context for r in (cfg.server, cfg.client) if r is not None})
+    hints: list[str] = []
+    for context in contexts:
+        hints += [h for h in find_config_hints(context) if h not in hints]
+    return {
+        "tool": "pqlitmus",
+        "scope": f"MVP 0: TLS 1.3, X25519MLKEM768, application as {' and '.join(roles)}",
+        "strict": cfg.strict,
+        "overall": "fail" if "fail" in statuses else "pass",
+        "checks": [asdict(c) for c in checks],
+        "environment": {
+            "reference": openssl_version(ref_image),
+            "legacy": openssl_version(legacy_image),
+        },
+        "config_hints": hints[:15],
+        "app_log_tail": app_log[-4000:],
+    }
+
+
+# --------------------------------------------------------------------------
+# Report
+# --------------------------------------------------------------------------
+
+ICONS = {"pass": "✅ Pass", "fail": "❌ Fail", "warn": "⚠️ Warning", "error": "⛔ Error"}
+
+
+def render_markdown(result: dict) -> str:
+    out = [REPORT_MARKER, "## pqlitmus: post-quantum TLS migration check", ""]
+    overall = result["overall"]
+    if overall == "pass":
+        out.append("**Result: ✅ all required checks passed.**")
+    elif overall == "fail":
+        out.append("**Result: ❌ the migration does not work as required.**")
+    else:
+        out.append("**Result: ⛔ pqlitmus could not run the checks.** Nothing was verified.")
+    out.append("")
+    out.append(f"Scope: {result['scope']}."
+               + (" Strict mode is on." if result.get("strict") else ""))
+    out.append("")
+
+    if overall == "error":
+        out += ["```", result.get("error", "unknown error"), "```", ""]
+        return "\n".join(out) + "\n"
+
+    out += ["| Check | Result | What happened |", "| --- | --- | --- |"]
+    for c in result["checks"]:
+        out.append(f"| {c['title']} | {ICONS[c['status']]} | {c['summary']} |")
+    out.append("")
+
+    problems = [c for c in result["checks"] if c["status"] != "pass"]
+    for c in problems:
+        p = c["probe"]
+        peer_kind = "Client" if p["role"] == "server" else "Server"
+        out += [f"### {ICONS[c['status']]}: {c['title']}", "", c["details"], ""]
+        out.append(f"- Reference {peer_kind.lower()}: {p['peer_desc']}")
+        out.append(f"- Handshake: {'completed' if p['handshake_ok'] else 'failed'}"
+                   + (f", {p['protocol']}, group {p['group']}" if p["handshake_ok"] else ""))
+        if p["role"] == "client" and p["app_exit"] is not None:
+            out.append(f"- Application exit code: {p['app_exit']}")
+        if p["errors"]:
+            out += ["", f"<details><summary>{peer_kind} errors</summary>", "", "```"]
+            out += p["errors"][:10]
+            out += ["```", "</details>"]
+        if p["role"] == "client" and p["app_output"]:
+            out += ["", "<details><summary>Application output</summary>", "", "```"]
+            out += p["app_output"].splitlines()[-15:]
+            out += ["```", "</details>"]
+        out.append("")
+
+    if problems and result.get("config_hints"):
+        out += ["### Where to look", "",
+                "Lines that look like TLS group configuration (found by a text search, so "
+                "this list may be incomplete or include unrelated lines):", "", "```"]
+        out += result["config_hints"]
+        out += ["```", ""]
+
+    env = result["environment"]
+    out += [
+        "<details><summary>How this was tested</summary>", "",
+        f"- Reference peer: {env['reference']}",
+        f"- Legacy peer: {env['legacy']}",
+        "- The application ran in a container on an internal Docker network with no "
+        "outside network access and no secrets.",
+        "- The downgrade checks look at which group honest peers end up with. "
+        "They do not simulate an active attacker on the network.",
+        "- Not covered yet: SSH, signatures, and known-answer tests of key derivation.",
+        "", "</details>", "",
+    ]
+    return "\n".join(out) + "\n"
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--config", default="pqlitmus.yml", type=Path,
+                    help="path to pqlitmus.yml (default: ./pqlitmus.yml)")
+    ap.add_argument("--json-out", type=Path, help="write the JSON result here")
+    ap.add_argument("--markdown-out", type=Path, help="write the Markdown report here")
+    ap.add_argument("--ref-image", default="pqlitmus/reference:openssl-3.5")
+    ap.add_argument("--legacy-image", default="pqlitmus/legacy:openssl-3.0")
+    ap.add_argument("--app-image", default=None,
+                    help="tag for the server-role application image (or the only role)")
+    ap.add_argument("--client-app-image", default=None,
+                    help="tag for the client-role application image when both roles are set")
+    ap.add_argument("--no-build", action="store_true",
+                    help="use existing images instead of building them")
+    ap.add_argument("--no-pull", action="store_true",
+                    help="always build the reference images instead of pulling prebuilt ones")
+    ap.add_argument("--print-reference-tags", action="store_true",
+                    help="print the registry tags of the reference images and exit")
+    args = ap.parse_args(argv)
+
+    if args.print_reference_tags:
+        for name, directory in REFERENCE_IMAGES.items():
+            print(f"{directory} {reference_image_tag(name)}")
+        return 0
+    if args.no_build and not args.app_image:
+        ap.error("--no-build requires --app-image")
+    run_tag = uuid.uuid4().hex[:12]
+    try:
+        cfg = load_config(args.config)
+        server_image = args.app_image or f"pqlitmus/app-under-test:server-{run_tag}"
+        client_image = (args.client_app_image
+                        or (args.app_image if cfg.server is None else None)
+                        or f"pqlitmus/app-under-test:client-{run_tag}")
+        if args.no_build and cfg.server and cfg.client and not args.client_app_image:
+            raise ConfigError("--no-build with both roles requires --client-app-image")
+        result = run_checks(cfg, args.ref_image, args.legacy_image,
+                            {"server": server_image, "client": client_image},
+                            build=not args.no_build, allow_pull=not args.no_pull)
+        code = 0 if result["overall"] == "pass" else 1
+    except (ConfigError, InfraError) as exc:
+        kind = "configuration error" if isinstance(exc, ConfigError) else "error"
+        result = {"tool": "pqlitmus", "overall": "error",
+                  "scope": "MVP 0: TLS 1.3, X25519MLKEM768",
+                  "error": f"{kind}: {exc}", "checks": []}
+        code = 2
+
+    markdown = render_markdown(result)
+    if args.json_out:
+        args.json_out.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    if args.markdown_out:
+        args.markdown_out.write_text(markdown, encoding="utf-8")
+    sys.stdout.write(markdown)
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary_path:
+        with open(summary_path, "a", encoding="utf-8") as fh:
+            fh.write(markdown)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

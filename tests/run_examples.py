@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""End-to-end self-test: run pqproof against every example and compare.
+"""End-to-end self-test: run pqlitmus against every example and compare.
 
-Builds the reference, legacy and example images, runs checks/pqproof.py
+Builds the reference, legacy and example images, runs checks/pqlitmus.py
 on each example and compares every check status and the exit code with
-tests/expected.json. Any difference fails the run. Every directory under
-examples/ must have an entry, so a new example cannot be added untested.
+tests/expected.json. Any difference fails the run. Every pqlitmus*.yml under
+examples/ must have an entry (keyed "<example>" for pqlitmus.yml and
+"<example>/<file>" for other configs), so nothing can be added untested.
 """
 
 import json
@@ -15,41 +16,58 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-RUNNER = ROOT / "checks" / "pqproof.py"
-REF = "pqproof/reference:openssl-3.5"
-LEGACY = "pqproof/legacy:openssl-3.0"
+RUNNER = ROOT / "checks" / "pqlitmus.py"
+sys.path.insert(0, str(ROOT / "checks"))
+import pqlitmus  # noqa: E402
+REF = "pqlitmus/reference:openssl-3.5"
+LEGACY = "pqlitmus/legacy:openssl-3.0"
 
 
 def build(tag, context):
-    subprocess.run(["docker", "build", "--quiet", "--tag", tag, str(context)],
-                   check=True, stdout=subprocess.DEVNULL)
+    # Same build path as the runner: retries other base-image registries on
+    # registry errors and prints the build log on failure.
+    try:
+        pqlitmus.build_image(tag, context)
+    except pqlitmus.InfraError as exc:
+        print(exc)
+        raise SystemExit(f"docker build failed for {tag}") from None
+
+
+def config_key(config):
+    """'<example>' for pqlitmus.yml, '<example>/<file>' for other configs."""
+    if config.name == "pqlitmus.yml":
+        return config.parent.name
+    return f"{config.parent.name}/{config.name}"
 
 
 def main():
     expected = {k: v for k, v in json.loads((ROOT / "tests" / "expected.json").read_text()).items()
                 if not k.startswith("_")}
     examples = sorted(p.name for p in (ROOT / "examples").iterdir() if p.is_dir())
-    missing = set(examples) ^ set(expected)
+    configs = sorted((ROOT / "examples").glob("*/pqlitmus*.yml"))
+    missing = {config_key(c) for c in configs} ^ set(expected)
     if missing:
-        print(f"examples and tests/expected.json disagree on: {sorted(missing)}")
+        print(f"example configs and tests/expected.json disagree on: {sorted(missing)}")
         return 1
 
     started = time.monotonic()
     build(REF, ROOT / "reference" / "openssl-3.5")
     build(LEGACY, ROOT / "reference" / "legacy")
     for name in examples:
-        build(f"pqproof-example/{name}", ROOT / "examples" / name)
+        build(f"pqlitmus-example/{name}", ROOT / "examples" / name)
     print(f"images built in {time.monotonic() - started:.0f}s")
 
     failures = 0
     with tempfile.TemporaryDirectory() as tmp:
-        for name in examples:
-            out = Path(tmp) / f"{name}.json"
+        for config in configs:
+            name = config_key(config)
+            out = Path(tmp) / f"{name.replace('/', '_')}.json"
             proc = subprocess.run(
                 [sys.executable, str(RUNNER), "--no-build",
-                 "--config", str(ROOT / "examples" / name / "pqproof.yml"),
+                 "--config", str(config),
                  "--ref-image", REF, "--legacy-image", LEGACY,
-                 "--app-image", f"pqproof-example/{name}", "--json-out", str(out)],
+                 "--app-image", f"pqlitmus-example/{config.parent.name}",
+                 "--json-out", str(out)],
                 capture_output=True, text=True)
             result = json.loads(out.read_text())
             got = {c["id"]: c["status"] for c in result["checks"]}
