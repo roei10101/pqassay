@@ -60,15 +60,45 @@ class ParseServerTraceTest(unittest.TestCase):
 
     def test_hybrid_after_hello_retry_request_is_one_handshake(self):
         self.assertEqual(self.parse("s_server-3.5-hybrid-after-hrr.txt"),
-                         [{"group": "X25519MLKEM768", "tls13": True, "completed": True}])
+                         [{"group": "X25519MLKEM768", "tls13": True, "completed": True,
+                           "offered": ["X25519", "X25519MLKEM768"]}])
 
     def test_classical_on_3_0(self):
         self.assertEqual(self.parse("s_server-3.0-classic-ok.txt"),
-                         [{"group": "X25519", "tls13": True, "completed": True}])
+                         [{"group": "X25519", "tls13": True, "completed": True,
+                           # OpenSSL 3.0 prints X25519MLKEM768 as "UNKNOWN (4588)".
+                           "offered": ["X25519MLKEM768", "X25519", "secp256r1", "X448",
+                                       "secp384r1", "secp521r1", "ffdhe2048", "ffdhe3072"]}])
 
     def test_no_shared_group(self):
         self.assertEqual(self.parse("s_server-3.0-no-shared-group.txt"),
-                         [{"group": None, "tls13": False, "completed": False}])
+                         [{"group": None, "tls13": False, "completed": False,
+                           "offered": ["X25519MLKEM768"]}])
+
+    def test_client_offering_a_nist_curve_hybrid_is_explained(self):
+        # A real OpenSSL 3.5 client with -groups SecP256r1MLKEM768:X25519:P-256
+        # against the interop server, which accepts only X25519MLKEM768.
+        p = pqlitmus.Probe(peer="reference", peer_args=[], role="client")
+        pqlitmus.fill_client_probe(
+            p, (FIXTURES / "s_server-3.5-nist-hybrid-client.txt").read_text(), 1, "")
+        self.assertFalse(p.handshake_ok)
+        self.assertEqual(p.offered_groups, ["SecP256r1MLKEM768", "X25519", "secp256r1"])
+        check = pqlitmus.check_client_interop(p)
+        self.assertEqual(check.status, "fail")
+        self.assertIn("offered: SecP256r1MLKEM768, X25519, secp256r1", check.details)
+        self.assertIn("The client does offer SecP256r1MLKEM768", check.details)
+        self.assertIn("only Go accepts it by default", check.details)
+        self.assertIn('"X25519MLKEM768:SecP256r1MLKEM768:X25519:P-256"', check.details)
+
+    def test_client_downgrade_names_a_missing_hybrid_group(self):
+        p = pqlitmus.Probe(peer="reference", peer_args=[], role="client", handshake_ok=True,
+                           protocol="TLSv1.3", group="X25519", app_exit=0,
+                           offered_groups=["SecP256r1MLKEM768", "X25519", "secp256r1"])
+        check = pqlitmus.check_client_downgrade(p)
+        self.assertEqual(check.status, "fail")
+        self.assertIn("does not offer X25519MLKEM768", check.summary)
+        p.offered_groups = ["X25519", "X25519MLKEM768"]
+        self.assertIn("both sides support", pqlitmus.check_client_downgrade(p).summary)
 
     def test_exit_code_alone_is_not_trusted(self):
         p = pqlitmus.Probe(peer="legacy", peer_args=[], role="client")
@@ -96,6 +126,34 @@ class CheckLogicTest(unittest.TestCase):
         self.assertEqual(pqlitmus.check_interop(ok_probe("X25519")).status, "fail")
         self.assertEqual(pqlitmus.check_interop(ok_probe("MLKEM768")).status, "fail")
         self.assertEqual(pqlitmus.check_interop(ok_probe("X25519MLKEM768", "TLSv1.2")).status, "fail")
+
+    def test_interop_names_the_other_pq_groups_the_server_accepts(self):
+        probe = failed_probe()
+        probe.accepted_pq_groups = ["SecP256r1MLKEM768"]
+        check = pqlitmus.check_interop(probe)
+        self.assertEqual(check.status, "fail")
+        self.assertIn("does accept SecP256r1MLKEM768", check.details)
+        self.assertIn('"X25519MLKEM768:SecP256r1MLKEM768 / X25519:P-256"', check.details)
+        self.assertNotIn("pure ML-KEM without", check.details)
+
+        probe.accepted_pq_groups = ["MLKEM768", "MLKEM1024"]
+        details = pqlitmus.check_interop(probe).details
+        self.assertIn("accepts MLKEM768 and MLKEM1024: pure ML-KEM", details)
+        self.assertNotIn("NIST curve", details)
+
+        probe.accepted_pq_groups = []
+        details = pqlitmus.check_interop(probe).details
+        self.assertIn("does not accept any other post-quantum group", details)
+        self.assertIn("SecP384r1MLKEM1024", details)
+
+    def test_checks_after_a_failed_interop_name_the_real_cause(self):
+        downgrade = pqlitmus.check_downgrade(ok_probe("X25519"), server_has_hybrid=False)
+        self.assertEqual(downgrade.status, "fail")
+        self.assertIn("does not accept X25519MLKEM768", downgrade.summary)
+        self.assertNotIn("both sides", downgrade.summary)
+        keyshare = pqlitmus.check_keyshare_preference(ok_probe("X25519"), server_has_hybrid=False)
+        self.assertEqual(keyshare.status, "warn")
+        self.assertIn("does not accept X25519MLKEM768 at all", keyshare.summary)
 
     def test_fallback(self):
         self.assertEqual(pqlitmus.check_fallback(ok_probe("X25519", peer="legacy")).status, "pass")
@@ -269,6 +327,14 @@ class PeerCheckLogicTest(unittest.TestCase):
 
     def check(self, profile_id, line):
         return pqlitmus.check_peer(PROFILES[profile_id], peer_probe(line, profile_id))
+
+    def test_hybrid_client_with_another_pq_group_warns(self):
+        line = ('{"peer":"go1.27.5 crypto/tls","ok":true,"version":"TLSv1.3",'
+                '"group":"SecP256r1MLKEM768","cipher":"TLS_AES_128_GCM_SHA256",'
+                '"hello_retry_request":true}')
+        check = self.check("go-default", line)
+        self.assertEqual(check.status, "warn")
+        self.assertIn("post-quantum, but not X25519MLKEM768", check.summary)
 
     def test_hybrid_client(self):
         out = probe_outputs()

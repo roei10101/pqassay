@@ -150,7 +150,7 @@ def go_probe(stdout, profile):
 
 
 class SshPeerMatrixTest(unittest.TestCase):
-    default, classical = ssh_kex.SSH_SERVER_PEER_PROFILES
+    default, classical = ssh_kex.SSH_SERVER_PEER_PROFILES[:2]
 
     def test_parse(self):
         p = go_probe(GO_OK, self.default)
@@ -173,7 +173,7 @@ class SshPeerMatrixTest(unittest.TestCase):
                          "pass")
         fell_back = ssh_kex.check_ssh_peer(self.default, go_probe(GO_CLASSICAL, self.default))
         self.assertEqual(fell_back.status, "fail")
-        self.assertIn("does not implement sntrup761", fell_back.details)
+        self.assertIn("has no sntrup761", fell_back.details)
         bad = ssh_kex.check_ssh_peer(self.default, go_probe(GO_BAD_SIGNATURE, self.default))
         self.assertEqual(bad.status, "fail")
         self.assertIn("different shared secret", bad.details)

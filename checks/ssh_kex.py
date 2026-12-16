@@ -47,7 +47,10 @@ SSH_PEERS = {
 # its classical default list, i.e. a client that has not migrated.
 LEGACY_CLASSICAL_ONLY = ["-o", "KexAlgorithms=-sntrup761x25519-sha512@openssh.com"]
 # Names of KEXINIT pseudo-algorithms that only signal extensions.
-PSEUDO_KEX_RE = re.compile(r"^(ext-info-[cs]|kex-strict-[cs]-v00@openssh\.com)$")
+# Signalling names in KEXINIT lists that are not key exchange methods
+# (kexguess2 is Dropbear's).
+PSEUDO_KEX_RE = re.compile(
+    r"^(ext-info-[cs]|kex-strict-[cs]-v00@openssh\.com|kexguess2@matt\.ucc\.asn\.au)$")
 # Options shared by every probe: no configuration files, no user interaction,
 # no authentication attempts, no host key database.
 CLIENT_OPTIONS = [
@@ -278,11 +281,14 @@ def check_ssh_ntru_clients(p: SshProbe, strict: bool = False) -> core.CheckResul
 
 @dataclass(frozen=True)
 class SshPeerProfile:
-    """One client of the SSH peer matrix (application as SSH server).
+    """One peer of the SSH peer matrix: a client when the application is an
+    SSH server, a server when it is an SSH client.
 
-    expects is what a correctly migrated server must give this client: "pq"
-    (it supports mlkem768x25519-sha256, so it must get a post-quantum method)
-    or "classical" (it has not migrated, so it must still connect).
+    expects is what a correctly migrated application must give this peer:
+    "pq" (it supports a post-quantum method, so it must get one) or
+    "classical" (it has not migrated, so it must still connect). kind is
+    how the peer reports: "go" (ssh-probe JSON) or "relay" (ssh-relay JSON,
+    for implementations that cannot log the key exchange).
     """
 
     id: str
@@ -291,7 +297,18 @@ class SshPeerProfile:
     expects: str                # "pq" or "classical"
     why: str
     args: tuple[str, ...] = ()
+    kind: str = "go"
 
+
+DROPBEAR_2025_WHY = (
+    "Dropbear is the SSH implementation of most embedded Linux systems (OpenWrt, routers, "
+    "IoT devices). 2025.89 offers sntrup761x25519-sha512 first, then mlkem768x25519-sha256: "
+    "an independent implementation of both hybrids. Its key exchange list is fixed at "
+    "build time.")
+DROPBEAR_2020_WHY = (
+    "Dropbear 2020.81 (Ubuntu 22.04) stands for the many embedded devices that will not be "
+    "updated: curve25519, ECDH (P-256/384/521) and diffie-hellman-group14 only, fixed at "
+    "build time.")
 
 SSH_SERVER_PEER_PROFILES = [
     SshPeerProfile(
@@ -309,6 +326,14 @@ SSH_SERVER_PEER_PROFILES = [
         why="A Go program that has not migrated: the x/crypto/ssh default list without "
             "ML-KEM, as in versions before Go 1.24. It has no diffie-hellman-group16/18 "
             "and no group exchange by default, unlike OpenSSH."),
+    SshPeerProfile(
+        id="dropbear-2025", image="dropbear-2025", expects="pq", kind="relay",
+        label="Dropbear 2025.89 client, default settings",
+        why=DROPBEAR_2025_WHY),
+    SshPeerProfile(
+        id="dropbear-2020", image="dropbear-2020", expects="classical", kind="relay",
+        label="Dropbear 2020.81 client (no PQC)",
+        why=DROPBEAR_2020_WHY),
 ]
 
 
@@ -318,13 +343,72 @@ def run_ssh_peer_probe(network: str, image: str, profile: SshPeerProfile, host: 
     probe = SshProbe(peer=profile.id, peer_args=list(profile.args))
     settings = " ".join(profile.args) or "default settings"
     probe.peer_desc = f"{profile.label} (`{settings}`)"
+    if profile.kind == "relay":
+        args = ["client", host, str(port)]
+    else:
+        args = [*profile.args, "-port", str(port), host]
     proc = core.docker(
         "run", "--rm", "--network", network, "--cap-drop", "ALL",
-        "--security-opt", "no-new-privileges", "--read-only", image,
-        *profile.args, "-port", str(port), host,
+        "--security-opt", "no-new-privileges", "--read-only", image, *args,
         timeout=core.PROBE_TIMEOUT_S, check=False)
-    fill_ssh_peer_probe(probe, proc.stdout, proc.stderr)
+    if profile.kind == "relay":
+        fill_relay_client_probe(probe, proc.stdout, proc.stderr)
+    else:
+        fill_ssh_peer_probe(probe, proc.stdout, proc.stderr)
     return probe
+
+
+def negotiate_kex(client_kex: list[str], server_kex: list[str]) -> str | None:
+    """The method both sides pick (RFC 4253, section 7.1): the first method on
+    the client's list that the server also supports."""
+    server = set(server_kex)
+    return next((k for k in client_kex if k in server and not PSEUDO_KEX_RE.match(k)), None)
+
+
+def relay_software(version: str) -> str:
+    """'SSH-2.0-dropbear_2025.89' -> 'dropbear_2025.89'."""
+    return version.split("-", 2)[2] if version.count("-") >= 2 else version
+
+
+def _load_relay_report(stdout: str, stderr: str, probe: SshProbe) -> dict | None:
+    line = next((x for x in reversed(stdout.strip().splitlines()) if x.startswith("{")), "")
+    try:
+        return json.loads(line)
+    except ValueError:
+        probe.errors.append("the peer printed no result: " + (stderr or stdout).strip()[-500:])
+        return None
+
+
+# dbclient's final message ("Connection to ... exited: <reason>") once it
+# decrypted a message from the server under the new keys: the reasons that
+# can only come from the user authentication phase or later.
+DBCLIENT_AFTER_KEX_RE = re.compile(
+    r"exited: (No auth methods could be used|Disconnect received|Exited normally)|"
+    r"'s password:")
+DBCLIENT_EXIT_RE = re.compile(r"exited: (.+)$", re.M)
+
+
+def fill_relay_client_probe(probe: SshProbe, stdout: str, stderr: str = "") -> None:
+    """Fill a probe from a Dropbear client run through ssh-relay (server role)."""
+    data = _load_relay_report(stdout, stderr, probe)
+    if data is None:
+        return
+    client_kex = [k for k in data.get("client_kex") or [] if not PSEUDO_KEX_RE.match(k)]
+    probe.server_kex = [k for k in data.get("server_kex") or [] if not PSEUDO_KEX_RE.match(k)]
+    probe.server_software = relay_software(data.get("server_version") or "") or None
+    probe.peer_version = relay_software(data.get("client_version") or "").replace(
+        "dropbear_", "Dropbear ")
+    output = data.get("command_output") or ""
+    probe.raw_tail = output
+    probe.group = negotiate_kex(client_kex, probe.server_kex)
+    if (data.get("client_newkeys") and data.get("server_newkeys")
+            and (data.get("command_exit") == 0 or DBCLIENT_AFTER_KEX_RE.search(output))):
+        probe.handshake_ok = True
+        probe.protocol = "SSH-2.0"
+    else:
+        reasons = DBCLIENT_EXIT_RE.findall(output)
+        probe.errors.append(reasons[-1].strip() if reasons
+                            else (data.get("error") or "the key exchange did not complete"))
 
 
 def fill_ssh_peer_probe(probe: SshProbe, stdout: str, stderr: str = "") -> None:
@@ -355,7 +439,8 @@ def check_ssh_peer(profile: SshPeerProfile, p: SshProbe) -> core.CheckResult:
             summary = "Key exchange failed."
             details = (f"This client supports {MLKEM_KEX} and classical methods, yet it could "
                        "not complete a key exchange with the application. ")
-            if any("signature did not verify" in e for e in p.errors):
+            if any(re.search(r"signature did not verify|Bad hostkey signature", e)
+                   for e in p.errors):
                 details += ("The server's signature over the exchange hash did not verify: "
                             "the server derives a different shared secret than this "
                             "implementation. ")
@@ -364,10 +449,6 @@ def check_ssh_peer(profile: SshPeerProfile, p: SshProbe) -> core.CheckResult:
             summary = f"Fell back to {p.group}."
             details = ("This client supports a post-quantum key exchange, but the "
                        "application gave it a classical one. ")
-            if p.group and MLKEM_KEX not in (p.group,):
-                details += (f"It does not implement sntrup761, so it needs {MLKEM_KEX} on "
-                            "the server; OpenSSH clients can hide this problem because "
-                            "they also speak sntrup761. ")
         else:
             status, summary, details = "pass", f"Negotiated {p.group}.", ""
     else:
@@ -721,8 +802,15 @@ SSH_CLIENT_PEER_PROFILES = [
         why="A Go server that has not migrated: the x/crypto/ssh default list without "
             "ML-KEM, as in versions before Go 1.24. It has no diffie-hellman-group16/18 "
             "and no group exchange by default, unlike OpenSSH."),
+    SshPeerProfile(
+        id="dropbear-2025", image="dropbear-2025", expects="pq", kind="relay",
+        label="Dropbear 2025.89 server, default settings", why=DROPBEAR_2025_WHY),
+    SshPeerProfile(
+        id="dropbear-2020", image="dropbear-2020", expects="classical", kind="relay",
+        label="Dropbear 2020.81 server (no PQC)", why=DROPBEAR_2020_WHY),
 ]
 GO_SERVER_READY = "ssh-probe: listening on port"
+RELAY_READY = "ssh-relay: listening on"
 
 
 def run_ssh_client_peer_probe(image: str, profile: SshPeerProfile, app_image: str,
@@ -733,18 +821,24 @@ def run_ssh_client_peer_probe(image: str, profile: SshPeerProfile, app_image: st
     probe.peer_desc = f"{profile.label} (`{settings}`)"
     run_id = uuid.uuid4().hex[:12]
     name, network = f"pqlitmus-sshd-{run_id}", f"pqlitmus-{run_id}"
+    if profile.kind == "relay":
+        # Dropbear listens on 2222 behind ssh-relay; it needs a writable /tmp
+        # for its home directory and the converted host key.
+        args, ready = ["--tmpfs", "/tmp", image, "server"], RELAY_READY
+    else:
+        args = [image, *profile.args, "-serve", "-port", str(SSH_SERVER_PORT),
+                "-hostkey", "/pqlitmus/ssh_host_ed25519_key",
+                "-authorized", "/pqlitmus/authorized_keys",
+                "-user", SSH_SERVER_USER, "-timeout", f"{core.PROBE_TIMEOUT_S}s"]
+        ready = GO_SERVER_READY
     core.docker("network", "create", "--internal", network)
     try:
         core.docker("run", "--detach", "--name", name, "--network", network,
                     "--network-alias", SSH_SERVER_HOST, "--user", "10001:10001",
                     "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-                    "--read-only", "--volume", f"{server_dir}:/pqlitmus:ro", image,
-                    *profile.args, "-serve", "-port", str(SSH_SERVER_PORT),
-                    "-hostkey", "/pqlitmus/ssh_host_ed25519_key",
-                    "-authorized", "/pqlitmus/authorized_keys",
-                    "-user", SSH_SERVER_USER, "-timeout", f"{core.PROBE_TIMEOUT_S}s",
+                    "--read-only", "--volume", f"{server_dir}:/pqlitmus:ro", *args,
                     timeout=60)
-        wait_for_sshd(name, GO_SERVER_READY)
+        wait_for_sshd(name, ready)
         app_exit, app_output = run_ssh_client_app(network, f"{name}-app", app_image, app_dir)
         # The server prints its result once the connection ends; if the
         # application never connected, it would wait for its own timeout.
@@ -756,8 +850,50 @@ def run_ssh_client_peer_probe(image: str, profile: SshPeerProfile, app_image: st
     finally:
         core.docker("rm", "--force", name, check=False)
         core.docker("network", "rm", network, check=False)
-    fill_ssh_client_peer_probe(probe, logs.stdout, logs.stderr, app_exit, app_output)
+    if profile.kind == "relay":
+        fill_relay_server_probe(probe, logs.stdout, logs.stderr, app_exit, app_output)
+    else:
+        fill_ssh_client_peer_probe(probe, logs.stdout, logs.stderr, app_exit, app_output)
     return probe
+
+
+# Dropbear server log lines that only follow a completed key exchange: user
+# authentication requests arrive under the new keys.
+DROPBEAR_AUTH_RE = re.compile(
+    r"auth succeeded for|auth attempt|Login attempt|Bad password attempt|Max auth tries")
+DROPBEAR_LOGIN_RE = re.compile(rf"Pubkey auth succeeded for '{SSH_SERVER_USER}'")
+
+
+def fill_relay_server_probe(probe: SshProbe, stdout: str, stderr: str, app_exit: int,
+                            app_output: str) -> None:
+    """Fill a probe from a Dropbear server run behind ssh-relay (client role)."""
+    probe.app_exit = app_exit
+    probe.app_output = "\n".join(app_output.strip().splitlines()[-25:])
+    data = _load_relay_report(stdout, "", probe) if stdout.strip() else None
+    if data is None:
+        probe.errors[:] = ["the server never received a connection from the application"]
+        return
+    probe.client_kex = [k for k in data.get("client_kex") or [] if not PSEUDO_KEX_RE.match(k)]
+    server_kex = [k for k in data.get("server_kex") or [] if not PSEUDO_KEX_RE.match(k)]
+    probe.peer_version = relay_software(data.get("server_version") or "").replace(
+        "dropbear_", "Dropbear ")
+    log = data.get("command_output") or ""
+    probe.raw_tail = log
+    if not data.get("client_version"):
+        probe.errors.append("the server never received a connection from the application")
+        return
+    probe.group = negotiate_kex(probe.client_kex, server_kex)
+    if data.get("client_newkeys") and data.get("server_newkeys") and DROPBEAR_AUTH_RE.search(log):
+        probe.handshake_ok = True
+        probe.protocol = "SSH-2.0"
+        probe.authenticated = bool(DROPBEAR_LOGIN_RE.search(log))
+    else:
+        probe.errors.append("no key exchange completed")
+        if probe.group is None and probe.client_kex and server_kex:
+            probe.errors.append("no common key exchange method")
+    for line in log.splitlines():
+        if re.search(r"Exit before auth|Integrity error|No matching algo|Bad ", line):
+            probe.errors.append(line.strip())
 
 
 def fill_ssh_client_peer_probe(probe: SshProbe, stdout: str, stderr: str, app_exit: int,
@@ -804,10 +940,9 @@ def check_ssh_client_peer(profile: SshPeerProfile, p: SshProbe) -> core.CheckRes
             summary = f"Fell back to {p.group}."
             details = ("This server supports a post-quantum key exchange, but the "
                        "application's offer led to a classical one. ")
-            details += (f"Either the client does not offer {MLKEM_KEX} (this server has no "
-                        "sntrup761, so OpenSSH servers can hide the problem), or the client "
-                        "lists a classical method before it: in SSH the client's order "
-                        "decides. ")
+            details += ("Either the client offers no post-quantum method this server "
+                        "supports, or it lists a classical method before it: in SSH the "
+                        "client's order decides. ")
         else:
             status, summary, details = "pass", f"Logged in after {p.group}.", ""
     else:

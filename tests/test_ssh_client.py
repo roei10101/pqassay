@@ -113,7 +113,7 @@ GO_SERVER_NO_COMMON = (
     '\\"diffie-hellman-group14-sha256\\" \\"diffie-hellman-group14-sha1\\" '
     '\\"kex-strict-s-v00@openssh.com\\"], peer offered: [\\"mlkem768x25519-sha256\\" '
     '\\"ext-info-c\\" \\"kex-strict-c-v00@openssh.com\\"]"}')
-DEFAULT, CLASSICAL = ssh_kex.SSH_CLIENT_PEER_PROFILES
+DEFAULT, CLASSICAL = ssh_kex.SSH_CLIENT_PEER_PROFILES[:2]
 
 
 def go_probe(stdout, app_exit, profile=DEFAULT):
