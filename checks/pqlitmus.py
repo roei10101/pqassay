@@ -1218,6 +1218,39 @@ def code_block(lines) -> list[str]:
     return [fence, *lines, fence]
 
 
+TOOL_REPOSITORY = "roei10101/pqproof"
+
+
+def reproduce_command(config: Path) -> str:
+    """Shell commands that run the same checks on a developer machine."""
+    # The runner sets these for the action being run; they are empty when the
+    # action is used from the same repository (uses: ./).
+    repo = os.environ.get("GITHUB_ACTION_REPOSITORY", "")
+    ref = os.environ.get("GITHUB_ACTION_REF", "")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+        repo = TOOL_REPOSITORY
+    if not re.fullmatch(r"[A-Za-z0-9_./-]+", ref) or ref.startswith("-"):
+        ref = "main"
+    config_arg = config.as_posix()
+    if not re.fullmatch(r"[A-Za-z0-9_./-]+", config_arg):
+        config_arg = "'" + config_arg.replace("'", "'\\''") + "'"
+    if re.fullmatch(r"[0-9a-f]{40}", ref):
+        clone = (f"git clone https://github.com/{repo} /tmp/pqlitmus\n"
+                 f"git -C /tmp/pqlitmus checkout {ref}")
+    else:
+        clone = f"git clone --depth 1 --branch {ref} https://github.com/{repo} /tmp/pqlitmus"
+    return f"{clone}\npython3 /tmp/pqlitmus/checks/pqlitmus.py --config {config_arg}"
+
+
+def _reproduce_section(result: dict) -> list[str]:
+    if not result.get("reproduce"):
+        return []
+    return ["<details><summary>Run these checks on your machine</summary>", "",
+            "From the root of your checkout of this pull request (needs Docker and "
+            "Python 3.10 or later):", "", *code_block(result["reproduce"]), "",
+            "</details>", ""]
+
+
 def render_markdown(result: dict) -> str:
     out = [REPORT_MARKER, "## pqlitmus: post-quantum TLS migration check", ""]
     overall = result["overall"]
@@ -1237,6 +1270,7 @@ def render_markdown(result: dict) -> str:
 
     if overall == "error":
         out += [*code_block(result.get("error", "unknown error")), ""]
+        out += _reproduce_section(result)
         return "\n".join(out) + "\n"
 
     changes = comparison.get("changes", {}) if comparison else {}
@@ -1298,6 +1332,7 @@ def render_markdown(result: dict) -> str:
         "- Not covered yet: SSH, signatures, and known-answer tests of key derivation.",
         "", "</details>", "",
     ]
+    out += _reproduce_section(result)
     return "\n".join(out) + "\n"
 
 
@@ -1375,6 +1410,7 @@ def main(argv: list[str] | None = None) -> int:
                   "error": f"{kind}: {exc}", "checks": []}
         code = 2
 
+    result["reproduce"] = reproduce_command(args.config)
     markdown = render_markdown(result)
     if args.json_out:
         args.json_out.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")

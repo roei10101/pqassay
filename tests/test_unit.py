@@ -3,6 +3,7 @@
 Run with: python3 -m unittest discover -s tests
 """
 
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -410,6 +411,46 @@ class ReportEscapingTest(unittest.TestCase):
                   "error": "error: docker build failed:\n```\n# pwned"}
         report = pqlitmus.render_markdown(result)
         self.assertIn("````\nerror: docker build failed:\n```\n# pwned\n````", report)
+
+
+class ReproduceCommandTest(unittest.TestCase):
+    def setUp(self):
+        self.saved = {k: os.environ.pop(k, None)
+                      for k in ("GITHUB_ACTION_REPOSITORY", "GITHUB_ACTION_REF")}
+
+    def tearDown(self):
+        for k, v in self.saved.items():
+            os.environ.pop(k, None)
+            if v is not None:
+                os.environ[k] = v
+
+    def test_default_points_at_main(self):
+        cmd = pqlitmus.reproduce_command(Path("examples/demo/pqlitmus.yml"))
+        self.assertIn(f"--branch main https://github.com/{pqlitmus.TOOL_REPOSITORY} ", cmd)
+        self.assertTrue(cmd.endswith("--config examples/demo/pqlitmus.yml"))
+
+    def test_uses_the_action_ref_and_quotes_odd_paths(self):
+        os.environ["GITHUB_ACTION_REPOSITORY"] = "someone/pqlitmus"
+        os.environ["GITHUB_ACTION_REF"] = "0123456789abcdef0123456789abcdef01234567"
+        cmd = pqlitmus.reproduce_command(Path("my dir/it's.yml"))
+        self.assertIn("git clone https://github.com/someone/pqlitmus /tmp/pqlitmus", cmd)
+        self.assertIn("checkout 0123456789abcdef0123456789abcdef01234567", cmd)
+        self.assertTrue(cmd.endswith("--config 'my dir/it'\\''s.yml'"))
+
+    def test_rejects_unsafe_values(self):
+        os.environ["GITHUB_ACTION_REPOSITORY"] = "a/b; curl evil"
+        os.environ["GITHUB_ACTION_REF"] = "v1 && rm -rf ~"
+        cmd = pqlitmus.reproduce_command(Path("pqlitmus.yml"))
+        self.assertNotIn("evil", cmd)
+        self.assertNotIn("rm -rf", cmd)
+        self.assertIn("--branch main", cmd)
+
+    def test_report_includes_the_commands(self):
+        result = {"overall": "error", "scope": "test", "checks": [], "error": "boom",
+                  "reproduce": pqlitmus.reproduce_command(Path("pqlitmus.yml"))}
+        report = pqlitmus.render_markdown(result)
+        self.assertIn("Run these checks on your machine", report)
+        self.assertIn("python3 /tmp/pqlitmus/checks/pqlitmus.py --config pqlitmus.yml", report)
 
 
 class ConfigTest(unittest.TestCase):
