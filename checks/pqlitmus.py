@@ -42,6 +42,10 @@ if __name__ == "__main__":
     sys.modules.setdefault("pqlitmus", sys.modules[__name__])
 
 HYBRID_GROUP = "X25519MLKEM768"
+# Other post-quantum groups OpenSSL 3.5 implements. When the application does
+# not accept HYBRID_GROUP, pqlitmus tries each of these to explain why.
+OTHER_HYBRID_GROUPS = ("SecP256r1MLKEM768", "SecP384r1MLKEM1024")
+PURE_MLKEM_GROUPS = ("MLKEM768", "MLKEM1024")
 # Groups a TLS stack may legitimately use for a classical fallback.
 CLASSICAL_GROUPS = {
     "X25519", "X448", "secp256r1", "prime256v1", "P-256", "secp384r1",
@@ -578,6 +582,9 @@ class Probe:
     app_exit: int | None = None
     app_output: str = ""
     other_groups: list[str] = field(default_factory=list)
+    # Server role interop only: the other post-quantum groups the application
+    # accepted when HYBRID_GROUP alone failed (see OTHER_HYBRID_GROUPS).
+    accepted_pq_groups: list[str] = field(default_factory=list)
     peer_desc: str = ""
     # Peer matrix only: what the peer reported about itself, e.g.
     # "go1.27.5 crypto/tls", and whether a HelloRetryRequest was needed.
@@ -785,6 +792,7 @@ def check_interop(p: Probe) -> CheckResult:
                    "enabled in the server's group list and that it is spelled exactly "
                    f"'{HYBRID_GROUP}' (pure 'MLKEM768' or draft Kyber groups are different "
                    "groups and do not interoperate with it).")
+        details += " " + _other_pq_groups_note(p.accepted_pq_groups)
     elif p.protocol != "TLSv1.3":
         status, summary = "fail", f"Connected with {p.protocol}, not TLS 1.3."
         details = "Hybrid ML-KEM key exchange is only defined for TLS 1.3."
@@ -795,6 +803,35 @@ def check_interop(p: Probe) -> CheckResult:
         status, summary = "pass", f"TLS 1.3 handshake completed with {HYBRID_GROUP}."
         details = ""
     return CheckResult("server.interop", title, status, summary, details, asdict(p))
+
+
+def _other_pq_groups_note(accepted: list[str]) -> str:
+    """Explain which other post-quantum groups the server accepted instead."""
+    hybrid = [g for g in accepted if g in OTHER_HYBRID_GROUPS]
+    pure = [g for g in accepted if g in PURE_MLKEM_GROUPS]
+    if not accepted:
+        tried = ", ".join((*OTHER_HYBRID_GROUPS, *PURE_MLKEM_GROUPS))
+        return f"It does not accept any other post-quantum group OpenSSL 3.5 implements ({tried}) either."
+    notes = []
+    if hybrid:
+        notes.append(
+            f"The server does accept {_join(hybrid)}: a standard hybrid group that pairs "
+            "ML-KEM with a NIST curve instead of X25519. Of the reference clients, only Go "
+            "offers it by default; BoringSSL (Chrome's TLS library), rustls, Java 27 and a "
+            f"default OpenSSL 3.5 client offer {HYBRID_GROUP} only, so they fall back to a "
+            "classical group or fail (see the peer matrix rows). If a policy needs the "
+            "NIST-curve group (CNSA 2.0, for example, requires ML-KEM-1024), keep it and add "
+            f"{HYBRID_GROUP} before it, e.g. \"{HYBRID_GROUP}:{hybrid[0]} / X25519:P-256\".")
+    if pure:
+        notes.append(
+            f"The server accepts {_join(pure)}: pure ML-KEM without a classical component. "
+            "None of the reference clients offers pure ML-KEM by default. Offer "
+            f"{HYBRID_GROUP} as well (first, unless a policy requires pure ML-KEM).")
+    return " ".join(notes)
+
+
+def _join(items: list[str]) -> str:
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
 
 
 def check_fallback(p: Probe) -> CheckResult:
@@ -826,12 +863,20 @@ def check_fallback(p: Probe) -> CheckResult:
     return CheckResult("server.fallback", title, status, summary, details, asdict(p))
 
 
-def check_downgrade(p: Probe) -> CheckResult:
+def check_downgrade(p: Probe, server_has_hybrid: bool = True) -> CheckResult:
+    """server_has_hybrid is False when the interop check showed the server
+    does not accept HYBRID_GROUP; the cause is then not a group order."""
     title = "Server: No downgrade when both sides support the hybrid group"
     if not p.handshake_ok:
         status = "fail"
         summary = "Handshake failed for a default OpenSSL 3.5 client."
         details = "A client with the OpenSSL 3.5 default group list could not connect at all."
+    elif not _is_hybrid(p.group) and not server_has_hybrid:
+        status = "fail"
+        summary = f"Negotiated {p.group or 'an unknown group'}: the server does not accept {HYBRID_GROUP}."
+        details = ("An OpenSSL 3.5 client with its default settings offers "
+                   f"{HYBRID_GROUP} first, but the server does not accept it (see the "
+                   "interoperability check), so the connection used a classical group.")
     elif not _is_hybrid(p.group):
         status = "fail"
         summary = f"Negotiated {p.group or 'an unknown group'} although both sides support {HYBRID_GROUP}."
@@ -848,12 +893,19 @@ def check_downgrade(p: Probe) -> CheckResult:
     return CheckResult("server.downgrade", title, status, summary, details, asdict(p))
 
 
-def check_keyshare_preference(p: Probe, strict: bool = False) -> CheckResult:
+def check_keyshare_preference(p: Probe, strict: bool = False,
+                              server_has_hybrid: bool = True) -> CheckResult:
     title = "Server: Hybrid preferred when the client's first key share is classical"
     if p.handshake_ok and _is_hybrid(p.group):
         status = "pass"
         summary = f"Server selected {HYBRID_GROUP} although the client's only key share was X25519."
         details = ""
+    elif p.handshake_ok and not server_has_hybrid:
+        status = "fail" if strict else "warn"
+        summary = f"Server accepted {p.group or 'an unknown group'}; it does not accept {HYBRID_GROUP} at all."
+        details = (f"This check is about servers that support {HYBRID_GROUP} but take a "
+                   "classical key share; this server does not support it (see the "
+                   "interoperability check).")
     elif p.handshake_ok:
         status = "warn"
         summary = f"Server accepted {p.group or 'an unknown group'} although the client also supports {HYBRID_GROUP}."
@@ -901,6 +953,12 @@ def check_peer(profile: PeerProfile, p: Probe) -> CheckResult:
         elif p.protocol != "TLSv1.3":
             status, summary = "fail", f"Connected with {p.protocol}, not TLS 1.3."
             details = "Hybrid ML-KEM key exchange is only defined for TLS 1.3."
+        elif _is_pq(p.group) and not _is_hybrid(p.group):
+            status = "warn"
+            summary = f"Negotiated {p.group}{retry}: post-quantum, but not {HYBRID_GROUP}."
+            details = (f"This connection is protected by {p.group}, which this {peer_kind} "
+                       f"also supports. Most other {peer_kind}s offer only {HYBRID_GROUP}; "
+                       "see the other rows of the peer matrix.")
         elif not _is_hybrid(p.group):
             status = "fail"
             summary = f"Negotiated {p.group or 'an unknown group'}{retry}, not {HYBRID_GROUP}."
@@ -1086,6 +1144,17 @@ def _hardened_run_args() -> list[str]:
             "--pids-limit", "256", "--memory", "512m", "--read-only", "--tmpfs", "/tmp"]
 
 
+def accepted_pq_groups(network: str, ref_image: str, host: str, port: int) -> list[str]:
+    """The other post-quantum groups the server accepts, each offered alone."""
+    groups = (*OTHER_HYBRID_GROUPS, *PURE_MLKEM_GROUPS)
+    with ThreadPoolExecutor(max_workers=len(groups)) as pool:
+        probes = list(pool.map(
+            lambda g: run_probe(network, ref_image, "reference", host, port, ["-groups", g]),
+            groups))
+    return [g for g, probe in zip(groups, probes)
+            if probe.handshake_ok and probe.protocol == "TLSv1.3" and probe.group == g]
+
+
 def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
                     app_image: str, strict: bool) -> tuple[list[CheckResult], str]:
     run_id = uuid.uuid4().hex[:12]
@@ -1108,6 +1177,8 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
         downgrade = run_probe(network, ref_image, "reference", host, role.port, [])
         keyshare = run_probe(network, ref_image, "reference", host, role.port,
                              ["-groups", f"X25519:{HYBRID_GROUP}"])
+        if not interop.handshake_ok:
+            interop.accepted_pq_groups = accepted_pq_groups(network, ref_image, host, role.port)
         log(f"server role: OpenSSL probes finished in {time.monotonic() - started:.1f}s")
         started = time.monotonic()
         # The peers are independent of each other: run them concurrently.
@@ -1120,8 +1191,10 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
     finally:
         docker("rm", "--force", app, check=False)
         docker("network", "rm", network, check=False)
+    has_hybrid = interop.handshake_ok
     checks = [check_interop(interop), check_fallback(fallback),
-              check_downgrade(downgrade), check_keyshare_preference(keyshare, strict)]
+              check_downgrade(downgrade, has_hybrid),
+              check_keyshare_preference(keyshare, strict, has_hybrid)]
     checks += [check_peer(prof, probe) for prof, probe in zip(SERVER_PEER_PROFILES, peer_probes)]
     return checks, (app_logs.stdout + app_logs.stderr).strip()
 
