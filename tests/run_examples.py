@@ -62,7 +62,7 @@ def config_key(config):
 # CI runs one job per group so they run in parallel; an example belongs to
 # every group whose role its configuration has.
 GROUPS = {"tls-server": "server", "tls-client": "client",
-          "ssh-server": "ssh-server", "ssh-client": "ssh-client"}
+          "ssh-server": "ssh-server", "ssh-client": "ssh-client", "kat": "kat"}
 
 
 def config_sections(config):
