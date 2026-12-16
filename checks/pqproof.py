@@ -383,7 +383,12 @@ def find_config_hints(root: Path, limit: int = 15) -> list[str]:
             continue
         for lineno, line in enumerate(lines, start=1):
             if pattern.search(line):
-                rel = path.relative_to(root)
+                # Paths relative to the working directory (the repository
+                # root in CI) so they can be found in the pull request diff.
+                try:
+                    rel = path.relative_to(Path.cwd())
+                except ValueError:
+                    rel = path.relative_to(root)
                 hints.append(f"{rel}:{lineno}: {line.strip()[:160]}")
                 if len(hints) >= limit:
                     break
