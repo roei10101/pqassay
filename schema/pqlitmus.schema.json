@@ -30,6 +30,10 @@
     "ssh-client": {
       "$ref": "#/$defs/clientRole",
       "description": "The application as an SSH client. The container must connect once to $PQLITMUS_HOST:$PQLITMUS_PORT, verify the host key in $PQLITMUS_KNOWN_HOSTS, log in as $PQLITMUS_SSH_USER with the key in $PQLITMUS_SSH_KEY, and exit 0 only if that succeeded."
+    },
+    "kat": {
+      "$ref": "#/$defs/clientRole",
+      "description": "A known-answer test harness for the code under test. The container reads one JSON request per line on stdin (ML-KEM-768 keygen, encaps and decaps, X25519) and writes one JSON response per line on stdout; it runs without network. See the README for the request format."
     }
   },
   "$defs": {
