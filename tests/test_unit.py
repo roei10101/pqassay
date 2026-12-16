@@ -412,6 +412,42 @@ class ReportEscapingTest(unittest.TestCase):
         self.assertIn("````\nerror: docker build failed:\n```\n# pwned\n````", report)
 
 
+class BuildRetryTest(unittest.TestCase):
+    def setUp(self):
+        self.calls = []
+        self.saved = (pqlitmus.docker, pqlitmus.MIRROR_SYNC_WAIT_S, pqlitmus.time.sleep)
+        pqlitmus.MIRROR_SYNC_WAIT_S = 0
+        pqlitmus.time.sleep = lambda s: None
+
+    def tearDown(self):
+        pqlitmus.docker, pqlitmus.MIRROR_SYNC_WAIT_S, pqlitmus.time.sleep = self.saved
+
+    def fake_docker(self, failures):
+        def docker(*args, **kwargs):
+            self.calls.append(args)
+            if failures:
+                raise pqlitmus.InfraError(failures.pop(0))
+        pqlitmus.docker = docker
+
+    def test_retries_a_mirror_sync(self):
+        self.fake_docker(["docker build failed:\nFile has unexpected size (1 != 2). "
+                          "Mirror sync in progress?"])
+        pqlitmus.build_image("t", Path("."))
+        self.assertEqual(len(self.calls), 2)
+
+    def test_gives_up_after_the_retries(self):
+        self.fake_docker(["Hash Sum mismatch"] * 5)
+        with self.assertRaises(pqlitmus.InfraError):
+            pqlitmus.build_image("t", Path("."))
+        self.assertEqual(len(self.calls), pqlitmus.MIRROR_SYNC_RETRIES + 1)
+
+    def test_does_not_retry_a_real_build_error(self):
+        self.fake_docker(["error: server.c:3: expected ';'"])
+        with self.assertRaises(pqlitmus.InfraError):
+            pqlitmus.build_image("t", Path("."))
+        self.assertEqual(len(self.calls), 1)
+
+
 class ConfigTest(unittest.TestCase):
     def test_valid(self):
         data = pqlitmus.parse_config_text(

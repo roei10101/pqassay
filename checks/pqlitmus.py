@@ -376,8 +376,31 @@ REGISTRY_ERROR_RE = re.compile(
     r"i/o timeout|TLS handshake timeout|connection reset", re.I)
 
 
+# apt fails with these while a distribution mirror is being updated; the
+# same build usually works half a minute later. Acquire::Retries does not
+# cover them, and they also hit the user's own Dockerfiles.
+MIRROR_SYNC_RE = re.compile(
+    r"Mirror sync in progress|Hash Sum mismatch|File has unexpected size", re.I)
+MIRROR_SYNC_RETRIES = 2
+MIRROR_SYNC_WAIT_S = 30
+
+
 def build_image(tag: str, context: Path, dockerfile: Path | None = None,
                 target: str | None = None) -> None:
+    """docker build, retrying on registry errors and package mirror syncs."""
+    for sync_attempt in range(MIRROR_SYNC_RETRIES + 1):
+        try:
+            return _build_image_once(tag, context, dockerfile, target)
+        except InfraError as exc:
+            if sync_attempt == MIRROR_SYNC_RETRIES or not MIRROR_SYNC_RE.search(str(exc)):
+                raise
+            log(f"a package mirror was mid-sync while building {tag}; retrying in "
+                f"{MIRROR_SYNC_WAIT_S}s ({sync_attempt + 2}/{MIRROR_SYNC_RETRIES + 1})")
+            time.sleep(MIRROR_SYNC_WAIT_S)
+
+
+def _build_image_once(tag: str, context: Path, dockerfile: Path | None,
+                      target: str | None) -> None:
     """docker build, retrying with another base registry on registry errors."""
     started = time.monotonic()
     log(f"building {tag} from {context}")
