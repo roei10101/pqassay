@@ -8,6 +8,9 @@ peers:
   * OpenSSL 3.5 (reference/openssl-3.5), which supports X25519MLKEM768
   * OpenSSL 3.0 (reference/legacy), which has no post-quantum key exchange
 
+An `ssh-server:` section adds SSH key exchange checks with OpenSSH clients;
+see ssh_kex.py.
+
 The result is written as JSON and as a Markdown report. Exit status:
 0 = all checks passed (warnings allowed), 1 = at least one check failed,
 2 = pqlitmus could not run the checks (configuration or infrastructure).
@@ -30,6 +33,12 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+
+# Check modules (ssh_kex) import this module as "pqlitmus". When it runs as a
+# script it is "__main__"; registering it under its own name keeps a single
+# copy, so exceptions and data classes are shared.
+if __name__ == "__main__":
+    sys.modules.setdefault("pqlitmus", sys.modules[__name__])
 
 HYBRID_GROUP = "X25519MLKEM768"
 # Groups a TLS stack may legitimately use for a classical fallback.
@@ -71,7 +80,12 @@ REFERENCE_IMAGES = {
     "rustls": ReferenceImage("rustls"),
     "java27": ReferenceImage("java", "java27"),
     "java21": ReferenceImage("java", "java21"),
+    # SSH: OpenSSH clients (and, for the SSH client role, servers).
+    "openssh-10": ReferenceImage("openssh-10"),
+    "openssh-9.6": ReferenceImage("openssh-9.6"),
+    "openssh-8.9": ReferenceImage("openssh-8.9"),
 }
+SSH_PEER_NAMES = ("openssh-10", "openssh-9.6", "openssh-8.9")
 # Local tag prefix for the peer matrix images ("pqlitmus/peer:go-tls", ...).
 PEER_IMAGE_PREFIX = "pqlitmus/peer:"
 
@@ -135,15 +149,21 @@ SERVER_PEER_PROFILES = [
 PROBE_TIMEOUT_S = 30
 READY_TIMEOUT_S = 30
 
-# Source patterns that usually configure TLS key exchange groups. Used only
-# to point the reader at likely relevant lines; never to decide pass/fail.
+# Source patterns that usually configure TLS key exchange groups or SSH key
+# exchange methods. Used only to point the reader at likely relevant lines;
+# never to decide pass/fail.
 CONFIG_HINT_PATTERNS = [
     r"set1_groups", r"set1_curves", r"set_groups", r"Groups\s*=",
     r"Curves\s*=", r"-groups\b", r"-curves\b", r"ssl_ecdh_curve",
     r"ssl_conf_command\s+Groups", r"CurvePreferences", r"ecdh_curve",
     r"SSLOpenSSLConfCmd\s+(Groups|Curves)", r"SSL_OP_CIPHER_SERVER_PREFERENCE",
     r"ServerPreference", r"\bTLS_GROUPS\b",
+    # SSH: OpenSSH/Dropbear config, Go x/crypto/ssh, libssh, paramiko, Apache MINA.
+    r"KexAlgorithms", r"KeyExchanges", r"SSH_BIND_OPTIONS_KEY_EXCHANGE",
+    r"SSH_OPTIONS_KEY_EXCHANGE", r"disabled_algorithms", r"setKeyExchangeFactories",
 ]
+# Files without a suffix that are worth searching.
+HINT_FILE_NAMES = {"Dockerfile", "sshd_config", "ssh_config"}
 HINT_FILE_SUFFIXES = {
     ".c", ".h", ".cc", ".cpp", ".hpp", ".go", ".rs", ".py", ".java", ".kt",
     ".js", ".ts", ".rb", ".php", ".cs", ".conf", ".cnf", ".cfg", ".ini",
@@ -180,6 +200,8 @@ class Config:
     strict: bool = False
     # Directory that holds the code under test; report paths are relative to it.
     source_root: Path = field(default_factory=Path.cwd)
+    # The application as an SSH server (key exchange checks, ssh_kex.py).
+    ssh_server: RoleConfig | None = None
 
 
 def _parse_scalar(raw: str) -> str:
@@ -279,7 +301,7 @@ def load_config(path: Path, source_root: Path | None = None) -> Config:
     if not path.is_file():
         raise ConfigError(f"configuration file not found: {path}")
     data = parse_config_text(path.read_text(encoding="utf-8"))
-    unknown = set(data) - {"version", "server", "client", "strict"}
+    unknown = set(data) - {"version", "server", "client", "ssh-server", "strict"}
     if unknown:
         raise ConfigError(f"unknown top-level keys: {', '.join(sorted(unknown))}")
     if str(data.get("version")) != "0":
@@ -287,8 +309,9 @@ def load_config(path: Path, source_root: Path | None = None) -> Config:
     strict_raw = str(data.get("strict", "false")).lower()
     if strict_raw not in ("true", "false"):
         raise ConfigError("'strict' must be true or false")
-    if "server" not in data and "client" not in data:
-        raise ConfigError("at least one of the 'server:' or 'client:' sections is required")
+    if not {"server", "client", "ssh-server"} & set(data):
+        raise ConfigError("at least one of the 'server:', 'client:' or 'ssh-server:' "
+                          "sections is required")
     if source_root is None:
         base = path.resolve().parent
         root = Path.cwd().resolve()
@@ -310,8 +333,10 @@ def load_config(path: Path, source_root: Path | None = None) -> Config:
               if "server" in data else None)
     client = (_load_role(base, root, "client", data["client"], False)
               if "client" in data else None)
+    ssh_server = (_load_role(base, root, "ssh-server", data["ssh-server"], True)
+                  if "ssh-server" in data else None)
     return Config(server=server, client=client, strict=strict_raw == "true",
-                  source_root=root)
+                  source_root=root, ssh_server=ssh_server)
 
 
 # --------------------------------------------------------------------------
@@ -886,7 +911,7 @@ def find_config_hints(root: Path, source_root: Path, limit: int = 15) -> list[st
             continue
         if any(parent.is_symlink() for parent in path.parents if _inside(parent, root)):
             continue
-        if path.suffix.lower() not in HINT_FILE_SUFFIXES and path.name != "Dockerfile":
+        if path.suffix.lower() not in HINT_FILE_SUFFIXES and path.name not in HINT_FILE_NAMES:
             continue
         try:
             if path.stat().st_size > 512 * 1024:
@@ -999,11 +1024,30 @@ def wait_for_listening_server(name: str) -> None:
 SERVER_PORT = 4433
 
 
-def run_client_probe(network: str, peer_image: str, peer: str, server_args: list[str],
+def run_client_probe(peer_image: str, peer: str, server_args: list[str],
                      app_image: str, server_dir: Path, ca_dir: Path) -> Probe:
-    """Start a reference server, let the application connect once, read the trace."""
+    """Start a reference server, let the application connect once, read the trace.
+
+    Every probe gets its own network. The reference server always has the
+    same alias, and on a shared network Docker's DNS can briefly still
+    resolve it to the previous probe's removed container, which makes the
+    application hang or talk to nothing.
+    """
     probe = Probe(peer=peer, peer_args=server_args, role="client")
-    name = f"pqlitmus-server-{uuid.uuid4().hex[:12]}"
+    run_id = uuid.uuid4().hex[:12]
+    network, name = f"pqlitmus-{run_id}", f"pqlitmus-server-{run_id}"
+    docker("network", "create", "--internal", network)
+    try:
+        return _run_client_probe_on(network, name, probe, peer_image, server_args,
+                                    app_image, server_dir, ca_dir)
+    finally:
+        docker("rm", "--force", name, check=False)
+        docker("network", "rm", network, check=False)
+
+
+def _run_client_probe_on(network: str, name: str, probe: Probe, peer_image: str,
+                         server_args: list[str], app_image: str, server_dir: Path,
+                         ca_dir: Path) -> Probe:
     docker("run", "--detach", "--name", name, "--network", network,
            "--network-alias", SERVER_HOST, "--cap-drop", "ALL",
            "--security-opt", "no-new-privileges",
@@ -1014,22 +1058,19 @@ def run_client_probe(network: str, peer_image: str, peer: str, server_args: list
            "s_server", "-accept", str(SERVER_PORT), "-www", "-trace",
            "-cert", "/pqlitmus/cert.pem", "-key", "/pqlitmus/key.pem", *server_args,
            timeout=60)
+    wait_for_listening_server(name)
     try:
-        wait_for_listening_server(name)
-        try:
-            proc = docker("run", "--rm", "--network", network, *_hardened_run_args(),
-                          "--env", f"PQLITMUS_HOST={SERVER_HOST}",
-                          "--env", f"PQLITMUS_PORT={SERVER_PORT}",
-                          "--env", "PQLITMUS_CA_FILE=/pqlitmus/ca.pem",
-                          "--volume", f"{ca_dir}:/pqlitmus:ro", app_image,
-                          timeout=PROBE_TIMEOUT_S, check=False)
-            app_exit, app_output = proc.returncode, proc.stdout + proc.stderr
-        except InfraError:
-            app_exit, app_output = -1, f"the application did not exit within {PROBE_TIMEOUT_S}s"
-        trace = docker("logs", name, check=False)
-        fill_client_probe(probe, trace.stdout + trace.stderr, app_exit, app_output)
-    finally:
-        docker("rm", "--force", name, check=False)
+        proc = docker("run", "--rm", "--network", network, *_hardened_run_args(),
+                      "--env", f"PQLITMUS_HOST={SERVER_HOST}",
+                      "--env", f"PQLITMUS_PORT={SERVER_PORT}",
+                      "--env", "PQLITMUS_CA_FILE=/pqlitmus/ca.pem",
+                      "--volume", f"{ca_dir}:/pqlitmus:ro", app_image,
+                      timeout=PROBE_TIMEOUT_S, check=False)
+        app_exit, app_output = proc.returncode, proc.stdout + proc.stderr
+    except InfraError:
+        app_exit, app_output = -1, f"the application did not exit within {PROBE_TIMEOUT_S}s"
+    trace = docker("logs", name, check=False)
+    fill_client_probe(probe, trace.stdout + trace.stderr, app_exit, app_output)
     return probe
 
 
@@ -1047,39 +1088,47 @@ def make_server_certificate(ref_image: str, server_dir: Path, ca_dir: Path) -> N
 
 
 def run_client_role(ref_image: str, legacy_image: str, app_image: str) -> list[CheckResult]:
-    network = f"pqlitmus-{uuid.uuid4().hex[:12]}"
     with tempfile.TemporaryDirectory(prefix="pqlitmus-") as tmp:
         server_dir, ca_dir = Path(tmp) / "server", Path(tmp) / "ca"
         server_dir.mkdir()
         ca_dir.mkdir()
         make_server_certificate(ref_image, server_dir, ca_dir)
-        docker("network", "create", "--internal", network)
-        try:
-            started = time.monotonic()
-            interop = run_client_probe(network, ref_image, "reference",
-                                       ["-groups", HYBRID_GROUP], app_image, server_dir, ca_dir)
-            fallback = run_client_probe(network, legacy_image, "legacy", [], app_image,
-                                        server_dir, ca_dir)
-            # A single tuple with client preference: the client's own order decides.
-            downgrade = run_client_probe(network, ref_image, "reference",
-                                         ["-groups", f"{HYBRID_GROUP}:X25519:P-256"],
-                                         app_image, server_dir, ca_dir)
-            log(f"client role: probes finished in {time.monotonic() - started:.1f}s")
-        finally:
-            docker("network", "rm", network, check=False)
+        started = time.monotonic()
+        interop = run_client_probe(ref_image, "reference",
+                                   ["-groups", HYBRID_GROUP], app_image, server_dir, ca_dir)
+        fallback = run_client_probe(legacy_image, "legacy", [], app_image,
+                                    server_dir, ca_dir)
+        # A single tuple with client preference: the client's own order decides.
+        downgrade = run_client_probe(ref_image, "reference",
+                                     ["-groups", f"{HYBRID_GROUP}:X25519:P-256"],
+                                     app_image, server_dir, ca_dir)
+        log(f"client role: probes finished in {time.monotonic() - started:.1f}s")
     return [check_client_interop(interop), check_client_fallback(fallback),
             check_client_downgrade(downgrade)]
 
 
+def ssh_peer_images(prefix: str) -> dict[str, str]:
+    """Local tags of the SSH reference clients, e.g. pqlitmus/ssh:openssh-10."""
+    return {name: f"{prefix}:{name}" for name in SSH_PEER_NAMES}
+
+
 def run_checks(cfg: Config, ref_image: str, legacy_image: str,
-               app_images: dict[str, str], build: bool, allow_pull: bool = True) -> dict:
+               app_images: dict[str, str], build: bool, allow_pull: bool = True,
+               ssh_images: dict[str, str] | None = None) -> dict:
+    tls = cfg.server is not None or cfg.client is not None
+    ssh_images = ssh_images or ssh_peer_images("pqlitmus/ssh")
     if build:
-        ensure_reference_image("reference", ref_image, allow_pull)
-        ensure_reference_image("legacy", legacy_image, allow_pull)
+        if tls:
+            ensure_reference_image("reference", ref_image, allow_pull)
+            ensure_reference_image("legacy", legacy_image, allow_pull)
         if cfg.server is not None:
             for name in sorted({prof.image for prof in SERVER_PEER_PROFILES}):
                 ensure_reference_image(name, peer_image_tag(name), allow_pull)
-        for role_name, role in (("server", cfg.server), ("client", cfg.client)):
+        if cfg.ssh_server is not None:
+            for name in SSH_PEER_NAMES:
+                ensure_reference_image(name, ssh_images[name], allow_pull)
+        for role_name, role in (("server", cfg.server), ("client", cfg.client),
+                                ("ssh-server", cfg.ssh_server)):
             if role is not None:
                 build_image(app_images[role_name], role.context, role.dockerfile)
 
@@ -1094,26 +1143,42 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
     if cfg.client is not None:
         checks += run_client_role(ref_image, legacy_image, app_images["client"])
         roles.append("client")
+    environment: dict = {}
+    if tls:
+        environment["reference"] = openssl_version(ref_image)
+        environment["legacy"] = openssl_version(legacy_image)
+    # As reported by each peer matrix client itself.
+    peers = {c.probe["peer"]: c.probe["peer_version"] for c in checks
+             if c.id.startswith("server.peer.") and c.probe["peer_version"]}
+    if peers:
+        environment["peers"] = peers
+    scope = []
+    if roles:
+        scope.append(f"TLS 1.3, X25519MLKEM768, application as {' and '.join(roles)}")
+    if cfg.ssh_server is not None:
+        import ssh_kex  # imported here: it imports this module
+        ssh_checks, ssh_log = ssh_kex.run_ssh_server_role(
+            cfg.ssh_server, ssh_images, app_images["ssh-server"], cfg.strict)
+        checks += ssh_checks
+        app_log = "\n".join(filter(None, [app_log, ssh_log]))
+        for name in SSH_PEER_NAMES:
+            environment[name] = ssh_kex.openssh_version(ssh_images[name])
+        scope.append(f"SSH key exchange, {ssh_kex.MLKEM_KEX}, application as SSH server")
 
     statuses = {c.status for c in checks}
-    contexts = sorted({r.context for r in (cfg.server, cfg.client) if r is not None})
+    contexts = sorted({r.context for r in (cfg.server, cfg.client, cfg.ssh_server)
+                       if r is not None})
     hints: list[str] = []
     for context in contexts:
         hints += [h for h in find_config_hints(context, cfg.source_root)
                   if h not in hints]
     return {
         "tool": "pqlitmus",
-        "scope": f"MVP 0: TLS 1.3, X25519MLKEM768, application as {' and '.join(roles)}",
+        "scope": "MVP 0: " + "; ".join(scope),
         "strict": cfg.strict,
         "overall": "fail" if "fail" in statuses else "pass",
         "checks": [asdict(c) for c in checks],
-        "environment": {
-            "reference": openssl_version(ref_image),
-            "legacy": openssl_version(legacy_image),
-            # As reported by each peer matrix client itself.
-            "peers": {c.probe["peer"]: c.probe["peer_version"] for c in checks
-                      if c.id.startswith("server.peer.") and c.probe["peer_version"]},
-        },
+        "environment": environment,
         "config_hints": hints[:15],
         "app_log_tail": app_log[-4000:],
     }
@@ -1219,7 +1284,7 @@ def code_block(lines) -> list[str]:
 
 
 def render_markdown(result: dict) -> str:
-    out = [REPORT_MARKER, "## pqlitmus: post-quantum TLS migration check", ""]
+    out = [REPORT_MARKER, "## pqlitmus: post-quantum migration check", ""]
     overall = result["overall"]
     if overall == "pass":
         out.append("**Result: ✅ all required checks passed.**")
@@ -1258,13 +1323,28 @@ def render_markdown(result: dict) -> str:
     problems = [c for c in result["checks"] if c["status"] != "pass"]
     for c in problems:
         p = c["probe"]
-        peer_kind = "Client" if p["role"] == "server" else "Server"
+        peer_kind = "Server" if p["role"] == "client" else "Client"
+        ssh = p["role"] == "ssh-server"
         out += [f"### {ICONS[c['status']]}: {c['title']}", "", c["details"], ""]
         out.append(f"- Reference {peer_kind.lower()}: {p['peer_desc']}")
-        if p.get("peer_version"):
-            out.append(f"- Peer version: {p['peer_version']}")
-        out.append(f"- Handshake: {'completed' if p['handshake_ok'] else 'failed'}"
-                   + (f", {p['protocol']}, group {p['group']}" if p["handshake_ok"] else ""))
+        if ssh:
+            if p["handshake_ok"]:
+                out.append(f"- Key exchange: completed, {p['group']}")
+            else:
+                out.append("- Key exchange: failed"
+                           + (f" after agreeing on {p['group']}" if p["group"] else ""))
+            if p.get("server_kex"):
+                # The server under test chose these names: keep only the
+                # characters SSH algorithm names use, so they cannot leave
+                # the code span.
+                offered = ",".join(re.sub(r"[^A-Za-z0-9@._+-]", "?", str(name))[:100]
+                                   for name in p["server_kex"][:40])
+                out.append(f"- Server offered: `{offered}`")
+        else:
+            if p.get("peer_version"):
+                out.append(f"- Peer version: {p['peer_version']}")
+            out.append(f"- Handshake: {'completed' if p['handshake_ok'] else 'failed'}"
+                       + (f", {p['protocol']}, group {p['group']}" if p["handshake_ok"] else ""))
         if p["role"] == "client" and p["app_exit"] is not None:
             out.append(f"- Application exit code: {p['app_exit']}")
         if p["errors"]:
@@ -1279,23 +1359,28 @@ def render_markdown(result: dict) -> str:
 
     if problems and result.get("config_hints"):
         out += ["### Where to look", "",
-                "Lines that look like TLS group configuration (found by a text search, so "
+                "Lines that look like key exchange configuration (found by a text search, so "
                 "this list may be incomplete or include unrelated lines):", ""]
         out += code_block(result["config_hints"])
         out += [""]
 
     env = result["environment"]
+    labels = {"reference": "Reference TLS peer", "legacy": "Legacy TLS peer",
+              "openssh-10": "SSH client", "openssh-9.6": "SSH client",
+              "openssh-8.9": "SSH client"}
+    out += ["<details><summary>How this was tested</summary>", ""]
+    for key, value in env.items():
+        if key == "peers":
+            out.append(f"- Peer matrix: {', '.join(sorted(set(value.values())))}")
+        else:
+            out.append(f"- {labels.get(key, key)}: {value}")
     out += [
-        "<details><summary>How this was tested</summary>", "",
-        f"- Reference peer: {env['reference']}",
-        f"- Legacy peer: {env['legacy']}",
-        *([f"- Peer matrix: {', '.join(sorted(set(env['peers'].values())))}"]
-          if env.get("peers") else []),
         "- The application ran in a container on an internal Docker network with no "
         "outside network access and no secrets.",
-        "- The downgrade checks look at which group honest peers end up with. "
+        "- The downgrade checks look at which key exchange honest peers end up with. "
         "They do not simulate an active attacker on the network.",
-        "- Not covered yet: SSH, signatures, and known-answer tests of key derivation.",
+        "- Not covered yet: SSH client role, signatures, and known-answer tests of "
+        "key derivation.",
         "", "</details>", "",
     ]
     return "\n".join(out) + "\n"
@@ -1309,8 +1394,10 @@ def run_base_checks(args: argparse.Namespace, run_tag: str) -> dict:
         base_cfg = load_config(args.config)
         return run_checks(base_cfg, args.ref_image, args.legacy_image,
                           {"server": f"pqlitmus/app-under-test:base-server-{run_tag}",
-                           "client": f"pqlitmus/app-under-test:base-client-{run_tag}"},
-                          build=True, allow_pull=not args.no_pull)
+                           "client": f"pqlitmus/app-under-test:base-client-{run_tag}",
+                           "ssh-server": f"pqlitmus/app-under-test:base-ssh-server-{run_tag}"},
+                          build=True, allow_pull=not args.no_pull,
+                          ssh_images=ssh_peer_images(args.ssh_image_prefix))
     except (ConfigError, InfraError) as exc:
         log(f"base branch checks could not run: {str(exc).splitlines()[0]}")
         return {"overall": "error", "error": str(exc)}
@@ -1334,6 +1421,10 @@ def main(argv: list[str] | None = None) -> int:
                     help="tag for the server-role application image (or the only role)")
     ap.add_argument("--client-app-image", default=None,
                     help="tag for the client-role application image when both roles are set")
+    ap.add_argument("--ssh-app-image", default=None,
+                    help="tag for the ssh-server application image when other roles are set")
+    ap.add_argument("--ssh-image-prefix", default="pqlitmus/ssh",
+                    help="local tag prefix of the SSH reference clients (<prefix>:openssh-10)")
     ap.add_argument("--no-build", action="store_true",
                     help="use existing images instead of building them")
     ap.add_argument("--no-pull", action="store_true",
@@ -1359,11 +1450,20 @@ def main(argv: list[str] | None = None) -> int:
         client_image = (args.client_app_image
                         or (args.app_image if cfg.server is None else None)
                         or f"pqlitmus/app-under-test:client-{run_tag}")
+        ssh_image = (args.ssh_app_image
+                     or (args.app_image if cfg.server is None and cfg.client is None else None)
+                     or f"pqlitmus/app-under-test:ssh-server-{run_tag}")
         if args.no_build and cfg.server and cfg.client and not args.client_app_image:
             raise ConfigError("--no-build with both roles requires --client-app-image")
+        if (args.no_build and cfg.ssh_server and (cfg.server or cfg.client)
+                and not args.ssh_app_image):
+            raise ConfigError("--no-build with ssh-server and a TLS role requires "
+                              "--ssh-app-image")
         result = run_checks(cfg, args.ref_image, args.legacy_image,
-                            {"server": server_image, "client": client_image},
-                            build=not args.no_build, allow_pull=not args.no_pull)
+                            {"server": server_image, "client": client_image,
+                             "ssh-server": ssh_image},
+                            build=not args.no_build, allow_pull=not args.no_pull,
+                            ssh_images=ssh_peer_images(args.ssh_image_prefix))
         code = 0 if result["overall"] == "pass" else 1
         if args.compare_base:
             result["comparison"] = compare_results(
@@ -1371,7 +1471,7 @@ def main(argv: list[str] | None = None) -> int:
     except (ConfigError, InfraError) as exc:
         kind = "configuration error" if isinstance(exc, ConfigError) else "error"
         result = {"tool": "pqlitmus", "overall": "error",
-                  "scope": "MVP 0: TLS 1.3, X25519MLKEM768",
+                  "scope": "MVP 0",
                   "error": f"{kind}: {exc}", "checks": []}
         code = 2
 
