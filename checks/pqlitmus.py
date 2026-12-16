@@ -8,8 +8,8 @@ peers:
   * OpenSSL 3.5 (reference/openssl-3.5), which supports X25519MLKEM768
   * OpenSSL 3.0 (reference/legacy), which has no post-quantum key exchange
 
-An `ssh-server:` section adds SSH key exchange checks with OpenSSH clients;
-see ssh_kex.py.
+`ssh-server:` and `ssh-client:` sections add SSH key exchange checks against
+OpenSSH; see ssh_kex.py.
 
 The result is written as JSON and as a Markdown report. Exit status:
 0 = all checks passed (warnings allowed), 1 = at least one check failed,
@@ -114,6 +114,8 @@ class Config:
     source_root: Path = field(default_factory=Path.cwd)
     # The application as an SSH server (key exchange checks, ssh_kex.py).
     ssh_server: RoleConfig | None = None
+    # The application as an SSH client.
+    ssh_client: RoleConfig | None = None
 
 
 def _parse_scalar(raw: str) -> str:
@@ -213,7 +215,7 @@ def load_config(path: Path, source_root: Path | None = None) -> Config:
     if not path.is_file():
         raise ConfigError(f"configuration file not found: {path}")
     data = parse_config_text(path.read_text(encoding="utf-8"))
-    unknown = set(data) - {"version", "server", "client", "ssh-server", "strict"}
+    unknown = set(data) - {"version", "server", "client", "ssh-server", "ssh-client", "strict"}
     if unknown:
         raise ConfigError(f"unknown top-level keys: {', '.join(sorted(unknown))}")
     if str(data.get("version")) != "0":
@@ -221,9 +223,9 @@ def load_config(path: Path, source_root: Path | None = None) -> Config:
     strict_raw = str(data.get("strict", "false")).lower()
     if strict_raw not in ("true", "false"):
         raise ConfigError("'strict' must be true or false")
-    if not {"server", "client", "ssh-server"} & set(data):
-        raise ConfigError("at least one of the 'server:', 'client:' or 'ssh-server:' "
-                          "sections is required")
+    if not {"server", "client", "ssh-server", "ssh-client"} & set(data):
+        raise ConfigError("at least one of the 'server:', 'client:', 'ssh-server:' or "
+                          "'ssh-client:' sections is required")
     if source_root is None:
         base = path.resolve().parent
         root = Path.cwd().resolve()
@@ -247,8 +249,10 @@ def load_config(path: Path, source_root: Path | None = None) -> Config:
               if "client" in data else None)
     ssh_server = (_load_role(base, root, "ssh-server", data["ssh-server"], True)
                   if "ssh-server" in data else None)
+    ssh_client = (_load_role(base, root, "ssh-client", data["ssh-client"], False)
+                  if "ssh-client" in data else None)
     return Config(server=server, client=client, strict=strict_raw == "true",
-                  source_root=root, ssh_server=ssh_server)
+                  source_root=root, ssh_server=ssh_server, ssh_client=ssh_client)
 
 
 # --------------------------------------------------------------------------
@@ -902,11 +906,12 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
         if tls:
             ensure_reference_image("reference", ref_image, allow_pull)
             ensure_reference_image("legacy", legacy_image, allow_pull)
-        if cfg.ssh_server is not None:
+        if cfg.ssh_server is not None or cfg.ssh_client is not None:
             for name in SSH_PEER_NAMES:
                 ensure_reference_image(name, ssh_images[name], allow_pull)
         for role_name, role in (("server", cfg.server), ("client", cfg.client),
-                                ("ssh-server", cfg.ssh_server)):
+                                ("ssh-server", cfg.ssh_server),
+                                ("ssh-client", cfg.ssh_client)):
             if role is not None:
                 build_image(app_images[role_name], role.context, role.dockerfile)
 
@@ -928,19 +933,26 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
     scope = []
     if roles:
         scope.append(f"TLS 1.3, X25519MLKEM768, application as {' and '.join(roles)}")
-    if cfg.ssh_server is not None:
+    ssh_roles = []
+    if cfg.ssh_server is not None or cfg.ssh_client is not None:
         import ssh_kex  # imported here: it imports this module
-        ssh_checks, ssh_log = ssh_kex.run_ssh_server_role(
-            cfg.ssh_server, ssh_images, app_images["ssh-server"], cfg.strict)
-        checks += ssh_checks
-        app_log = "\n".join(filter(None, [app_log, ssh_log]))
+        if cfg.ssh_server is not None:
+            ssh_checks, ssh_log = ssh_kex.run_ssh_server_role(
+                cfg.ssh_server, ssh_images, app_images["ssh-server"], cfg.strict)
+            checks += ssh_checks
+            app_log = "\n".join(filter(None, [app_log, ssh_log]))
+            ssh_roles.append("SSH server")
+        if cfg.ssh_client is not None:
+            checks += ssh_kex.run_ssh_client_role(ssh_images, app_images["ssh-client"])
+            ssh_roles.append("SSH client")
         for name in SSH_PEER_NAMES:
             environment[name] = ssh_kex.openssh_version(ssh_images[name])
-        scope.append(f"SSH key exchange, {ssh_kex.MLKEM_KEX}, application as SSH server")
+        scope.append(f"SSH key exchange, {ssh_kex.MLKEM_KEX}, application as "
+                     + " and ".join(ssh_roles))
 
     statuses = {c.status for c in checks}
-    contexts = sorted({r.context for r in (cfg.server, cfg.client, cfg.ssh_server)
-                       if r is not None})
+    contexts = sorted({r.context for r in (cfg.server, cfg.client, cfg.ssh_server,
+                                           cfg.ssh_client) if r is not None})
     hints: list[str] = []
     for context in contexts:
         hints += [h for h in find_config_hints(context, cfg.source_root)
@@ -990,8 +1002,9 @@ def render_markdown(result: dict) -> str:
     problems = [c for c in result["checks"] if c["status"] != "pass"]
     for c in problems:
         p = c["probe"]
-        peer_kind = "Server" if p["role"] == "client" else "Client"
-        ssh = p["role"] == "ssh-server"
+        app_is_client = p["role"] in ("client", "ssh-client")
+        peer_kind = "Server" if app_is_client else "Client"
+        ssh = p["role"].startswith("ssh-")
         out += [f"### {ICONS[c['status']]}: {c['title']}", "", c["details"], ""]
         out.append(f"- Reference {peer_kind.lower()}: {p['peer_desc']}")
         if ssh:
@@ -1002,16 +1015,18 @@ def render_markdown(result: dict) -> str:
                            + (f" after agreeing on {p['group']}" if p["group"] else ""))
             if p.get("server_kex"):
                 out.append(f"- Server offered: `{','.join(p['server_kex'])}`")
+            if p.get("client_kex"):
+                out.append(f"- Application offered: `{','.join(p['client_kex'])}`")
         else:
             out.append(f"- Handshake: {'completed' if p['handshake_ok'] else 'failed'}"
                        + (f", {p['protocol']}, group {p['group']}" if p["handshake_ok"] else ""))
-        if p["role"] == "client" and p["app_exit"] is not None:
+        if app_is_client and p["app_exit"] is not None:
             out.append(f"- Application exit code: {p['app_exit']}")
         if p["errors"]:
             out += ["", f"<details><summary>{peer_kind} errors</summary>", "", "```"]
             out += p["errors"][:10]
             out += ["```", "</details>"]
-        if p["role"] == "client" and p["app_output"]:
+        if app_is_client and p["app_output"]:
             out += ["", "<details><summary>Application output</summary>", "", "```"]
             out += p["app_output"].splitlines()[-15:]
             out += ["```", "</details>"]
@@ -1035,8 +1050,7 @@ def render_markdown(result: dict) -> str:
         "outside network access and no secrets.",
         "- The downgrade checks look at which key exchange honest peers end up with. "
         "They do not simulate an active attacker on the network.",
-        "- Not covered yet: SSH client role, signatures, and known-answer tests of "
-        "key derivation.",
+        "- Not covered yet: signatures and known-answer tests of key derivation.",
         "", "</details>", "",
     ]
     return "\n".join(out) + "\n"
@@ -1059,6 +1073,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="tag for the client-role application image when both roles are set")
     ap.add_argument("--ssh-app-image", default=None,
                     help="tag for the ssh-server application image when other roles are set")
+    ap.add_argument("--ssh-client-app-image", default=None,
+                    help="tag for the ssh-client application image when other roles are set")
     ap.add_argument("--ssh-image-prefix", default="pqlitmus/ssh",
                     help="local tag prefix of the SSH reference clients (<prefix>:openssh-10)")
     ap.add_argument("--no-build", action="store_true",
@@ -1087,13 +1103,21 @@ def main(argv: list[str] | None = None) -> int:
                      or f"pqlitmus/app-under-test:ssh-server-{run_tag}")
         if args.no_build and cfg.server and cfg.client and not args.client_app_image:
             raise ConfigError("--no-build with both roles requires --client-app-image")
+        only_ssh_client = not (cfg.server or cfg.client or cfg.ssh_server)
+        ssh_client_image = (args.ssh_client_app_image
+                            or (args.app_image if only_ssh_client else None)
+                            or f"pqlitmus/app-under-test:ssh-client-{run_tag}")
         if (args.no_build and cfg.ssh_server and (cfg.server or cfg.client)
                 and not args.ssh_app_image):
             raise ConfigError("--no-build with ssh-server and a TLS role requires "
                               "--ssh-app-image")
+        if args.no_build and cfg.ssh_client and not only_ssh_client \
+                and not args.ssh_client_app_image:
+            raise ConfigError("--no-build with ssh-client and another role requires "
+                              "--ssh-client-app-image")
         result = run_checks(cfg, args.ref_image, args.legacy_image,
                             {"server": server_image, "client": client_image,
-                             "ssh-server": ssh_image},
+                             "ssh-server": ssh_image, "ssh-client": ssh_client_image},
                             build=not args.no_build, allow_pull=not args.no_pull,
                             ssh_images=ssh_peer_images(args.ssh_image_prefix))
         code = 0 if result["overall"] == "pass" else 1
