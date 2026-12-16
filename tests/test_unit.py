@@ -422,6 +422,90 @@ class CompareBaseTest(unittest.TestCase):
         self.assertIn("no check changed its result", pqlitmus.render_markdown(head))
 
 
+class ReportEscapingTest(unittest.TestCase):
+    HOSTILE = ("normal line\n```\n## Injected heading\n</details><img src=x onerror=alert(1)>\n"
+               "\x1b[31m::error::fake\x1b[0m @someone\n" + "A" * 5000)
+
+    def report_for(self, app_output):
+        probe = failed_probe(role="client", peer="legacy", app_exit=0)
+        probe.app_output = app_output
+        check = pqlitmus.asdict(pqlitmus.check_client_fallback(probe))
+        result = {"overall": "fail", "checks": [check], "scope": "test", "strict": False,
+                  "environment": {"reference": "ref", "legacy": "legacy"},
+                  "config_hints": ["src/app.c:3: ```` sneaky"]}
+        return pqlitmus.render_markdown(result)
+
+    def test_untrusted_text_cannot_close_the_code_block(self):
+        report = self.report_for(self.HOSTILE)
+        lines = report.splitlines()
+        start = lines.index("<details><summary>Application output</summary>") + 2
+        fence = lines[start]
+        self.assertGreater(len(fence), 3)
+        end = lines.index(fence, start + 1)
+        block = lines[start + 1:end]
+        self.assertIn("## Injected heading", block)
+        self.assertIn("</details><img src=x onerror=alert(1)>", block)
+        self.assertEqual(lines[end + 1], "</details>")
+
+    def test_control_characters_and_long_lines(self):
+        report = self.report_for(self.HOSTILE)
+        self.assertNotIn("\x1b", report)
+        self.assertIn("::error::fake @someone", report)
+        self.assertIn("A" * pqlitmus.MAX_LINE_CHARS + " [line truncated]", report)
+        self.assertNotIn("A" * (pqlitmus.MAX_LINE_CHARS + 1), report)
+
+    def test_source_hints_are_fenced_too(self):
+        report = self.report_for("")
+        self.assertIn("`````\nsrc/app.c:3: ```` sneaky\n`````", report)
+
+    def test_long_blocks_keep_the_tail(self):
+        block = pqlitmus.code_block([str(i) for i in range(100)])
+        self.assertEqual(block[1], "[40 earlier lines omitted]")
+        self.assertEqual(block[-2], "99")
+
+    def test_error_report_is_fenced(self):
+        result = {"overall": "error", "scope": "test", "checks": [],
+                  "error": "error: docker build failed:\n```\n# pwned"}
+        report = pqlitmus.render_markdown(result)
+        self.assertIn("````\nerror: docker build failed:\n```\n# pwned\n````", report)
+
+
+class BuildRetryTest(unittest.TestCase):
+    def setUp(self):
+        self.calls = []
+        self.saved = (pqlitmus.docker, pqlitmus.MIRROR_SYNC_WAIT_S, pqlitmus.time.sleep)
+        pqlitmus.MIRROR_SYNC_WAIT_S = 0
+        pqlitmus.time.sleep = lambda s: None
+
+    def tearDown(self):
+        pqlitmus.docker, pqlitmus.MIRROR_SYNC_WAIT_S, pqlitmus.time.sleep = self.saved
+
+    def fake_docker(self, failures):
+        def docker(*args, **kwargs):
+            self.calls.append(args)
+            if failures:
+                raise pqlitmus.InfraError(failures.pop(0))
+        pqlitmus.docker = docker
+
+    def test_retries_a_mirror_sync(self):
+        self.fake_docker(["docker build failed:\nFile has unexpected size (1 != 2). "
+                          "Mirror sync in progress?"])
+        pqlitmus.build_image("t", Path("."))
+        self.assertEqual(len(self.calls), 2)
+
+    def test_gives_up_after_the_retries(self):
+        self.fake_docker(["Hash Sum mismatch"] * 5)
+        with self.assertRaises(pqlitmus.InfraError):
+            pqlitmus.build_image("t", Path("."))
+        self.assertEqual(len(self.calls), pqlitmus.MIRROR_SYNC_RETRIES + 1)
+
+    def test_does_not_retry_a_real_build_error(self):
+        self.fake_docker(["error: server.c:3: expected ';'"])
+        with self.assertRaises(pqlitmus.InfraError):
+            pqlitmus.build_image("t", Path("."))
+        self.assertEqual(len(self.calls), 1)
+
+
 class ConfigTest(unittest.TestCase):
     def test_valid(self):
         data = pqlitmus.parse_config_text(

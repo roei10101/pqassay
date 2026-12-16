@@ -21,6 +21,7 @@ sys.path.insert(0, str(ROOT / "checks"))
 import pqlitmus  # noqa: E402
 REF = "pqlitmus/reference:openssl-3.5"
 LEGACY = "pqlitmus/legacy:openssl-3.0"
+SSH_PREFIX = "pqlitmus/ssh"
 
 
 def build(tag, context):
@@ -53,7 +54,7 @@ def main():
     started = time.monotonic()
     # Reference peers: pulled from GHCR when an image built from exactly
     # these files is published there, built locally otherwise.
-    tags = {"reference": REF, "legacy": LEGACY}
+    tags = {"reference": REF, "legacy": LEGACY, **pqlitmus.ssh_peer_images(SSH_PREFIX)}
     for name in pqlitmus.REFERENCE_IMAGES:
         try:
             pqlitmus.ensure_reference_image(name, tags.get(name, pqlitmus.peer_image_tag(name)),
@@ -74,6 +75,7 @@ def main():
                 [sys.executable, str(RUNNER), "--no-build",
                  "--config", str(config),
                  "--ref-image", REF, "--legacy-image", LEGACY,
+                 "--ssh-image-prefix", SSH_PREFIX,
                  "--app-image", f"pqlitmus-example/{config.parent.name}",
                  "--json-out", str(out)],
                 capture_output=True, text=True)
