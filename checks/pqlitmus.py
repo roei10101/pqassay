@@ -908,10 +908,70 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
 
 
 # --------------------------------------------------------------------------
+# Base-branch comparison
+# --------------------------------------------------------------------------
+
+FAILING = {"fail"}
+
+
+def compare_results(head: dict, base: dict) -> dict:
+    """Classify each head check against the same check on the base branch.
+
+    change is one of: "new-failure" (failing now, not failing on the base),
+    "fixed" (failing on the base, not failing now), "still-failing",
+    "unchanged" (not failing on either side), or "new-check" (no such
+    check on the base, e.g. a role that the base configuration lacks).
+    """
+    if base.get("overall") == "error":
+        return {"base_overall": "error", "error": base.get("error", "unknown error"),
+                "changes": {}, "counts": {}}
+    base_status = {c["id"]: c["status"] for c in base.get("checks", [])}
+    changes: dict[str, dict] = {}
+    counts: dict[str, int] = {}
+    for check in head.get("checks", []):
+        before = base_status.get(check["id"])
+        now_failing = check["status"] in FAILING
+        if before is None:
+            change = "new-check"
+        elif now_failing and before not in FAILING:
+            change = "new-failure"
+        elif not now_failing and before in FAILING:
+            change = "fixed"
+        elif now_failing:
+            change = "still-failing"
+        else:
+            change = "unchanged"
+        changes[check["id"]] = {"base": before, "change": change}
+        counts[change] = counts.get(change, 0) + 1
+    return {"base_overall": base.get("overall"), "changes": changes, "counts": counts}
+
+
+# --------------------------------------------------------------------------
 # Report
 # --------------------------------------------------------------------------
 
 ICONS = {"pass": "✅ Pass", "fail": "❌ Fail", "warn": "⚠️ Warning", "error": "⛔ Error"}
+
+
+CHANGE_NOTES = {"new-failure": " (new in this PR)", "fixed": " (fixed by this PR)"}
+
+
+def _comparison_headline(comparison: dict) -> str:
+    if comparison.get("base_overall") == "error":
+        return ("Comparison with the base branch: not available, because the checks "
+                "could not run on the base branch.")
+    counts = comparison.get("counts", {})
+    parts = []
+    if counts.get("new-failure"):
+        parts.append(f"introduces {counts['new-failure']} new failure(s)")
+    if counts.get("fixed"):
+        parts.append(f"fixes {counts['fixed']} failure(s)")
+    if counts.get("still-failing"):
+        parts.append(f"leaves {counts['still-failing']} failure(s) that already exist "
+                     "on the base branch")
+    if not parts:
+        return "Compared with the base branch: no check changed its result."
+    return "Compared with the base branch, this PR " + ", ".join(parts) + "."
 
 
 def render_markdown(result: dict) -> str:
@@ -924,6 +984,9 @@ def render_markdown(result: dict) -> str:
     else:
         out.append("**Result: ⛔ pqlitmus could not run the checks.** Nothing was verified.")
     out.append("")
+    comparison = result.get("comparison")
+    if comparison and overall != "error":
+        out += [_comparison_headline(comparison), ""]
     out.append(f"Scope: {result['scope']}."
                + (" Strict mode is on." if result.get("strict") else ""))
     out.append("")
@@ -932,9 +995,20 @@ def render_markdown(result: dict) -> str:
         out += ["```", result.get("error", "unknown error"), "```", ""]
         return "\n".join(out) + "\n"
 
-    out += ["| Check | Result | What happened |", "| --- | --- | --- |"]
-    for c in result["checks"]:
-        out.append(f"| {c['title']} | {ICONS[c['status']]} | {c['summary']} |")
+    changes = comparison.get("changes", {}) if comparison else {}
+    if changes:
+        out += ["| Check | Result | Base branch | What happened |",
+                "| --- | --- | --- | --- |"]
+        for c in result["checks"]:
+            entry = changes.get(c["id"], {})
+            before = ICONS.get(entry.get("base"), "not run")
+            note = CHANGE_NOTES.get(entry.get("change"), "")
+            out.append(f"| {c['title']} | {ICONS[c['status']]}{note} | {before} | "
+                       f"{c['summary']} |")
+    else:
+        out += ["| Check | Result | What happened |", "| --- | --- | --- |"]
+        for c in result["checks"]:
+            out.append(f"| {c['title']} | {ICONS[c['status']]} | {c['summary']} |")
     out.append("")
 
     problems = [c for c in result["checks"] if c["status"] != "pass"]
@@ -979,6 +1053,21 @@ def render_markdown(result: dict) -> str:
     return "\n".join(out) + "\n"
 
 
+def run_base_checks(args: argparse.Namespace, run_tag: str) -> dict:
+    """Run the same checks on the base checkout. Never raises: a base branch
+    that cannot be checked only disables the comparison."""
+    log("running the checks on the base branch for comparison")
+    try:
+        base_cfg = load_config(args.config)
+        return run_checks(base_cfg, args.ref_image, args.legacy_image,
+                          {"server": f"pqlitmus/app-under-test:base-server-{run_tag}",
+                           "client": f"pqlitmus/app-under-test:base-client-{run_tag}"},
+                          build=True, allow_pull=not args.no_pull)
+    except (ConfigError, InfraError) as exc:
+        log(f"base branch checks could not run: {str(exc).splitlines()[0]}")
+        return {"overall": "error", "error": str(exc)}
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--config", default="pqlitmus.yml", type=Path,
@@ -986,6 +1075,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--source", type=Path, default=None,
                     help="secure mode: directory with a checkout of the code under test; "
                          "the config file is read from the current (trusted) checkout")
+    ap.add_argument("--compare-base", action="store_true",
+                    help="with --source: also run the checks on the base checkout (the "
+                         "current directory) and report what the pull request changed")
     ap.add_argument("--json-out", type=Path, help="write the JSON result here")
     ap.add_argument("--markdown-out", type=Path, help="write the Markdown report here")
     ap.add_argument("--ref-image", default="pqlitmus/reference:openssl-3.5")
@@ -1008,6 +1100,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.no_build and not args.app_image:
         ap.error("--no-build requires --app-image")
+    if args.compare_base and (args.source is None or args.no_build):
+        ap.error("--compare-base requires --source and cannot be used with --no-build")
     run_tag = uuid.uuid4().hex[:12]
     try:
         cfg = load_config(args.config, args.source)
@@ -1021,6 +1115,9 @@ def main(argv: list[str] | None = None) -> int:
                             {"server": server_image, "client": client_image},
                             build=not args.no_build, allow_pull=not args.no_pull)
         code = 0 if result["overall"] == "pass" else 1
+        if args.compare_base:
+            result["comparison"] = compare_results(
+                result, run_base_checks(args, run_tag))
     except (ConfigError, InfraError) as exc:
         kind = "configuration error" if isinstance(exc, ConfigError) else "error"
         result = {"tool": "pqlitmus", "overall": "error",
