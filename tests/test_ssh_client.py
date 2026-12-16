@@ -100,5 +100,68 @@ class SshClientChecksTest(unittest.TestCase):
         self.assertIn("- Application exit code: 255", report)
 
 
+# Real stdout of the Go x/crypto/ssh server peer (reference/go-ssh, -serve)
+# while examples connected to it.
+GO_SERVER_PQ = ('{"peer":"Go x/crypto/ssh v0.62.0 (go1.27.5)","ok":true,'
+                '"kex":"mlkem768x25519-sha256","authenticated":true}')
+GO_SERVER_CLASSICAL = ('{"peer":"Go x/crypto/ssh v0.62.0 (go1.27.5)","ok":true,'
+                       '"kex":"curve25519-sha256","authenticated":true}')
+GO_SERVER_NO_COMMON = (
+    '{"peer":"Go x/crypto/ssh v0.62.0 (go1.27.5)","ok":false,"error":"ssh: no common '
+    'algorithm for key exchange; we offered: [\\"ecdh-sha2-nistp384\\" \\"ecdh-sha2-nistp521\\" '
+    '\\"curve25519-sha256\\" \\"curve25519-sha256@libssh.org\\" \\"ecdh-sha2-nistp256\\" '
+    '\\"diffie-hellman-group14-sha256\\" \\"diffie-hellman-group14-sha1\\" '
+    '\\"kex-strict-s-v00@openssh.com\\"], peer offered: [\\"mlkem768x25519-sha256\\" '
+    '\\"ext-info-c\\" \\"kex-strict-c-v00@openssh.com\\"]"}')
+DEFAULT, CLASSICAL = ssh_kex.SSH_CLIENT_PEER_PROFILES
+
+
+def go_probe(stdout, app_exit, profile=DEFAULT):
+    p = ssh_kex.SshProbe(peer=profile.id, peer_args=list(profile.args), role="ssh-client")
+    ssh_kex.fill_ssh_client_peer_probe(p, stdout, "ssh-probe: listening on port 2222\n",
+                                       app_exit, "")
+    return p
+
+
+class SshClientPeerMatrixTest(unittest.TestCase):
+    def test_parses_the_go_server_result(self):
+        p = go_probe(GO_SERVER_PQ, 0)
+        self.assertTrue(p.handshake_ok)
+        self.assertTrue(p.authenticated)
+        self.assertEqual(p.group, "mlkem768x25519-sha256")
+        self.assertEqual(p.peer_version, "Go x/crypto/ssh v0.62.0 (go1.27.5)")
+
+    def test_migrated_client_passes_both_servers(self):
+        self.assertEqual(ssh_kex.check_ssh_client_peer(DEFAULT, go_probe(GO_SERVER_PQ, 0)).status,
+                         "pass")
+        result = ssh_kex.check_ssh_client_peer(CLASSICAL,
+                                               go_probe(GO_SERVER_CLASSICAL, 0, CLASSICAL))
+        self.assertEqual((result.id, result.status), ("ssh-client.peer.go-classical", "pass"))
+
+    def test_classical_kex_with_a_pq_capable_server_fails(self):
+        result = ssh_kex.check_ssh_client_peer(DEFAULT, go_probe(GO_SERVER_CLASSICAL, 0))
+        self.assertEqual(result.status, "fail")
+        self.assertIn("client's order decides", result.details)
+
+    def test_no_classical_fallback_fails_and_reports_the_offer(self):
+        p = go_probe(GO_SERVER_NO_COMMON, 255, CLASSICAL)
+        self.assertFalse(p.handshake_ok)
+        self.assertEqual(p.client_kex, ["mlkem768x25519-sha256"])
+        result = ssh_kex.check_ssh_client_peer(CLASSICAL, p)
+        self.assertEqual(result.status, "fail")
+        self.assertIn("Keep classical methods", result.details)
+
+    def test_exit_code_must_match_the_server_result(self):
+        result = ssh_kex.check_ssh_client_peer(CLASSICAL,
+                                               go_probe(GO_SERVER_NO_COMMON, 0, CLASSICAL))
+        self.assertEqual(result.status, "fail")
+        self.assertIn("exited 0", result.summary)
+
+    def test_no_connection(self):
+        p = go_probe("", 1)
+        self.assertEqual(p.errors, ["the server never received a connection from the application"])
+        self.assertEqual(ssh_kex.check_ssh_client_peer(DEFAULT, p).status, "fail")
+
+
 if __name__ == "__main__":
     unittest.main()

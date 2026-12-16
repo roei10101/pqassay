@@ -1218,7 +1218,8 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
             if name.startswith("openssh-"):
                 environment[name] = ssh_kex.openssh_version(ssh_images[name])
         ssh_peers = {c.probe["peer"]: c.probe["peer_version"] for c in checks
-                     if c.id.startswith("ssh-server.peer.") and c.probe["peer_version"]}
+                     if ".peer." in c.id and c.id.startswith("ssh-")
+                     and c.probe["peer_version"]}
         if ssh_peers:
             environment["ssh_peers"] = ssh_peers
         scope.append(f"SSH key exchange, {ssh_kex.MLKEM_KEX}, application as "
