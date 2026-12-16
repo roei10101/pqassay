@@ -380,8 +380,31 @@ REGISTRY_ERROR_RE = re.compile(
     r"i/o timeout|TLS handshake timeout|connection reset", re.I)
 
 
+# apt fails with these while a distribution mirror is being updated; the
+# same build usually works half a minute later. Acquire::Retries does not
+# cover them, and they also hit the user's own Dockerfiles.
+MIRROR_SYNC_RE = re.compile(
+    r"Mirror sync in progress|Hash Sum mismatch|File has unexpected size", re.I)
+MIRROR_SYNC_RETRIES = 2
+MIRROR_SYNC_WAIT_S = 30
+
+
 def build_image(tag: str, context: Path, dockerfile: Path | None = None,
                 target: str | None = None) -> None:
+    """docker build, retrying on registry errors and package mirror syncs."""
+    for sync_attempt in range(MIRROR_SYNC_RETRIES + 1):
+        try:
+            return _build_image_once(tag, context, dockerfile, target)
+        except InfraError as exc:
+            if sync_attempt == MIRROR_SYNC_RETRIES or not MIRROR_SYNC_RE.search(str(exc)):
+                raise
+            log(f"a package mirror was mid-sync while building {tag}; retrying in "
+                f"{MIRROR_SYNC_WAIT_S}s ({sync_attempt + 2}/{MIRROR_SYNC_RETRIES + 1})")
+            time.sleep(MIRROR_SYNC_WAIT_S)
+
+
+def _build_image_once(tag: str, context: Path, dockerfile: Path | None,
+                      target: str | None) -> None:
     """docker build, retrying with another base registry on registry errors."""
     started = time.monotonic()
     log(f"building {tag} from {context}")
@@ -1028,11 +1051,30 @@ def wait_for_listening_server(name: str) -> None:
 SERVER_PORT = 4433
 
 
-def run_client_probe(network: str, peer_image: str, peer: str, server_args: list[str],
+def run_client_probe(peer_image: str, peer: str, server_args: list[str],
                      app_image: str, server_dir: Path, ca_dir: Path) -> Probe:
-    """Start a reference server, let the application connect once, read the trace."""
+    """Start a reference server, let the application connect once, read the trace.
+
+    Every probe gets its own network. The reference server always has the
+    same alias, and on a shared network Docker's DNS can briefly still
+    resolve it to the previous probe's removed container, which makes the
+    application hang or talk to nothing.
+    """
     probe = Probe(peer=peer, peer_args=server_args, role="client")
-    name = f"pqlitmus-server-{uuid.uuid4().hex[:12]}"
+    run_id = uuid.uuid4().hex[:12]
+    network, name = f"pqlitmus-{run_id}", f"pqlitmus-server-{run_id}"
+    docker("network", "create", "--internal", network)
+    try:
+        return _run_client_probe_on(network, name, probe, peer_image, server_args,
+                                    app_image, server_dir, ca_dir)
+    finally:
+        docker("rm", "--force", name, check=False)
+        docker("network", "rm", network, check=False)
+
+
+def _run_client_probe_on(network: str, name: str, probe: Probe, peer_image: str,
+                         server_args: list[str], app_image: str, server_dir: Path,
+                         ca_dir: Path) -> Probe:
     docker("run", "--detach", "--name", name, "--network", network,
            "--network-alias", SERVER_HOST, "--cap-drop", "ALL",
            "--security-opt", "no-new-privileges",
@@ -1043,22 +1085,19 @@ def run_client_probe(network: str, peer_image: str, peer: str, server_args: list
            "s_server", "-accept", str(SERVER_PORT), "-www", "-trace",
            "-cert", "/pqlitmus/cert.pem", "-key", "/pqlitmus/key.pem", *server_args,
            timeout=60)
+    wait_for_listening_server(name)
     try:
-        wait_for_listening_server(name)
-        try:
-            proc = docker("run", "--rm", "--network", network, *_hardened_run_args(),
-                          "--env", f"PQLITMUS_HOST={SERVER_HOST}",
-                          "--env", f"PQLITMUS_PORT={SERVER_PORT}",
-                          "--env", "PQLITMUS_CA_FILE=/pqlitmus/ca.pem",
-                          "--volume", f"{ca_dir}:/pqlitmus:ro", app_image,
-                          timeout=PROBE_TIMEOUT_S, check=False)
-            app_exit, app_output = proc.returncode, proc.stdout + proc.stderr
-        except InfraError:
-            app_exit, app_output = -1, f"the application did not exit within {PROBE_TIMEOUT_S}s"
-        trace = docker("logs", name, check=False)
-        fill_client_probe(probe, trace.stdout + trace.stderr, app_exit, app_output)
-    finally:
-        docker("rm", "--force", name, check=False)
+        proc = docker("run", "--rm", "--network", network, *_hardened_run_args(),
+                      "--env", f"PQLITMUS_HOST={SERVER_HOST}",
+                      "--env", f"PQLITMUS_PORT={SERVER_PORT}",
+                      "--env", "PQLITMUS_CA_FILE=/pqlitmus/ca.pem",
+                      "--volume", f"{ca_dir}:/pqlitmus:ro", app_image,
+                      timeout=PROBE_TIMEOUT_S, check=False)
+        app_exit, app_output = proc.returncode, proc.stdout + proc.stderr
+    except InfraError:
+        app_exit, app_output = -1, f"the application did not exit within {PROBE_TIMEOUT_S}s"
+    trace = docker("logs", name, check=False)
+    fill_client_probe(probe, trace.stdout + trace.stderr, app_exit, app_output)
     return probe
 
 
@@ -1076,26 +1115,21 @@ def make_server_certificate(ref_image: str, server_dir: Path, ca_dir: Path) -> N
 
 
 def run_client_role(ref_image: str, legacy_image: str, app_image: str) -> list[CheckResult]:
-    network = f"pqlitmus-{uuid.uuid4().hex[:12]}"
     with tempfile.TemporaryDirectory(prefix="pqlitmus-") as tmp:
         server_dir, ca_dir = Path(tmp) / "server", Path(tmp) / "ca"
         server_dir.mkdir()
         ca_dir.mkdir()
         make_server_certificate(ref_image, server_dir, ca_dir)
-        docker("network", "create", "--internal", network)
-        try:
-            started = time.monotonic()
-            interop = run_client_probe(network, ref_image, "reference",
-                                       ["-groups", HYBRID_GROUP], app_image, server_dir, ca_dir)
-            fallback = run_client_probe(network, legacy_image, "legacy", [], app_image,
-                                        server_dir, ca_dir)
-            # A single tuple with client preference: the client's own order decides.
-            downgrade = run_client_probe(network, ref_image, "reference",
-                                         ["-groups", f"{HYBRID_GROUP}:X25519:P-256"],
-                                         app_image, server_dir, ca_dir)
-            log(f"client role: probes finished in {time.monotonic() - started:.1f}s")
-        finally:
-            docker("network", "rm", network, check=False)
+        started = time.monotonic()
+        interop = run_client_probe(ref_image, "reference",
+                                   ["-groups", HYBRID_GROUP], app_image, server_dir, ca_dir)
+        fallback = run_client_probe(legacy_image, "legacy", [], app_image,
+                                    server_dir, ca_dir)
+        # A single tuple with client preference: the client's own order decides.
+        downgrade = run_client_probe(ref_image, "reference",
+                                     ["-groups", f"{HYBRID_GROUP}:X25519:P-256"],
+                                     app_image, server_dir, ca_dir)
+        log(f"client role: probes finished in {time.monotonic() - started:.1f}s")
     return [check_client_interop(interop), check_client_fallback(fallback),
             check_client_downgrade(downgrade)]
 
@@ -1252,6 +1286,44 @@ def _comparison_headline(comparison: dict) -> str:
     return "Compared with the base branch, this PR " + ", ".join(parts) + "."
 
 
+# Text from the application under test (its output, build log and source
+# lines) is untrusted. It only ever goes into fenced code blocks, with a
+# fence longer than any backtick run in the text so it cannot close the
+# block early and inject Markdown, HTML or links into the comment. Terminal
+# escape sequences and other control characters are removed, and lines are
+# capped so one long line cannot push the comment past GitHub's size limit.
+_ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-_]")
+_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+MAX_LINE_CHARS = 400
+MAX_BLOCK_LINES = 60
+
+
+def _clean_line(line: str) -> str:
+    line = _CONTROL_RE.sub("", _ANSI_RE.sub("", line.rstrip("\r")))
+    if len(line) > MAX_LINE_CHARS:
+        line = line[:MAX_LINE_CHARS] + " [line truncated]"
+    return line
+
+
+def code_block(lines) -> list[str]:
+    """A fenced code block that untrusted text cannot break out of."""
+    if isinstance(lines, str):
+        lines = lines.splitlines()
+    lines = [_clean_line(str(l)) for l in lines]
+    if len(lines) > MAX_BLOCK_LINES:
+        # Logs end with the part that matters, so keep the tail.
+        lines = [f"[{len(lines) - MAX_BLOCK_LINES} earlier lines omitted]"] + lines[-MAX_BLOCK_LINES:]
+    longest = max((len(run) for l in lines for run in re.findall(r"`+", l)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return [fence, *lines, fence]
+
+
+def _kex_list(names: list) -> str:
+    """SSH algorithm names chosen by the application, made safe for a code
+    span: only the characters SSH algorithm names use are kept."""
+    return ",".join(re.sub(r"[^A-Za-z0-9@._+-]", "?", str(name))[:100] for name in names[:40])
+
+
 def render_markdown(result: dict) -> str:
     out = [REPORT_MARKER, "## pqlitmus: post-quantum migration check", ""]
     overall = result["overall"]
@@ -1270,7 +1342,7 @@ def render_markdown(result: dict) -> str:
     out.append("")
 
     if overall == "error":
-        out += ["```", result.get("error", "unknown error"), "```", ""]
+        out += [*code_block(result.get("error", "unknown error")), ""]
         return "\n".join(out) + "\n"
 
     changes = comparison.get("changes", {}) if comparison else {}
@@ -1304,9 +1376,9 @@ def render_markdown(result: dict) -> str:
                 out.append("- Key exchange: failed"
                            + (f" after agreeing on {p['group']}" if p["group"] else ""))
             if p.get("server_kex"):
-                out.append(f"- Server offered: `{','.join(p['server_kex'])}`")
+                out.append(f"- Server offered: `{_kex_list(p['server_kex'])}`")
             if p.get("client_kex"):
-                out.append(f"- Application offered: `{','.join(p['client_kex'])}`")
+                out.append(f"- Application offered: `{_kex_list(p['client_kex'])}`")
         else:
             if p.get("peer_version"):
                 out.append(f"- Peer version: {p['peer_version']}")
@@ -1315,21 +1387,21 @@ def render_markdown(result: dict) -> str:
         if app_is_client and p["app_exit"] is not None:
             out.append(f"- Application exit code: {p['app_exit']}")
         if p["errors"]:
-            out += ["", f"<details><summary>{peer_kind} errors</summary>", "", "```"]
-            out += p["errors"][:10]
-            out += ["```", "</details>"]
+            out += ["", f"<details><summary>{peer_kind} errors</summary>", ""]
+            out += code_block(p["errors"][:10])
+            out += ["</details>"]
         if app_is_client and p["app_output"]:
-            out += ["", "<details><summary>Application output</summary>", "", "```"]
-            out += p["app_output"].splitlines()[-15:]
-            out += ["```", "</details>"]
+            out += ["", "<details><summary>Application output</summary>", ""]
+            out += code_block(p["app_output"].splitlines()[-15:])
+            out += ["</details>"]
         out.append("")
 
     if problems and result.get("config_hints"):
         out += ["### Where to look", "",
                 "Lines that look like key exchange configuration (found by a text search, so "
-                "this list may be incomplete or include unrelated lines):", "", "```"]
-        out += result["config_hints"]
-        out += ["```", ""]
+                "this list may be incomplete or include unrelated lines):", ""]
+        out += code_block(result["config_hints"])
+        out += [""]
 
     env = result["environment"]
     labels = {"reference": "Reference TLS peer", "legacy": "Legacy TLS peer",
