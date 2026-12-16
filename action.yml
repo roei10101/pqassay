@@ -1,0 +1,87 @@
+name: pqproof
+description: >-
+  Verify that a post-quantum TLS migration actually works: TLS 1.3 handshakes
+  with X25519MLKEM768 against OpenSSL 3.5, classic fallback for clients without
+  PQC, and no downgrade. Reports the result as a pull request comment.
+author: roei10101
+branding:
+  icon: shield
+  color: blue
+
+inputs:
+  config:
+    description: Path to pqproof.yml, relative to the repository root.
+    required: false
+    default: pqproof.yml
+  comment:
+    description: Post or update a report comment on the pull request ("true" or "false").
+    required: false
+    default: "true"
+  github-token:
+    description: >-
+      Token used only to write the PR comment. Needs pull-requests write
+      permission. It is never passed to the application under test.
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  result:
+    description: '"pass", "fail" or "error".'
+    value: ${{ steps.run.outputs.result }}
+  report-path:
+    description: Path of the Markdown report.
+    value: ${{ steps.run.outputs.report }}
+  json-path:
+    description: Path of the JSON result.
+    value: ${{ steps.run.outputs.json }}
+
+runs:
+  using: composite
+  steps:
+    - id: run
+      name: Run pqproof checks
+      shell: bash
+      env:
+        PQPROOF_CONFIG: ${{ inputs.config }}
+      run: |
+        set +e
+        out_dir="${RUNNER_TEMP}/pqproof"
+        mkdir -p "$out_dir"
+        # The token is deliberately not in this step's environment, and the
+        # application under test only ever runs inside its own container.
+        python3 "${GITHUB_ACTION_PATH}/checks/pqproof.py" \
+          --config "$PQPROOF_CONFIG" \
+          --json-out "$out_dir/result.json" \
+          --markdown-out "$out_dir/report.md"
+        code=$?
+        case "$code" in
+          0) result=pass ;;
+          1) result=fail ;;
+          *) result=error ;;
+        esac
+        {
+          echo "result=$result"
+          echo "exit-code=$code"
+          echo "report=$out_dir/report.md"
+          echo "json=$out_dir/result.json"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Post report to the pull request
+      if: ${{ inputs.comment == 'true' && github.event.pull_request.number != '' }}
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        REPORT: ${{ steps.run.outputs.report }}
+      run: python3 "${GITHUB_ACTION_PATH}/checks/comment.py" "$REPORT"
+
+    - name: Set job result
+      shell: bash
+      env:
+        RESULT: ${{ steps.run.outputs.result }}
+        EXIT_CODE: ${{ steps.run.outputs.exit-code }}
+      run: |
+        if [ "$RESULT" != "pass" ]; then
+          echo "::error::pqproof result: $RESULT (see the report in the job summary)"
+          exit "$EXIT_CODE"
+        fi
