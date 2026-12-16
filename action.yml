@@ -21,6 +21,14 @@ inputs:
       pull_request_target; see the README.
     required: false
     default: ""
+  compare-base:
+    description: >-
+      With source (secure mode): also run the checks on the base revision and
+      show in the report what the pull request changed ("true" or "false").
+      Roughly doubles the run time. The result still depends only on the pull
+      request's own checks.
+    required: false
+    default: "false"
   comment:
     description: Post or update a report comment on the pull request ("true" or "false").
     required: false
@@ -52,6 +60,7 @@ runs:
       env:
         PQLITMUS_CONFIG: ${{ inputs.config }}
         PQLITMUS_SOURCE: ${{ inputs.source }}
+        PQLITMUS_COMPARE_BASE: ${{ inputs.compare-base }}
       run: |
         set +e
         out_dir="${RUNNER_TEMP}/pqlitmus"
@@ -61,6 +70,11 @@ runs:
         source_args=()
         if [ -n "$PQLITMUS_SOURCE" ]; then
           source_args=(--source "$PQLITMUS_SOURCE")
+          if [ "$PQLITMUS_COMPARE_BASE" = "true" ]; then
+            source_args+=(--compare-base)
+          fi
+        elif [ "$PQLITMUS_COMPARE_BASE" = "true" ]; then
+          echo "::warning::compare-base needs the source input (secure mode); skipping the comparison"
         fi
         python3 "${GITHUB_ACTION_PATH}/checks/pqlitmus.py" \
           --config "$PQLITMUS_CONFIG" "${source_args[@]}" \
