@@ -138,6 +138,13 @@
                   "type": "string"
                 }
               },
+              "accepted_pq_groups": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Server interop only: other post-quantum groups the application accepted when X25519MLKEM768 alone failed."
+              },
               "peer_desc": {
                 "type": "string"
               },

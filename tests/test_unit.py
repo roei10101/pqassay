@@ -97,6 +97,34 @@ class CheckLogicTest(unittest.TestCase):
         self.assertEqual(pqlitmus.check_interop(ok_probe("MLKEM768")).status, "fail")
         self.assertEqual(pqlitmus.check_interop(ok_probe("X25519MLKEM768", "TLSv1.2")).status, "fail")
 
+    def test_interop_names_the_other_pq_groups_the_server_accepts(self):
+        probe = failed_probe()
+        probe.accepted_pq_groups = ["SecP256r1MLKEM768"]
+        check = pqlitmus.check_interop(probe)
+        self.assertEqual(check.status, "fail")
+        self.assertIn("does accept SecP256r1MLKEM768", check.details)
+        self.assertIn('"X25519MLKEM768:SecP256r1MLKEM768 / X25519:P-256"', check.details)
+        self.assertNotIn("pure ML-KEM without", check.details)
+
+        probe.accepted_pq_groups = ["MLKEM768", "MLKEM1024"]
+        details = pqlitmus.check_interop(probe).details
+        self.assertIn("accepts MLKEM768 and MLKEM1024: pure ML-KEM", details)
+        self.assertNotIn("NIST curve", details)
+
+        probe.accepted_pq_groups = []
+        details = pqlitmus.check_interop(probe).details
+        self.assertIn("does not accept any other post-quantum group", details)
+        self.assertIn("SecP384r1MLKEM1024", details)
+
+    def test_checks_after_a_failed_interop_name_the_real_cause(self):
+        downgrade = pqlitmus.check_downgrade(ok_probe("X25519"), server_has_hybrid=False)
+        self.assertEqual(downgrade.status, "fail")
+        self.assertIn("does not accept X25519MLKEM768", downgrade.summary)
+        self.assertNotIn("both sides", downgrade.summary)
+        keyshare = pqlitmus.check_keyshare_preference(ok_probe("X25519"), server_has_hybrid=False)
+        self.assertEqual(keyshare.status, "warn")
+        self.assertIn("does not accept X25519MLKEM768 at all", keyshare.summary)
+
     def test_fallback(self):
         self.assertEqual(pqlitmus.check_fallback(ok_probe("X25519", peer="legacy")).status, "pass")
         self.assertEqual(pqlitmus.check_fallback(ok_probe("secp256r1", peer="legacy")).status, "pass")
@@ -263,6 +291,14 @@ class PeerCheckLogicTest(unittest.TestCase):
 
     def check(self, profile_id, line):
         return pqlitmus.check_peer(PROFILES[profile_id], peer_probe(line, profile_id))
+
+    def test_hybrid_client_with_another_pq_group_warns(self):
+        line = ('{"peer":"go1.27.5 crypto/tls","ok":true,"version":"TLSv1.3",'
+                '"group":"SecP256r1MLKEM768","cipher":"TLS_AES_128_GCM_SHA256",'
+                '"hello_retry_request":true}')
+        check = self.check("go-default", line)
+        self.assertEqual(check.status, "warn")
+        self.assertIn("post-quantum, but not X25519MLKEM768", check.summary)
 
     def test_hybrid_client(self):
         out = probe_outputs()
