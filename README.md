@@ -210,6 +210,21 @@ pull requests from forks get a read-only token, so no comment is posted (the
 report is still in the job summary). Use it when every pull request author is
 trusted.
 
+### Pinning the version
+
+No release has been published yet, so the examples above use `@main`. Once
+releases exist ([CHANGELOG.md](CHANGELOG.md)), pin the action by its full
+commit SHA, with the version in a comment, so that the gate cannot change
+under you:
+
+```yaml
+      - uses: roei10101/pqlitmus@<full commit SHA>   # v0.1.0
+```
+
+`@v0` follows the latest 0.x release, if you prefer to get fixes without
+updating the workflow. Releases are made only from `main` after the full
+self-test passes ([docs/releasing.md](docs/releasing.md)).
+
 Run locally (requires Docker and Python 3.10+):
 
 ```sh
