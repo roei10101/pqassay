@@ -1,4 +1,4 @@
-name: pqproof demo
+name: pqlitmus demo
 
 # Runs the action from this repository on pull requests that change the demo
 # application, exactly as a user's repository would run it.
@@ -13,7 +13,7 @@ permissions:
   pull-requests: write
 
 jobs:
-  pqproof:
+  pqlitmus:
     # Only demo pull requests (branches named demo/...) are migrations of the
     # demo app. Other pull requests that touch demo/ would check the
     # unmigrated baseline, which is expected to fail.
@@ -24,4 +24,4 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ./
         with:
-          config: demo/pqproof.yml
+          config: demo/pqlitmus.yml

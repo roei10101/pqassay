@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""pqproof MVP 0: TLS 1.3 X25519MLKEM768 migration checks.
+"""pqlitmus MVP 0: TLS 1.3 X25519MLKEM768 migration checks.
 
-Builds the application under test from its pqproof.yml, starts it in an
+Builds the application under test from its pqlitmus.yml, starts it in an
 isolated Docker network and runs TLS handshakes against it from reference
 peers:
 
@@ -10,7 +10,7 @@ peers:
 
 The result is written as JSON and as a Markdown report. Exit status:
 0 = all checks passed (warnings allowed), 1 = at least one check failed,
-2 = pqproof could not run the checks (configuration or infrastructure).
+2 = pqlitmus could not run the checks (configuration or infrastructure).
 
 Only the Python standard library and the docker CLI are required.
 """
@@ -39,12 +39,12 @@ CLASSICAL_GROUPS = {
     "brainpoolP512r1tls13",
 }
 REPO_ROOT = Path(__file__).resolve().parent.parent
-REPORT_MARKER = "<!-- pqproof-report -->"
+REPORT_MARKER = "<!-- pqlitmus-report -->"
 # Prebuilt reference images, published by .github/workflows/publish-reference.yml.
 # The tag is derived from the build directory's content, so a pulled image
 # always matches the Dockerfile in this checkout; if no such tag exists, the image is
 # built locally instead.
-REFERENCE_REGISTRY = "ghcr.io/roei10101/pqproof"
+REFERENCE_REGISTRY = "ghcr.io/roei10101/pqlitmus"
 REFERENCE_IMAGES = {"reference": "openssl-3.5", "legacy": "legacy"}
 PROBE_TIMEOUT_S = 30
 READY_TIMEOUT_S = 30
@@ -66,11 +66,11 @@ HINT_FILE_SUFFIXES = {
 
 
 class ConfigError(Exception):
-    """The user's pqproof.yml is missing or invalid."""
+    """The user's pqlitmus.yml is missing or invalid."""
 
 
 class InfraError(Exception):
-    """pqproof itself could not run (docker, build, app start-up...)."""
+    """pqlitmus itself could not run (docker, build, app start-up...)."""
 
 
 # --------------------------------------------------------------------------
@@ -102,7 +102,7 @@ def _parse_scalar(raw: str) -> str:
 
 
 def parse_config_text(text: str) -> dict:
-    """Parse the small YAML subset used by pqproof.yml format version 0.
+    """Parse the small YAML subset used by pqlitmus.yml format version 0.
 
     Supported: comments, top-level "key: value", and one level of nested
     mappings indented by spaces. Anything else is rejected, so a config is
@@ -203,23 +203,48 @@ def docker(*args: str, timeout: float | None = None, check: bool = True,
 
 def log(message: str) -> None:
     """Progress output for CI logs; the report itself goes to stdout."""
-    print(f"[pqproof] {message}", file=sys.stderr, flush=True)
+    print(f"[pqlitmus] {message}", file=sys.stderr, flush=True)
+
+
+# Registries that serve the Docker official images under the same digests.
+# Dockerfiles that declare ARG PQLITMUS_BASE_REGISTRY get the next one when a
+# registry refuses or rate-limits the pull; digest pins keep the result
+# identical.
+BASE_REGISTRIES = ["mirror.gcr.io/library", "public.ecr.aws/docker/library",
+                   "docker.io/library"]
+REGISTRY_ERROR_RE = re.compile(
+    r"toomanyrequests|429 Too Many Requests|failed to resolve source metadata|"
+    r"failed to authorize|failed to fetch oauth token|unexpected status code|"
+    r"i/o timeout|TLS handshake timeout|connection reset", re.I)
 
 
 def build_image(tag: str, context: Path, dockerfile: Path | None = None) -> None:
+    """docker build, retrying with another base registry on registry errors."""
     started = time.monotonic()
     log(f"building {tag} from {context}")
-    args = ["build", "--progress=plain", "--tag", tag]
-    if dockerfile is not None:
-        args += ["--file", str(dockerfile)]
-    args.append(str(context))
-    docker(*args, timeout=900)
-    log(f"built {tag} in {time.monotonic() - started:.1f}s")
+    attempts = BASE_REGISTRIES + BASE_REGISTRIES[:1]
+    for attempt, registry in enumerate(attempts, start=1):
+        args = ["build", "--progress=plain", "--tag", tag,
+                "--build-arg", f"PQLITMUS_BASE_REGISTRY={registry}"]
+        if dockerfile is not None:
+            args += ["--file", str(dockerfile)]
+        args.append(str(context))
+        try:
+            docker(*args, timeout=900)
+        except InfraError as exc:
+            if attempt == len(attempts) or not REGISTRY_ERROR_RE.search(str(exc)):
+                raise
+            log(f"registry error with {registry}; retrying with "
+                f"{attempts[attempt]} (attempt {attempt + 1}/{len(attempts)})")
+            time.sleep(5 * attempt)
+            continue
+        log(f"built {tag} in {time.monotonic() - started:.1f}s")
+        return
 
 
 def reference_image_tag(name: str) -> str:
     """Registry reference for a prebuilt reference image, e.g.
-    ghcr.io/roei10101/pqproof/openssl-3.5:<16 hex digits>. The tag is a hash of
+    ghcr.io/roei10101/pqlitmus/openssl-3.5:<16 hex digits>. The tag is a hash of
     every file in the image's build directory, names included."""
     directory = REFERENCE_IMAGES[name]
     root = REPO_ROOT / "reference" / directory
@@ -452,7 +477,7 @@ def check_fallback(p: Probe) -> CheckResult:
     elif _is_pq(p.group):
         status = "fail"
         summary = f"Legacy client reported a post-quantum group ({p.group})."
-        details = "This should be impossible for OpenSSL 3.0; please report it as a pqproof bug."
+        details = "This should be impossible for OpenSSL 3.0; please report it as a pqlitmus bug."
     elif p.protocol != "TLSv1.3":
         status = "warn"
         summary = f"Legacy client connected, but with {p.protocol} and {p.group or 'an unknown group'}."
@@ -461,7 +486,7 @@ def check_fallback(p: Probe) -> CheckResult:
     elif p.group not in CLASSICAL_GROUPS:
         status = "warn"
         summary = f"Legacy client connected with an unrecognised group ({p.group})."
-        details = "The handshake succeeded, but pqproof does not recognise the reported group."
+        details = "The handshake succeeded, but pqlitmus does not recognise the reported group."
     else:
         status = "pass"
         summary = f"Legacy client connected over TLS 1.3 with {p.group}."
@@ -502,11 +527,11 @@ def check_keyshare_preference(p: Probe, strict: bool = False) -> CheckResult:
         summary = f"Server accepted {p.group or 'an unknown group'} although the client also supports {HYBRID_GROUP}."
         if strict:
             status = "fail"
-            severity = ("This repository sets 'strict: true' in pqproof.yml, so this is "
+            severity = ("This repository sets 'strict: true' in pqlitmus.yml, so this is "
                         "reported as a failure.")
         else:
             severity = ("This respects the client's stated preference, so it is a warning, not "
-                        "a failure. Set 'strict: true' in pqproof.yml to treat it as a failure.")
+                        "a failure. Set 'strict: true' in pqlitmus.yml to treat it as a failure.")
         details = ("The client listed X25519 first and sent only an X25519 key share, but also "
                    f"advertised {HYBRID_GROUP}. The server took the classical key share instead "
                    f"of requesting {HYBRID_GROUP} with a HelloRetryRequest. " + severity +
@@ -524,11 +549,11 @@ def _client_outcome(p: Probe) -> tuple[str, str, str] | None:
     if p.handshake_ok and p.app_exit not in (0, None):
         return ("fail", f"The handshake completed, but the application exited with code {p.app_exit}.",
                 "The reference server saw a completed handshake, yet the application reported "
-                "failure. pqproof requires the client to exit 0 after a successful connection.")
+                "failure. pqlitmus requires the client to exit 0 after a successful connection.")
     if not p.handshake_ok and p.app_exit == 0:
         return ("fail", "The application exited 0, but no TLS handshake completed.",
                 "The reference server never received the client's Finished message, so the "
-                "application's success cannot be confirmed. pqproof does not trust an exit code "
+                "application's success cannot be confirmed. pqlitmus does not trust an exit code "
                 "alone.")
     return None
 
@@ -572,7 +597,7 @@ def check_client_fallback(p: Probe) -> CheckResult:
         details = "The fallback works, but not over TLS 1.3, which is all MVP 0 judges."
     elif p.group not in CLASSICAL_GROUPS:
         status, summary = "warn", f"Connected with an unrecognised group ({p.group})."
-        details = "The handshake succeeded, but pqproof does not recognise the reported group."
+        details = "The handshake succeeded, but pqlitmus does not recognise the reported group."
     else:
         status, summary, details = "pass", f"Connected over TLS 1.3 with {p.group}.", ""
     return CheckResult("client.fallback", title, status, summary, details, asdict(p))
@@ -665,8 +690,8 @@ def _hardened_run_args() -> list[str]:
 def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
                     app_image: str, strict: bool) -> tuple[list[CheckResult], str]:
     run_id = uuid.uuid4().hex[:12]
-    network = f"pqproof-{run_id}"
-    app = f"pqproof-app-{run_id}"
+    network = f"pqlitmus-{run_id}"
+    app = f"pqlitmus-app-{run_id}"
     host = "app-under-test"
     # --internal: no route to the outside world. The app can only talk to the
     # reference peers on this network.
@@ -694,7 +719,7 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
     return checks, (app_logs.stdout + app_logs.stderr).strip()
 
 
-SERVER_HOST = "pqproof-server"
+SERVER_HOST = "pqlitmus-server"
 
 
 def wait_for_listening_server(name: str) -> None:
@@ -721,25 +746,25 @@ def run_client_probe(network: str, peer_image: str, peer: str, server_args: list
                      app_image: str, server_dir: Path, ca_dir: Path) -> Probe:
     """Start a reference server, let the application connect once, read the trace."""
     probe = Probe(peer=peer, peer_args=server_args, role="client")
-    name = f"pqproof-server-{uuid.uuid4().hex[:12]}"
+    name = f"pqlitmus-server-{uuid.uuid4().hex[:12]}"
     docker("run", "--detach", "--name", name, "--network", network,
            "--network-alias", SERVER_HOST, "--cap-drop", "ALL",
            "--security-opt", "no-new-privileges",
-           "--volume", f"{server_dir}:/pqproof:ro",
+           "--volume", f"{server_dir}:/pqlitmus:ro",
            # s_server writes its trace through stdio; without stdbuf the end of
            # the handshake stays in the buffer and never reaches the logs.
            "--entrypoint", "stdbuf", peer_image, "-o0", "-e0", "openssl",
            "s_server", "-accept", str(SERVER_PORT), "-www", "-trace",
-           "-cert", "/pqproof/cert.pem", "-key", "/pqproof/key.pem", *server_args,
+           "-cert", "/pqlitmus/cert.pem", "-key", "/pqlitmus/key.pem", *server_args,
            timeout=60)
     try:
         wait_for_listening_server(name)
         try:
             proc = docker("run", "--rm", "--network", network, *_hardened_run_args(),
-                          "--env", f"PQPROOF_HOST={SERVER_HOST}",
-                          "--env", f"PQPROOF_PORT={SERVER_PORT}",
-                          "--env", "PQPROOF_CA_FILE=/pqproof/ca.pem",
-                          "--volume", f"{ca_dir}:/pqproof:ro", app_image,
+                          "--env", f"PQLITMUS_HOST={SERVER_HOST}",
+                          "--env", f"PQLITMUS_PORT={SERVER_PORT}",
+                          "--env", "PQLITMUS_CA_FILE=/pqlitmus/ca.pem",
+                          "--volume", f"{ca_dir}:/pqlitmus:ro", app_image,
                           timeout=PROBE_TIMEOUT_S, check=False)
             app_exit, app_output = proc.returncode, proc.stdout + proc.stderr
         except InfraError:
@@ -765,8 +790,8 @@ def make_server_certificate(ref_image: str, server_dir: Path, ca_dir: Path) -> N
 
 
 def run_client_role(ref_image: str, legacy_image: str, app_image: str) -> list[CheckResult]:
-    network = f"pqproof-{uuid.uuid4().hex[:12]}"
-    with tempfile.TemporaryDirectory(prefix="pqproof-") as tmp:
+    network = f"pqlitmus-{uuid.uuid4().hex[:12]}"
+    with tempfile.TemporaryDirectory(prefix="pqlitmus-") as tmp:
         server_dir, ca_dir = Path(tmp) / "server", Path(tmp) / "ca"
         server_dir.mkdir()
         ca_dir.mkdir()
@@ -816,7 +841,7 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
     for context in contexts:
         hints += [h for h in find_config_hints(context) if h not in hints]
     return {
-        "tool": "pqproof",
+        "tool": "pqlitmus",
         "scope": f"MVP 0: TLS 1.3, X25519MLKEM768, application as {' and '.join(roles)}",
         "strict": cfg.strict,
         "overall": "fail" if "fail" in statuses else "pass",
@@ -838,14 +863,14 @@ ICONS = {"pass": "✅ Pass", "fail": "❌ Fail", "warn": "⚠️ Warning", "erro
 
 
 def render_markdown(result: dict) -> str:
-    out = [REPORT_MARKER, "## pqproof: post-quantum TLS migration check", ""]
+    out = [REPORT_MARKER, "## pqlitmus: post-quantum TLS migration check", ""]
     overall = result["overall"]
     if overall == "pass":
         out.append("**Result: ✅ all required checks passed.**")
     elif overall == "fail":
         out.append("**Result: ❌ the migration does not work as required.**")
     else:
-        out.append("**Result: ⛔ pqproof could not run the checks.** Nothing was verified.")
+        out.append("**Result: ⛔ pqlitmus could not run the checks.** Nothing was verified.")
     out.append("")
     out.append(f"Scope: {result['scope']}."
                + (" Strict mode is on." if result.get("strict") else ""))
@@ -904,12 +929,12 @@ def render_markdown(result: dict) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--config", default="pqproof.yml", type=Path,
-                    help="path to pqproof.yml (default: ./pqproof.yml)")
+    ap.add_argument("--config", default="pqlitmus.yml", type=Path,
+                    help="path to pqlitmus.yml (default: ./pqlitmus.yml)")
     ap.add_argument("--json-out", type=Path, help="write the JSON result here")
     ap.add_argument("--markdown-out", type=Path, help="write the Markdown report here")
-    ap.add_argument("--ref-image", default="pqproof/reference:openssl-3.5")
-    ap.add_argument("--legacy-image", default="pqproof/legacy:openssl-3.0")
+    ap.add_argument("--ref-image", default="pqlitmus/reference:openssl-3.5")
+    ap.add_argument("--legacy-image", default="pqlitmus/legacy:openssl-3.0")
     ap.add_argument("--app-image", default=None,
                     help="tag for the server-role application image (or the only role)")
     ap.add_argument("--client-app-image", default=None,
@@ -931,10 +956,10 @@ def main(argv: list[str] | None = None) -> int:
     run_tag = uuid.uuid4().hex[:12]
     try:
         cfg = load_config(args.config)
-        server_image = args.app_image or f"pqproof/app-under-test:server-{run_tag}"
+        server_image = args.app_image or f"pqlitmus/app-under-test:server-{run_tag}"
         client_image = (args.client_app_image
                         or (args.app_image if cfg.server is None else None)
-                        or f"pqproof/app-under-test:client-{run_tag}")
+                        or f"pqlitmus/app-under-test:client-{run_tag}")
         if args.no_build and cfg.server and cfg.client and not args.client_app_image:
             raise ConfigError("--no-build with both roles requires --client-app-image")
         result = run_checks(cfg, args.ref_image, args.legacy_image,
@@ -943,7 +968,7 @@ def main(argv: list[str] | None = None) -> int:
         code = 0 if result["overall"] == "pass" else 1
     except (ConfigError, InfraError) as exc:
         kind = "configuration error" if isinstance(exc, ConfigError) else "error"
-        result = {"tool": "pqproof", "overall": "error",
+        result = {"tool": "pqlitmus", "overall": "error",
                   "scope": "MVP 0: TLS 1.3, X25519MLKEM768",
                   "error": f"{kind}: {exc}", "checks": []}
         code = 2

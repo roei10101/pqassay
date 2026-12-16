@@ -1,6 +1,6 @@
-# pqproof
+# pqlitmus
 
-pqproof is an automated gate for pull requests that migrate code to
+pqlitmus is an automated gate for pull requests that migrate code to
 post-quantum cryptography (PQC). It checks that a migration actually works
 against reference implementations, not only that it passes the project's own
 tests. It does not matter whether the pull request was written by a person or
@@ -45,7 +45,7 @@ configuration.
 
 ## Usage
 
-Add `pqproof.yml` to your repository:
+Add `pqlitmus.yml` to your repository:
 
 ```yaml
 version: 0
@@ -65,30 +65,30 @@ exit 0 only if the TLS handshake succeeded:
 
 | Variable | Value |
 | --- | --- |
-| `PQPROOF_HOST` | host name of the reference server (matches its certificate) |
-| `PQPROOF_PORT` | its port |
-| `PQPROOF_CA_FILE` | PEM file with the certificate to trust |
+| `PQLITMUS_HOST` | host name of the reference server (matches its certificate) |
+| `PQLITMUS_PORT` | its port |
+| `PQLITMUS_CA_FILE` | PEM file with the certificate to trust |
 
 Add a workflow:
 
 ```yaml
-name: pqproof
+name: pqlitmus
 on: pull_request
 permissions:
   contents: read
   pull-requests: write
 jobs:
-  pqproof:
+  pqlitmus:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      - uses: roei10101/pqproof@main   # no release tag exists yet
+      - uses: roei10101/pqlitmus@main   # no release tag exists yet
 ```
 
 Run locally (requires Docker and Python 3.10+):
 
 ```sh
-python3 checks/pqproof.py --config path/to/pqproof.yml
+python3 checks/pqlitmus.py --config path/to/pqlitmus.yml
 ```
 
 ## How it runs your code
@@ -108,7 +108,7 @@ python3 checks/pqproof.py --config path/to/pqproof.yml
 
 The reference peers are built from `reference/*/Dockerfile`. To save time, a
 run first tries to pull a prebuilt copy from
-`ghcr.io/roei10101/pqproof/<image>:<tag>`, where the tag is a hash of that
+`ghcr.io/roei10101/pqlitmus/<image>:<tag>`, where the tag is a hash of that
 image's build directory. A pulled image is therefore always built from the
 same Dockerfile as the one in the checkout. If the tag does not exist (or the
 package is not public), the image is built locally. `--no-pull` always builds.

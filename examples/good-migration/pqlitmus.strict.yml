@@ -1,4 +1,4 @@
-# Same as pqproof.yml, with strict mode: warnings become failures.
+# Same as pqlitmus.yml, with strict mode: warnings become failures.
 version: 0
 strict: true
 server:
