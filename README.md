@@ -11,18 +11,33 @@ by an AI migration agent.
 
 ## What MVP 0 checks
 
-One protocol: **TLS 1.3 with the hybrid group `X25519MLKEM768`**, with the
-application under test acting as the TLS **server**.
+One protocol: **TLS 1.3 with the hybrid group `X25519MLKEM768`**. The
+application can be tested as a TLS **server**, as a TLS **client**, or both.
 
-| Check | Peer | Passes when |
+Application as a server:
+
+| Check | Reference peer | Passes when |
 | --- | --- | --- |
 | Interoperability | OpenSSL 3.5 client offering only `X25519MLKEM768` | TLS 1.3 handshake completes with `X25519MLKEM768` |
 | Classic fallback | OpenSSL 3.0 client (no PQC) | TLS 1.3 handshake completes with a classical group |
 | No downgrade | OpenSSL 3.5 client, default settings | the negotiated group is `X25519MLKEM768` |
 | Key-share preference (warning; failure with `strict: true`) | OpenSSL 3.5 client listing `X25519` first but supporting `X25519MLKEM768` | the server still selects `X25519MLKEM768` |
 
-The downgrade checks look at which group the server selects for honest
-clients. They do not simulate an active attacker on the network.
+Application as a client:
+
+| Check | Reference peer | Passes when |
+| --- | --- | --- |
+| Interoperability | OpenSSL 3.5 server accepting only `X25519MLKEM768` | the client completes a TLS 1.3 handshake with `X25519MLKEM768` |
+| Classic fallback | OpenSSL 3.0 server (no PQC) | the client completes a TLS 1.3 handshake with a classical group |
+| Prefers the hybrid group | OpenSSL 3.5 server supporting both, following the client's preference | the negotiated group is `X25519MLKEM768` |
+
+For the client role, the group and the completion of the handshake are read
+from the reference server's protocol trace (`openssl s_server -trace`). The
+client's exit code must agree with it: a client that exits 0 without a
+completed handshake fails, so swallowed errors are caught.
+
+The downgrade checks look at which group honest peers end up with. They do
+not simulate an active attacker on the network.
 
 The result is a single comment on the pull request with pass/fail, an
 explanation for every failure, and the source lines that look like TLS group
@@ -39,7 +54,20 @@ server:
   dockerfile: Dockerfile   # builds an image that starts your TLS server
   context: .
   port: 4433               # port the server listens on inside the container
+client:                    # optional; the client role
+  dockerfile: Dockerfile.client
+  context: .
 ```
+
+At least one of `server` and `client` is required. The client image is run
+once per check with these environment variables, and must connect once and
+exit 0 only if the TLS handshake succeeded:
+
+| Variable | Value |
+| --- | --- |
+| `PQPROOF_HOST` | host name of the reference server (matches its certificate) |
+| `PQPROOF_PORT` | its port |
+| `PQPROOF_CA_FILE` | PEM file with the certificate to trust |
 
 Add a workflow:
 
@@ -92,16 +120,30 @@ workflow fails if any example's result differs from
 | `broken-tls12-only` | `X25519MLKEM768 / X25519:P-256`, but capped at TLS 1.2 | interop and downgrade fail, fallback warns |
 | `weak-flat-list` | `X25519MLKEM768:X25519:P-256` | passes with a key-share preference warning; fails with `strict: true` |
 
+Client role:
+
+| Example | Client groups (OpenSSL syntax) | Expected |
+| --- | --- | --- |
+| `client-baseline` | `X25519:P-256` (before migration) | interop and hybrid preference fail |
+| `client-good-migration` | `X25519MLKEM768:X25519:P-256` | all pass |
+| `client-broken-no-fallback` | `X25519MLKEM768` | fallback fails |
+| `client-broken-downgrade` | `X25519:X25519MLKEM768:P-256` | hybrid preference fails |
+| `client-broken-interop` | `MLKEM768:X25519:P-256` (pure ML-KEM) | interop and hybrid preference fail |
+| `client-broken-ignores-errors` | `X25519MLKEM768`, always exits 0 | fallback fails despite exit code 0 |
+
 ## What is tested
 
 - Unit tests for parsing real `openssl s_client` output and for each check's
   decision logic: `python3 -m unittest discover -s tests`.
+- Parsing of real `openssl s_server -trace` output from OpenSSL 3.5 and 3.0,
+  including a HelloRetryRequest.
 - End-to-end runs of every example against OpenSSL 3.5.5 (Ubuntu 26.04) and
   OpenSSL 3.0.2 (Ubuntu 22.04): `python3 tests/run_examples.py`.
 
 ## Known limitations
 
-- Only TLS 1.3, only `X25519MLKEM768`, only the application as a server.
+- Only TLS 1.3 and only `X25519MLKEM768`.
+- For TLS 1.2 handshakes in the client role, the group is not reported.
 - The reference peer is the Ubuntu 26.04 OpenSSL package, not a build from an
   upstream release.
 - Pull requests from forks get a read-only token, so no comment is posted; the
