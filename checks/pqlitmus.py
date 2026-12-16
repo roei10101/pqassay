@@ -46,6 +46,14 @@ HYBRID_GROUP = "X25519MLKEM768"
 # not accept HYBRID_GROUP, pqlitmus tries each of these to explain why.
 OTHER_HYBRID_GROUPS = ("SecP256r1MLKEM768", "SecP384r1MLKEM1024")
 PURE_MLKEM_GROUPS = ("MLKEM768", "MLKEM1024")
+# TLS 1.3 signature algorithms without ML-DSA, for the certificate fallback
+# probe: an OpenSSL 3.5 client that cannot verify ML-DSA signatures.
+CLASSICAL_SIGALGS = ":".join((
+    "ECDSA+SHA256", "ECDSA+SHA384", "ECDSA+SHA512", "ed25519", "ed448",
+    "rsa_pss_rsae_sha256", "rsa_pss_rsae_sha384", "rsa_pss_rsae_sha512",
+    "rsa_pss_pss_sha256", "rsa_pss_pss_sha384", "rsa_pss_pss_sha512",
+    "RSA+SHA256", "RSA+SHA384", "RSA+SHA512",
+))
 # Groups a TLS stack may legitimately use for a classical fallback.
 CLASSICAL_GROUPS = {
     "X25519", "X448", "secp256r1", "prime256v1", "P-256", "secp384r1",
@@ -588,6 +596,9 @@ class Probe:
     # Client role, OpenSSL servers only: the groups in the application's first
     # ClientHello (supported_groups), in its order of preference.
     offered_groups: list[str] = field(default_factory=list)
+    # Server role, OpenSSL clients only: the server's handshake signature as
+    # s_client reports it, e.g. "mldsa65" or "ecdsa_secp256r1_sha256".
+    signature: str | None = None
     peer_desc: str = ""
     # Peer matrix only: what the peer reported about itself, e.g.
     # "go1.27.5 crypto/tls", and whether a HelloRetryRequest was needed.
@@ -617,6 +628,9 @@ def parse_s_client(output: str, probe: Probe) -> None:
     m = re.search(r"^Negotiated TLS1\.3 group: (\S+)", output, re.M)
     if m and m.group(1) != "<NULL>":
         probe.group = m.group(1)
+    m = re.search(r"^Peer signature type: (\S+)", output, re.M)
+    if m:
+        probe.signature = m.group(1)
     if probe.group is None:
         m = re.search(r"^(?:Peer|Server) Temp Key: ([^,\s]+)", output, re.M)
         if m:
@@ -936,6 +950,57 @@ def check_downgrade(p: Probe, server_has_hybrid: bool = True) -> CheckResult:
     return CheckResult("server.downgrade", title, status, summary, details, asdict(p))
 
 
+def _is_mldsa(signature: str | None) -> bool:
+    return bool(signature) and signature.lower().startswith("mldsa")
+
+
+# Verified with pinned peers against an OpenSSL 3.5.5 server that has only an
+# ML-DSA-65 certificate (handshake signature, not chain validation).
+MLDSA_PEER_SUPPORT = ("rustls 0.23 (aws-lc-rs) and BoringSSL clients accept ML-DSA "
+                      "handshake signatures; Go 1.27, Java 27 and 21, and OpenSSL 3.0 "
+                      "clients do not")
+
+
+def check_cert_fallback(p: Probe, pq_signature: str | None) -> CheckResult:
+    """Run only when the server signed with ML-DSA for a default OpenSSL 3.5
+    client: a client without ML-DSA must still get a classical signature."""
+    title = "Server: Classical certificate for clients without ML-DSA"
+    if not p.handshake_ok:
+        status = "fail"
+        summary = (f"The server signs with {pq_signature} and has no certificate for clients "
+                   "without ML-DSA.")
+        details = ("A default OpenSSL 3.5 client got an ML-DSA signature, but the same client "
+                   "offering only classical signature algorithms (ECDSA, RSA-PSS, RSA, EdDSA) "
+                   "could not connect. Most clients cannot verify ML-DSA yet: "
+                   f"{MLDSA_PEER_SUPPORT}, and no public CA issues ML-DSA certificates. Serve "
+                   "a classical certificate next to the ML-DSA one; the TLS library then picks "
+                   "the one each client supports. With OpenSSL, load both "
+                   "(SSL_CTX_use_certificate_chain_file and SSL_CTX_use_PrivateKey_file once "
+                   "per key type); with nginx, use two ssl_certificate and "
+                   "ssl_certificate_key pairs.")
+    elif _is_mldsa(p.signature):
+        status = "fail"
+        summary = f"The server signed with {p.signature} although the client did not offer ML-DSA."
+        details = "This should be impossible for OpenSSL 3.5; please report it as a pqlitmus bug."
+    else:
+        status = "pass"
+        summary = (f"ML-DSA ({pq_signature}) for clients that support it, "
+                   f"{p.signature or 'a classical signature'} for clients that do not.")
+        details = ""
+    return CheckResult("server.cert-fallback", title, status, summary, details, asdict(p))
+
+
+def _blame_mldsa_only_certificate(checks: list[CheckResult]) -> None:
+    """Point failed handshakes at the certificate when the server has only an
+    ML-DSA one, so they are not read as key exchange problems."""
+    note = ("The server has only an ML-DSA certificate (see the certificate check), which "
+            f"alone breaks handshakes with clients without ML-DSA: {MLDSA_PEER_SUPPORT}.")
+    for check in checks:
+        if check.status == "fail" and not check.probe["handshake_ok"] and (
+                check.id == "server.fallback" or ".peer." in check.id):
+            check.details = f"{check.details} {note}".strip()
+
+
 def check_keyshare_preference(p: Probe, strict: bool = False,
                               server_has_hybrid: bool = True) -> CheckResult:
     title = "Server: Hybrid preferred when the client's first key share is classical"
@@ -1234,6 +1299,11 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
                              ["-groups", f"X25519:{HYBRID_GROUP}"])
         if not interop.handshake_ok:
             interop.accepted_pq_groups = accepted_pq_groups(network, ref_image, host, role.port)
+        # Only servers that sign with ML-DSA need a classical certificate too.
+        cert_fallback = None
+        if _is_mldsa(downgrade.signature):
+            cert_fallback = run_probe(network, ref_image, "reference", host, role.port,
+                                      ["-sigalgs", CLASSICAL_SIGALGS])
         log(f"server role: OpenSSL probes finished in {time.monotonic() - started:.1f}s")
         started = time.monotonic()
         # The peers are independent of each other: run them concurrently.
@@ -1250,7 +1320,11 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
     checks = [check_interop(interop), check_fallback(fallback),
               check_downgrade(downgrade, has_hybrid),
               check_keyshare_preference(keyshare, strict, has_hybrid)]
+    if cert_fallback is not None:
+        checks.append(check_cert_fallback(cert_fallback, downgrade.signature))
     checks += [check_peer(prof, probe) for prof, probe in zip(SERVER_PEER_PROFILES, peer_probes)]
+    if cert_fallback is not None and not cert_fallback.handshake_ok:
+        _blame_mldsa_only_certificate(checks)
     return checks, (app_logs.stdout + app_logs.stderr).strip()
 
 

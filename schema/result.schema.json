@@ -152,6 +152,13 @@
                 },
                 "description": "Client role, OpenSSL servers only: the groups in the application's first ClientHello."
               },
+              "signature": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Server role, OpenSSL clients only: the server's handshake signature, e.g. mldsa65."
+              },
               "peer_desc": {
                 "type": "string"
               },
