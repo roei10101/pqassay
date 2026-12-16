@@ -28,6 +28,14 @@ Application as a server:
 | No downgrade | OpenSSL 3.5 client, default settings | the negotiated group is `X25519MLKEM768` |
 | Key-share preference (warning; failure with `strict: true`) | OpenSSL 3.5 client listing `X25519` first but supporting `X25519MLKEM768` | the server still selects `X25519MLKEM768` |
 
+When the interoperability check fails, pqlitmus also offers each other
+post-quantum group OpenSSL 3.5 implements (`SecP256r1MLKEM768`,
+`SecP384r1MLKEM1024`, `MLKEM768`, `MLKEM1024`) on its own and names the ones
+the server accepts. A server that only offers a NIST-curve hybrid, for
+example for a FIPS or CNSA 2.0 policy, gets post-quantum key exchange with
+Go 1.27 clients but not with BoringSSL (Chrome), rustls, Java 27 or default
+OpenSSL 3.5 clients, which offer `X25519MLKEM768` only.
+
 ### Peer matrix (application as a server)
 
 A server that works with OpenSSL can still fail real clients: TLS stacks
@@ -389,6 +397,7 @@ workflow fails if any example's result differs from
 | `broken-tls12-only` | `X25519MLKEM768 / X25519:P-256`, but capped at TLS 1.2 | interop and downgrade fail, fallback warns |
 | `weak-flat-list` | `X25519MLKEM768:X25519:P-256` | passes with a key-share preference warning; fails with `strict: true` |
 | `broken-openssl-only-fallback` | `X25519MLKEM768 / X448` | all OpenSSL checks pass; the Go and rustls clients without PQC fail (only the peer matrix catches it) |
+| `broken-nist-hybrid-only` | `SecP256r1MLKEM768 / X25519:P-256` | interop and downgrade fail, naming the accepted `SecP256r1MLKEM768`; the Go client gets it (warning), the rustls, Java 27 and BoringSSL clients fall back to `X25519` |
 
 nginx (Ubuntu 26.04 package, system OpenSSL 3.5), configured with
 `ssl_ecdh_curve`:
