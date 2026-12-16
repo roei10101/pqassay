@@ -43,9 +43,10 @@ server is also tested against these clients, one report row each:
 A failed handshake, TLS 1.2 or a classical group for a hybrid-capable client
 is a failure. For a client without post-quantum support, a failed handshake
 is a failure and TLS 1.2 or an unrecognised group is a warning. Every peer is
-a small `tls-probe` program under `reference/` that performs one handshake and
-prints one line of JSON (`ok`, `version`, `group`, `hello_retry_request`,
-`error`); it runs in the same isolated container setup as the OpenSSL peers.
+a small `tls-probe` program under `reference/` that acts as a client
+(`-connect`) or a server (`-accept`) and prints one line of JSON per handshake
+(`ok`, `version`, `group`, `hello_retry_request`, `error`); it runs in the same
+isolated container setup as the OpenSSL peers.
 The Java probe reads the negotiated group from the JDK's own handshake debug
 log, because JSSE has no API for it.
 
