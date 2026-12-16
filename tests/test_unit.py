@@ -16,7 +16,7 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 
 def probe_from_fixture(name, peer="reference", args=()):
-    p = pqproof.Probe(peer=peer, client_args=list(args))
+    p = pqproof.Probe(peer=peer, peer_args=list(args))
     pqproof.parse_s_client((FIXTURES / name).read_text(), p)
     return p
 
@@ -47,18 +47,44 @@ class ParseSClientTest(unittest.TestCase):
         self.assertTrue(any("handshake failure" in e for e in p.errors))
 
     def test_empty_output_is_failure(self):
-        p = pqproof.Probe(peer="reference", client_args=[])
+        p = pqproof.Probe(peer="reference", peer_args=[])
         pqproof.parse_s_client("", p)
         self.assertFalse(p.handshake_ok)
 
 
-def ok_probe(group, protocol="TLSv1.3", peer="reference"):
-    return pqproof.Probe(peer=peer, client_args=[], handshake_ok=True,
-                         protocol=protocol, group=group, cipher="TLS_AES_256_GCM_SHA384")
+class ParseServerTraceTest(unittest.TestCase):
+    def parse(self, name):
+        return pqproof.parse_server_trace((FIXTURES / name).read_text())
+
+    def test_hybrid_after_hello_retry_request_is_one_handshake(self):
+        self.assertEqual(self.parse("s_server-3.5-hybrid-after-hrr.txt"),
+                         [{"group": "X25519MLKEM768", "tls13": True, "completed": True}])
+
+    def test_classical_on_3_0(self):
+        self.assertEqual(self.parse("s_server-3.0-classic-ok.txt"),
+                         [{"group": "X25519", "tls13": True, "completed": True}])
+
+    def test_no_shared_group(self):
+        self.assertEqual(self.parse("s_server-3.0-no-shared-group.txt"),
+                         [{"group": None, "tls13": False, "completed": False}])
+
+    def test_exit_code_alone_is_not_trusted(self):
+        p = pqproof.Probe(peer="legacy", peer_args=[], role="client")
+        pqproof.fill_client_probe(
+            p, (FIXTURES / "s_server-3.0-no-shared-group.txt").read_text(), 0, "")
+        self.assertFalse(p.handshake_ok)
+        self.assertEqual(pqproof.check_client_fallback(p).status, "fail")
 
 
-def failed_probe(peer="reference"):
-    return pqproof.Probe(peer=peer, client_args=[])
+def ok_probe(group, protocol="TLSv1.3", peer="reference", role="server", app_exit=None,
+             other_groups=()):
+    return pqproof.Probe(peer=peer, peer_args=[], role=role, handshake_ok=True,
+                         protocol=protocol, group=group, cipher="TLS_AES_256_GCM_SHA384",
+                         app_exit=app_exit, other_groups=list(other_groups))
+
+
+def failed_probe(peer="reference", role="server", app_exit=None):
+    return pqproof.Probe(peer=peer, peer_args=[], role=role, app_exit=app_exit)
 
 
 class CheckLogicTest(unittest.TestCase):
@@ -94,6 +120,36 @@ class CheckLogicTest(unittest.TestCase):
         self.assertEqual(check(failed_probe(), strict=True).status, "fail")
 
 
+class ClientCheckLogicTest(unittest.TestCase):
+    def test_interop(self):
+        check = pqproof.check_client_interop
+        self.assertEqual(check(ok_probe("X25519MLKEM768", role="client", app_exit=0)).status, "pass")
+        self.assertEqual(check(failed_probe(role="client", app_exit=1)).status, "fail")
+        self.assertEqual(check(ok_probe("X25519MLKEM768", "TLSv1.2 or older", role="client",
+                                        app_exit=0)).status, "fail")
+
+    def test_exit_code_must_match_handshake(self):
+        check = pqproof.check_client_interop
+        # Handshake completed but the app says it failed.
+        self.assertEqual(check(ok_probe("X25519MLKEM768", role="client", app_exit=1)).status, "fail")
+        # App says success but no handshake completed.
+        self.assertEqual(check(failed_probe(role="client", app_exit=0)).status, "fail")
+
+    def test_fallback(self):
+        check = pqproof.check_client_fallback
+        self.assertEqual(check(ok_probe("X25519", peer="legacy", role="client", app_exit=0)).status, "pass")
+        self.assertEqual(check(failed_probe("legacy", role="client", app_exit=1)).status, "fail")
+        self.assertEqual(check(ok_probe("X25519", "TLSv1.2 or older", "legacy", "client", 0)).status, "warn")
+
+    def test_downgrade(self):
+        check = pqproof.check_client_downgrade
+        self.assertEqual(check(ok_probe("X25519MLKEM768", role="client", app_exit=0)).status, "pass")
+        self.assertEqual(check(ok_probe("X25519", role="client", app_exit=0)).status, "fail")
+        # A later reconnection with a classical group is also a downgrade.
+        self.assertEqual(check(ok_probe("X25519MLKEM768", role="client", app_exit=0,
+                                        other_groups=["X25519"])).status, "fail")
+
+
 class ConfigTest(unittest.TestCase):
     def test_valid(self):
         data = pqproof.parse_config_text(
@@ -109,8 +165,20 @@ class ConfigTest(unittest.TestCase):
 
     def test_load_examples(self):
         cfg = pqproof.load_config(ROOT / "examples" / "good-migration" / "pqproof.yml")
-        self.assertEqual(cfg.port, 4433)
-        self.assertTrue(cfg.dockerfile.is_file())
+        self.assertEqual(cfg.server.port, 4433)
+        self.assertTrue(cfg.server.dockerfile.is_file())
+        self.assertIsNone(cfg.client)
+        cfg = pqproof.load_config(ROOT / "examples" / "client-good-migration" / "pqproof.yml")
+        self.assertIsNone(cfg.server)
+        self.assertTrue(cfg.client.dockerfile.is_file())
+
+    def test_requires_a_role(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "pqproof.yml"
+            path.write_text("version: 0\nstrict: true\n")
+            with self.assertRaises(pqproof.ConfigError):
+                pqproof.load_config(path)
 
     def test_strict_flag(self):
         import tempfile
@@ -130,6 +198,10 @@ class ConfigTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "pqproof.yml"
             path.write_text("version: 0\nserver:\n  port: 1\n  command: x\n")
+            with self.assertRaises(pqproof.ConfigError):
+                pqproof.load_config(path)
+            (Path(d) / "Dockerfile").write_text("FROM scratch\n")
+            path.write_text("version: 0\nclient:\n  port: 1\n")
             with self.assertRaises(pqproof.ConfigError):
                 pqproof.load_config(path)
             path.write_text("version: 1\nserver:\n  port: 1\n")
