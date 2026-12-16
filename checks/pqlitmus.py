@@ -27,6 +27,7 @@ import sys
 import tempfile
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -64,7 +65,73 @@ class ReferenceImage:
 REFERENCE_IMAGES = {
     "reference": ReferenceImage("openssl-3.5"),
     "legacy": ReferenceImage("legacy"),
+    # Peer matrix: TLS stacks other than OpenSSL, each wrapped in a small
+    # "tls-probe" program that prints one JSON line per handshake.
+    "go-tls": ReferenceImage("go-tls"),
+    "rustls": ReferenceImage("rustls"),
+    "java27": ReferenceImage("java", "java27"),
+    "java21": ReferenceImage("java", "java21"),
 }
+# Local tag prefix for the peer matrix images ("pqlitmus/peer:go-tls", ...).
+PEER_IMAGE_PREFIX = "pqlitmus/peer:"
+
+
+@dataclass(frozen=True)
+class PeerProfile:
+    """One client of the peer matrix: a TLS stack and how it is configured.
+
+    expects is what a correctly migrated server must give this client:
+    "hybrid" (it supports X25519MLKEM768, so it must get it) or "classical"
+    (it has no post-quantum support, so it must still connect, over TLS 1.3
+    with a classical group).
+    """
+
+    id: str
+    image: str                   # key in REFERENCE_IMAGES
+    label: str
+    expects: str                 # "hybrid" or "classical"
+    why: str                     # why this client is in the matrix
+    args: tuple[str, ...] = ()
+    env: tuple[str, ...] = ()    # KEY=VALUE pairs for the peer container
+
+
+# The server-role peer matrix. A single reference client cannot soundly
+# gate a migration (see arXiv 2609.07849): TLS stacks differ in the groups
+# they implement, the key shares they send first and how they handle a
+# HelloRetryRequest. Each profile below is here because it behaves
+# differently from the OpenSSL peers in at least one of these ways.
+SERVER_PEER_PROFILES = [
+    PeerProfile(
+        id="go-default", image="go-tls", expects="hybrid",
+        label="Go crypto/tls client, default settings",
+        why="Go has offered X25519MLKEM768 by default since Go 1.24; much server-to-server "
+            "and API traffic is Go."),
+    PeerProfile(
+        id="go-classical", image="go-tls", expects="classical",
+        label="Go crypto/tls client without PQC (GODEBUG=tlsmlkem=0)",
+        env=("GODEBUG=tlsmlkem=0",),
+        why="A Go program that has not migrated. Go implements only X25519, P-256, P-384 "
+            "and P-521, and its first key share is P-384."),
+    PeerProfile(
+        id="rustls-default", image="rustls", expects="hybrid",
+        label="rustls client, default settings (aws-lc-rs)",
+        why="rustls sends a key share for X25519MLKEM768 only, so a server without the "
+            "hybrid group must complete a HelloRetryRequest."),
+    PeerProfile(
+        id="rustls-classical", image="rustls", expects="classical",
+        label="rustls client without PQC (X25519, P-256, P-384)",
+        args=("-groups", "X25519:secp256r1:secp384r1"),
+        why="A rustls program that has not migrated. rustls implements no X448 or "
+            "finite-field (ffdhe) groups."),
+    PeerProfile(
+        id="java27-default", image="java27", expects="hybrid",
+        label="Java 27 client, default settings",
+        why="Java 27 offers X25519MLKEM768 first by default (JEP 527)."),
+    PeerProfile(
+        id="java21-default", image="java21", expects="classical",
+        label="Java 21 LTS client (no PQC)",
+        why="Java 21 is the most widely deployed JDK and has no post-quantum TLS groups."),
+]
 PROBE_TIMEOUT_S = 30
 READY_TIMEOUT_S = 30
 
@@ -311,7 +378,7 @@ class Probe:
     with peer_args and the application connects to it.
     """
 
-    peer: str            # "reference" or "legacy"
+    peer: str            # "reference", "legacy" or a peer matrix profile id
     peer_args: list[str]
     role: str = "server"
     handshake_ok: bool = False
@@ -326,8 +393,14 @@ class Probe:
     app_output: str = ""
     other_groups: list[str] = field(default_factory=list)
     peer_desc: str = ""
+    # Peer matrix only: what the peer reported about itself, e.g.
+    # "go1.27.5 crypto/tls", and whether a HelloRetryRequest was needed.
+    peer_version: str = ""
+    hello_retry_request: bool = False
 
     def __post_init__(self) -> None:
+        if self.peer_desc or self.peer not in ("reference", "legacy"):
+            return
         name = "OpenSSL 3.5" if self.peer == "reference" else "OpenSSL 3.0 (no PQC)"
         tool = "s_client" if self.role == "server" else "s_server"
         args = " ".join(self.peer_args) if self.peer_args else "(default groups)"
@@ -369,6 +442,55 @@ def run_probe(network: str, image: str, peer: str, host: str, port: int,
         timeout=PROBE_TIMEOUT_S, check=False, stdin="",
     )
     parse_s_client(proc.stdout + "\n" + proc.stderr, probe)
+    return probe
+
+
+def parse_probe_json(output: str, probe: Probe) -> None:
+    """Fill a Probe from the one-line JSON a tls-probe peer prints.
+
+    Format (shared by every non-OpenSSL peer under reference/):
+    {"peer": str, "ok": bool, "version": str, "group": str, "cipher": str,
+     "hello_retry_request": bool, "error": str}; optional keys may be absent.
+    """
+    probe.raw_tail = "\n".join(output.strip().splitlines()[-25:])
+    line = next((ln for ln in reversed(output.splitlines()) if ln.startswith("{")), None)
+    try:
+        data = json.loads(line) if line else None
+    except json.JSONDecodeError:
+        data = None
+    if not isinstance(data, dict):
+        probe.errors.append("the reference peer printed no result (see the output below)")
+        probe.errors += output.strip().splitlines()[-5:]
+        return
+    probe.peer_version = str(data.get("peer", ""))
+    probe.handshake_ok = data.get("ok") is True
+    probe.hello_retry_request = data.get("hello_retry_request") is True
+    if probe.handshake_ok:
+        probe.protocol = data.get("version")
+        probe.group = data.get("group")
+        probe.cipher = data.get("cipher")
+    if data.get("error"):
+        probe.errors.append(str(data["error"]))
+
+
+def peer_image_tag(name: str) -> str:
+    return PEER_IMAGE_PREFIX + name
+
+
+def run_peer_probe(network: str, profile: PeerProfile, host: str, port: int) -> Probe:
+    """One handshake from a peer matrix client to the application (server role)."""
+    probe = Probe(peer=profile.id, peer_args=list(profile.args))
+    settings = " ".join([*profile.env, *profile.args]) or "default settings"
+    probe.peer_desc = f"{profile.label} (`{settings}`)"
+    env_args = [arg for pair in profile.env for arg in ("--env", pair)]
+    proc = docker(
+        "run", "--rm", "--network", network, "--cap-drop", "ALL",
+        "--security-opt", "no-new-privileges", "--read-only", "--tmpfs", "/tmp",
+        *env_args, peer_image_tag(profile.image),
+        "-connect", f"{host}:{port}", "-servername", host, *profile.args,
+        timeout=PROBE_TIMEOUT_S, check=False,
+    )
+    parse_probe_json(proc.stdout + "\n" + proc.stderr, probe)
     return probe
 
 
@@ -568,6 +690,58 @@ def check_keyshare_preference(p: Probe, strict: bool = False) -> CheckResult:
     return CheckResult("server.keyshare-preference", title, status, summary, details, asdict(p))
 
 
+def check_peer(profile: PeerProfile, p: Probe) -> CheckResult:
+    """Judge one peer matrix handshake against what the profile expects."""
+    title = f"Server: {profile.label}"
+    retry = " after a HelloRetryRequest" if p.hello_retry_request else ""
+    if profile.expects == "hybrid":
+        if not p.handshake_ok:
+            status, summary = "fail", "Handshake failed."
+            details = (f"This client supports {HYBRID_GROUP} by default, but could not complete "
+                       f"a TLS handshake with the application. {profile.why} A server that "
+                       "works with the OpenSSL peers can still fail with this client, for "
+                       "example if it mishandles the key shares this client sends first or a "
+                       "HelloRetryRequest.")
+        elif p.protocol != "TLSv1.3":
+            status, summary = "fail", f"Connected with {p.protocol}, not TLS 1.3."
+            details = "Hybrid ML-KEM key exchange is only defined for TLS 1.3."
+        elif not _is_hybrid(p.group):
+            status = "fail"
+            summary = f"Negotiated {p.group or 'an unknown group'}{retry}, not {HYBRID_GROUP}."
+            details = (f"This client supports {HYBRID_GROUP} by default, yet the connection "
+                       "used a classical group. Either the server does not offer the hybrid "
+                       "group, or it prefers a classical group for the key shares this client "
+                       f"sends. {profile.why}")
+        else:
+            status, summary, details = "pass", f"TLS 1.3 with {HYBRID_GROUP}{retry}.", ""
+    else:
+        if not p.handshake_ok:
+            status, summary = "fail", "A client without post-quantum support cannot connect."
+            details = (f"{profile.why} It could not complete a handshake with the application, "
+                       "so clients like it are locked out. This can happen even when the "
+                       "OpenSSL 3.0 fallback check passes: OpenSSL implements more classical "
+                       "groups (X448, ffdhe*) than most other TLS stacks. Keep X25519 and "
+                       f"P-256 available after {HYBRID_GROUP}, e.g. the OpenSSL group list "
+                       f"\"{HYBRID_GROUP} / X25519:P-256\".")
+        elif _is_pq(p.group):
+            status = "fail"
+            summary = f"Reported a post-quantum group ({p.group})."
+            details = ("This client is configured without post-quantum groups, so this should "
+                       "be impossible; please report it as a pqlitmus bug.")
+        elif p.protocol != "TLSv1.3":
+            status = "warn"
+            summary = f"Connected, but with {p.protocol}."
+            details = ("The fallback works, but not over TLS 1.3. MVP 0 only covers TLS 1.3, "
+                       "so this result is reported without being judged.")
+        elif p.group not in CLASSICAL_GROUPS:
+            status = "warn"
+            summary = f"Connected with an unrecognised group ({p.group})."
+            details = "The handshake succeeded, but pqlitmus does not recognise the reported group."
+        else:
+            status, summary, details = "pass", f"Connected over TLS 1.3 with {p.group}{retry}.", ""
+    return CheckResult(f"server.peer.{profile.id}", title, status, summary, details, asdict(p))
+
+
 def _client_outcome(p: Probe) -> tuple[str, str, str] | None:
     """Failures shared by all client-role checks, or None if the handshake is usable."""
     if p.handshake_ok and p.app_exit not in (0, None):
@@ -733,13 +907,21 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
         downgrade = run_probe(network, ref_image, "reference", host, role.port, [])
         keyshare = run_probe(network, ref_image, "reference", host, role.port,
                              ["-groups", f"X25519:{HYBRID_GROUP}"])
+        log(f"server role: OpenSSL probes finished in {time.monotonic() - started:.1f}s")
+        started = time.monotonic()
+        # The peers are independent of each other: run them concurrently.
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            peer_probes = list(pool.map(
+                lambda prof: run_peer_probe(network, prof, host, role.port),
+                SERVER_PEER_PROFILES))
+        log(f"server role: peer matrix finished in {time.monotonic() - started:.1f}s")
         app_logs = docker("logs", "--tail", "50", app, check=False)
-        log(f"server role: probes finished in {time.monotonic() - started:.1f}s")
     finally:
         docker("rm", "--force", app, check=False)
         docker("network", "rm", network, check=False)
     checks = [check_interop(interop), check_fallback(fallback),
               check_downgrade(downgrade), check_keyshare_preference(keyshare, strict)]
+    checks += [check_peer(prof, probe) for prof, probe in zip(SERVER_PEER_PROFILES, peer_probes)]
     return checks, (app_logs.stdout + app_logs.stderr).strip()
 
 
@@ -843,6 +1025,9 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
     if build:
         ensure_reference_image("reference", ref_image, allow_pull)
         ensure_reference_image("legacy", legacy_image, allow_pull)
+        if cfg.server is not None:
+            for name in sorted({prof.image for prof in SERVER_PEER_PROFILES}):
+                ensure_reference_image(name, peer_image_tag(name), allow_pull)
         for role_name, role in (("server", cfg.server), ("client", cfg.client)):
             if role is not None:
                 build_image(app_images[role_name], role.context, role.dockerfile)
@@ -873,6 +1058,9 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
         "environment": {
             "reference": openssl_version(ref_image),
             "legacy": openssl_version(legacy_image),
+            # As reported by each peer matrix client itself.
+            "peers": {c.probe["peer"]: c.probe["peer_version"] for c in checks
+                      if c.id.startswith("server.peer.") and c.probe["peer_version"]},
         },
         "config_hints": hints[:15],
         "app_log_tail": app_log[-4000:],
@@ -915,6 +1103,8 @@ def render_markdown(result: dict) -> str:
         peer_kind = "Client" if p["role"] == "server" else "Server"
         out += [f"### {ICONS[c['status']]}: {c['title']}", "", c["details"], ""]
         out.append(f"- Reference {peer_kind.lower()}: {p['peer_desc']}")
+        if p.get("peer_version"):
+            out.append(f"- Peer version: {p['peer_version']}")
         out.append(f"- Handshake: {'completed' if p['handshake_ok'] else 'failed'}"
                    + (f", {p['protocol']}, group {p['group']}" if p["handshake_ok"] else ""))
         if p["role"] == "client" and p["app_exit"] is not None:
@@ -941,6 +1131,8 @@ def render_markdown(result: dict) -> str:
         "<details><summary>How this was tested</summary>", "",
         f"- Reference peer: {env['reference']}",
         f"- Legacy peer: {env['legacy']}",
+        *([f"- Peer matrix: {', '.join(sorted(set(env['peers'].values())))}"]
+          if env.get("peers") else []),
         "- The application ran in a container on an internal Docker network with no "
         "outside network access and no secrets.",
         "- The downgrade checks look at which group honest peers end up with. "
