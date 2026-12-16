@@ -288,6 +288,58 @@ class PeerCheckLogicTest(unittest.TestCase):
         self.assertEqual(result.id, "server.peer.rustls-classical")
 
 
+CLIENT_PROFILES = {prof.id: prof for prof in pqlitmus.CLIENT_PEER_PROFILES}
+
+
+def client_peer_probe(server_output, app_exit, profile_id="go-default"):
+    p = pqlitmus.Probe(peer=profile_id, peer_args=[], role="client")
+    pqlitmus.fill_client_peer_probe(p, server_output, app_exit, "app output")
+    return p
+
+
+class ClientPeerMatrixTest(unittest.TestCase):
+    def test_profiles_are_well_formed(self):
+        self.assertEqual(len(CLIENT_PROFILES), len(pqlitmus.CLIENT_PEER_PROFILES))
+        for prof in pqlitmus.CLIENT_PEER_PROFILES:
+            self.assertIn(prof.expects, ("hybrid", "classical"))
+            self.assertIn(prof.image, pqlitmus.REFERENCE_IMAGES)
+            self.assertTrue(prof.why)
+
+    def test_first_completed_handshake_is_judged(self):
+        out = probe_outputs()
+        p = client_peer_probe("ACCEPT\n" + out[1] + "\n" + out[0] + "\n" + out[2], 0)
+        self.assertTrue(p.handshake_ok)
+        self.assertEqual(p.group, "X25519MLKEM768")
+        self.assertEqual(p.other_groups, ["X25519"])
+        self.assertEqual(p.peer_version, "go1.27.5 crypto/tls")
+
+    def test_no_connection(self):
+        p = client_peer_probe("ACCEPT\n", 1)
+        self.assertFalse(p.handshake_ok)
+        self.assertIn("never received a connection", p.errors[0])
+
+    def test_failed_handshakes_keep_the_server_errors(self):
+        p = client_peer_probe("ACCEPT\n" + probe_outputs()[1], 1)
+        self.assertFalse(p.handshake_ok)
+        self.assertIn("remote error: tls: handshake failure", p.errors)
+
+    def test_checks(self):
+        out = probe_outputs()
+        hybrid = CLIENT_PROFILES["go-default"]
+        classical = CLIENT_PROFILES["go-classical"]
+        ok = pqlitmus.check_peer(hybrid, client_peer_probe(out[0], 0))
+        self.assertEqual((ok.id, ok.status), ("client.peer.go-default", "pass"))
+        # Exit code 0 without a completed handshake is never trusted.
+        lying = pqlitmus.check_peer(classical, client_peer_probe(out[1], 0, "go-classical"))
+        self.assertEqual(lying.status, "fail")
+        self.assertIn("exited 0", lying.summary)
+        locked_out = pqlitmus.check_peer(classical, client_peer_probe(out[1], 1, "go-classical"))
+        self.assertEqual(locked_out.status, "fail")
+        self.assertIn("X25519MLKEM768:X25519:P-256", locked_out.details)  # client syntax
+        downgraded = pqlitmus.check_peer(hybrid, client_peer_probe(out[2], 0))
+        self.assertEqual(downgraded.status, "fail")
+
+
 class ReferenceTagTest(unittest.TestCase):
     def test_tags_are_content_addressed(self):
         import re
