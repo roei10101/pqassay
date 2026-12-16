@@ -492,6 +492,20 @@ SSH client role (OpenSSH clients):
 | `ssh-client-broken-interop` | `sntrup761x25519-sha512@openssh.com,curve25519-sha256` | interop fails |
 | `ssh-client-broken-ignores-errors` | `mlkem768x25519-sha256` only, always exits 0 | fallback fails despite exit code 0 |
 
+Real application stacks, each with a good migration and the most common way
+the migration goes wrong in that stack:
+
+| Example | Stack and setting | Expected |
+| --- | --- | --- |
+| `go-net-http-good` | Go 1.27 `net/http` server, default `tls.Config` | all pass |
+| `go-net-http-broken-curve-preferences` | Go, `CurvePreferences: []tls.CurveID{tls.CurveP256, tls.X25519}` left over from older hardening | interop and downgrade fail |
+| `python-ssl-good` | Python 3.15 `ssl` server, default groups | all pass |
+| `python-ssl-broken-ecdh-curve` | Python, `ctx.set_ecdh_curve("prime256v1")` | interop and downgrade fail |
+| `java-https-good` | Java 27 `HttpsServer`, default SunJSSE groups | passes with a key-share preference warning: SunJSSE accepts a client's first `X25519` key share instead of asking for the hybrid |
+| `java-https-broken-named-groups` | Java, `-Djdk.tls.namedGroups=x25519,secp256r1,secp384r1` | interop and downgrade fail |
+| `python-paramiko-client-good` | paramiko 5.1 SSH client with cryptography 51 | all pass |
+| `python-paramiko-client-broken-old-cryptography` | paramiko 5.1, but the lock file still pins cryptography 47 (no ML-KEM); paramiko then drops the hybrid without any error | interop and downgrade fail, Go and Dropbear 2025 fall back to `curve25519` |
+
 Known-answer test harnesses (Go standard library, with one deliberate bug
 each):
 
