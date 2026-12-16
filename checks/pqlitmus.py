@@ -84,8 +84,9 @@ REFERENCE_IMAGES = {
     "openssh-10": ReferenceImage("openssh-10"),
     "openssh-9.6": ReferenceImage("openssh-9.6"),
     "openssh-8.9": ReferenceImage("openssh-8.9"),
+    "go-ssh": ReferenceImage("go-ssh"),
 }
-SSH_PEER_NAMES = ("openssh-10", "openssh-9.6", "openssh-8.9")
+SSH_PEER_NAMES = ("openssh-10", "openssh-9.6", "openssh-8.9", "go-ssh")
 # Local tag prefix for the peer matrix images ("pqlitmus/peer:go-tls", ...).
 PEER_IMAGE_PREFIX = "pqlitmus/peer:"
 
@@ -1339,7 +1340,12 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
             checks += ssh_kex.run_ssh_client_role(ssh_images, app_images["ssh-client"])
             ssh_roles.append("SSH client")
         for name in SSH_PEER_NAMES:
-            environment[name] = ssh_kex.openssh_version(ssh_images[name])
+            if name.startswith("openssh-"):
+                environment[name] = ssh_kex.openssh_version(ssh_images[name])
+        ssh_peers = {c.probe["peer"]: c.probe["peer_version"] for c in checks
+                     if c.id.startswith("ssh-server.peer.") and c.probe["peer_version"]}
+        if ssh_peers:
+            environment["ssh_peers"] = ssh_peers
         scope.append(f"SSH key exchange, {ssh_kex.MLKEM_KEX}, application as "
                      + " and ".join(ssh_roles))
 
@@ -1592,6 +1598,8 @@ def render_markdown(result: dict) -> str:
     for key, value in env.items():
         if key == "peers":
             out.append(f"- Peer matrix: {', '.join(sorted(set(value.values())))}")
+        elif key == "ssh_peers":
+            out.append(f"- SSH peer matrix: {', '.join(sorted(set(value.values())))}")
         else:
             out.append(f"- {labels.get(key, key)}: {value}")
     out += [

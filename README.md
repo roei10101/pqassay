@@ -103,6 +103,18 @@ in. In SSH the client's preference order decides (RFC 4253, section 7.1), so
 the server's order of `KexAlgorithms` cannot downgrade a client; what can is a
 server list without any post-quantum method, which the downgrade check catches.
 
+The SSH server is also tested against Go `golang.org/x/crypto/ssh`
+(v0.62.0, built with Go 1.27.5), one report row each:
+
+| Client | Must get | Why it is in the matrix |
+| --- | --- | --- |
+| Go `x/crypto/ssh`, default settings | `mlkem768x25519-sha256` | Go's default list puts ML-KEM first; no `sntrup761x25519`, so a server that only added sntrup leaves Go clients classical |
+| Go `x/crypto/ssh` without ML-KEM | a classical method | a Go program that has not migrated; it knows only ECDH (P-256/384/521), `curve25519-sha256` and `diffie-hellman-group14`, no group16/18 or group exchange |
+
+The Go probe stops right after the key exchange (when the server asks for
+authentication), so it never logs in, and prints one line of JSON with the
+negotiated method.
+
 Application as an SSH client:
 
 | Check | Reference peer | Passes when |
@@ -256,6 +268,21 @@ pull requests from forks get a read-only token, so no comment is posted (the
 report is still in the job summary). Use it when every pull request author is
 trusted.
 
+### Pinning the version
+
+No release has been published yet, so the examples above use `@main`. Once
+releases exist ([CHANGELOG.md](CHANGELOG.md)), pin the action by its full
+commit SHA, with the version in a comment, so that the gate cannot change
+under you:
+
+```yaml
+      - uses: roei10101/pqlitmus@<full commit SHA>   # v0.1.0
+```
+
+`@v0` follows the latest 0.x release, if you prefer to get fixes without
+updating the workflow. Releases are made only from `main` after the full
+self-test passes ([docs/releasing.md](docs/releasing.md)).
+
 Run locally (requires Docker and Python 3.10+):
 
 ```sh
@@ -339,6 +366,7 @@ SSH server role (OpenSSH servers unless noted):
 | `ssh-broken-downgrade` | OpenSSH 10.2 with a pre-PQC hardening `KexAlgorithms` line | interop and downgrade fail |
 | `ssh-broken-hybrid-secret` | Go `x/crypto/ssh` patched to combine the secrets with SHA3-256 | interop and downgrade fail ("incorrect signature") |
 | `ssh-weak-no-ntru` | `mlkem768x25519-sha256` and classical, no `sntrup761x25519` | passes with an OpenSSH 9.x warning; fails with `strict: true` |
+| `ssh-broken-dh-only-fallback` | post-quantum methods and only `diffie-hellman-group16/18` and group exchange as classical fallback | all OpenSSH checks pass; the Go client without ML-KEM fails (only the peer matrix catches it) |
 
 SSH client role (OpenSSH clients):
 
@@ -360,17 +388,19 @@ SSH client role (OpenSSH clients):
 - Parsing of real `ssh -vv` logs from OpenSSH 10.2, 9.6 and 8.9: completed,
   refused, unreachable, and a wrong hybrid secret; and of real `sshd` logs from
   OpenSSH 10.2 and 8.9.
-- Parsing of real output of the Go, rustls and Java peers, and the peer
-  matrix decision logic.
+- Parsing of real output of the Go, rustls and Java TLS peers and of the Go
+  SSH peer, and the peer matrix decision logic.
 - End-to-end runs of every example against OpenSSL 3.5.5 (Ubuntu 26.04),
   OpenSSL 3.0.2 (Ubuntu 22.04), the peer matrix (Go 1.27.5, rustls 0.23.49,
   Java 27.0.1, Java 21.0.13), and OpenSSH 10.2p1, 9.6p1 and 8.9p1 (Ubuntu
-  26.04, 24.04, 22.04): `python3 tests/run_examples.py`.
+  26.04, 24.04, 22.04) and Go `x/crypto/ssh` v0.62.0:
+  `python3 tests/run_examples.py`.
 
 ## Known limitations
 
-- Only TLS 1.3 and only `X25519MLKEM768`; for SSH, only key exchange, and
-  OpenSSH as the only reference implementation.
+- Only TLS 1.3 and only `X25519MLKEM768`; for SSH, only key exchange, with
+  OpenSSH and (SSH server role only) Go `x/crypto/ssh` as reference
+  implementations. Dropbear and PuTTY are not peers yet.
 - For TLS 1.2 handshakes in the client role, the group is not reported.
 - The reference peer is the Ubuntu 26.04 OpenSSL package, not a build from an
   upstream release.
