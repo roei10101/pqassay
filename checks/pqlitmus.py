@@ -30,6 +30,7 @@ import sys
 import tempfile
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -54,10 +55,97 @@ REPORT_MARKER = "<!-- pqlitmus-report -->"
 # always matches the Dockerfile in this checkout; if no such tag exists, the image is
 # built locally instead.
 REFERENCE_REGISTRY = "ghcr.io/roei10101/pqlitmus"
-REFERENCE_IMAGES = {"reference": "openssl-3.5", "legacy": "legacy",
-                    "openssh-10": "openssh-10", "openssh-9.6": "openssh-9.6",
-                    "openssh-8.9": "openssh-8.9"}
+
+
+@dataclass(frozen=True)
+class ReferenceImage:
+    """A reference peer image: built from reference/<directory>, optionally
+    from one named stage (target) of a multi-stage Dockerfile."""
+
+    directory: str
+    target: str | None = None
+
+    @property
+    def name(self) -> str:
+        """Image name in the registry (the target, or else the directory)."""
+        return self.target or self.directory
+
+
+REFERENCE_IMAGES = {
+    "reference": ReferenceImage("openssl-3.5"),
+    "legacy": ReferenceImage("legacy"),
+    # Peer matrix: TLS stacks other than OpenSSL, each wrapped in a small
+    # "tls-probe" program that prints one JSON line per handshake.
+    "go-tls": ReferenceImage("go-tls"),
+    "rustls": ReferenceImage("rustls"),
+    "java27": ReferenceImage("java", "java27"),
+    "java21": ReferenceImage("java", "java21"),
+    # SSH: OpenSSH clients (and, for the SSH client role, servers).
+    "openssh-10": ReferenceImage("openssh-10"),
+    "openssh-9.6": ReferenceImage("openssh-9.6"),
+    "openssh-8.9": ReferenceImage("openssh-8.9"),
+}
 SSH_PEER_NAMES = ("openssh-10", "openssh-9.6", "openssh-8.9")
+# Local tag prefix for the peer matrix images ("pqlitmus/peer:go-tls", ...).
+PEER_IMAGE_PREFIX = "pqlitmus/peer:"
+
+
+@dataclass(frozen=True)
+class PeerProfile:
+    """One client of the peer matrix: a TLS stack and how it is configured.
+
+    expects is what a correctly migrated server must give this client:
+    "hybrid" (it supports X25519MLKEM768, so it must get it) or "classical"
+    (it has no post-quantum support, so it must still connect, over TLS 1.3
+    with a classical group).
+    """
+
+    id: str
+    image: str                   # key in REFERENCE_IMAGES
+    label: str
+    expects: str                 # "hybrid" or "classical"
+    why: str                     # why this client is in the matrix
+    args: tuple[str, ...] = ()
+    env: tuple[str, ...] = ()    # KEY=VALUE pairs for the peer container
+
+
+# The server-role peer matrix. A single reference client cannot soundly
+# gate a migration (see arXiv 2609.07849): TLS stacks differ in the groups
+# they implement, the key shares they send first and how they handle a
+# HelloRetryRequest. Each profile below is here because it behaves
+# differently from the OpenSSL peers in at least one of these ways.
+SERVER_PEER_PROFILES = [
+    PeerProfile(
+        id="go-default", image="go-tls", expects="hybrid",
+        label="Go crypto/tls client, default settings",
+        why="Go has offered X25519MLKEM768 by default since Go 1.24; much server-to-server "
+            "and API traffic is Go."),
+    PeerProfile(
+        id="go-classical", image="go-tls", expects="classical",
+        label="Go crypto/tls client without PQC (GODEBUG=tlsmlkem=0)",
+        env=("GODEBUG=tlsmlkem=0",),
+        why="A Go program that has not migrated. Go implements only X25519, P-256, P-384 "
+            "and P-521, and its first key share is P-384."),
+    PeerProfile(
+        id="rustls-default", image="rustls", expects="hybrid",
+        label="rustls client, default settings (aws-lc-rs)",
+        why="rustls sends a key share for X25519MLKEM768 only, so a server without the "
+            "hybrid group must complete a HelloRetryRequest."),
+    PeerProfile(
+        id="rustls-classical", image="rustls", expects="classical",
+        label="rustls client without PQC (X25519, P-256, P-384)",
+        args=("-groups", "X25519:secp256r1:secp384r1"),
+        why="A rustls program that has not migrated. rustls implements no X448 or "
+            "finite-field (ffdhe) groups."),
+    PeerProfile(
+        id="java27-default", image="java27", expects="hybrid",
+        label="Java 27 client, default settings",
+        why="Java 27 offers X25519MLKEM768 first by default (JEP 527)."),
+    PeerProfile(
+        id="java21-default", image="java21", expects="classical",
+        label="Java 21 LTS client (no PQC)",
+        why="Java 21 is the most widely deployed JDK and has no post-quantum TLS groups."),
+]
 PROBE_TIMEOUT_S = 30
 READY_TIMEOUT_S = 30
 
@@ -292,7 +380,8 @@ REGISTRY_ERROR_RE = re.compile(
     r"i/o timeout|TLS handshake timeout|connection reset", re.I)
 
 
-def build_image(tag: str, context: Path, dockerfile: Path | None = None) -> None:
+def build_image(tag: str, context: Path, dockerfile: Path | None = None,
+                target: str | None = None) -> None:
     """docker build, retrying with another base registry on registry errors."""
     started = time.monotonic()
     log(f"building {tag} from {context}")
@@ -302,6 +391,8 @@ def build_image(tag: str, context: Path, dockerfile: Path | None = None) -> None
                 "--build-arg", f"PQLITMUS_BASE_REGISTRY={registry}"]
         if dockerfile is not None:
             args += ["--file", str(dockerfile)]
+        if target is not None:
+            args += ["--target", target]
         args.append(str(context))
         try:
             docker(*args, timeout=900)
@@ -319,14 +410,15 @@ def build_image(tag: str, context: Path, dockerfile: Path | None = None) -> None
 def reference_image_tag(name: str) -> str:
     """Registry reference for a prebuilt reference image, e.g.
     ghcr.io/roei10101/pqlitmus/openssl-3.5:<16 hex digits>. The tag is a hash of
-    every file in the image's build directory, names included."""
-    directory = REFERENCE_IMAGES[name]
-    root = REPO_ROOT / "reference" / directory
+    every file in the image's build directory, names included, so images built
+    from different targets of one directory share a tag but not a name."""
+    image = REFERENCE_IMAGES[name]
+    root = REPO_ROOT / "reference" / image.directory
     digest = hashlib.sha256()
     for path in sorted(p for p in root.rglob("*") if p.is_file()):
         digest.update(path.relative_to(root).as_posix().encode() + b"\0")
         digest.update(path.read_bytes() + b"\0")
-    return f"{REFERENCE_REGISTRY}/{directory}:{digest.hexdigest()[:16]}"
+    return f"{REFERENCE_REGISTRY}/{image.name}:{digest.hexdigest()[:16]}"
 
 
 def ensure_reference_image(name: str, local_tag: str, allow_pull: bool) -> None:
@@ -340,7 +432,8 @@ def ensure_reference_image(name: str, local_tag: str, allow_pull: bool) -> None:
             log(f"pulled {remote} in {time.monotonic() - started:.1f}s")
             return
         log(f"no prebuilt image {remote}; building it")
-    build_image(local_tag, REPO_ROOT / "reference" / REFERENCE_IMAGES[name])
+    image = REFERENCE_IMAGES[name]
+    build_image(local_tag, REPO_ROOT / "reference" / image.directory, target=image.target)
 
 
 def openssl_version(image: str) -> str:
@@ -361,7 +454,7 @@ class Probe:
     with peer_args and the application connects to it.
     """
 
-    peer: str            # "reference" or "legacy"
+    peer: str            # "reference", "legacy" or a peer matrix profile id
     peer_args: list[str]
     role: str = "server"
     handshake_ok: bool = False
@@ -376,8 +469,14 @@ class Probe:
     app_output: str = ""
     other_groups: list[str] = field(default_factory=list)
     peer_desc: str = ""
+    # Peer matrix only: what the peer reported about itself, e.g.
+    # "go1.27.5 crypto/tls", and whether a HelloRetryRequest was needed.
+    peer_version: str = ""
+    hello_retry_request: bool = False
 
     def __post_init__(self) -> None:
+        if self.peer_desc or self.peer not in ("reference", "legacy"):
+            return
         name = "OpenSSL 3.5" if self.peer == "reference" else "OpenSSL 3.0 (no PQC)"
         tool = "s_client" if self.role == "server" else "s_server"
         args = " ".join(self.peer_args) if self.peer_args else "(default groups)"
@@ -419,6 +518,55 @@ def run_probe(network: str, image: str, peer: str, host: str, port: int,
         timeout=PROBE_TIMEOUT_S, check=False, stdin="",
     )
     parse_s_client(proc.stdout + "\n" + proc.stderr, probe)
+    return probe
+
+
+def parse_probe_json(output: str, probe: Probe) -> None:
+    """Fill a Probe from the one-line JSON a tls-probe peer prints.
+
+    Format (shared by every non-OpenSSL peer under reference/):
+    {"peer": str, "ok": bool, "version": str, "group": str, "cipher": str,
+     "hello_retry_request": bool, "error": str}; optional keys may be absent.
+    """
+    probe.raw_tail = "\n".join(output.strip().splitlines()[-25:])
+    line = next((ln for ln in reversed(output.splitlines()) if ln.startswith("{")), None)
+    try:
+        data = json.loads(line) if line else None
+    except json.JSONDecodeError:
+        data = None
+    if not isinstance(data, dict):
+        probe.errors.append("the reference peer printed no result (see the output below)")
+        probe.errors += output.strip().splitlines()[-5:]
+        return
+    probe.peer_version = str(data.get("peer", ""))
+    probe.handshake_ok = data.get("ok") is True
+    probe.hello_retry_request = data.get("hello_retry_request") is True
+    if probe.handshake_ok:
+        probe.protocol = data.get("version")
+        probe.group = data.get("group")
+        probe.cipher = data.get("cipher")
+    if data.get("error"):
+        probe.errors.append(str(data["error"]))
+
+
+def peer_image_tag(name: str) -> str:
+    return PEER_IMAGE_PREFIX + name
+
+
+def run_peer_probe(network: str, profile: PeerProfile, host: str, port: int) -> Probe:
+    """One handshake from a peer matrix client to the application (server role)."""
+    probe = Probe(peer=profile.id, peer_args=list(profile.args))
+    settings = " ".join([*profile.env, *profile.args]) or "default settings"
+    probe.peer_desc = f"{profile.label} (`{settings}`)"
+    env_args = [arg for pair in profile.env for arg in ("--env", pair)]
+    proc = docker(
+        "run", "--rm", "--network", network, "--cap-drop", "ALL",
+        "--security-opt", "no-new-privileges", "--read-only", "--tmpfs", "/tmp",
+        *env_args, peer_image_tag(profile.image),
+        "-connect", f"{host}:{port}", "-servername", host, *profile.args,
+        timeout=PROBE_TIMEOUT_S, check=False,
+    )
+    parse_probe_json(proc.stdout + "\n" + proc.stderr, probe)
     return probe
 
 
@@ -618,6 +766,58 @@ def check_keyshare_preference(p: Probe, strict: bool = False) -> CheckResult:
     return CheckResult("server.keyshare-preference", title, status, summary, details, asdict(p))
 
 
+def check_peer(profile: PeerProfile, p: Probe) -> CheckResult:
+    """Judge one peer matrix handshake against what the profile expects."""
+    title = f"Server: {profile.label}"
+    retry = " after a HelloRetryRequest" if p.hello_retry_request else ""
+    if profile.expects == "hybrid":
+        if not p.handshake_ok:
+            status, summary = "fail", "Handshake failed."
+            details = (f"This client supports {HYBRID_GROUP} by default, but could not complete "
+                       f"a TLS handshake with the application. {profile.why} A server that "
+                       "works with the OpenSSL peers can still fail with this client, for "
+                       "example if it mishandles the key shares this client sends first or a "
+                       "HelloRetryRequest.")
+        elif p.protocol != "TLSv1.3":
+            status, summary = "fail", f"Connected with {p.protocol}, not TLS 1.3."
+            details = "Hybrid ML-KEM key exchange is only defined for TLS 1.3."
+        elif not _is_hybrid(p.group):
+            status = "fail"
+            summary = f"Negotiated {p.group or 'an unknown group'}{retry}, not {HYBRID_GROUP}."
+            details = (f"This client supports {HYBRID_GROUP} by default, yet the connection "
+                       "used a classical group. Either the server does not offer the hybrid "
+                       "group, or it prefers a classical group for the key shares this client "
+                       f"sends. {profile.why}")
+        else:
+            status, summary, details = "pass", f"TLS 1.3 with {HYBRID_GROUP}{retry}.", ""
+    else:
+        if not p.handshake_ok:
+            status, summary = "fail", "A client without post-quantum support cannot connect."
+            details = (f"{profile.why} It could not complete a handshake with the application, "
+                       "so clients like it are locked out. This can happen even when the "
+                       "OpenSSL 3.0 fallback check passes: OpenSSL implements more classical "
+                       "groups (X448, ffdhe*) than most other TLS stacks. Keep X25519 and "
+                       f"P-256 available after {HYBRID_GROUP}, e.g. the OpenSSL group list "
+                       f"\"{HYBRID_GROUP} / X25519:P-256\".")
+        elif _is_pq(p.group):
+            status = "fail"
+            summary = f"Reported a post-quantum group ({p.group})."
+            details = ("This client is configured without post-quantum groups, so this should "
+                       "be impossible; please report it as a pqlitmus bug.")
+        elif p.protocol != "TLSv1.3":
+            status = "warn"
+            summary = f"Connected, but with {p.protocol}."
+            details = ("The fallback works, but not over TLS 1.3. MVP 0 only covers TLS 1.3, "
+                       "so this result is reported without being judged.")
+        elif p.group not in CLASSICAL_GROUPS:
+            status = "warn"
+            summary = f"Connected with an unrecognised group ({p.group})."
+            details = "The handshake succeeded, but pqlitmus does not recognise the reported group."
+        else:
+            status, summary, details = "pass", f"Connected over TLS 1.3 with {p.group}{retry}.", ""
+    return CheckResult(f"server.peer.{profile.id}", title, status, summary, details, asdict(p))
+
+
 def _client_outcome(p: Probe) -> tuple[str, str, str] | None:
     """Failures shared by all client-role checks, or None if the handshake is usable."""
     if p.handshake_ok and p.app_exit not in (0, None):
@@ -787,13 +987,21 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
         downgrade = run_probe(network, ref_image, "reference", host, role.port, [])
         keyshare = run_probe(network, ref_image, "reference", host, role.port,
                              ["-groups", f"X25519:{HYBRID_GROUP}"])
+        log(f"server role: OpenSSL probes finished in {time.monotonic() - started:.1f}s")
+        started = time.monotonic()
+        # The peers are independent of each other: run them concurrently.
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            peer_probes = list(pool.map(
+                lambda prof: run_peer_probe(network, prof, host, role.port),
+                SERVER_PEER_PROFILES))
+        log(f"server role: peer matrix finished in {time.monotonic() - started:.1f}s")
         app_logs = docker("logs", "--tail", "50", app, check=False)
-        log(f"server role: probes finished in {time.monotonic() - started:.1f}s")
     finally:
         docker("rm", "--force", app, check=False)
         docker("network", "rm", network, check=False)
     checks = [check_interop(interop), check_fallback(fallback),
               check_downgrade(downgrade), check_keyshare_preference(keyshare, strict)]
+    checks += [check_peer(prof, probe) for prof, probe in zip(SERVER_PEER_PROFILES, peer_probes)]
     return checks, (app_logs.stdout + app_logs.stderr).strip()
 
 
@@ -906,6 +1114,9 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
         if tls:
             ensure_reference_image("reference", ref_image, allow_pull)
             ensure_reference_image("legacy", legacy_image, allow_pull)
+        if cfg.server is not None:
+            for name in sorted({prof.image for prof in SERVER_PEER_PROFILES}):
+                ensure_reference_image(name, peer_image_tag(name), allow_pull)
         if cfg.ssh_server is not None or cfg.ssh_client is not None:
             for name in SSH_PEER_NAMES:
                 ensure_reference_image(name, ssh_images[name], allow_pull)
@@ -926,10 +1137,15 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
     if cfg.client is not None:
         checks += run_client_role(ref_image, legacy_image, app_images["client"])
         roles.append("client")
-    environment: dict[str, str] = {}
+    environment: dict = {}
     if tls:
         environment["reference"] = openssl_version(ref_image)
         environment["legacy"] = openssl_version(legacy_image)
+    # As reported by each peer matrix client itself.
+    peers = {c.probe["peer"]: c.probe["peer_version"] for c in checks
+             if c.id.startswith("server.peer.") and c.probe["peer_version"]}
+    if peers:
+        environment["peers"] = peers
     scope = []
     if roles:
         scope.append(f"TLS 1.3, X25519MLKEM768, application as {' and '.join(roles)}")
@@ -970,10 +1186,70 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
 
 
 # --------------------------------------------------------------------------
+# Base-branch comparison
+# --------------------------------------------------------------------------
+
+FAILING = {"fail"}
+
+
+def compare_results(head: dict, base: dict) -> dict:
+    """Classify each head check against the same check on the base branch.
+
+    change is one of: "new-failure" (failing now, not failing on the base),
+    "fixed" (failing on the base, not failing now), "still-failing",
+    "unchanged" (not failing on either side), or "new-check" (no such
+    check on the base, e.g. a role that the base configuration lacks).
+    """
+    if base.get("overall") == "error":
+        return {"base_overall": "error", "error": base.get("error", "unknown error"),
+                "changes": {}, "counts": {}}
+    base_status = {c["id"]: c["status"] for c in base.get("checks", [])}
+    changes: dict[str, dict] = {}
+    counts: dict[str, int] = {}
+    for check in head.get("checks", []):
+        before = base_status.get(check["id"])
+        now_failing = check["status"] in FAILING
+        if before is None:
+            change = "new-check"
+        elif now_failing and before not in FAILING:
+            change = "new-failure"
+        elif not now_failing and before in FAILING:
+            change = "fixed"
+        elif now_failing:
+            change = "still-failing"
+        else:
+            change = "unchanged"
+        changes[check["id"]] = {"base": before, "change": change}
+        counts[change] = counts.get(change, 0) + 1
+    return {"base_overall": base.get("overall"), "changes": changes, "counts": counts}
+
+
+# --------------------------------------------------------------------------
 # Report
 # --------------------------------------------------------------------------
 
 ICONS = {"pass": "✅ Pass", "fail": "❌ Fail", "warn": "⚠️ Warning", "error": "⛔ Error"}
+
+
+CHANGE_NOTES = {"new-failure": " (new in this PR)", "fixed": " (fixed by this PR)"}
+
+
+def _comparison_headline(comparison: dict) -> str:
+    if comparison.get("base_overall") == "error":
+        return ("Comparison with the base branch: not available, because the checks "
+                "could not run on the base branch.")
+    counts = comparison.get("counts", {})
+    parts = []
+    if counts.get("new-failure"):
+        parts.append(f"introduces {counts['new-failure']} new failure(s)")
+    if counts.get("fixed"):
+        parts.append(f"fixes {counts['fixed']} failure(s)")
+    if counts.get("still-failing"):
+        parts.append(f"leaves {counts['still-failing']} failure(s) that already exist "
+                     "on the base branch")
+    if not parts:
+        return "Compared with the base branch: no check changed its result."
+    return "Compared with the base branch, this PR " + ", ".join(parts) + "."
 
 
 def render_markdown(result: dict) -> str:
@@ -986,6 +1262,9 @@ def render_markdown(result: dict) -> str:
     else:
         out.append("**Result: ⛔ pqlitmus could not run the checks.** Nothing was verified.")
     out.append("")
+    comparison = result.get("comparison")
+    if comparison and overall != "error":
+        out += [_comparison_headline(comparison), ""]
     out.append(f"Scope: {result['scope']}."
                + (" Strict mode is on." if result.get("strict") else ""))
     out.append("")
@@ -994,9 +1273,20 @@ def render_markdown(result: dict) -> str:
         out += ["```", result.get("error", "unknown error"), "```", ""]
         return "\n".join(out) + "\n"
 
-    out += ["| Check | Result | What happened |", "| --- | --- | --- |"]
-    for c in result["checks"]:
-        out.append(f"| {c['title']} | {ICONS[c['status']]} | {c['summary']} |")
+    changes = comparison.get("changes", {}) if comparison else {}
+    if changes:
+        out += ["| Check | Result | Base branch | What happened |",
+                "| --- | --- | --- | --- |"]
+        for c in result["checks"]:
+            entry = changes.get(c["id"], {})
+            before = ICONS.get(entry.get("base"), "not run")
+            note = CHANGE_NOTES.get(entry.get("change"), "")
+            out.append(f"| {c['title']} | {ICONS[c['status']]}{note} | {before} | "
+                       f"{c['summary']} |")
+    else:
+        out += ["| Check | Result | What happened |", "| --- | --- | --- |"]
+        for c in result["checks"]:
+            out.append(f"| {c['title']} | {ICONS[c['status']]} | {c['summary']} |")
     out.append("")
 
     problems = [c for c in result["checks"] if c["status"] != "pass"]
@@ -1018,6 +1308,8 @@ def render_markdown(result: dict) -> str:
             if p.get("client_kex"):
                 out.append(f"- Application offered: `{','.join(p['client_kex'])}`")
         else:
+            if p.get("peer_version"):
+                out.append(f"- Peer version: {p['peer_version']}")
             out.append(f"- Handshake: {'completed' if p['handshake_ok'] else 'failed'}"
                        + (f", {p['protocol']}, group {p['group']}" if p["handshake_ok"] else ""))
         if app_is_client and p["app_exit"] is not None:
@@ -1044,7 +1336,11 @@ def render_markdown(result: dict) -> str:
               "openssh-10": "SSH client", "openssh-9.6": "SSH client",
               "openssh-8.9": "SSH client"}
     out += ["<details><summary>How this was tested</summary>", ""]
-    out += [f"- {labels.get(k, k)}: {v}" for k, v in env.items()]
+    for key, value in env.items():
+        if key == "peers":
+            out.append(f"- Peer matrix: {', '.join(sorted(set(value.values())))}")
+        else:
+            out.append(f"- {labels.get(key, key)}: {value}")
     out += [
         "- The application ran in a container on an internal Docker network with no "
         "outside network access and no secrets.",
@@ -1056,6 +1352,24 @@ def render_markdown(result: dict) -> str:
     return "\n".join(out) + "\n"
 
 
+def run_base_checks(args: argparse.Namespace, run_tag: str) -> dict:
+    """Run the same checks on the base checkout. Never raises: a base branch
+    that cannot be checked only disables the comparison."""
+    log("running the checks on the base branch for comparison")
+    try:
+        base_cfg = load_config(args.config)
+        return run_checks(base_cfg, args.ref_image, args.legacy_image,
+                          {"server": f"pqlitmus/app-under-test:base-server-{run_tag}",
+                           "client": f"pqlitmus/app-under-test:base-client-{run_tag}",
+                           "ssh-server": f"pqlitmus/app-under-test:base-ssh-server-{run_tag}",
+                           "ssh-client": f"pqlitmus/app-under-test:base-ssh-client-{run_tag}"},
+                          build=True, allow_pull=not args.no_pull,
+                          ssh_images=ssh_peer_images(args.ssh_image_prefix))
+    except (ConfigError, InfraError) as exc:
+        log(f"base branch checks could not run: {str(exc).splitlines()[0]}")
+        return {"overall": "error", "error": str(exc)}
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--config", default="pqlitmus.yml", type=Path,
@@ -1063,6 +1377,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--source", type=Path, default=None,
                     help="secure mode: directory with a checkout of the code under test; "
                          "the config file is read from the current (trusted) checkout")
+    ap.add_argument("--compare-base", action="store_true",
+                    help="with --source: also run the checks on the base checkout (the "
+                         "current directory) and report what the pull request changed")
     ap.add_argument("--json-out", type=Path, help="write the JSON result here")
     ap.add_argument("--markdown-out", type=Path, help="write the Markdown report here")
     ap.add_argument("--ref-image", default="pqlitmus/reference:openssl-3.5")
@@ -1086,11 +1403,15 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     if args.print_reference_tags:
-        for name, directory in REFERENCE_IMAGES.items():
-            print(f"{directory} {reference_image_tag(name)}")
+        # "<build directory> <registry tag> [<target>]", one image per line.
+        for name, image in REFERENCE_IMAGES.items():
+            print(" ".join(filter(None, [image.directory, reference_image_tag(name),
+                                         image.target])))
         return 0
     if args.no_build and not args.app_image:
         ap.error("--no-build requires --app-image")
+    if args.compare_base and (args.source is None or args.no_build):
+        ap.error("--compare-base requires --source and cannot be used with --no-build")
     run_tag = uuid.uuid4().hex[:12]
     try:
         cfg = load_config(args.config, args.source)
@@ -1121,6 +1442,9 @@ def main(argv: list[str] | None = None) -> int:
                             build=not args.no_build, allow_pull=not args.no_pull,
                             ssh_images=ssh_peer_images(args.ssh_image_prefix))
         code = 0 if result["overall"] == "pass" else 1
+        if args.compare_base:
+            result["comparison"] = compare_results(
+                result, run_base_checks(args, run_tag))
     except (ConfigError, InfraError) as exc:
         kind = "configuration error" if isinstance(exc, ConfigError) else "error"
         result = {"tool": "pqlitmus", "overall": "error",

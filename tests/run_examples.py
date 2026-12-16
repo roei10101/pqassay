@@ -52,10 +52,16 @@ def main():
         return 1
 
     started = time.monotonic()
-    build(REF, ROOT / "reference" / "openssl-3.5")
-    build(LEGACY, ROOT / "reference" / "legacy")
-    for name, tag in pqlitmus.ssh_peer_images(SSH_PREFIX).items():
-        build(tag, ROOT / "reference" / pqlitmus.REFERENCE_IMAGES[name])
+    # Reference peers: pulled from GHCR when an image built from exactly
+    # these files is published there, built locally otherwise.
+    tags = {"reference": REF, "legacy": LEGACY, **pqlitmus.ssh_peer_images(SSH_PREFIX)}
+    for name in pqlitmus.REFERENCE_IMAGES:
+        try:
+            pqlitmus.ensure_reference_image(name, tags.get(name, pqlitmus.peer_image_tag(name)),
+                                            allow_pull=True)
+        except pqlitmus.InfraError as exc:
+            print(exc)
+            raise SystemExit(f"could not pull or build the reference image {name}") from None
     for name in examples:
         build(f"pqlitmus-example/{name}", ROOT / "examples" / name)
     print(f"images built in {time.monotonic() - started:.0f}s")

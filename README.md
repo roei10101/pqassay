@@ -28,6 +28,32 @@ Application as a server:
 | No downgrade | OpenSSL 3.5 client, default settings | the negotiated group is `X25519MLKEM768` |
 | Key-share preference (warning; failure with `strict: true`) | OpenSSL 3.5 client listing `X25519` first but supporting `X25519MLKEM768` | the server still selects `X25519MLKEM768` |
 
+### Peer matrix (application as a server)
+
+A server that works with OpenSSL can still fail real clients: TLS stacks
+differ in the groups they implement, the key shares they send first and how
+they handle a HelloRetryRequest. One reference client is not enough to gate a
+migration ([arXiv 2609.07849](https://arxiv.org/abs/2609.07849)), so the
+server is also tested against these clients, one report row each:
+
+| Client | Version | Must get | Why it is in the matrix |
+| --- | --- | --- | --- |
+| Go `crypto/tls`, default settings | Go 1.27.5 | `X25519MLKEM768` over TLS 1.3 | hybrid by default since Go 1.24; much API and service traffic is Go |
+| Go `crypto/tls`, `GODEBUG=tlsmlkem=0` | Go 1.27.5 | a classical group over TLS 1.3 | a Go program that has not migrated; Go implements only X25519 and P-256/384/521 and sends a P-384 key share first |
+| rustls, default settings (aws-lc-rs) | rustls 0.23.49 | `X25519MLKEM768` over TLS 1.3 | sends a key share for the hybrid group only, so the server's HelloRetryRequest path is exercised |
+| rustls, `X25519:secp256r1:secp384r1` | rustls 0.23.49 | a classical group over TLS 1.3 | a rustls program that has not migrated; no X448 or ffdhe groups |
+| Java (SunJSSE), default settings | Java 27.0.1 | `X25519MLKEM768` over TLS 1.3 | hybrid first by default since Java 27 (JEP 527) |
+| Java (SunJSSE), default settings | Java 21.0.13 LTS | a classical group over TLS 1.3 | the most widely deployed JDK; no post-quantum groups |
+
+A failed handshake, TLS 1.2 or a classical group for a hybrid-capable client
+is a failure. For a client without post-quantum support, a failed handshake
+is a failure and TLS 1.2 or an unrecognised group is a warning. Every peer is
+a small `tls-probe` program under `reference/` that performs one handshake and
+prints one line of JSON (`ok`, `version`, `group`, `hello_retry_request`,
+`error`); it runs in the same isolated container setup as the OpenSSL peers.
+The Java probe reads the negotiated group from the JDK's own handshake debug
+log, because JSSE has no API for it.
+
 Application as a client:
 
 | Check | Reference peer | Passes when |
@@ -168,6 +194,27 @@ pqlitmus rejects a build context or Dockerfile that resolves (after following
 symlinks) outside the pull request checkout, and the source-line hints ignore
 symlinks.
 
+#### Show what the pull request changed
+
+In secure mode the base revision is already checked out, so pqlitmus can run
+the same checks on it and compare:
+
+```yaml
+      - uses: roei10101/pqlitmus@main
+        with:
+          source: .pqlitmus-pr
+          compare-base: "true"
+```
+
+The report then opens with a line such as "Compared with the base branch, this
+PR introduces 1 new failure(s), fixes 2 failure(s)" and adds a Base branch
+column to the table. Failures that already exist on the base branch are listed
+as such, so a reviewer can tell a regression from an old problem. The pass or
+fail result still depends only on the pull request's own checks, and if the
+base branch cannot be checked (for example, it has no `pqlitmus.yml` yet) the
+comparison is left out. This roughly doubles the run time. The base revision is
+built from the base branch's own code, which is trusted in this mode.
+
 ### Simple: `pull_request`
 
 ```yaml
@@ -235,6 +282,7 @@ workflow fails if any example's result differs from
 | `broken-interop` | `MLKEM768 / X25519:P-256` (pure ML-KEM, not the hybrid) | interop fails |
 | `broken-tls12-only` | `X25519MLKEM768 / X25519:P-256`, but capped at TLS 1.2 | interop and downgrade fail, fallback warns |
 | `weak-flat-list` | `X25519MLKEM768:X25519:P-256` | passes with a key-share preference warning; fails with `strict: true` |
+| `broken-openssl-only-fallback` | `X25519MLKEM768 / X448` | all OpenSSL checks pass; the Go and rustls clients without PQC fail (only the peer matrix catches it) |
 
 Client role:
 
@@ -279,8 +327,11 @@ SSH client role (OpenSSH clients):
 - Parsing of real `ssh -vv` logs from OpenSSH 10.2, 9.6 and 8.9: completed,
   refused, unreachable, and a wrong hybrid secret; and of real `sshd` logs from
   OpenSSH 10.2 and 8.9.
+- Parsing of real output of the Go, rustls and Java peers, and the peer
+  matrix decision logic.
 - End-to-end runs of every example against OpenSSL 3.5.5 (Ubuntu 26.04),
-  OpenSSL 3.0.2 (Ubuntu 22.04), and OpenSSH 10.2p1, 9.6p1 and 8.9p1 (Ubuntu
+  OpenSSL 3.0.2 (Ubuntu 22.04), the peer matrix (Go 1.27.5, rustls 0.23.49,
+  Java 27.0.1, Java 21.0.13), and OpenSSH 10.2p1, 9.6p1 and 8.9p1 (Ubuntu
   26.04, 24.04, 22.04): `python3 tests/run_examples.py`.
 
 ## Known limitations
@@ -293,6 +344,9 @@ SSH client role (OpenSSH clients):
 - In simple mode, pull requests from forks get no comment (secure mode
   comments on them). Secure mode has not yet been exercised on a real fork
   pull request.
+- The peer matrix covers the server role only. In the client role the
+  application is still tested against OpenSSL servers only.
+- BoringSSL (Chrome) is not in the peer matrix yet.
 - Not covered yet: ML-DSA signatures, liboqs as a peer, and known-answer
   tests (ACVP, Wycheproof).
 

@@ -39,3 +39,4 @@ jobs:
         with:
           config: demo/pqlitmus.yml
           source: .pqlitmus-pr
+          compare-base: "true"
