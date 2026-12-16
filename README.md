@@ -173,6 +173,45 @@ and whether the login succeeded as JSON. Dropbear runs unprivileged behind
 The downgrade checks look at which group or method honest peers end up with.
 They do not simulate an active attacker on the network.
 
+### Known-answer tests (optional)
+
+A handshake with honest peers never sends an encapsulation key that fails
+the ML-KEM modulus check, a modified ciphertext that needs implicit
+rejection, or a low-order X25519 point. If your repository implements or
+wraps these primitives itself, add a `kat:` harness and pqlitmus feeds it
+the [Wycheproof](https://github.com/C2SP/wycheproof) test vectors
+(vendored and pinned by checksum in [`kat/vectors`](kat/vectors/wycheproof)):
+
+| Check | Vectors | Passes when |
+| --- | --- | --- |
+| ML-KEM-768 key generation | 100 seeds | the encapsulation key from each 64-byte seed matches FIPS 203 |
+| ML-KEM-768 encapsulation | 265, 132 of them invalid | ciphertext and shared secret match for fixed randomness; keys that fail the modulus check or have the wrong length are rejected |
+| ML-KEM-768 decapsulation | 201, 40 of them invalid | the shared secret matches, including implicit rejection of modified ciphertexts; malformed keys and ciphertexts are rejected |
+| X25519 | 518 | the shared secret matches RFC 7748, including twist and low-order points (rejecting those marked acceptable is allowed) |
+
+The harness is a container that reads one JSON request per line on stdin and
+writes one JSON response per line on stdout, in any order, matched by `id`.
+Byte strings are hex:
+
+| Request | Response |
+| --- | --- |
+| `{"id": "…", "op": "mlkem768.keygen", "seed": "…"}` | `{"id": "…", "ek": "…"}` |
+| `{"id": "…", "op": "mlkem768.encaps", "ek": "…", "m": "…"}` | `{"id": "…", "c": "…", "k": "…"}` |
+| `{"id": "…", "op": "mlkem768.decaps", "seed": "…", "c": "…"}` | `{"id": "…", "k": "…"}` |
+| `{"id": "…", "op": "x25519", "private": "…", "public": "…"}` | `{"id": "…", "shared": "…"}` |
+
+Answer `{"id": "…", "error": "…"}` for a rejected input and
+`{"id": "…", "unsupported": true}` for an operation your code does not
+implement; a check whose operation is unsupported for every vector is left
+out of the report. The harness runs once, with no network, a read-only file
+system and no capabilities. [`examples/kat-good`](examples/kat-good) is a
+complete harness on the Go standard library. pqlitmus never computes these
+values itself: every expected value comes from the vector files.
+
+A wrong hybrid combiner (for example the wrong concatenation order or hash)
+needs no harness: it already fails the interoperability checks, because the
+reference peers derive a different shared secret.
+
 The result is a single comment on the pull request with pass/fail, an
 explanation for every failure, and the source lines that look like TLS group
 or SSH key exchange configuration.
@@ -201,9 +240,12 @@ ssh-server:                # optional; the application as an SSH server
 ssh-client:                # optional; the application as an SSH client
   dockerfile: Dockerfile.ssh-client
   context: .
+kat:                       # optional; known-answer test harness
+  dockerfile: Dockerfile.kat
+  context: .
 ```
 
-At least one of `server`, `client`, `ssh-server` and `ssh-client` is
+At least one of `server`, `client`, `ssh-server`, `ssh-client` and `kat` is
 required. `dockerfile` and `context` default to `Dockerfile` and the directory
 of `pqlitmus.yml`; paths are relative to that directory and must stay inside
 the repository.
@@ -450,6 +492,16 @@ SSH client role (OpenSSH clients):
 | `ssh-client-broken-interop` | `sntrup761x25519-sha512@openssh.com,curve25519-sha256` | interop fails |
 | `ssh-client-broken-ignores-errors` | `mlkem768x25519-sha256` only, always exits 0 | fallback fails despite exit code 0 |
 
+Known-answer test harnesses (Go standard library, with one deliberate bug
+each):
+
+| Example | Bug | Expected |
+| --- | --- | --- |
+| `kat-good` | none | all 1084 vectors pass |
+| `kat-broken-seed-order` | ML-KEM seed read as z ‖ d instead of d ‖ z | key generation and decapsulation fail |
+| `kat-broken-no-modulus-check` | encapsulation keys reduced mod q instead of rejected | encapsulation fails (112 invalid keys accepted) |
+| `kat-broken-x25519-byte-order` | X25519 public keys read big-endian | X25519 fails |
+
 ## What is tested
 
 - Unit tests for parsing real `openssl s_client` output and for each check's
@@ -462,6 +514,8 @@ SSH client role (OpenSSH clients):
 - Parsing of real output of the Go, rustls and Java TLS peers and of the Go
   SSH peer (client and server), of real `ssh-relay` reports for Dropbear
   2025.89 and 2020.81 (both roles), and the peer matrix decision logic.
+- Known-answer test logic (expected values, rejections, missing and
+  unsupported answers) and the checksum pinning of the vector files.
 - End-to-end runs of every example against OpenSSL 3.5.5 (Ubuntu 26.04),
   OpenSSL 3.0.2 (Ubuntu 22.04), the peer matrix (Go 1.27.5, rustls 0.23.49,
   Java 27.0.1, Java 21.0.13, BoringSSL 7ed38a89a1a4), and OpenSSH 10.2p1,
@@ -481,8 +535,9 @@ SSH client role (OpenSSH clients):
   comments on them). Secure mode has not yet been exercised on a real fork
   pull request.
 - BoringSSL has no releases; the peer is a pinned commit of its main branch.
-- Not covered yet: ML-DSA signatures, liboqs as a peer, and known-answer
-  tests (ACVP, Wycheproof).
+- Not covered yet: ML-DSA signatures, liboqs as a peer, and ACVP vectors.
+  Known-answer tests cover ML-KEM-768 and X25519 only, and only for
+  repositories that provide a `kat:` harness.
 
 ## License
 
