@@ -1,6 +1,6 @@
 /*
  * demo-tls-server: a minimal TLS server used as the application under test
- * in pqproof's examples.
+ * in pqlitmus's examples.
  *
  * It accepts connections forever, completes a TLS handshake, sends one line
  * and closes the connection. The only part that differs between the example
@@ -21,7 +21,7 @@
 
 /* ---- TLS key exchange configuration ------------------------------------ */
 /* Groups offered for the TLS 1.3 key exchange, in OpenSSL list syntax. */
-#define TLS_GROUPS "X25519:P-256"
+#define TLS_GROUPS "X25519MLKEM768 / X25519:P-256"
 /* Whether the server's group order wins over the client's. */
 #define USE_SERVER_PREFERENCE 0
 /* ------------------------------------------------------------------------ */
