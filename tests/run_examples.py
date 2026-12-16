@@ -9,10 +9,12 @@ examples/ must have an entry (keyed "<example>" for pqlitmus.yml and
 """
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -23,6 +25,20 @@ import schema_check  # noqa: E402  (tests/ is on sys.path as the script director
 REF = "pqlitmus/reference:openssl-3.5"
 LEGACY = "pqlitmus/legacy:openssl-3.0"
 SSH_PREFIX = "pqlitmus/ssh"
+# Pulls, builds and example runs are independent (every run uses its own
+# containers and networks), so they run a few at a time. GitHub's standard
+# Linux runners have 4 CPUs.
+JOBS = int(os.environ.get("PQLITMUS_TEST_JOBS", "4"))
+
+
+def say(message):
+    print(message, flush=True)
+
+
+def parallel(func, items):
+    """Run func over items JOBS at a time; results in input order."""
+    with ThreadPoolExecutor(max_workers=max(1, JOBS)) as pool:
+        return list(pool.map(func, items))
 
 
 def build(tag, context):
@@ -30,9 +46,9 @@ def build(tag, context):
     # registry errors and prints the build log on failure.
     try:
         pqlitmus.build_image(tag, context)
+        return None
     except pqlitmus.InfraError as exc:
-        print(exc)
-        raise SystemExit(f"docker build failed for {tag}") from None
+        return f"docker build failed for {tag}:\n{exc}"
 
 
 def config_key(config):
@@ -56,22 +72,30 @@ def main():
     # Reference peers: pulled from GHCR when an image built from exactly
     # these files is published there, built locally otherwise.
     tags = {"reference": REF, "legacy": LEGACY, **pqlitmus.ssh_peer_images(SSH_PREFIX)}
-    for name in pqlitmus.REFERENCE_IMAGES:
+
+    def reference(name):
         try:
             pqlitmus.ensure_reference_image(name, tags.get(name, pqlitmus.peer_image_tag(name)),
                                             allow_pull=True)
+            return None
         except pqlitmus.InfraError as exc:
-            print(exc)
-            raise SystemExit(f"could not pull or build the reference image {name}") from None
-    for name in examples:
-        build(f"pqlitmus-example/{name}", ROOT / "examples" / name)
-    print(f"images built in {time.monotonic() - started:.0f}s")
+            return f"could not pull or build the reference image {name}:\n{exc}"
 
-    failures = 0
+    errors = [e for e in parallel(reference, list(pqlitmus.REFERENCE_IMAGES)) if e]
+    say(f"reference images ready in {time.monotonic() - started:.0f}s")
+    errors += [e for e in parallel(lambda name: build(f"pqlitmus-example/{name}",
+                                                      ROOT / "examples" / name), examples) if e]
+    if errors:
+        for err in errors:
+            say(err)
+        return 1
+    say(f"images built in {time.monotonic() - started:.0f}s")
+
     with tempfile.TemporaryDirectory() as tmp:
-        for config in configs:
+        def run(config):
             name = config_key(config)
             out = Path(tmp) / f"{name.replace('/', '_')}.json"
+            run_started = time.monotonic()
             proc = subprocess.run(
                 [sys.executable, str(RUNNER), "--no-build",
                  "--config", str(config),
@@ -85,14 +109,17 @@ def main():
             want = expected[name]
             schema_errors = schema_check.validate(result)
             ok = proc.returncode == want["exit"] and got == want["checks"] and not schema_errors
-            failures += not ok
-            print(f"{'ok  ' if ok else 'FAIL'} {name}: exit={proc.returncode} {got}")
-            for err in schema_errors:
-                print(f"     schema: {err}")
+            lines = [f"{'ok  ' if ok else 'FAIL'} {name} ({time.monotonic() - run_started:.0f}s): "
+                     f"exit={proc.returncode} {got}"]
+            lines += [f"     schema: {err}" for err in schema_errors]
             if not ok:
-                print(f"     expected exit={want['exit']} {want['checks']}")
-                print(result.get("error", ""))
-    print(f"total {time.monotonic() - started:.0f}s, {failures} mismatch(es)")
+                lines += [f"     expected exit={want['exit']} {want['checks']}",
+                          result.get("error", "")]
+            say("\n".join(lines))
+            return ok
+
+        failures = sum(not ok for ok in parallel(run, configs))
+    say(f"total {time.monotonic() - started:.0f}s, {failures} mismatch(es)")
     return 1 if failures else 0
 
 
