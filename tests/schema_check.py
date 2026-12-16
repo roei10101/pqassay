@@ -1,8 +1,8 @@
 """Minimal JSON Schema checker for the pqlitmus result schema.
 
-Supports only what schema/result.schema.json uses (type, const, enum,
-pattern, required, properties, items, additionalProperties), so the tests
-need nothing outside the standard library.
+Supports only what the schemas in schema/ use (type, const, enum, pattern,
+minimum, maximum, required, properties, items, additionalProperties and
+local $ref), so the tests need nothing outside the standard library.
 """
 
 import json
@@ -19,10 +19,16 @@ def _type_ok(value, name):
     return isinstance(value, TYPES[name])
 
 
-def validate(value, schema=None, path="$"):
+def validate(value, schema=None, path="$", root=None):
     """Return a list of error strings; empty when value matches schema."""
     if schema is None:
         schema = json.loads(SCHEMA_PATH.read_text())
+    root = root if root is not None else schema
+    if "$ref" in schema:
+        target = root
+        for part in schema["$ref"].removeprefix("#/").split("/"):
+            target = target[part]
+        schema = {**target, **{k: v for k, v in schema.items() if k != "$ref"}}
     errors = []
     if "type" in schema:
         names = schema["type"] if isinstance(schema["type"], list) else [schema["type"]]
@@ -32,6 +38,11 @@ def validate(value, schema=None, path="$"):
         errors.append(f"{path}: expected {schema['const']!r}, got {value!r}")
     if "enum" in schema and value not in schema["enum"]:
         errors.append(f"{path}: {value!r} is not one of {schema['enum']}")
+    number = isinstance(value, (int, float)) and not isinstance(value, bool)
+    if number and "minimum" in schema and value < schema["minimum"]:
+        errors.append(f"{path}: {value} is less than {schema['minimum']}")
+    if number and "maximum" in schema and value > schema["maximum"]:
+        errors.append(f"{path}: {value} is more than {schema['maximum']}")
     if "pattern" in schema and isinstance(value, str) and not re.search(schema["pattern"], value):
         errors.append(f"{path}: {value!r} does not match {schema['pattern']}")
     if isinstance(value, dict):
@@ -42,10 +53,12 @@ def validate(value, schema=None, path="$"):
         extra = schema.get("additionalProperties")
         for key, item in value.items():
             if key in props:
-                errors += validate(item, props[key], f"{path}.{key}")
+                errors += validate(item, props[key], f"{path}.{key}", root)
             elif isinstance(extra, dict):
-                errors += validate(item, extra, f"{path}.{key}")
+                errors += validate(item, extra, f"{path}.{key}", root)
+            elif extra is False:
+                errors.append(f"{path}: unexpected key {key}")
     if isinstance(value, list) and "items" in schema:
         for i, item in enumerate(value):
-            errors += validate(item, schema["items"], f"{path}[{i}]")
+            errors += validate(item, schema["items"], f"{path}[{i}]", root)
     return errors

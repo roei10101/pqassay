@@ -288,6 +288,58 @@ class PeerCheckLogicTest(unittest.TestCase):
         self.assertEqual(result.id, "server.peer.rustls-classical")
 
 
+CLIENT_PROFILES = {prof.id: prof for prof in pqlitmus.CLIENT_PEER_PROFILES}
+
+
+def client_peer_probe(server_output, app_exit, profile_id="go-default"):
+    p = pqlitmus.Probe(peer=profile_id, peer_args=[], role="client")
+    pqlitmus.fill_client_peer_probe(p, server_output, app_exit, "app output")
+    return p
+
+
+class ClientPeerMatrixTest(unittest.TestCase):
+    def test_profiles_are_well_formed(self):
+        self.assertEqual(len(CLIENT_PROFILES), len(pqlitmus.CLIENT_PEER_PROFILES))
+        for prof in pqlitmus.CLIENT_PEER_PROFILES:
+            self.assertIn(prof.expects, ("hybrid", "classical"))
+            self.assertIn(prof.image, pqlitmus.REFERENCE_IMAGES)
+            self.assertTrue(prof.why)
+
+    def test_first_completed_handshake_is_judged(self):
+        out = probe_outputs()
+        p = client_peer_probe("ACCEPT\n" + out[1] + "\n" + out[0] + "\n" + out[2], 0)
+        self.assertTrue(p.handshake_ok)
+        self.assertEqual(p.group, "X25519MLKEM768")
+        self.assertEqual(p.other_groups, ["X25519"])
+        self.assertEqual(p.peer_version, "go1.27.5 crypto/tls")
+
+    def test_no_connection(self):
+        p = client_peer_probe("ACCEPT\n", 1)
+        self.assertFalse(p.handshake_ok)
+        self.assertIn("never received a connection", p.errors[0])
+
+    def test_failed_handshakes_keep_the_server_errors(self):
+        p = client_peer_probe("ACCEPT\n" + probe_outputs()[1], 1)
+        self.assertFalse(p.handshake_ok)
+        self.assertIn("remote error: tls: handshake failure", p.errors)
+
+    def test_checks(self):
+        out = probe_outputs()
+        hybrid = CLIENT_PROFILES["go-default"]
+        classical = CLIENT_PROFILES["go-classical"]
+        ok = pqlitmus.check_peer(hybrid, client_peer_probe(out[0], 0))
+        self.assertEqual((ok.id, ok.status), ("client.peer.go-default", "pass"))
+        # Exit code 0 without a completed handshake is never trusted.
+        lying = pqlitmus.check_peer(classical, client_peer_probe(out[1], 0, "go-classical"))
+        self.assertEqual(lying.status, "fail")
+        self.assertIn("exited 0", lying.summary)
+        locked_out = pqlitmus.check_peer(classical, client_peer_probe(out[1], 1, "go-classical"))
+        self.assertEqual(locked_out.status, "fail")
+        self.assertIn("X25519MLKEM768:X25519:P-256", locked_out.details)  # client syntax
+        downgraded = pqlitmus.check_peer(hybrid, client_peer_probe(out[2], 0))
+        self.assertEqual(downgraded.status, "fail")
+
+
 class ReferenceTagTest(unittest.TestCase):
     def test_tags_are_content_addressed(self):
         import re
@@ -536,6 +588,82 @@ class BuildRetryTest(unittest.TestCase):
         with self.assertRaises(pqlitmus.InfraError):
             pqlitmus.build_image("t", Path("."))
         self.assertEqual(len(self.calls), 1)
+
+
+class ConfigSchemaTest(unittest.TestCase):
+    """schema/pqlitmus.schema.json (for editors) must agree with the loader."""
+
+    def setUp(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import schema_check
+        self.validate = schema_check.validate
+        self.schema = json.loads((ROOT / "schema" / "pqlitmus.schema.json").read_text())
+
+    @staticmethod
+    def typed(value):
+        # The loader's YAML subset keeps scalars as strings; editors see YAML types.
+        if isinstance(value, dict):
+            return {k: ConfigSchemaTest.typed(v) for k, v in value.items()}
+        if value in ("true", "false"):
+            return value == "true"
+        return int(value) if value.isdigit() else value
+
+    def test_every_example_config_matches_the_schema(self):
+        configs = sorted((ROOT / "examples").glob("*/pqlitmus*.yml")) + [ROOT / "demo" / "pqlitmus.yml"]
+        self.assertGreater(len(configs), 20)
+        for config in configs:
+            data = self.typed(pqlitmus.parse_config_text(config.read_text()))
+            self.assertEqual(self.validate(data, self.schema), [], str(config))
+
+    def test_schema_lists_the_same_keys_as_the_loader(self):
+        props = self.schema["properties"]
+        self.assertEqual(set(props), pqlitmus.TOP_LEVEL_KEYS)
+        for role, keys in pqlitmus.ROLE_KEYS.items():
+            ref = props[role]["$ref"].rsplit("/", 1)[1]
+            self.assertEqual(set(self.schema["$defs"][ref]["properties"]), keys, role)
+
+    def test_schema_rejects_what_the_loader_rejects(self):
+        bad = [{"version": 1, "server": {"port": 1}},
+               {"version": 0, "server": {"port": 70000}},
+               {"version": 0, "server": {"dockerfile": "Dockerfile"}},
+               {"version": 0, "client": {"port": 4433}},
+               {"version": 0, "strict": "yes", "client": {}},
+               {"version": 0, "sever": {"port": 1}}]
+        for data in bad:
+            self.assertNotEqual(self.validate(data, self.schema), [], data)
+
+
+class ConfigErrorMessageTest(unittest.TestCase):
+    def load(self, text):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "Dockerfile").write_text("FROM scratch\n")
+            path = Path(d) / "pqlitmus.yml"
+            path.write_text(text)
+            with self.assertRaises(pqlitmus.ConfigError) as ctx:
+                pqlitmus.load_config(path)
+            return str(ctx.exception)
+
+    def test_duplicate_sections_are_rejected(self):
+        msg = self.load("version: 0\nserver:\n  port: 1\nserver:\n  port: 2\n")
+        self.assertEqual(msg, "line 4: duplicate key 'server'")
+
+    def test_duplicate_keys_in_a_section_are_rejected(self):
+        msg = self.load("version: 0\nserver:\n  port: 1\n  port: 2\n")
+        self.assertEqual(msg, "line 4: duplicate key 'port'")
+
+    def test_suggests_the_closest_top_level_key(self):
+        msg = self.load("version: 0\nsever:\n  port: 1\n")
+        self.assertIn("'sever' (did you mean 'server'?)", msg)
+
+    def test_suggests_the_closest_section_key(self):
+        msg = self.load("version: 0\nserver:\n  prot: 4433\n")
+        self.assertIn("unknown keys in 'server': 'prot' (did you mean 'port'?)", msg)
+        self.assertIn("Allowed: context, dockerfile, port", msg)
+
+    def test_client_has_no_port(self):
+        msg = self.load("version: 0\nclient:\n  port: 4433\n")
+        self.assertIn("unknown keys in 'client': 'port'", msg)
 
 
 class ConfigTest(unittest.TestCase):

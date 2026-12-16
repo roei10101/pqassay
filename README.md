@@ -48,11 +48,30 @@ server is also tested against these clients, one report row each:
 A failed handshake, TLS 1.2 or a classical group for a hybrid-capable client
 is a failure. For a client without post-quantum support, a failed handshake
 is a failure and TLS 1.2 or an unrecognised group is a warning. Every peer is
-a small `tls-probe` program under `reference/` that performs one handshake and
-prints one line of JSON (`ok`, `version`, `group`, `hello_retry_request`,
-`error`); it runs in the same isolated container setup as the OpenSSL peers.
+a small `tls-probe` program under `reference/` that acts as a client
+(`-connect`) or a server (`-accept`) and prints one line of JSON per handshake
+(`ok`, `version`, `group`, `hello_retry_request`, `error`); it runs in the same
+isolated container setup as the OpenSSL peers.
 The Java probe reads the negotiated group from the JDK's own handshake debug
 log, because JSSE has no API for it.
+
+### Peer matrix (application as a client)
+
+The same TLS stacks also run as servers, and the client application connects
+to each of them once, one report row each:
+
+| Server | Version | Must get | Why it is in the matrix |
+| --- | --- | --- | --- |
+| Go `crypto/tls`, default settings | Go 1.27.5 | `X25519MLKEM768` over TLS 1.3 | imposes its own preference for the hybrid group, with a HelloRetryRequest if needed |
+| Go `crypto/tls`, `GODEBUG=tlsmlkem=0` | Go 1.27.5 | a classical group over TLS 1.3 | a Go server that has not migrated; only X25519 and P-256/384/521 |
+| rustls, default settings (aws-lc-rs) | rustls 0.23.49 | `X25519MLKEM768` over TLS 1.3 | imposes its own order (X25519MLKEM768, P-384, X25519, P-256) |
+| rustls, `X25519:secp256r1:secp384r1` | rustls 0.23.49 | a classical group over TLS 1.3 | a rustls server that has not migrated; no X448 or ffdhe groups |
+| Java (SunJSSE), default settings | Java 27.0.1 | `X25519MLKEM768` over TLS 1.3 | follows the client's order of groups |
+| Java (SunJSSE), default settings | Java 21.0.13 LTS | a classical group over TLS 1.3 | the most widely deployed JDK; no post-quantum groups |
+
+The rules are those of the server-role matrix, plus the rule shared by all
+client-role checks: the application's exit code must agree with what the
+server saw.
 
 Application as a client:
 
@@ -108,6 +127,18 @@ For the SSH client role, the method, the completion of the key exchange and
 the login are read from sshd's own debug log. As for TLS, the client's exit
 code must agree with it.
 
+The SSH client also connects to Go `golang.org/x/crypto/ssh` servers, one
+report row each:
+
+| Server | Must get | Why it is in the matrix |
+| --- | --- | --- |
+| Go `x/crypto/ssh`, default settings | `mlkem768x25519-sha256` | Go has no `sntrup761x25519`, so a client that offers only sntrup as its post-quantum method gets a classical key exchange from Go servers |
+| Go `x/crypto/ssh` without ML-KEM | a classical method | a Go server that has not migrated; no group16/18 or group exchange |
+
+The Go server lets the application log in with its key and answers every
+command with exit status 0 without running anything; it reports the method
+and whether the login succeeded as JSON.
+
 The downgrade checks look at which group or method honest peers end up with.
 They do not simulate an active attacker on the network.
 
@@ -142,7 +173,20 @@ ssh-client:                # optional; the application as an SSH client
 ```
 
 At least one of `server`, `client`, `ssh-server` and `ssh-client` is
-required. The client image is run
+required. `dockerfile` and `context` default to `Dockerfile` and the directory
+of `pqlitmus.yml`; paths are relative to that directory and must stay inside
+the repository.
+Unknown or repeated keys are errors, with a suggestion for likely typos, so a
+misspelled option never goes unnoticed.
+
+For completion and checking in editors that use the YAML language server
+(VS Code, JetBrains, Neovim), start the file with:
+
+```yaml
+# yaml-language-server: $schema=https://raw.githubusercontent.com/roei10101/pqproof/main/schema/pqlitmus.schema.json
+```
+
+The client image is run
 once per check with these environment variables, and must connect once and
 exit 0 only if the TLS handshake succeeded:
 
@@ -345,6 +389,7 @@ Client role:
 | `client-broken-downgrade` | `X25519:X25519MLKEM768:P-256` | hybrid preference fails |
 | `client-broken-interop` | `MLKEM768:X25519:P-256` (pure ML-KEM) | interop and hybrid preference fail |
 | `client-broken-ignores-errors` | `X25519MLKEM768`, always exits 0 | fallback fails despite exit code 0 |
+| `client-broken-openssl-only-fallback` | `X25519MLKEM768:X448` | all OpenSSL checks pass; the Go and rustls servers without PQC are unreachable (only the peer matrix catches it) |
 | `client-hostile-output` | `X25519MLKEM768`, prints text that tries to break out of the report and issue workflow commands | fallback fails; the text shows up only inside a code block |
 
 SSH server role (OpenSSH servers unless noted):
@@ -368,6 +413,7 @@ SSH client role (OpenSSH clients):
 | `ssh-client-good-migration` | OpenSSH 10.2 defaults | all pass |
 | `ssh-client-broken-no-fallback` | `mlkem768x25519-sha256` only | fallback fails |
 | `ssh-client-broken-downgrade` | `curve25519-sha256,mlkem768x25519-sha256` | downgrade fails |
+| `ssh-client-broken-dh-only-fallback` | post-quantum methods and only `diffie-hellman-group16/18` as classical fallback | all OpenSSH checks pass; the Go server without ML-KEM fails (only the peer matrix catches it) |
 | `ssh-client-broken-interop` | `sntrup761x25519-sha512@openssh.com,curve25519-sha256` | interop fails |
 | `ssh-client-broken-ignores-errors` | `mlkem768x25519-sha256` only, always exits 0 | fallback fails despite exit code 0 |
 
@@ -381,7 +427,7 @@ SSH client role (OpenSSH clients):
   refused, unreachable, and a wrong hybrid secret; and of real `sshd` logs from
   OpenSSH 10.2 and 8.9.
 - Parsing of real output of the Go, rustls and Java TLS peers and of the Go
-  SSH peer, and the peer matrix decision logic.
+  SSH peer (client and server), and the peer matrix decision logic.
 - End-to-end runs of every example against OpenSSL 3.5.5 (Ubuntu 26.04),
   OpenSSL 3.0.2 (Ubuntu 22.04), the peer matrix (Go 1.27.5, rustls 0.23.49,
   Java 27.0.1, Java 21.0.13), and OpenSSH 10.2p1, 9.6p1 and 8.9p1 (Ubuntu
@@ -391,16 +437,14 @@ SSH client role (OpenSSH clients):
 ## Known limitations
 
 - Only TLS 1.3 and only `X25519MLKEM768`; for SSH, only key exchange, with
-  OpenSSH and (SSH server role only) Go `x/crypto/ssh` as reference
-  implementations. Dropbear and PuTTY are not peers yet.
+  OpenSSH and Go `x/crypto/ssh` as reference implementations. Dropbear and
+  PuTTY are not peers yet.
 - For TLS 1.2 handshakes in the client role, the group is not reported.
 - The reference peer is the Ubuntu 26.04 OpenSSL package, not a build from an
   upstream release.
 - In simple mode, pull requests from forks get no comment (secure mode
   comments on them). Secure mode has not yet been exercised on a real fork
   pull request.
-- The peer matrix covers the server role only. In the client role the
-  application is still tested against OpenSSL servers only.
 - BoringSSL (Chrome) is not in the peer matrix yet.
 - Not covered yet: ML-DSA signatures, liboqs as a peer, and known-answer
   tests (ACVP, Wycheproof).
