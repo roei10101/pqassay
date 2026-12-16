@@ -13,6 +13,14 @@ inputs:
     description: Path to pqlitmus.yml, relative to the repository root.
     required: false
     default: pqlitmus.yml
+  source:
+    description: >-
+      Secure mode. Directory with a separate checkout of the pull request's
+      code. The config file is then read from the main checkout (the trusted
+      base revision) and its paths are resolved inside this directory. Use with
+      pull_request_target; see the README.
+    required: false
+    default: ""
   comment:
     description: Post or update a report comment on the pull request ("true" or "false").
     required: false
@@ -43,14 +51,19 @@ runs:
       shell: bash
       env:
         PQLITMUS_CONFIG: ${{ inputs.config }}
+        PQLITMUS_SOURCE: ${{ inputs.source }}
       run: |
         set +e
         out_dir="${RUNNER_TEMP}/pqlitmus"
         mkdir -p "$out_dir"
         # The token is deliberately not in this step's environment, and the
         # application under test only ever runs inside its own container.
+        source_args=()
+        if [ -n "$PQLITMUS_SOURCE" ]; then
+          source_args=(--source "$PQLITMUS_SOURCE")
+        fi
         python3 "${GITHUB_ACTION_PATH}/checks/pqlitmus.py" \
-          --config "$PQLITMUS_CONFIG" \
+          --config "$PQLITMUS_CONFIG" "${source_args[@]}" \
           --json-out "$out_dir/result.json" \
           --markdown-out "$out_dir/report.md"
         code=$?
