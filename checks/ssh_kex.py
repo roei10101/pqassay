@@ -1,7 +1,7 @@
-"""SSH key exchange checks: the application under test as an SSH server.
+"""SSH key exchange checks for the application as an SSH server or client.
 
-The application is started exactly like a TLS server (see pqlitmus.py) and
-real OpenSSH clients connect to it from reference images:
+As a server, the application is started exactly like a TLS server (see
+pqlitmus.py) and real OpenSSH clients connect to it from reference images:
 
   * OpenSSH 10.2 (reference/openssh-10): mlkem768x25519-sha256 by default
   * OpenSSH 9.6 (reference/openssh-9.6): sntrup761x25519 by default, no ML-KEM
@@ -13,14 +13,23 @@ received SSH2_MSG_SERVICE_ACCEPT: that is the first message the server sends
 under the new keys, so it proves that both sides derived the same keys from
 the negotiated algorithm. The clients never authenticate; the server is
 expected to refuse the login afterwards, which does not matter here.
+
+As a client, the application connects to a reference sshd (OpenSSH 10.2 or
+8.9) and must log in with a key pqlitmus provides. The verdict comes from
+sshd's debug log: the key exchange counts as completed once sshd receives
+the first user authentication request, which is encrypted with the new keys.
+The application's exit code must agree with what sshd saw.
 """
 
 from __future__ import annotations
 
+import os
 import re
+import tempfile
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 
 import pqlitmus as core
 
@@ -82,10 +91,14 @@ class SshProbe(core.Probe):
     # OpenSSH 10.1+ prints a warning to users when the key exchange is not
     # post-quantum; recorded so reports can say what users see.
     client_pq_warning: bool = False
+    # Client role: methods the application offered, and whether it logged in.
+    client_kex: list[str] = field(default_factory=list)
+    authenticated: bool = False
 
     def __post_init__(self) -> None:
+        tool = "sshd" if self.role == "ssh-client" else "ssh"
         args = " ".join(self.peer_args) if self.peer_args else "(default key exchange list)"
-        self.peer_desc = f"{SSH_PEERS.get(self.peer, self.peer)} `ssh {args}`"
+        self.peer_desc = f"{SSH_PEERS.get(self.peer, self.peer)} `{tool} {args}`"
 
 
 def parse_ssh_client_log(output: str, probe: SshProbe) -> None:
@@ -296,6 +309,293 @@ def run_ssh_server_role(role: core.RoleConfig, peer_images: dict[str, str], app_
     checks = [check_ssh_interop(interop), check_ssh_fallback(fallback),
               check_ssh_downgrade(downgrade), check_ssh_ntru_clients(ntru_class, strict)]
     return checks, (app_logs.stdout + app_logs.stderr).strip()
+
+
+# --------------------------------------------------------------------------
+# Application as an SSH client
+# --------------------------------------------------------------------------
+
+SSH_SERVER_HOST = "pqlitmus-ssh-server"
+SSH_SERVER_PORT = 2222
+SSH_SERVER_USER = "pqlitmus"  # created in the reference images (uid 10001)
+CONNECTION_RE = re.compile(r"^Connection from \S+ port \d+")
+SERVER_ERROR_RE = re.compile(
+    r"Unable to negotiate|no matching|incorrect signature|Corrupted MAC|"
+    r"message authentication code incorrect|Bad packet length|ssh_dispatch_run_fatal|"
+    r"kex_exchange_identification|banner exchange|Connection (closed|reset)|"
+    r"Disconnecting|Authentication refused|Invalid user|error:", re.I)
+
+
+def parse_sshd_log(log: str) -> list[dict]:
+    """Split a `sshd -D -e -o LogLevel=DEBUG2` log into connections.
+
+    Returns one dict per incoming connection, in order: {"kex": agreed
+    method or None, "client_kex": the client's KEXINIT list, "kex_done":
+    True once a message under the new keys (a user authentication request)
+    arrived, "authenticated": True after "Accepted publickey"}. Works with
+    the log formats of OpenSSH 8.9 and 10.x.
+    """
+    connections: list[dict] = []
+    expect_client_kex = False
+    for line in log.splitlines():
+        line = re.sub(r" \[preauth\]$", "", line.rstrip())
+        if CONNECTION_RE.match(line):
+            connections.append({"kex": None, "client_kex": [], "kex_done": False,
+                                "authenticated": False})
+            continue
+        if not connections:
+            continue
+        conn = connections[-1]
+        if line.startswith("debug2: peer client KEXINIT proposal"):
+            expect_client_kex = True
+            continue
+        m = re.match(r"debug2: KEX algorithms: (\S+)", line)
+        if m and expect_client_kex:
+            conn["client_kex"] = [k for k in m.group(1).split(",")
+                                  if not PSEUDO_KEX_RE.match(k)]
+            expect_client_kex = False
+            continue
+        m = re.match(r"debug1: kex: algorithm: (\S+)", line)
+        if m and not m.group(1).startswith("(no"):
+            conn["kex"] = m.group(1)
+        elif line.startswith("debug1: userauth-request for user"):
+            conn["kex_done"] = True
+        elif line.startswith("Accepted publickey for"):
+            conn["authenticated"] = True
+    return connections
+
+
+def fill_ssh_client_probe(probe: SshProbe, log: str, app_exit: int, app_output: str) -> None:
+    probe.app_exit = app_exit
+    probe.app_output = "\n".join(app_output.strip().splitlines()[-25:])
+    connections = parse_sshd_log(log)
+    if connections:
+        probe.client_kex = connections[0]["client_kex"]
+    done = [c for c in connections if c["kex_done"]]
+    if done:
+        first = done[0]
+        probe.handshake_ok = True
+        probe.protocol = "SSH-2.0"
+        probe.group = first["kex"]
+        probe.authenticated = any(c["authenticated"] for c in done)
+        probe.other_groups = [c["kex"] or "unknown" for c in done[1:]]
+    elif connections:
+        probe.group = next((c["kex"] for c in connections if c["kex"]), None)
+        probe.errors.append(f"the server received {len(connections)} connection(s) but no "
+                            "key exchange completed")
+    else:
+        probe.errors.append("the server never received a connection from the application")
+    for line in log.splitlines():
+        if SERVER_ERROR_RE.search(line) and not line.startswith("debug"):
+            probe.errors.append(line.strip())
+    probe.raw_tail = "\n".join(log.strip().splitlines()[-40:])
+
+
+def _ssh_client_outcome(p: SshProbe) -> tuple[str, str, str] | None:
+    """Failures shared by all SSH client checks, or None if the result is usable."""
+    if p.handshake_ok and p.authenticated and p.app_exit not in (0, None):
+        return ("fail", f"The login succeeded, but the application exited with code {p.app_exit}.",
+                "The reference server saw a completed key exchange and a successful login, yet "
+                "the application reported failure. pqlitmus requires exit code 0 after a "
+                "successful connection.")
+    if p.app_exit == 0 and not (p.handshake_ok and p.authenticated):
+        what = ("the key exchange completed but the login was refused" if p.handshake_ok
+                else "no key exchange completed")
+        return ("fail", f"The application exited 0, but {what}.",
+                f"According to the reference server's log, {what}, so the application's "
+                "success cannot be true. pqlitmus does not trust an exit code alone: the "
+                "application must exit non-zero when it cannot connect.")
+    if p.handshake_ok and not p.authenticated:
+        return ("fail", "The key exchange completed, but the application did not log in.",
+                f"The application must log in as ${{PQLITMUS_SSH_USER}} with the key in "
+                "${PQLITMUS_SSH_KEY}. Check the user name, the key path and that the client "
+                "offers the key.")
+    return None
+
+
+def check_ssh_client_interop(p: SshProbe) -> core.CheckResult:
+    title = f"SSH client: interoperability with an OpenSSH 10 server ({MLKEM_KEX} only)"
+    common = _ssh_client_outcome(p)
+    if common:
+        status, summary, details = common
+    elif not p.handshake_ok:
+        status = "fail"
+        summary = f"Could not connect to a server that accepts only {MLKEM_KEX}."
+        details = (f"An OpenSSH 10.2 server that accepts only {MLKEM_KEX} (RFC 10042) could not "
+                   "complete a key exchange with the application.")
+        if p.client_kex and MLKEM_KEX not in p.client_kex:
+            details += (f" The client does not offer {MLKEM_KEX}. Add it first to the "
+                        "client's key exchange list (KexAlgorithms, or the equivalent setting "
+                        "of your SSH library).")
+        elif p.group == MLKEM_KEX:
+            details += (f" Both sides agreed on {MLKEM_KEX}, so the client's implementation "
+                        "of it does not match OpenSSH's: RFC 10042 hashes the ML-KEM-768 and "
+                        "X25519 shared secrets, concatenated in that order, with SHA-256.")
+    elif p.group != MLKEM_KEX:
+        status, summary = "fail", f"Negotiated {p.group or 'an unknown method'}."
+        details = f"The server accepts only {MLKEM_KEX}; please report this as a pqlitmus bug."
+    else:
+        status, summary, details = "pass", f"Connected with {MLKEM_KEX}.", ""
+    return core.CheckResult("ssh-client.interop", title, status, summary, details, asdict(p))
+
+
+def check_ssh_client_fallback(p: SshProbe) -> core.CheckResult:
+    title = "SSH client: classic fallback against a server without PQC (OpenSSH 8.9)"
+    common = _ssh_client_outcome(p)
+    if common:
+        status, summary, details = common
+    elif not p.handshake_ok:
+        status = "fail"
+        summary = "Cannot connect to a server without post-quantum key exchange."
+        details = ("The application could not complete a key exchange with an OpenSSH 8.9 "
+                   "server limited to classical methods. Servers that have not migrated are "
+                   "unreachable. Keep a classical method such as curve25519-sha256 after the "
+                   "post-quantum ones in the client's list.")
+    elif is_pq_kex(p.group):
+        status, summary = "fail", f"Negotiated {p.group} with a server that does not offer it."
+        details = "This should be impossible; please report it as a pqlitmus bug."
+    else:
+        status, summary, details = "pass", f"Connected with {p.group}.", ""
+    return core.CheckResult("ssh-client.fallback", title, status, summary, details, asdict(p))
+
+
+def check_ssh_client_downgrade(p: SshProbe) -> core.CheckResult:
+    title = "SSH client: prefers post-quantum key exchange when the server supports it"
+    common = _ssh_client_outcome(p)
+    if common:
+        status, summary, details = common
+    elif not p.handshake_ok:
+        status = "fail"
+        summary = "Could not connect to a default OpenSSH 10.2 server."
+        details = ("Unexpected: this server supports ML-KEM, sntrup761 and classical methods.")
+    elif not is_pq_kex(p.group) or any(not is_pq_kex(g) for g in p.other_groups):
+        groups = ", ".join([p.group or "unknown", *p.other_groups])
+        status = "fail"
+        summary = f"Negotiated {groups} although both sides support {MLKEM_KEX}."
+        details = ("In SSH the client's order decides (RFC 4253, section 7.1). The server "
+                   "offers ML-KEM, sntrup761 and classical methods, and the application ended "
+                   "up with a classical one, so its list puts a classical method before the "
+                   f"post-quantum ones (or it retried with one). List {MLKEM_KEX} first.")
+    else:
+        status, summary, details = "pass", f"Negotiated {p.group}.", ""
+    return core.CheckResult("ssh-client.downgrade", title, status, summary, details, asdict(p))
+
+
+def wait_for_sshd(name: str) -> None:
+    """Wait until sshd logs that it listens, without connecting to it."""
+    deadline = time.monotonic() + core.READY_TIMEOUT_S
+    while time.monotonic() < deadline:
+        logs = core.docker("logs", name, check=False)
+        if "Server listening on" in logs.stdout + logs.stderr:
+            return
+        state = core.docker("inspect", "--format", "{{.State.Running}}", name, check=False)
+        if state.stdout.strip() != "true":
+            raise core.InfraError("the reference SSH server exited during start-up:\n"
+                                  + (logs.stdout + logs.stderr).strip()[-2000:])
+        time.sleep(0.2)
+    raise core.InfraError("the reference SSH server did not start within "
+                          f"{core.READY_TIMEOUT_S} seconds")
+
+
+def make_ssh_keys(image: str, server_dir: Path, app_dir: Path) -> None:
+    """Create a throwaway host key and client key, plus authorized_keys and known_hosts."""
+    owner = f"{os.getuid()}:{os.getgid()}"
+    for directory, name in ((server_dir, "ssh_host_ed25519_key"), (app_dir, "id_ed25519")):
+        # ssh-keygen refuses to run under a uid without a passwd entry (such
+        # as the runner's uid inside the image), so it runs as the image's
+        # root and hands the files to the caller afterwards. The private key
+        # is made readable for the containers' own users: OpenSSH only
+        # rejects readable private keys owned by the user that loads them,
+        # which these are not.
+        core.docker("run", "--rm", "--network", "none", "--volume", f"{directory}:/out",
+                    "--entrypoint", "sh", image, "-c",
+                    f'ssh-keygen -q -t ed25519 -N "" -C pqlitmus -f "/out/{name}" '
+                    f'&& chown {owner} "/out/{name}" "/out/{name}.pub" '
+                    f'&& chmod 0644 "/out/{name}"',
+                    timeout=60)
+    (server_dir / "authorized_keys").write_bytes((app_dir / "id_ed25519.pub").read_bytes())
+    host_key = (server_dir / "ssh_host_ed25519_key.pub").read_text().split()
+    (app_dir / "known_hosts").write_text(
+        f"[{SSH_SERVER_HOST}]:{SSH_SERVER_PORT} {host_key[0]} {host_key[1]}\n")
+
+
+def run_ssh_client_probe(image: str, peer: str, server_args: list[str],
+                         app_image: str, server_dir: Path, app_dir: Path) -> SshProbe:
+    """Start a reference sshd, let the application connect once, read sshd's log.
+
+    Every probe gets its own network. When probes shared one, the server name
+    occasionally still resolved to the previous probe's removed container and
+    the application hung until the probe timed out.
+    """
+    probe = SshProbe(peer=peer, peer_args=server_args, role="ssh-client")
+    run_id = uuid.uuid4().hex[:12]
+    name, network = f"pqlitmus-sshd-{run_id}", f"pqlitmus-{run_id}"
+    # --internal: no route to the outside world, as for the other roles.
+    core.docker("network", "create", "--internal", network)
+    try:
+        _run_ssh_client_probe(network, name, image, server_args, app_image, server_dir,
+                              app_dir, probe)
+    finally:
+        core.docker("rm", "--force", name, check=False)
+        core.docker("network", "rm", network, check=False)
+    return probe
+
+
+def _run_ssh_client_probe(network: str, name: str, image: str, server_args: list[str],
+                          app_image: str, server_dir: Path, app_dir: Path,
+                          probe: SshProbe) -> None:
+    core.docker("run", "--detach", "--name", name, "--network", network,
+                "--network-alias", SSH_SERVER_HOST, "--user", "10001:10001",
+                "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                "--read-only", "--tmpfs", "/tmp", "--volume", f"{server_dir}:/pqlitmus:ro",
+                "--entrypoint", "/usr/sbin/sshd", image,
+                "-D", "-e", "-p", str(SSH_SERVER_PORT),
+                "-h", "/pqlitmus/ssh_host_ed25519_key",
+                "-o", "PidFile=none", "-o", "UsePAM=no", "-o", "StrictModes=no",
+                "-o", "AuthorizedKeysFile=/pqlitmus/authorized_keys",
+                "-o", "PasswordAuthentication=no", "-o", "KbdInteractiveAuthentication=no",
+                "-o", "LogLevel=DEBUG2", *server_args,
+                timeout=60)
+    wait_for_sshd(name)
+    app = f"{name}-app"
+    try:
+        proc = core.docker("run", "--rm", "--name", app, "--network", network,
+                           *core._hardened_run_args(),
+                           "--env", f"PQLITMUS_HOST={SSH_SERVER_HOST}",
+                           "--env", f"PQLITMUS_PORT={SSH_SERVER_PORT}",
+                           "--env", f"PQLITMUS_SSH_USER={SSH_SERVER_USER}",
+                           "--env", "PQLITMUS_SSH_KEY=/pqlitmus/id_ed25519",
+                           "--env", "PQLITMUS_KNOWN_HOSTS=/pqlitmus/known_hosts",
+                           "--volume", f"{app_dir}:/pqlitmus:ro", app_image,
+                           timeout=core.PROBE_TIMEOUT_S, check=False)
+        app_exit, app_output = proc.returncode, proc.stdout + proc.stderr
+    except core.InfraError:
+        # A timed-out `docker run` leaves the container running.
+        core.docker("rm", "--force", app, check=False)
+        app_exit = -1
+        app_output = f"the application did not exit within {core.PROBE_TIMEOUT_S}s"
+    logs = core.docker("logs", name, check=False)
+    fill_ssh_client_probe(probe, logs.stdout + logs.stderr, app_exit, app_output)
+
+
+def run_ssh_client_role(peer_images: dict[str, str], app_image: str) -> list[core.CheckResult]:
+    modern, legacy = peer_images["openssh-10"], peer_images["openssh-8.9"]
+    with tempfile.TemporaryDirectory(prefix="pqlitmus-ssh-") as tmp:
+        server_dir, app_dir = Path(tmp) / "server", Path(tmp) / "app"
+        server_dir.mkdir()
+        app_dir.mkdir()
+        make_ssh_keys(modern, server_dir, app_dir)
+        started = time.monotonic()
+        interop = run_ssh_client_probe(modern, "openssh-10",
+                                       ["-o", f"KexAlgorithms={MLKEM_KEX}"],
+                                       app_image, server_dir, app_dir)
+        fallback = run_ssh_client_probe(legacy, "openssh-8.9", LEGACY_CLASSICAL_ONLY,
+                                        app_image, server_dir, app_dir)
+        downgrade = run_ssh_client_probe(modern, "openssh-10", [], app_image,
+                                         server_dir, app_dir)
+        core.log(f"ssh-client role: probes finished in {time.monotonic() - started:.1f}s")
+    return [check_ssh_client_interop(interop), check_ssh_client_fallback(fallback),
+            check_ssh_client_downgrade(downgrade)]
 
 
 def openssh_version(image: str) -> str:
