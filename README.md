@@ -95,7 +95,54 @@ exit 0 only if the TLS handshake succeeded:
 | `PQLITMUS_PORT` | its port |
 | `PQLITMUS_CA_FILE` | PEM file with the certificate to trust |
 
-Add a workflow:
+Add a workflow. There are two ways to run the gate.
+
+### Recommended: secure mode (`pull_request_target`)
+
+A gate is only useful if the pull request it checks cannot switch it off. In
+secure mode the workflow, the action and `pqlitmus.yml` come from the base
+branch, so a pull request (from a person, a fork or a migration agent) cannot
+edit or skip them. The pull request's code is checked out into a separate
+directory and is only used as a `docker build` context; it is never executed
+on the runner and never sees the token. This mode also comments on pull
+requests from forks.
+
+```yaml
+name: pqlitmus
+on: pull_request_target
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  pqlitmus:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7          # base revision: trusted
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7          # pull request: untrusted
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: .pqlitmus-pr
+          persist-credentials: false
+      - uses: roei10101/pqlitmus@main      # no release tag exists yet
+        with:
+          source: .pqlitmus-pr
+```
+
+Rules for this mode, because `pull_request_target` runs with a write token:
+
+- Never add a step that runs code from `.pqlitmus-pr` on the runner (no
+  `make`, `npm install`, scripts, or actions from that directory).
+- Keep `persist-credentials: false` on both checkouts.
+- Changes to `pqlitmus.yml` itself only take effect once merged into the base
+  branch.
+
+pqlitmus rejects a build context or Dockerfile that resolves (after following
+symlinks) outside the pull request checkout, and the source-line hints ignore
+symlinks.
+
+### Simple: `pull_request`
 
 ```yaml
 name: pqlitmus
@@ -110,6 +157,12 @@ jobs:
       - uses: actions/checkout@v7
       - uses: roei10101/pqlitmus@main   # no release tag exists yet
 ```
+
+This is the usual setup and needs no extra care, but the pull request controls
+the workflow file and `pqlitmus.yml`, so it can change or skip the gate, and
+pull requests from forks get a read-only token, so no comment is posted (the
+report is still in the job summary). Use it when every pull request author is
+trusted.
 
 Run locally (requires Docker and Python 3.10+):
 
@@ -187,8 +240,9 @@ Client role:
 - For TLS 1.2 handshakes in the client role, the group is not reported.
 - The reference peer is the Ubuntu 26.04 OpenSSL package, not a build from an
   upstream release.
-- Pull requests from forks get a read-only token, so no comment is posted; the
-  report is still in the job summary.
+- In simple mode, pull requests from forks get no comment (secure mode
+  comments on them). Secure mode has not yet been exercised on a real fork
+  pull request.
 - The peer matrix covers the server role only. In the client role the
   application is still tested against OpenSSL servers only.
 - BoringSSL (Chrome) is not in the peer matrix yet.

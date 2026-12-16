@@ -150,6 +150,54 @@ class ClientCheckLogicTest(unittest.TestCase):
                                         other_groups=["X25519"])).status, "fail")
 
 
+class SecureModeConfigTest(unittest.TestCase):
+    """--source: trusted config from the base checkout, code from the PR checkout."""
+
+    def setUp(self):
+        import os
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.base, self.pr = root / "base", root / "pr"
+        for tree in (self.base, self.pr):
+            (tree / "app").mkdir(parents=True)
+            (tree / "app" / "Dockerfile").write_text(f"FROM scratch # {tree.name}\n")
+        self.config = self.base / "app" / "pqlitmus.yml"
+        self.config.write_text("version: 0\nserver:\n  port: 4433\n")
+        self.old_cwd = os.getcwd()
+        os.chdir(self.base)
+        self.addCleanup(os.chdir, self.old_cwd)
+
+    def test_paths_resolve_in_the_pull_request_checkout(self):
+        cfg = pqlitmus.load_config(Path("app/pqlitmus.yml"), self.pr)
+        self.assertEqual(cfg.server.dockerfile, (self.pr / "app" / "Dockerfile").resolve())
+        self.assertEqual(cfg.source_root, self.pr.resolve())
+
+    def test_context_escaping_the_checkout_is_rejected(self):
+        self.config.write_text("version: 0\nserver:\n  port: 1\n  context: ../..\n")
+        with self.assertRaises(pqlitmus.ConfigError):
+            pqlitmus.load_config(Path("app/pqlitmus.yml"), self.pr)
+
+    def test_symlinked_context_is_rejected(self):
+        outside = Path(self.tmp.name) / "runner-files"
+        outside.mkdir()
+        (outside / "Dockerfile").write_text("FROM scratch\n")
+        (self.pr / "app" / "ctx").symlink_to(outside)
+        self.config.write_text("version: 0\nserver:\n  port: 1\n  context: ctx\n"
+                               "  dockerfile: ctx/Dockerfile\n")
+        with self.assertRaises(pqlitmus.ConfigError):
+            pqlitmus.load_config(Path("app/pqlitmus.yml"), self.pr)
+
+    def test_hints_skip_symlinks(self):
+        secret = Path(self.tmp.name) / "secret.conf"
+        secret.write_text("Groups = X25519\n")
+        (self.pr / "app" / "leak.conf").symlink_to(secret)
+        (self.pr / "app" / "real.conf").write_text("Groups = X25519MLKEM768\n")
+        hints = pqlitmus.find_config_hints(self.pr / "app", self.pr.resolve())
+        self.assertEqual(hints, ["app/real.conf:1: Groups = X25519MLKEM768"])
+
+
 def probe_outputs():
     """Real tls-probe output lines captured from the Go, rustls and Java peers."""
     return (FIXTURES / "tls-probe-real-outputs.jsonl").read_text().splitlines()
