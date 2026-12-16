@@ -92,6 +92,9 @@ or SSH key exchange configuration.
 
 ## Usage
 
+New here? [docs/quickstart.md](docs/quickstart.md) walks through checking an
+nginx server in five minutes.
+
 Add `pqlitmus.yml` to your repository:
 
 ```yaml
