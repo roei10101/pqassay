@@ -201,6 +201,34 @@ done:
     return 0;
 }
 
+/*
+ * Behave like openssl s_server -www after the handshake: read the client's
+ * request (until a blank line, the end of the stream or a short timeout),
+ * answer with one line. Closing before the client has sent its request
+ * would make the client's write fail, which pqlitmus would wrongly blame on
+ * the client.
+ */
+static void answer(SSL *ssl, int fd, const char *reply, size_t reply_len)
+{
+    struct timeval tv = {2, 0};
+    char request[16384];
+    size_t len = 0;
+
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    while (len < sizeof(request) - 1) {
+        int n = SSL_read(ssl, request + len, (int)(sizeof(request) - 1 - len));
+
+        if (n <= 0)
+            break;
+        len += (size_t)n;
+        request[len] = '\0';
+        if (strstr(request, "\n\r\n") != NULL || strstr(request, "\n\n") != NULL)
+            break;
+    }
+    ERR_clear_error();
+    SSL_write(ssl, reply, (int)reply_len);
+}
+
 static int run_server(void)
 {
     static const char reply[] = "HTTP/1.0 200 OK\r\n\r\npqlitmus tls-probe\n";
@@ -239,13 +267,11 @@ static int run_server(void)
         ssl = SSL_new(ctx);
         SSL_set_fd(ssl, fd);
         ok = SSL_accept(ssl) == 1;
-        if (ok)
-            /* Like openssl s_server -www: answer one line, so that a client
-             * that waits for data does not hang. */
-            SSL_write(ssl, reply, sizeof(reply) - 1);
-        else
+        if (!ok)
             last_error(error, sizeof(error), "handshake failed");
         print_result(ssl, ok, error);
+        if (ok)
+            answer(ssl, fd, reply, sizeof(reply) - 1);
         SSL_shutdown(ssl);
         SSL_free(ssl);
         close(fd);
