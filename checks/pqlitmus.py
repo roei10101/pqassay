@@ -999,11 +999,30 @@ def wait_for_listening_server(name: str) -> None:
 SERVER_PORT = 4433
 
 
-def run_client_probe(network: str, peer_image: str, peer: str, server_args: list[str],
+def run_client_probe(peer_image: str, peer: str, server_args: list[str],
                      app_image: str, server_dir: Path, ca_dir: Path) -> Probe:
-    """Start a reference server, let the application connect once, read the trace."""
+    """Start a reference server, let the application connect once, read the trace.
+
+    Every probe gets its own network. The reference server always has the
+    same alias, and on a shared network Docker's DNS can briefly still
+    resolve it to the previous probe's removed container, which makes the
+    application hang or talk to nothing.
+    """
     probe = Probe(peer=peer, peer_args=server_args, role="client")
-    name = f"pqlitmus-server-{uuid.uuid4().hex[:12]}"
+    run_id = uuid.uuid4().hex[:12]
+    network, name = f"pqlitmus-{run_id}", f"pqlitmus-server-{run_id}"
+    docker("network", "create", "--internal", network)
+    try:
+        return _run_client_probe_on(network, name, probe, peer_image, server_args,
+                                    app_image, server_dir, ca_dir)
+    finally:
+        docker("rm", "--force", name, check=False)
+        docker("network", "rm", network, check=False)
+
+
+def _run_client_probe_on(network: str, name: str, probe: Probe, peer_image: str,
+                         server_args: list[str], app_image: str, server_dir: Path,
+                         ca_dir: Path) -> Probe:
     docker("run", "--detach", "--name", name, "--network", network,
            "--network-alias", SERVER_HOST, "--cap-drop", "ALL",
            "--security-opt", "no-new-privileges",
@@ -1014,22 +1033,19 @@ def run_client_probe(network: str, peer_image: str, peer: str, server_args: list
            "s_server", "-accept", str(SERVER_PORT), "-www", "-trace",
            "-cert", "/pqlitmus/cert.pem", "-key", "/pqlitmus/key.pem", *server_args,
            timeout=60)
+    wait_for_listening_server(name)
     try:
-        wait_for_listening_server(name)
-        try:
-            proc = docker("run", "--rm", "--network", network, *_hardened_run_args(),
-                          "--env", f"PQLITMUS_HOST={SERVER_HOST}",
-                          "--env", f"PQLITMUS_PORT={SERVER_PORT}",
-                          "--env", "PQLITMUS_CA_FILE=/pqlitmus/ca.pem",
-                          "--volume", f"{ca_dir}:/pqlitmus:ro", app_image,
-                          timeout=PROBE_TIMEOUT_S, check=False)
-            app_exit, app_output = proc.returncode, proc.stdout + proc.stderr
-        except InfraError:
-            app_exit, app_output = -1, f"the application did not exit within {PROBE_TIMEOUT_S}s"
-        trace = docker("logs", name, check=False)
-        fill_client_probe(probe, trace.stdout + trace.stderr, app_exit, app_output)
-    finally:
-        docker("rm", "--force", name, check=False)
+        proc = docker("run", "--rm", "--network", network, *_hardened_run_args(),
+                      "--env", f"PQLITMUS_HOST={SERVER_HOST}",
+                      "--env", f"PQLITMUS_PORT={SERVER_PORT}",
+                      "--env", "PQLITMUS_CA_FILE=/pqlitmus/ca.pem",
+                      "--volume", f"{ca_dir}:/pqlitmus:ro", app_image,
+                      timeout=PROBE_TIMEOUT_S, check=False)
+        app_exit, app_output = proc.returncode, proc.stdout + proc.stderr
+    except InfraError:
+        app_exit, app_output = -1, f"the application did not exit within {PROBE_TIMEOUT_S}s"
+    trace = docker("logs", name, check=False)
+    fill_client_probe(probe, trace.stdout + trace.stderr, app_exit, app_output)
     return probe
 
 
@@ -1047,26 +1063,21 @@ def make_server_certificate(ref_image: str, server_dir: Path, ca_dir: Path) -> N
 
 
 def run_client_role(ref_image: str, legacy_image: str, app_image: str) -> list[CheckResult]:
-    network = f"pqlitmus-{uuid.uuid4().hex[:12]}"
     with tempfile.TemporaryDirectory(prefix="pqlitmus-") as tmp:
         server_dir, ca_dir = Path(tmp) / "server", Path(tmp) / "ca"
         server_dir.mkdir()
         ca_dir.mkdir()
         make_server_certificate(ref_image, server_dir, ca_dir)
-        docker("network", "create", "--internal", network)
-        try:
-            started = time.monotonic()
-            interop = run_client_probe(network, ref_image, "reference",
-                                       ["-groups", HYBRID_GROUP], app_image, server_dir, ca_dir)
-            fallback = run_client_probe(network, legacy_image, "legacy", [], app_image,
-                                        server_dir, ca_dir)
-            # A single tuple with client preference: the client's own order decides.
-            downgrade = run_client_probe(network, ref_image, "reference",
-                                         ["-groups", f"{HYBRID_GROUP}:X25519:P-256"],
-                                         app_image, server_dir, ca_dir)
-            log(f"client role: probes finished in {time.monotonic() - started:.1f}s")
-        finally:
-            docker("network", "rm", network, check=False)
+        started = time.monotonic()
+        interop = run_client_probe(ref_image, "reference",
+                                   ["-groups", HYBRID_GROUP], app_image, server_dir, ca_dir)
+        fallback = run_client_probe(legacy_image, "legacy", [], app_image,
+                                    server_dir, ca_dir)
+        # A single tuple with client preference: the client's own order decides.
+        downgrade = run_client_probe(ref_image, "reference",
+                                     ["-groups", f"{HYBRID_GROUP}:X25519:P-256"],
+                                     app_image, server_dir, ca_dir)
+        log(f"client role: probes finished in {time.monotonic() - started:.1f}s")
     return [check_client_interop(interop), check_client_fallback(fallback),
             check_client_downgrade(downgrade)]
 
