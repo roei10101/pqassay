@@ -139,10 +139,6 @@ def run_ssh_probe(network: str, image: str, peer: str, host: str, port: int,
 # Checks
 # --------------------------------------------------------------------------
 
-def _offer(p: SshProbe) -> str:
-    return ", ".join(p.server_kex) if p.server_kex else "unknown"
-
-
 def _failed_kex_details(p: SshProbe, what: str) -> str:
     if p.keys_unconfirmed:
         return (f"{what} The algorithm {p.group} was agreed and both sides switched to the new "
@@ -150,7 +146,7 @@ def _failed_kex_details(p: SshProbe, what: str) -> str:
                 "The two sides derived different keys: the server's implementation of "
                 f"{p.group} does not match OpenSSH's.")
     if p.server_kex:
-        return f"{what} The server offered: {_offer(p)}."
+        return what
     return f"{what} The client did not get as far as the server's algorithm list."
 
 
@@ -163,7 +159,7 @@ def check_ssh_interop(p: SshProbe) -> core.CheckResult:
             p, f"An OpenSSH 10.2 client that offers only {MLKEM_KEX} (RFC 10042) could not "
                "complete a key exchange with the application.")
         if p.server_kex and MLKEM_KEX not in p.server_kex:
-            details += (f" {MLKEM_KEX} is missing from that list. Add it first in the "
+            details += (f" {MLKEM_KEX} is not in the server's list. Add it first in the "
                         "server's KexAlgorithms (or the equivalent setting of your SSH "
                         "library). Older names such as sntrup761x25519-sha512 are different "
                         "algorithms and do not interoperate with it.")
@@ -208,8 +204,7 @@ def check_ssh_downgrade(p: SshProbe) -> core.CheckResult:
         details = ("In SSH the client's preference decides (RFC 4253, section 7.1), and "
                    f"OpenSSH 10 lists {MLKEM_KEX} first, so a classical result means the "
                    "server does not offer any post-quantum method. A KexAlgorithms line from "
-                   "an older hardening guide is the usual cause. The server offered: "
-                   f"{_offer(p)}." + warning)
+                   "an older hardening guide is the usual cause." + warning)
     elif p.group != MLKEM_KEX:
         status = "pass"
         summary = f"Negotiated {p.group} (post-quantum, but not {MLKEM_KEX})."
@@ -245,8 +240,7 @@ def check_ssh_ntru_clients(p: SshProbe, strict: bool = False) -> core.CheckResul
                    "does not offer it, so these clients, which include the default client of "
                    "Ubuntu 24.04 LTS, connect without post-quantum protection and are not "
                    "warned. Add sntrup761x25519-sha512 after "
-                   f"{MLKEM_KEX} in KexAlgorithms to keep them protected. " + severity +
-                   f" The server offered: {_offer(p)}.")
+                   f"{MLKEM_KEX} in KexAlgorithms to keep them protected. " + severity)
     return core.CheckResult("ssh-server.ntru-clients", title, status, summary, details,
                             asdict(p))
 

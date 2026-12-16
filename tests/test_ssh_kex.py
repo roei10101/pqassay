@@ -7,12 +7,15 @@ Run with: python3 -m unittest discover -s tests
 """
 
 import sys
+import tempfile
 import unittest
+from dataclasses import asdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "checks"))
 
+import pqlitmus  # noqa: E402
 import ssh_kex  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -87,8 +90,7 @@ class SshChecksTest(unittest.TestCase):
         self.assertEqual(ssh_kex.check_ssh_interop(probe("ssh-10-mlkem-ok.txt")).status, "pass")
         failed = ssh_kex.check_ssh_interop(probe("ssh-10-no-match.txt"))
         self.assertEqual(failed.status, "fail")
-        self.assertIn("missing from that list", failed.details)
-        self.assertIn("sntrup761x25519-sha512@openssh.com", failed.details)
+        self.assertIn("is not in the server's list", failed.details)
 
     def test_fallback(self):
         ok = probe("ssh-8.9-classic-ok.txt", peer="openssh-8.9")
@@ -96,7 +98,7 @@ class SshChecksTest(unittest.TestCase):
         locked_out = probe("ssh-8.9-no-match.txt", peer="openssh-8.9")
         result = ssh_kex.check_ssh_fallback(locked_out)
         self.assertEqual(result.status, "fail")
-        self.assertIn("mlkem768x25519-sha256", result.details)
+        self.assertIn("locked out", result.details)
 
     def test_downgrade(self):
         self.assertEqual(ssh_kex.check_ssh_downgrade(probe("ssh-10-mlkem-ok.txt")).status, "pass")
@@ -116,6 +118,50 @@ class SshChecksTest(unittest.TestCase):
         p = ssh_kex.SshProbe(peer="openssh-8.9", peer_args=ssh_kex.LEGACY_CLASSICAL_ONLY)
         self.assertIn("OpenSSH 8.9", p.peer_desc)
         self.assertIn("KexAlgorithms=-sntrup761x25519-sha512@openssh.com", p.peer_desc)
+
+
+class SshConfigTest(unittest.TestCase):
+    def write(self, text):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        (Path(tmp.name) / "Dockerfile").write_text("FROM scratch\n")
+        path = Path(tmp.name) / "pqlitmus.yml"
+        path.write_text(text)
+        return path
+
+    def test_ssh_server_section_alone(self):
+        cfg = pqlitmus.load_config(self.write(
+            "version: 0\nssh-server:\n  dockerfile: Dockerfile\n  port: 2222\n"))
+        self.assertIsNone(cfg.server)
+        self.assertIsNone(cfg.client)
+        self.assertEqual(cfg.ssh_server.port, 2222)
+
+    def test_ssh_server_with_tls_server(self):
+        cfg = pqlitmus.load_config(self.write(
+            "version: 0\nserver:\n  port: 4433\nssh-server:\n  port: 22\n"))
+        self.assertEqual(cfg.server.port, 4433)
+        self.assertEqual(cfg.ssh_server.port, 22)
+
+    def test_ssh_server_requires_port(self):
+        with self.assertRaises(pqlitmus.ConfigError):
+            pqlitmus.load_config(self.write("version: 0\nssh-server:\n  context: .\n"))
+
+
+class SshReportTest(unittest.TestCase):
+    def test_report_shows_key_exchange_and_server_offer(self):
+        check = ssh_kex.check_ssh_interop(probe(
+            "ssh-10-no-match.txt", args=["-o", "KexAlgorithms=mlkem768x25519-sha256"]))
+        result = {"overall": "fail", "scope": "MVP 0: SSH", "strict": False,
+                  "checks": [asdict(check)], "environment": {"openssh-10": "OpenSSH_10.2p1"},
+                  "config_hints": []}
+        report = pqlitmus.render_markdown(result)
+        self.assertIn("- Reference client: OpenSSH 10.2 `ssh -o KexAlgorithms="
+                      "mlkem768x25519-sha256`", report)
+        self.assertIn("- Key exchange: failed", report)
+        self.assertIn("- Server offered: `sntrup761x25519-sha512@openssh.com,"
+                      "curve25519-sha256,curve25519-sha256@libssh.org`", report)
+        self.assertIn("- SSH client: OpenSSH_10.2p1", report)
+        self.assertIn("<summary>Client errors</summary>", report)
 
 
 if __name__ == "__main__":
