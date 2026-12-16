@@ -22,8 +22,13 @@ LEGACY = "pqproof/legacy:openssl-3.0"
 
 
 def build(tag, context):
-    subprocess.run(["docker", "build", "--quiet", "--tag", tag, str(context)],
-                   check=True, stdout=subprocess.DEVNULL)
+    proc = subprocess.run(["docker", "build", "--progress=plain", "--tag", tag, str(context)],
+                          capture_output=True, text=True)
+    if proc.returncode != 0:
+        # Show the build's own output (for example apt's error lines), not
+        # only the failing command.
+        print("\n".join((proc.stdout + proc.stderr).splitlines()[-80:]))
+        raise SystemExit(f"docker build failed for {tag}")
 
 
 def config_key(config):
