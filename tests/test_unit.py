@@ -244,6 +244,12 @@ class ParseProbeJsonTest(unittest.TestCase):
             self.assertFalse(p.handshake_ok)
             self.assertTrue(p.errors)
 
+    def test_boringssl_error(self):
+        p = peer_probe(probe_outputs()[5], "boringssl-classical")
+        self.assertFalse(p.handshake_ok)
+        self.assertEqual(p.peer_version, "BoringSSL 7ed38a89a1a4")
+        self.assertIn("NO_SHARED_GROUP", p.errors[0])
+
     def test_ok_must_be_literally_true(self):
         p = peer_probe('{"peer": "x", "ok": "yes", "group": "X25519MLKEM768"}')
         self.assertFalse(p.handshake_ok)

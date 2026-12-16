@@ -44,6 +44,8 @@ server is also tested against these clients, one report row each:
 | rustls, `X25519:secp256r1:secp384r1` | rustls 0.23.49 | a classical group over TLS 1.3 | a rustls program that has not migrated; no X448 or ffdhe groups |
 | Java (SunJSSE), default settings | Java 27.0.1 | `X25519MLKEM768` over TLS 1.3 | hybrid first by default since Java 27 (JEP 527) |
 | Java (SunJSSE), default settings | Java 21.0.13 LTS | a classical group over TLS 1.3 | the most widely deployed JDK; no post-quantum groups |
+| BoringSSL, default settings | commit `7ed38a89a1a4` | `X25519MLKEM768` over TLS 1.3 | the TLS library of Chrome and Android; sends X25519MLKEM768 and X25519 key shares, like Chrome |
+| BoringSSL, `X25519:P-256:P-384` | commit `7ed38a89a1a4` | a classical group over TLS 1.3 | a browser or service that has not enabled post-quantum key exchange |
 
 A failed handshake, TLS 1.2 or a classical group for a hybrid-capable client
 is a failure. For a client without post-quantum support, a failed handshake
@@ -68,6 +70,8 @@ to each of them once, one report row each:
 | rustls, `X25519:secp256r1:secp384r1` | rustls 0.23.49 | a classical group over TLS 1.3 | a rustls server that has not migrated; no X448 or ffdhe groups |
 | Java (SunJSSE), default settings | Java 27.0.1 | `X25519MLKEM768` over TLS 1.3 | follows the client's order of groups |
 | Java (SunJSSE), default settings | Java 21.0.13 LTS | a classical group over TLS 1.3 | the most widely deployed JDK; no post-quantum groups |
+| BoringSSL, default settings | commit `7ed38a89a1a4` | `X25519MLKEM768` over TLS 1.3 | prefers the hybrid group, with a HelloRetryRequest if needed |
+| BoringSSL, `X25519:P-256:P-384` | commit `7ed38a89a1a4` | a classical group over TLS 1.3 | a BoringSSL server that has not migrated |
 
 The rules are those of the server-role matrix, plus the rule shared by all
 client-role checks: the application's exit code must agree with what the
@@ -472,8 +476,8 @@ each):
   unsupported answers) and the checksum pinning of the vector files.
 - End-to-end runs of every example against OpenSSL 3.5.5 (Ubuntu 26.04),
   OpenSSL 3.0.2 (Ubuntu 22.04), the peer matrix (Go 1.27.5, rustls 0.23.49,
-  Java 27.0.1, Java 21.0.13), and OpenSSH 10.2p1, 9.6p1 and 8.9p1 (Ubuntu
-  26.04, 24.04, 22.04) and Go `x/crypto/ssh` v0.62.0:
+  Java 27.0.1, Java 21.0.13, BoringSSL 7ed38a89a1a4), and OpenSSH 10.2p1,
+  9.6p1 and 8.9p1 (Ubuntu 26.04, 24.04, 22.04) and Go `x/crypto/ssh` v0.62.0:
   `python3 tests/run_examples.py`.
 
 ## Known limitations
@@ -487,7 +491,7 @@ each):
 - In simple mode, pull requests from forks get no comment (secure mode
   comments on them). Secure mode has not yet been exercised on a real fork
   pull request.
-- BoringSSL (Chrome) is not in the peer matrix yet.
+- BoringSSL has no releases; the peer is a pinned commit of its main branch.
 - Not covered yet: ML-DSA signatures, liboqs as a peer, and ACVP vectors.
   Known-answer tests cover ML-KEM-768 and X25519 only, and only for
   repositories that provide a `kat:` harness.

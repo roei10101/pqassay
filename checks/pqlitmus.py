@@ -81,6 +81,7 @@ REFERENCE_IMAGES = {
     "rustls": ReferenceImage("rustls"),
     "java27": ReferenceImage("java", "java27"),
     "java21": ReferenceImage("java", "java21"),
+    "boringssl": ReferenceImage("boringssl"),
     # SSH: OpenSSH clients (and, for the SSH client role, servers).
     "openssh-10": ReferenceImage("openssh-10"),
     "openssh-9.6": ReferenceImage("openssh-9.6"),
@@ -149,6 +150,17 @@ SERVER_PEER_PROFILES = [
         id="java21-default", image="java21", expects="classical",
         label="Java 21 LTS client (no PQC)",
         why="Java 21 is the most widely deployed JDK and has no post-quantum TLS groups."),
+    PeerProfile(
+        id="boringssl-default", image="boringssl", expects="hybrid",
+        label="BoringSSL client, default settings (as in Chrome)",
+        why="BoringSSL is the TLS library of Chrome and Android. It sends key shares for "
+            "X25519MLKEM768 and X25519."),
+    PeerProfile(
+        id="boringssl-classical", image="boringssl", expects="classical",
+        label="BoringSSL client without PQC (X25519, P-256, P-384)",
+        args=("-groups", "X25519:P-256:P-384"),
+        why="BoringSSL's groups before post-quantum key exchange, as used by browsers that "
+            "have not enabled it. BoringSSL implements no X448 or ffdhe groups."),
 ]
 
 # The client-role peer matrix: the same TLS stacks as servers. They differ in
@@ -187,6 +199,17 @@ CLIENT_PEER_PROFILES = [
         id="java21-default", image="java21", expects="classical",
         label="Java 21 LTS server (no PQC)",
         why="Java 21 is the most widely deployed JDK and has no post-quantum TLS groups."),
+    PeerProfile(
+        id="boringssl-default", image="boringssl", expects="hybrid",
+        label="BoringSSL server, default settings",
+        why="BoringSSL servers (Google front ends, Cloudflare and others use it) prefer "
+            "X25519MLKEM768 and ask for it with a HelloRetryRequest."),
+    PeerProfile(
+        id="boringssl-classical", image="boringssl", expects="classical",
+        label="BoringSSL server without PQC (X25519, P-256, P-384)",
+        args=("-groups", "X25519:P-256:P-384"),
+        why="A BoringSSL server that has not migrated. BoringSSL implements no X448 or "
+            "ffdhe groups."),
 ]
 PROBE_TIMEOUT_S = 30
 READY_TIMEOUT_S = 30
