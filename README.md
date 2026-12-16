@@ -39,6 +39,24 @@ the interoperability check lists the groups the application offered in its
 ClientHello and explains the same case from the other side: only Go servers
 accept the NIST-curve hybrids by default.
 
+### ML-DSA certificates (application as a server)
+
+If the server signs the handshake with ML-DSA for a default OpenSSL 3.5
+client, pqlitmus adds one check:
+
+| Check | Reference peer | Passes when |
+| --- | --- | --- |
+| Classical certificate for clients without ML-DSA | OpenSSL 3.5 client offering only classical signature algorithms | the handshake completes with a classical signature |
+
+Most clients cannot verify ML-DSA yet. Against a server with only an
+ML-DSA-65 certificate, the rustls 0.23 (aws-lc-rs) and BoringSSL clients
+connect, but the Go 1.27, Java 27 and 21, and OpenSSL 3.0 clients fail. Serve
+a classical certificate next to the ML-DSA one (OpenSSL keeps one per key
+type; nginx accepts several `ssl_certificate` directives), and the TLS
+library picks the one each client supports. When this check fails, the
+failed fallback and peer matrix handshakes say that the certificate alone
+explains them. Servers without an ML-DSA certificate get no extra probe.
+
 ### Peer matrix (application as a server)
 
 A server that works with OpenSSL can still fail real clients: TLS stacks
@@ -384,6 +402,8 @@ workflow fails if any example's result differs from
 | `broken-tls12-only` | `X25519MLKEM768 / X25519:P-256`, but capped at TLS 1.2 | interop and downgrade fail, fallback warns |
 | `weak-flat-list` | `X25519MLKEM768:X25519:P-256` | passes with a key-share preference warning; fails with `strict: true` |
 | `broken-openssl-only-fallback` | `X25519MLKEM768 / X448` | all OpenSSL checks pass; the Go and rustls clients without PQC fail (only the peer matrix catches it) |
+| `good-mldsa-dual-cert` | `X25519MLKEM768 / X25519:P-256`, ML-DSA-65 and ECDSA P-256 certificates | all pass; ML-DSA for clients that support it, ECDSA for the rest |
+| `broken-mldsa-only` | `X25519MLKEM768 / X25519:P-256`, only an ML-DSA-65 certificate | certificate fallback and OpenSSL 3.0 fallback fail; the Go and Java clients fail, rustls and BoringSSL connect |
 | `broken-nist-hybrid-only` | `SecP256r1MLKEM768 / X25519:P-256` | interop and downgrade fail, naming the accepted `SecP256r1MLKEM768`; the Go client gets it (warning), the rustls, Java 27 and BoringSSL clients fall back to `X25519` |
 
 nginx (Ubuntu 26.04 package, system OpenSSL 3.5), configured with
@@ -463,8 +483,13 @@ SSH client role (OpenSSH clients):
   comments on them). Secure mode has not yet been exercised on a real fork
   pull request.
 - BoringSSL has no releases; the peer is a pinned commit of its main branch.
-- Not covered yet: ML-DSA signatures, liboqs as a peer, and known-answer
-  tests (ACVP, Wycheproof).
+- ML-DSA certificates are checked in the server role only, and only for the
+  handshake signature: the reference clients do not validate certificate
+  chains. Composite (hybrid) ML-DSA certificates are not covered, because
+  OpenSSL 3.5 offers only `mldsa44`, `mldsa65` and `mldsa87` in TLS. Client
+  certificates (mutual TLS) are not checked.
+- Not covered yet: liboqs as a peer, and known-answer tests (ACVP,
+  Wycheproof).
 
 ## License
 
