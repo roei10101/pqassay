@@ -1,8 +1,0 @@
-# pqproof configuration (format version 0).
-# Paths are relative to the directory of this file.
-# The client image must connect once to $PQPROOF_HOST:$PQPROOF_PORT, trust
-# the CA in $PQPROOF_CA_FILE, and exit 0 only if the TLS handshake succeeded.
-version: 0
-client:
-  dockerfile: Dockerfile
-  context: .

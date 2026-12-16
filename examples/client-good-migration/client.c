@@ -1,9 +1,9 @@
 /*
  * demo-tls-client: a minimal TLS client used as the application under test
- * in pqproof's client-role examples.
+ * in pqlitmus's client-role examples.
  *
- * It connects once to $PQPROOF_HOST:$PQPROOF_PORT, verifies the server
- * certificate against $PQPROOF_CA_FILE and the host name, sends one HTTP
+ * It connects once to $PQLITMUS_HOST:$PQLITMUS_PORT, verifies the server
+ * certificate against $PQLITMUS_CA_FILE and the host name, sends one HTTP
  * request and exits 0 only if the TLS handshake succeeded. The only part
  * that differs between the example variants is the "TLS key exchange
  * configuration" block below, which is what a PQC migration pull request
@@ -51,16 +51,16 @@ static int tcp_connect(const char *host, const char *port)
 int main(void)
 {
     static const char request[] = "GET / HTTP/1.0\r\n\r\n";
-    const char *host = getenv("PQPROOF_HOST");
-    const char *port = getenv("PQPROOF_PORT");
-    const char *ca_file = getenv("PQPROOF_CA_FILE");
+    const char *host = getenv("PQLITMUS_HOST");
+    const char *port = getenv("PQLITMUS_PORT");
+    const char *ca_file = getenv("PQLITMUS_CA_FILE");
     char buf[256];
     SSL_CTX *ctx;
     SSL *ssl;
     int fd, ok = 0;
 
     if (host == NULL || port == NULL || ca_file == NULL) {
-        fprintf(stderr, "PQPROOF_HOST, PQPROOF_PORT and PQPROOF_CA_FILE must be set\n");
+        fprintf(stderr, "PQLITMUS_HOST, PQLITMUS_PORT and PQLITMUS_CA_FILE must be set\n");
         return 2;
     }
     ctx = SSL_CTX_new(TLS_client_method());

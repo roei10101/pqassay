@@ -11,5 +11,5 @@ RUN apt-get -o Acquire::Retries=5 update \
  && openssl version | grep -q '^OpenSSL 3\.0\.' \
  && ! openssl list -kem-algorithms 2>/dev/null | grep -qi 'mlkem'
 
-LABEL org.opencontainers.image.title="pqproof legacy peer (OpenSSL 3.0, no PQC)"
+LABEL org.opencontainers.image.title="pqlitmus legacy peer (OpenSSL 3.0, no PQC)"
 ENTRYPOINT ["openssl"]

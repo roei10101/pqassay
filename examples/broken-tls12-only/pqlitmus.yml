@@ -1,4 +1,4 @@
-# pqproof configuration (format version 0, MVP 0).
+# pqlitmus configuration (format version 0, MVP 0).
 # Paths are relative to the directory of this file.
 version: 0
 server:

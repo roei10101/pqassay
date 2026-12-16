@@ -11,5 +11,5 @@ RUN apt-get -o Acquire::Retries=5 update \
  && openssl version | grep -q '^OpenSSL 3\.5\.' \
  && openssl list -kem-algorithms | grep -q 'X25519MLKEM768'
 
-LABEL org.opencontainers.image.title="pqproof reference peer (OpenSSL 3.5)"
+LABEL org.opencontainers.image.title="pqlitmus reference peer (OpenSSL 3.5)"
 ENTRYPOINT ["openssl"]
