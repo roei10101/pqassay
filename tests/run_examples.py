@@ -8,6 +8,7 @@ examples/ must have an entry (keyed "<example>" for pqlitmus.yml and
 "<example>/<file>" for other configs), so nothing can be added untested.
 """
 
+import argparse
 import json
 import os
 import subprocess
@@ -58,15 +59,38 @@ def config_key(config):
     return f"{config.parent.name}/{config.name}"
 
 
-def main():
+# CI runs one job per group so they run in parallel; an example belongs to
+# every group whose role its configuration has.
+GROUPS = {"tls-server": "server", "tls-client": "client",
+          "ssh-server": "ssh-server", "ssh-client": "ssh-client"}
+
+
+def config_sections(config):
+    return set(pqlitmus.parse_config_text(config.read_text()))
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--group", choices=["all", *GROUPS], default="all",
+                    help="run only the examples of one role (default: all)")
+    args = ap.parse_args(argv)
     expected = {k: v for k, v in json.loads((ROOT / "tests" / "expected.json").read_text()).items()
                 if not k.startswith("_")}
-    examples = sorted(p.name for p in (ROOT / "examples").iterdir() if p.is_dir())
     configs = sorted((ROOT / "examples").glob("*/pqlitmus*.yml"))
+    # These checks cover the whole set in every group, so no job can miss
+    # an example that no group would run.
     missing = {config_key(c) for c in configs} ^ set(expected)
     if missing:
         print(f"example configs and tests/expected.json disagree on: {sorted(missing)}")
         return 1
+    orphans = [config_key(c) for c in configs if not config_sections(c) & set(GROUPS.values())]
+    if orphans:
+        print(f"examples that no group runs: {orphans}")
+        return 1
+    if args.group != "all":
+        configs = [c for c in configs if GROUPS[args.group] in config_sections(c)]
+    examples = sorted({c.parent.name for c in configs})
+    say(f"group {args.group}: {len(configs)} configs, {len(examples)} example images")
 
     started = time.monotonic()
     # Reference peers: pulled from GHCR when an image built from exactly
@@ -81,7 +105,13 @@ def main():
         except pqlitmus.InfraError as exc:
             return f"could not pull or build the reference image {name}:\n{exc}"
 
-    errors = [e for e in parallel(reference, list(pqlitmus.REFERENCE_IMAGES)) if e]
+    # Only the peers that the selected examples use.
+    needed = []
+    for config in configs:
+        for name in pqlitmus.required_reference_images(pqlitmus.load_config(config)):
+            if name not in needed:
+                needed.append(name)
+    errors = [e for e in parallel(reference, needed) if e]
     say(f"reference images ready in {time.monotonic() - started:.0f}s")
     errors += [e for e in parallel(lambda name: build(f"pqlitmus-example/{name}",
                                                       ROOT / "examples" / name), examples) if e]
