@@ -51,10 +51,13 @@ jobs:
           python3 - "$REPORT" <<'PY'
           import re, sys
           text = open(sys.argv[1], encoding="utf-8").read()
-          block = re.search(r"^(`{4,})\n(.*?)^\1$", text, re.M | re.S)
-          assert block, "no long fence around the application output"
-          assert "## Injected heading" in block.group(2), "injected text is missing"
-          outside = text[:block.start()] + text[block.end():]
-          assert "## Injected heading" not in outside, "injected text escaped the block"
-          print("report escaping ok")
+          # The application output appears once per failed client check
+          # (OpenSSL and peer matrix), each time in its own long fence.
+          blocks = list(re.finditer(r"^(`{4,})\n(.*?)^\1$", text, re.M | re.S))
+          assert blocks, "no long fence around the application output"
+          assert any("## Injected heading" in b.group(2) for b in blocks), \
+              "injected text is missing"
+          outside = re.sub(r"^(`{4,})\n.*?^\1$", "", text, flags=re.M | re.S)
+          assert "## Injected heading" not in outside, "injected text escaped a block"
+          print(f"report escaping ok ({len(blocks)} fenced blocks)")
           PY

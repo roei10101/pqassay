@@ -1282,26 +1282,44 @@ def ssh_peer_images(prefix: str) -> dict[str, str]:
     return {name: f"{prefix}:{name}" for name in SSH_PEER_NAMES}
 
 
+PREPARE_JOBS = 4
+
+
+def _run_side_by_side(tasks: list[tuple]) -> None:
+    """Run (function, *args) tasks in threads; re-raise the first error."""
+    with ThreadPoolExecutor(max_workers=PREPARE_JOBS) as pool:
+        futures = [pool.submit(func, *args) for func, *args in tasks]
+        errors = [f.exception() for f in futures if f.exception() is not None]
+    if errors:
+        raise errors[0]
+
+
 def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                app_images: dict[str, str], build: bool, allow_pull: bool = True,
                ssh_images: dict[str, str] | None = None) -> dict:
     tls = cfg.server is not None or cfg.client is not None
     ssh_images = ssh_images or ssh_peer_images("pqlitmus/ssh")
     if build:
-        if tls:
-            ensure_reference_image("reference", ref_image, allow_pull)
-            ensure_reference_image("legacy", legacy_image, allow_pull)
-        profiles = (SERVER_PEER_PROFILES if cfg.server is not None else []) + \
-            (CLIENT_PEER_PROFILES if cfg.client is not None else [])
-        for name in sorted({prof.image for prof in profiles}):
-            ensure_reference_image(name, peer_image_tag(name), allow_pull)
-        if cfg.ssh_server is not None:
-            for name in SSH_PEER_NAMES:
-                ensure_reference_image(name, ssh_images[name], allow_pull)
+        # Pulling the peers and building the application are independent and
+        # mostly wait on the network, so they run side by side. The
+        # application builds start first: they usually take the longest.
+        tasks = []
         for role_name, role in (("server", cfg.server), ("client", cfg.client),
                                 ("ssh-server", cfg.ssh_server)):
             if role is not None:
-                build_image(app_images[role_name], role.context, role.dockerfile)
+                tasks.append((build_image, app_images[role_name], role.context,
+                              role.dockerfile))
+        if tls:
+            tasks.append((ensure_reference_image, "reference", ref_image, allow_pull))
+            tasks.append((ensure_reference_image, "legacy", legacy_image, allow_pull))
+        profiles = (SERVER_PEER_PROFILES if cfg.server is not None else []) + \
+            (CLIENT_PEER_PROFILES if cfg.client is not None else [])
+        for name in sorted({prof.image for prof in profiles}):
+            tasks.append((ensure_reference_image, name, peer_image_tag(name), allow_pull))
+        if cfg.ssh_server is not None:
+            for name in SSH_PEER_NAMES:
+                tasks.append((ensure_reference_image, name, ssh_images[name], allow_pull))
+        _run_side_by_side(tasks)
 
     checks: list[CheckResult] = []
     app_log = ""
@@ -1344,6 +1362,7 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
         hints += [h for h in find_config_hints(context, cfg.source_root)
                   if h not in hints]
     return {
+        "schema_version": RESULT_SCHEMA_VERSION,
         "tool": "pqlitmus",
         "scope": "MVP 0: " + "; ".join(scope),
         "strict": cfg.strict,
@@ -1454,6 +1473,42 @@ def code_block(lines) -> list[str]:
     return [fence, *lines, fence]
 
 
+TOOL_REPOSITORY = "roei10101/pqproof"
+# Version of the JSON result format (schema/result.schema.json). Bump only
+# when a field is removed or changes meaning.
+RESULT_SCHEMA_VERSION = 1
+
+
+def reproduce_command(config: Path) -> str:
+    """Shell commands that run the same checks on a developer machine."""
+    # The runner sets these for the action being run; they are empty when the
+    # action is used from the same repository (uses: ./).
+    repo = os.environ.get("GITHUB_ACTION_REPOSITORY", "")
+    ref = os.environ.get("GITHUB_ACTION_REF", "")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+        repo = TOOL_REPOSITORY
+    if not re.fullmatch(r"[A-Za-z0-9_./-]+", ref) or ref.startswith("-"):
+        ref = "main"
+    config_arg = config.as_posix()
+    if not re.fullmatch(r"[A-Za-z0-9_./-]+", config_arg):
+        config_arg = "'" + config_arg.replace("'", "'\\''") + "'"
+    if re.fullmatch(r"[0-9a-f]{40}", ref):
+        clone = (f"git clone https://github.com/{repo} /tmp/pqlitmus\n"
+                 f"git -C /tmp/pqlitmus checkout {ref}")
+    else:
+        clone = f"git clone --depth 1 --branch {ref} https://github.com/{repo} /tmp/pqlitmus"
+    return f"{clone}\npython3 /tmp/pqlitmus/checks/pqlitmus.py --config {config_arg}"
+
+
+def _reproduce_section(result: dict) -> list[str]:
+    if not result.get("reproduce"):
+        return []
+    return ["<details><summary>Run these checks on your machine</summary>", "",
+            "From the root of your checkout of this pull request (needs Docker and "
+            "Python 3.10 or later):", "", *code_block(result["reproduce"]), "",
+            "</details>", ""]
+
+
 def render_markdown(result: dict) -> str:
     out = [REPORT_MARKER, "## pqlitmus: post-quantum migration check", ""]
     overall = result["overall"]
@@ -1473,6 +1528,7 @@ def render_markdown(result: dict) -> str:
 
     if overall == "error":
         out += [*code_block(result.get("error", "unknown error")), ""]
+        out += _reproduce_section(result)
         return "\n".join(out) + "\n"
 
     changes = comparison.get("changes", {}) if comparison else {}
@@ -1554,6 +1610,7 @@ def render_markdown(result: dict) -> str:
         "key derivation.",
         "", "</details>", "",
     ]
+    out += _reproduce_section(result)
     return "\n".join(out) + "\n"
 
 
@@ -1641,11 +1698,13 @@ def main(argv: list[str] | None = None) -> int:
                 result, run_base_checks(args, run_tag))
     except (ConfigError, InfraError) as exc:
         kind = "configuration error" if isinstance(exc, ConfigError) else "error"
-        result = {"tool": "pqlitmus", "overall": "error",
+        result = {"schema_version": RESULT_SCHEMA_VERSION, "tool": "pqlitmus",
+                  "overall": "error",
                   "scope": "MVP 0",
                   "error": f"{kind}: {exc}", "checks": []}
         code = 2
 
+    result["reproduce"] = reproduce_command(args.config)
     markdown = render_markdown(result)
     if args.json_out:
         args.json_out.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")

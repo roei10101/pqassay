@@ -24,6 +24,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/tls"
 	"encoding/json"
 	"flag"
@@ -105,6 +106,28 @@ func printResult(res result) {
 	fmt.Println(string(out))
 }
 
+// answer behaves like openssl s_server -www after the handshake: it reads
+// the client's request (until a blank line, the end of the stream or a
+// short timeout), answers with one line and closes the connection. Closing
+// before the client has sent its request would make the client's write
+// fail, which pqlitmus would wrongly blame on the client.
+func answer(conn *tls.Conn) {
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var request []byte
+	buf := make([]byte, 4096)
+	for len(request) < 16384 && !bytes.Contains(request, []byte("\n\r\n")) &&
+		!bytes.Contains(request, []byte("\n\n")) {
+		n, err := conn.Read(buf)
+		request = append(request, buf[:n]...)
+		if err != nil {
+			break
+		}
+	}
+	_ = conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
+	_, _ = conn.Write([]byte("HTTP/1.0 200 OK\r\n\r\npqlitmus tls-probe\n"))
+	_ = conn.CloseWrite()
+}
+
 // serve accepts connections until the process is stopped and reports each
 // handshake. A connection that sends no ClientHello within the timeout is
 // reported as a failed handshake too.
@@ -131,9 +154,7 @@ func serve(port int, certFile, keyFile string, curves []tls.CurveID, timeout tim
 			res.Error = err.Error()
 		} else {
 			describe(conn.ConnectionState(), &res)
-			// Like openssl s_server -www: answer one line, so that a client
-			// that waits for data does not hang.
-			_, _ = conn.Write([]byte("HTTP/1.0 200 OK\r\n\r\npqlitmus tls-probe\n"))
+			answer(conn)
 		}
 		_ = conn.Close()
 		printResult(res)

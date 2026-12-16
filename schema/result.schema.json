@@ -1,0 +1,258 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/roei10101/pqproof/blob/main/schema/result.schema.json",
+  "title": "pqlitmus result",
+  "description": "The JSON written by pqlitmus --json-out. schema_version changes only when a field is removed or changes meaning; new optional fields can appear without a version change.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "tool",
+    "overall",
+    "scope",
+    "checks"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "tool": {
+      "const": "pqlitmus"
+    },
+    "overall": {
+      "enum": [
+        "pass",
+        "fail",
+        "error"
+      ],
+      "description": "pass: every required check passed (warnings allowed). fail: at least one check failed. error: the checks could not run; nothing was verified."
+    },
+    "scope": {
+      "type": "string"
+    },
+    "strict": {
+      "type": "boolean"
+    },
+    "error": {
+      "type": "string",
+      "description": "Present when overall is error."
+    },
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "status",
+          "summary",
+          "details",
+          "probe"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^(server|client|ssh-server)\\.[a-z0-9.-]+$",
+            "description": "Stable identifier, e.g. server.interop, client.fallback or ssh-server.downgrade."
+          },
+          "title": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "pass",
+              "fail",
+              "warn"
+            ]
+          },
+          "summary": {
+            "type": "string"
+          },
+          "details": {
+            "type": "string"
+          },
+          "probe": {
+            "type": "object",
+            "description": "The handshake behind the check.",
+            "required": [
+              "peer",
+              "role",
+              "handshake_ok"
+            ],
+            "properties": {
+              "peer": {
+                "type": "string"
+              },
+              "peer_args": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "role": {
+                "enum": [
+                  "server",
+                  "client",
+                  "ssh-server"
+                ]
+              },
+              "handshake_ok": {
+                "type": "boolean"
+              },
+              "protocol": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "group": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "cipher": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "errors": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "app_exit": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "app_output": {
+                "type": "string"
+              },
+              "other_groups": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "peer_desc": {
+                "type": "string"
+              },
+              "peer_version": {
+                "type": "string"
+              },
+              "hello_retry_request": {
+                "type": "boolean"
+              },
+              "server_kex": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "SSH only: the key exchange methods the server offered."
+              },
+              "server_software": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "keys_unconfirmed": {
+                "type": "boolean"
+              },
+              "client_pq_warning": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    },
+    "environment": {
+      "type": "object",
+      "description": "Versions of the peers that were used, keyed by peer id (reference, legacy, openssh-10, ...). peers holds the TLS peer matrix.",
+      "properties": {
+        "peers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "config_hints": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "app_log_tail": {
+      "type": "string"
+    },
+    "reproduce": {
+      "type": "string",
+      "description": "Shell commands that rerun the same checks locally."
+    },
+    "comparison": {
+      "type": "object",
+      "description": "Present with --compare-base.",
+      "required": [
+        "base_overall",
+        "changes",
+        "counts"
+      ],
+      "properties": {
+        "base_overall": {
+          "enum": [
+            "pass",
+            "fail",
+            "error"
+          ]
+        },
+        "error": {
+          "type": "string"
+        },
+        "changes": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "base",
+              "change"
+            ],
+            "properties": {
+              "base": {
+                "enum": [
+                  "pass",
+                  "fail",
+                  "warn",
+                  null
+                ]
+              },
+              "change": {
+                "enum": [
+                  "new-failure",
+                  "fixed",
+                  "still-failing",
+                  "unchanged",
+                  "new-check"
+                ]
+              }
+            }
+          }
+        },
+        "counts": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer"
+          }
+        }
+      }
+    }
+  }
+}
