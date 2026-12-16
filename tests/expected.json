@@ -25,5 +25,11 @@
   "ssh-broken-downgrade": {"exit": 1, "checks": {"ssh-server.interop": "fail", "ssh-server.fallback": "pass", "ssh-server.downgrade": "fail", "ssh-server.ntru-clients": "warn"}},
   "ssh-weak-no-ntru": {"exit": 0, "checks": {"ssh-server.interop": "pass", "ssh-server.fallback": "pass", "ssh-server.downgrade": "pass", "ssh-server.ntru-clients": "warn"}},
   "ssh-weak-no-ntru/pqlitmus.strict.yml": {"exit": 1, "checks": {"ssh-server.interop": "pass", "ssh-server.fallback": "pass", "ssh-server.downgrade": "pass", "ssh-server.ntru-clients": "fail"}},
-  "ssh-broken-hybrid-secret": {"exit": 1, "checks": {"ssh-server.interop": "fail", "ssh-server.fallback": "pass", "ssh-server.downgrade": "fail", "ssh-server.ntru-clients": "warn"}}
+  "ssh-broken-hybrid-secret": {"exit": 1, "checks": {"ssh-server.interop": "fail", "ssh-server.fallback": "pass", "ssh-server.downgrade": "fail", "ssh-server.ntru-clients": "warn"}},
+  "ssh-client-baseline": {"exit": 1, "checks": {"ssh-client.interop": "fail", "ssh-client.fallback": "pass", "ssh-client.downgrade": "pass"}},
+  "ssh-client-good-migration": {"exit": 0, "checks": {"ssh-client.interop": "pass", "ssh-client.fallback": "pass", "ssh-client.downgrade": "pass"}},
+  "ssh-client-broken-no-fallback": {"exit": 1, "checks": {"ssh-client.interop": "pass", "ssh-client.fallback": "fail", "ssh-client.downgrade": "pass"}},
+  "ssh-client-broken-downgrade": {"exit": 1, "checks": {"ssh-client.interop": "pass", "ssh-client.fallback": "pass", "ssh-client.downgrade": "fail"}},
+  "ssh-client-broken-interop": {"exit": 1, "checks": {"ssh-client.interop": "fail", "ssh-client.fallback": "pass", "ssh-client.downgrade": "pass"}},
+  "ssh-client-broken-ignores-errors": {"exit": 1, "checks": {"ssh-client.interop": "pass", "ssh-client.fallback": "fail", "ssh-client.downgrade": "pass"}}
 }
