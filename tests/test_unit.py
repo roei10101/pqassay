@@ -150,6 +150,94 @@ class ClientCheckLogicTest(unittest.TestCase):
                                         other_groups=["X25519"])).status, "fail")
 
 
+def probe_outputs():
+    """Real tls-probe output lines captured from the Go, rustls and Java peers."""
+    return (FIXTURES / "tls-probe-real-outputs.jsonl").read_text().splitlines()
+
+
+def peer_probe(line, profile_id="go-default"):
+    p = pqlitmus.Probe(peer=profile_id, peer_args=[])
+    pqlitmus.parse_probe_json(line, p)
+    return p
+
+
+PROFILES = {prof.id: prof for prof in pqlitmus.SERVER_PEER_PROFILES}
+
+
+class ParseProbeJsonTest(unittest.TestCase):
+    def test_hybrid_handshake(self):
+        p = peer_probe(probe_outputs()[0])
+        self.assertTrue(p.handshake_ok)
+        self.assertEqual((p.protocol, p.group), ("TLSv1.3", "X25519MLKEM768"))
+        self.assertEqual(p.peer_version, "go1.27.5 crypto/tls")
+        self.assertFalse(p.hello_retry_request)
+
+    def test_failed_handshake_keeps_the_error(self):
+        p = peer_probe(probe_outputs()[1])
+        self.assertFalse(p.handshake_ok)
+        self.assertIsNone(p.group)
+        self.assertEqual(p.errors, ["remote error: tls: handshake failure"])
+
+    def test_hello_retry_request(self):
+        p = peer_probe(probe_outputs()[2])
+        self.assertTrue(p.hello_retry_request)
+        self.assertEqual(p.group, "X25519")
+
+    def test_json_line_after_other_output(self):
+        p = peer_probe("Picked up JAVA_TOOL_OPTIONS: -Dx=y\n" + probe_outputs()[3])
+        self.assertTrue(p.handshake_ok)
+        self.assertEqual(p.group, "X448")
+
+    def test_no_json_is_a_failure_not_a_crash(self):
+        for output in ["", "exec format error", "{not json", "[1, 2]"]:
+            p = peer_probe(output)
+            self.assertFalse(p.handshake_ok)
+            self.assertTrue(p.errors)
+
+    def test_ok_must_be_literally_true(self):
+        p = peer_probe('{"peer": "x", "ok": "yes", "group": "X25519MLKEM768"}')
+        self.assertFalse(p.handshake_ok)
+        self.assertIsNone(p.group)
+
+
+class PeerCheckLogicTest(unittest.TestCase):
+    def test_profiles_are_well_formed(self):
+        self.assertEqual(len(PROFILES), len(pqlitmus.SERVER_PEER_PROFILES), "duplicate id")
+        for prof in pqlitmus.SERVER_PEER_PROFILES:
+            self.assertIn(prof.expects, ("hybrid", "classical"))
+            self.assertIn(prof.image, pqlitmus.REFERENCE_IMAGES)
+            self.assertNotIn(prof.image, ("reference", "legacy"))
+            self.assertTrue(prof.why)
+        # The matrix must contain both kinds of client.
+        self.assertEqual({p.expects for p in PROFILES.values()}, {"hybrid", "classical"})
+
+    def check(self, profile_id, line):
+        return pqlitmus.check_peer(PROFILES[profile_id], peer_probe(line, profile_id))
+
+    def test_hybrid_client(self):
+        out = probe_outputs()
+        self.assertEqual(self.check("go-default", out[0]).status, "pass")
+        self.assertEqual(self.check("go-default", out[1]).status, "fail")
+        classical = self.check("rustls-default", out[2])
+        self.assertEqual(classical.status, "fail")
+        self.assertIn("after a HelloRetryRequest", classical.summary)
+        self.assertEqual(self.check("java27-default", out[4]).status, "fail")  # TLS 1.2
+
+    def test_classical_client(self):
+        out = probe_outputs()
+        self.assertEqual(self.check("java21-default", out[3]).status, "pass")
+        self.assertEqual(self.check("go-classical", out[2]).status, "pass")
+        locked_out = self.check("go-classical", out[1])
+        self.assertEqual(locked_out.status, "fail")
+        self.assertIn("OpenSSL 3.0 fallback check passes", locked_out.details)
+        self.assertEqual(self.check("java21-default", out[4]).status, "warn")  # TLS 1.2
+        self.assertEqual(self.check("go-classical", out[0]).status, "fail")  # PQ group: bug
+
+    def test_check_ids(self):
+        result = self.check("rustls-classical", probe_outputs()[2])
+        self.assertEqual(result.id, "server.peer.rustls-classical")
+
+
 class ReferenceTagTest(unittest.TestCase):
     def test_tags_are_content_addressed(self):
         import re
@@ -159,6 +247,13 @@ class ReferenceTagTest(unittest.TestCase):
             self.assertEqual(tag, pqlitmus.reference_image_tag(name))
         self.assertNotEqual(pqlitmus.reference_image_tag("reference"),
                             pqlitmus.reference_image_tag("legacy"))
+
+    def test_targets_of_one_directory_get_distinct_names(self):
+        java21 = pqlitmus.reference_image_tag("java21")
+        java27 = pqlitmus.reference_image_tag("java27")
+        self.assertNotEqual(java21, java27)
+        # Same build directory, so the same content hash.
+        self.assertEqual(java21.rsplit(":", 1)[1], java27.rsplit(":", 1)[1])
 
 
 class ConfigTest(unittest.TestCase):
