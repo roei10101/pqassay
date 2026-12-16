@@ -150,6 +150,17 @@ class ClientCheckLogicTest(unittest.TestCase):
                                         other_groups=["X25519"])).status, "fail")
 
 
+class ReferenceTagTest(unittest.TestCase):
+    def test_tags_are_content_addressed(self):
+        import re
+        for name in pqproof.REFERENCE_IMAGES:
+            tag = pqproof.reference_image_tag(name)
+            self.assertRegex(tag, r"^ghcr\.io/roei10101/pqproof/[a-z0-9.-]+:[0-9a-f]{16}$")
+            self.assertEqual(tag, pqproof.reference_image_tag(name))
+        self.assertNotEqual(pqproof.reference_image_tag("reference"),
+                            pqproof.reference_image_tag("legacy"))
+
+
 class ConfigTest(unittest.TestCase):
     def test_valid(self):
         data = pqproof.parse_config_text(

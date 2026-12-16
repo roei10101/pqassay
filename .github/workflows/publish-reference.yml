@@ -1,0 +1,39 @@
+name: publish reference images
+
+# Publishes the reference peer images to GHCR so that action runs can pull
+# them instead of building them. Each tag is a hash of the image's build
+# directory (see reference_image_tag in checks/pqproof.py), so a run only
+# ever pulls an image built from the same Dockerfile it would build itself.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "reference/**"
+      - ".github/workflows/publish-reference.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Log in to GHCR
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: echo "$TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+      - name: Build and push images that are not published yet
+        run: |
+          python3 checks/pqproof.py --print-reference-tags | while read -r dir tag; do
+            if docker manifest inspect "$tag" >/dev/null 2>&1; then
+              echo "$tag already published"
+              continue
+            fi
+            docker build --tag "$tag" "reference/$dir"
+            docker push "$tag"
+          done

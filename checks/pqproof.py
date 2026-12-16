@@ -18,6 +18,7 @@ Only the Python standard library and the docker CLI are required.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -39,6 +40,12 @@ CLASSICAL_GROUPS = {
 }
 REPO_ROOT = Path(__file__).resolve().parent.parent
 REPORT_MARKER = "<!-- pqproof-report -->"
+# Prebuilt reference images, published by .github/workflows/publish-reference.yml.
+# The tag is derived from the build directory's content, so a pulled image
+# always matches the Dockerfile in this checkout; if no such tag exists, the image is
+# built locally instead.
+REFERENCE_REGISTRY = "ghcr.io/roei10101/pqproof"
+REFERENCE_IMAGES = {"reference": "openssl-3.5", "legacy": "legacy"}
 PROBE_TIMEOUT_S = 30
 READY_TIMEOUT_S = 30
 
@@ -208,6 +215,33 @@ def build_image(tag: str, context: Path, dockerfile: Path | None = None) -> None
     args.append(str(context))
     docker(*args, timeout=900)
     log(f"built {tag} in {time.monotonic() - started:.1f}s")
+
+
+def reference_image_tag(name: str) -> str:
+    """Registry reference for a prebuilt reference image, e.g.
+    ghcr.io/roei10101/pqproof/openssl-3.5:<16 hex digits>. The tag is a hash of
+    every file in the image's build directory, names included."""
+    directory = REFERENCE_IMAGES[name]
+    root = REPO_ROOT / "reference" / directory
+    digest = hashlib.sha256()
+    for path in sorted(p for p in root.rglob("*") if p.is_file()):
+        digest.update(path.relative_to(root).as_posix().encode() + b"\0")
+        digest.update(path.read_bytes() + b"\0")
+    return f"{REFERENCE_REGISTRY}/{directory}:{digest.hexdigest()[:16]}"
+
+
+def ensure_reference_image(name: str, local_tag: str, allow_pull: bool) -> None:
+    """Pull the prebuilt image for this exact Dockerfile, or build it locally."""
+    if allow_pull:
+        remote = reference_image_tag(name)
+        started = time.monotonic()
+        pulled = docker("pull", "--quiet", remote, timeout=300, check=False)
+        if pulled.returncode == 0:
+            docker("tag", remote, local_tag)
+            log(f"pulled {remote} in {time.monotonic() - started:.1f}s")
+            return
+        log(f"no prebuilt image {remote}; building it")
+    build_image(local_tag, REPO_ROOT / "reference" / REFERENCE_IMAGES[name])
 
 
 def openssl_version(image: str) -> str:
@@ -756,10 +790,10 @@ def run_client_role(ref_image: str, legacy_image: str, app_image: str) -> list[C
 
 
 def run_checks(cfg: Config, ref_image: str, legacy_image: str,
-               app_images: dict[str, str], build: bool) -> dict:
+               app_images: dict[str, str], build: bool, allow_pull: bool = True) -> dict:
     if build:
-        build_image(ref_image, REPO_ROOT / "reference" / "openssl-3.5")
-        build_image(legacy_image, REPO_ROOT / "reference" / "legacy")
+        ensure_reference_image("reference", ref_image, allow_pull)
+        ensure_reference_image("legacy", legacy_image, allow_pull)
         for role_name, role in (("server", cfg.server), ("client", cfg.client)):
             if role is not None:
                 build_image(app_images[role_name], role.context, role.dockerfile)
@@ -882,8 +916,16 @@ def main(argv: list[str] | None = None) -> int:
                     help="tag for the client-role application image when both roles are set")
     ap.add_argument("--no-build", action="store_true",
                     help="use existing images instead of building them")
+    ap.add_argument("--no-pull", action="store_true",
+                    help="always build the reference images instead of pulling prebuilt ones")
+    ap.add_argument("--print-reference-tags", action="store_true",
+                    help="print the registry tags of the reference images and exit")
     args = ap.parse_args(argv)
 
+    if args.print_reference_tags:
+        for name, directory in REFERENCE_IMAGES.items():
+            print(f"{directory} {reference_image_tag(name)}")
+        return 0
     if args.no_build and not args.app_image:
         ap.error("--no-build requires --app-image")
     run_tag = uuid.uuid4().hex[:12]
@@ -897,7 +939,7 @@ def main(argv: list[str] | None = None) -> int:
             raise ConfigError("--no-build with both roles requires --client-app-image")
         result = run_checks(cfg, args.ref_image, args.legacy_image,
                             {"server": server_image, "client": client_image},
-                            build=not args.no_build)
+                            build=not args.no_build, allow_pull=not args.no_pull)
         code = 0 if result["overall"] == "pass" else 1
     except (ConfigError, InfraError) as exc:
         kind = "configuration error" if isinstance(exc, ConfigError) else "error"
