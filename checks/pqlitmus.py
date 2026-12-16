@@ -8,6 +8,9 @@ peers:
   * OpenSSL 3.5 (reference/openssl-3.5), which supports X25519MLKEM768
   * OpenSSL 3.0 (reference/legacy), which has no post-quantum key exchange
 
+An `ssh-server:` section adds SSH key exchange checks with OpenSSH clients;
+see ssh_kex.py.
+
 The result is written as JSON and as a Markdown report. Exit status:
 0 = all checks passed (warnings allowed), 1 = at least one check failed,
 2 = pqlitmus could not run the checks (configuration or infrastructure).
