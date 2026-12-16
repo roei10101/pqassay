@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parent.parent
 RUNNER = ROOT / "checks" / "pqlitmus.py"
 sys.path.insert(0, str(ROOT / "checks"))
 import pqlitmus  # noqa: E402
+import schema_check  # noqa: E402  (tests/ is on sys.path as the script directory)
 REF = "pqlitmus/reference:openssl-3.5"
 LEGACY = "pqlitmus/legacy:openssl-3.0"
 
@@ -80,9 +81,12 @@ def main():
             result = json.loads(out.read_text())
             got = {c["id"]: c["status"] for c in result["checks"]}
             want = expected[name]
-            ok = proc.returncode == want["exit"] and got == want["checks"]
+            schema_errors = schema_check.validate(result)
+            ok = proc.returncode == want["exit"] and got == want["checks"] and not schema_errors
             failures += not ok
             print(f"{'ok  ' if ok else 'FAIL'} {name}: exit={proc.returncode} {got}")
+            for err in schema_errors:
+                print(f"     schema: {err}")
             if not ok:
                 print(f"     expected exit={want['exit']} {want['checks']}")
                 print(result.get("error", ""))

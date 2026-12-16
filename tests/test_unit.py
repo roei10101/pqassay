@@ -3,6 +3,7 @@
 Run with: python3 -m unittest discover -s tests
 """
 
+import json
 import os
 import sys
 import unittest
@@ -451,6 +452,44 @@ class ReproduceCommandTest(unittest.TestCase):
         report = pqlitmus.render_markdown(result)
         self.assertIn("Run these checks on your machine", report)
         self.assertIn("python3 /tmp/pqlitmus/checks/pqlitmus.py --config pqlitmus.yml", report)
+
+
+class ResultSchemaTest(unittest.TestCase):
+    def setUp(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import schema_check
+        self.validate = schema_check.validate
+
+    def sample(self):
+        checks = [pqlitmus.check_interop(ok_probe("X25519MLKEM768")),
+                  pqlitmus.check_fallback(failed_probe("legacy")),
+                  pqlitmus.check_client_fallback(failed_probe("legacy", "client", app_exit=0))]
+        result = {"schema_version": pqlitmus.RESULT_SCHEMA_VERSION, "tool": "pqlitmus",
+                  "overall": "fail", "scope": "test", "strict": False,
+                  "checks": [pqlitmus.asdict(c) for c in checks],
+                  "environment": {"reference": "OpenSSL 3.5.5", "legacy": "OpenSSL 3.0.2",
+                                  "peers": {}},
+                  "config_hints": [], "app_log_tail": "",
+                  "reproduce": pqlitmus.reproduce_command(Path("pqlitmus.yml"))}
+        base = dict(result, checks=[dict(c, status="pass") for c in result["checks"]])
+        result["comparison"] = pqlitmus.compare_results(result, base)
+        return result
+
+    def test_full_result_matches_schema(self):
+        self.assertEqual(self.validate(json.loads(json.dumps(self.sample()))), [])
+
+    def test_error_result_matches_schema(self):
+        result = {"schema_version": 1, "tool": "pqlitmus", "overall": "error",
+                  "scope": "test", "error": "boom", "checks": []}
+        self.assertEqual(self.validate(result), [])
+
+    def test_schema_catches_mistakes(self):
+        result = self.sample()
+        result["overall"] = "ok"
+        result["checks"][0]["status"] = "passed"
+        del result["checks"][1]["probe"]
+        errors = self.validate(json.loads(json.dumps(result)))
+        self.assertEqual(len(errors), 3, errors)
 
 
 class ConfigTest(unittest.TestCase):

@@ -1102,6 +1102,7 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
         hints += [h for h in find_config_hints(context, cfg.source_root)
                   if h not in hints]
     return {
+        "schema_version": RESULT_SCHEMA_VERSION,
         "tool": "pqlitmus",
         "scope": f"MVP 0: TLS 1.3, X25519MLKEM768, application as {' and '.join(roles)}",
         "strict": cfg.strict,
@@ -1219,6 +1220,9 @@ def code_block(lines) -> list[str]:
 
 
 TOOL_REPOSITORY = "roei10101/pqproof"
+# Version of the JSON result format (schema/result.schema.json). Bump only
+# when a field is removed or changes meaning.
+RESULT_SCHEMA_VERSION = 1
 
 
 def reproduce_command(config: Path) -> str:
@@ -1405,7 +1409,8 @@ def main(argv: list[str] | None = None) -> int:
                 result, run_base_checks(args, run_tag))
     except (ConfigError, InfraError) as exc:
         kind = "configuration error" if isinstance(exc, ConfigError) else "error"
-        result = {"tool": "pqlitmus", "overall": "error",
+        result = {"schema_version": RESULT_SCHEMA_VERSION, "tool": "pqlitmus",
+                  "overall": "error",
                   "scope": "MVP 0: TLS 1.3, X25519MLKEM768",
                   "error": f"{kind}: {exc}", "checks": []}
         code = 2
