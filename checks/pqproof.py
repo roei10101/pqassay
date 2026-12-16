@@ -170,12 +170,20 @@ def docker(*args: str, timeout: float | None = None, check: bool = True,
     return proc
 
 
+def log(message: str) -> None:
+    """Progress output for CI logs; the report itself goes to stdout."""
+    print(f"[pqproof] {message}", file=sys.stderr, flush=True)
+
+
 def build_image(tag: str, context: Path, dockerfile: Path | None = None) -> None:
+    started = time.monotonic()
+    log(f"building {tag} from {context}")
     args = ["build", "--progress=plain", "--tag", tag]
     if dockerfile is not None:
         args += ["--file", str(dockerfile)]
     args.append(str(context))
     docker(*args, timeout=900)
+    log(f"built {tag} in {time.monotonic() - started:.1f}s")
 
 
 def openssl_version(image: str) -> str:
@@ -437,7 +445,10 @@ def run_checks(cfg: ServerConfig, ref_image: str, legacy_image: str, app_image: 
                "--security-opt", "no-new-privileges", "--pids-limit", "256",
                "--memory", "512m", "--read-only", "--tmpfs", "/tmp", app_image,
                timeout=120)
+        started = time.monotonic()
         wait_until_ready(network, ref_image, app, host, cfg.port)
+        log(f"application ready after {time.monotonic() - started:.1f}s; running probes")
+        started = time.monotonic()
 
         interop = run_probe(network, ref_image, "reference", host, cfg.port,
                             ["-groups", HYBRID_GROUP])
@@ -446,6 +457,7 @@ def run_checks(cfg: ServerConfig, ref_image: str, legacy_image: str, app_image: 
         keyshare = run_probe(network, ref_image, "reference", host, cfg.port,
                              ["-groups", f"X25519:{HYBRID_GROUP}"])
         app_logs = docker("logs", "--tail", "50", app, check=False)
+        log(f"probes finished in {time.monotonic() - started:.1f}s")
     finally:
         docker("rm", "--force", app, check=False)
         docker("network", "rm", network, check=False)
