@@ -15,5 +15,6 @@
   "client-broken-no-fallback": {"exit": 1, "checks": {"client.interop": "pass", "client.fallback": "fail", "client.downgrade": "pass"}},
   "client-broken-downgrade": {"exit": 1, "checks": {"client.interop": "pass", "client.fallback": "pass", "client.downgrade": "fail"}},
   "client-broken-interop": {"exit": 1, "checks": {"client.interop": "fail", "client.fallback": "pass", "client.downgrade": "fail"}},
-  "client-broken-ignores-errors": {"exit": 1, "checks": {"client.interop": "pass", "client.fallback": "fail", "client.downgrade": "pass"}}
+  "client-broken-ignores-errors": {"exit": 1, "checks": {"client.interop": "pass", "client.fallback": "fail", "client.downgrade": "pass"}},
+  "client-hostile-output": {"exit": 1, "checks": {"client.interop": "pass", "client.fallback": "fail", "client.downgrade": "pass"}}
 }

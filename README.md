@@ -242,6 +242,7 @@ Client role:
 | `client-broken-downgrade` | `X25519:X25519MLKEM768:P-256` | hybrid preference fails |
 | `client-broken-interop` | `MLKEM768:X25519:P-256` (pure ML-KEM) | interop and hybrid preference fail |
 | `client-broken-ignores-errors` | `X25519MLKEM768`, always exits 0 | fallback fails despite exit code 0 |
+| `client-hostile-output` | `X25519MLKEM768`, prints text that tries to break out of the report and issue workflow commands | fallback fails; the text shows up only inside a code block |
 
 ## What is tested
 
