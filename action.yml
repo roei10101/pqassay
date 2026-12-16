@@ -76,11 +76,19 @@ runs:
         elif [ "$PQLITMUS_COMPARE_BASE" = "true" ]; then
           echo "::warning::compare-base needs the source input (secure mode); skipping the comparison"
         fi
+        # The log below contains text from the pull request (build output,
+        # application output). Turn off workflow commands while it is printed,
+        # so a line such as "::set-output" or "::add-mask" from the PR is
+        # shown as text instead of being run by the runner. The marker is
+        # random, so the PR cannot print it to turn commands back on.
+        stop_marker="pqlitmus-$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
+        echo "::stop-commands::${stop_marker}"
         python3 "${GITHUB_ACTION_PATH}/checks/pqlitmus.py" \
           --config "$PQLITMUS_CONFIG" "${source_args[@]}" \
           --json-out "$out_dir/result.json" \
           --markdown-out "$out_dir/report.md"
         code=$?
+        echo "::${stop_marker}::"
         case "$code" in
           0) result=pass ;;
           1) result=fail ;;
