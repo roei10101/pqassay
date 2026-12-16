@@ -33,5 +33,9 @@
   "ssh-client-broken-dh-only-fallback": {"exit": 1, "checks": {"ssh-client.interop": "pass", "ssh-client.fallback": "pass", "ssh-client.downgrade": "pass", "ssh-client.peer.go-default": "pass", "ssh-client.peer.go-classical": "fail"}},
   "ssh-client-broken-interop": {"exit": 1, "checks": {"ssh-client.interop": "fail", "ssh-client.fallback": "pass", "ssh-client.downgrade": "pass", "ssh-client.peer.go-default": "fail", "ssh-client.peer.go-classical": "pass"}},
   "ssh-client-broken-ignores-errors": {"exit": 1, "checks": {"ssh-client.interop": "pass", "ssh-client.fallback": "fail", "ssh-client.downgrade": "pass", "ssh-client.peer.go-default": "pass", "ssh-client.peer.go-classical": "fail"}},
-  "ssh-broken-dh-only-fallback": {"exit": 1, "checks": {"ssh-server.interop": "pass", "ssh-server.fallback": "pass", "ssh-server.downgrade": "pass", "ssh-server.ntru-clients": "pass", "ssh-server.peer.go-default": "pass", "ssh-server.peer.go-classical": "fail"}}
+  "ssh-broken-dh-only-fallback": {"exit": 1, "checks": {"ssh-server.interop": "pass", "ssh-server.fallback": "pass", "ssh-server.downgrade": "pass", "ssh-server.ntru-clients": "pass", "ssh-server.peer.go-default": "pass", "ssh-server.peer.go-classical": "fail"}},
+  "kat-good": {"exit": 0, "checks": {"kat.mlkem768-keygen": "pass", "kat.mlkem768-encaps": "pass", "kat.mlkem768-decaps": "pass", "kat.x25519": "pass"}},
+  "kat-broken-seed-order": {"exit": 1, "checks": {"kat.mlkem768-keygen": "fail", "kat.mlkem768-encaps": "pass", "kat.mlkem768-decaps": "fail", "kat.x25519": "pass"}},
+  "kat-broken-no-modulus-check": {"exit": 1, "checks": {"kat.mlkem768-keygen": "pass", "kat.mlkem768-encaps": "fail", "kat.mlkem768-decaps": "pass", "kat.x25519": "pass"}},
+  "kat-broken-x25519-byte-order": {"exit": 1, "checks": {"kat.mlkem768-keygen": "pass", "kat.mlkem768-encaps": "pass", "kat.mlkem768-decaps": "pass", "kat.x25519": "fail"}}
 }
