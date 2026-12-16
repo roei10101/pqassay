@@ -1457,6 +1457,19 @@ def _run_side_by_side(tasks: list[tuple]) -> None:
         raise errors[0]
 
 
+def required_reference_images(cfg: Config) -> list[str]:
+    """Names (keys of REFERENCE_IMAGES) of the peers the configured roles use."""
+    names = []
+    if cfg.server is not None or cfg.client is not None:
+        names += ["reference", "legacy"]
+    profiles = (SERVER_PEER_PROFILES if cfg.server is not None else []) + \
+        (CLIENT_PEER_PROFILES if cfg.client is not None else [])
+    names += sorted({prof.image for prof in profiles})
+    if cfg.ssh_server is not None or cfg.ssh_client is not None:
+        names += list(SSH_PEER_NAMES)
+    return names
+
+
 def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                app_images: dict[str, str], build: bool, allow_pull: bool = True,
                ssh_images: dict[str, str] | None = None) -> dict:
@@ -1473,16 +1486,10 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
             if role is not None:
                 tasks.append((build_image, app_images[role_name], role.context,
                               role.dockerfile))
-        if tls:
-            tasks.append((ensure_reference_image, "reference", ref_image, allow_pull))
-            tasks.append((ensure_reference_image, "legacy", legacy_image, allow_pull))
-        profiles = (SERVER_PEER_PROFILES if cfg.server is not None else []) + \
-            (CLIENT_PEER_PROFILES if cfg.client is not None else [])
-        for name in sorted({prof.image for prof in profiles}):
-            tasks.append((ensure_reference_image, name, peer_image_tag(name), allow_pull))
-        if cfg.ssh_server is not None or cfg.ssh_client is not None:
-            for name in SSH_PEER_NAMES:
-                tasks.append((ensure_reference_image, name, ssh_images[name], allow_pull))
+        local_tags = {"reference": ref_image, "legacy": legacy_image, **ssh_images}
+        for name in required_reference_images(cfg):
+            tasks.append((ensure_reference_image, name,
+                          local_tags.get(name) or peer_image_tag(name), allow_pull))
         _run_side_by_side(tasks)
 
     checks: list[CheckResult] = []

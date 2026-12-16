@@ -19,15 +19,34 @@ jobs:
       - name: Unit tests
         run: python3 -m unittest discover -s tests -v
 
-  examples:
+  examples-group:
     # Every example must produce exactly the result in tests/expected.json:
-    # each broken example must be caught by the check it exists for.
+    # each broken example must be caught by the check it exists for. One job
+    # per role, in parallel; each pulls only the peers its examples use.
+    name: examples (${{ matrix.group }})
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [tls-server, tls-client, ssh-server, ssh-client, kat]
     steps:
       - uses: actions/checkout@v7
-      - name: Run pqlitmus against all examples
-        run: python3 tests/run_examples.py
+      - name: Run pqlitmus against the ${{ matrix.group }} examples
+        run: python3 tests/run_examples.py --group "${{ matrix.group }}"
+
+  examples:
+    # A single check that branch protection and the release workflow can
+    # rely on: it passes only if every group passed.
+    needs: examples-group
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Check that every group passed
+        env:
+          RESULT: ${{ needs.examples-group.result }}
+        run: test "$RESULT" = success
 
   action-hostile-output:
     # Runs the action itself on an application whose output tries to break
