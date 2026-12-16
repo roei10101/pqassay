@@ -127,6 +127,18 @@ For the SSH client role, the method, the completion of the key exchange and
 the login are read from sshd's own debug log. As for TLS, the client's exit
 code must agree with it.
 
+The SSH client also connects to Go `golang.org/x/crypto/ssh` servers, one
+report row each:
+
+| Server | Must get | Why it is in the matrix |
+| --- | --- | --- |
+| Go `x/crypto/ssh`, default settings | `mlkem768x25519-sha256` | Go has no `sntrup761x25519`, so a client that offers only sntrup as its post-quantum method gets a classical key exchange from Go servers |
+| Go `x/crypto/ssh` without ML-KEM | a classical method | a Go server that has not migrated; no group16/18 or group exchange |
+
+The Go server lets the application log in with its key and answers every
+command with exit status 0 without running anything; it reports the method
+and whether the login succeeded as JSON.
+
 The downgrade checks look at which group or method honest peers end up with.
 They do not simulate an active attacker on the network.
 
@@ -158,7 +170,20 @@ ssh-client:                # optional; the application as an SSH client
 ```
 
 At least one of `server`, `client`, `ssh-server` and `ssh-client` is
-required. The client image is run
+required. `dockerfile` and `context` default to `Dockerfile` and the directory
+of `pqlitmus.yml`; paths are relative to that directory and must stay inside
+the repository.
+Unknown or repeated keys are errors, with a suggestion for likely typos, so a
+misspelled option never goes unnoticed.
+
+For completion and checking in editors that use the YAML language server
+(VS Code, JetBrains, Neovim), start the file with:
+
+```yaml
+# yaml-language-server: $schema=https://raw.githubusercontent.com/roei10101/pqproof/main/schema/pqlitmus.schema.json
+```
+
+The client image is run
 once per check with these environment variables, and must connect once and
 exit 0 only if the TLS handshake succeeded:
 
@@ -376,6 +401,7 @@ SSH client role (OpenSSH clients):
 | `ssh-client-good-migration` | OpenSSH 10.2 defaults | all pass |
 | `ssh-client-broken-no-fallback` | `mlkem768x25519-sha256` only | fallback fails |
 | `ssh-client-broken-downgrade` | `curve25519-sha256,mlkem768x25519-sha256` | downgrade fails |
+| `ssh-client-broken-dh-only-fallback` | post-quantum methods and only `diffie-hellman-group16/18` as classical fallback | all OpenSSH checks pass; the Go server without ML-KEM fails (only the peer matrix catches it) |
 | `ssh-client-broken-interop` | `sntrup761x25519-sha512@openssh.com,curve25519-sha256` | interop fails |
 | `ssh-client-broken-ignores-errors` | `mlkem768x25519-sha256` only, always exits 0 | fallback fails despite exit code 0 |
 
@@ -389,7 +415,7 @@ SSH client role (OpenSSH clients):
   refused, unreachable, and a wrong hybrid secret; and of real `sshd` logs from
   OpenSSH 10.2 and 8.9.
 - Parsing of real output of the Go, rustls and Java TLS peers and of the Go
-  SSH peer, and the peer matrix decision logic.
+  SSH peer (client and server), and the peer matrix decision logic.
 - End-to-end runs of every example against OpenSSL 3.5.5 (Ubuntu 26.04),
   OpenSSL 3.0.2 (Ubuntu 22.04), the peer matrix (Go 1.27.5, rustls 0.23.49,
   Java 27.0.1, Java 21.0.13), and OpenSSH 10.2p1, 9.6p1 and 8.9p1 (Ubuntu
@@ -399,8 +425,8 @@ SSH client role (OpenSSH clients):
 ## Known limitations
 
 - Only TLS 1.3 and only `X25519MLKEM768`; for SSH, only key exchange, with
-  OpenSSH and (SSH server role only) Go `x/crypto/ssh` as reference
-  implementations. Dropbear and PuTTY are not peers yet.
+  OpenSSH and Go `x/crypto/ssh` as reference implementations. Dropbear and
+  PuTTY are not peers yet.
 - For TLS 1.2 handshakes in the client role, the group is not reported.
 - The reference peer is the Ubuntu 26.04 OpenSSL package, not a build from an
   upstream release.

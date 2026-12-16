@@ -603,12 +603,12 @@ def check_ssh_client_downgrade(p: SshProbe) -> core.CheckResult:
     return core.CheckResult("ssh-client.downgrade", title, status, summary, details, asdict(p))
 
 
-def wait_for_sshd(name: str) -> None:
-    """Wait until sshd logs that it listens, without connecting to it."""
+def wait_for_sshd(name: str, marker: str = "Server listening on") -> None:
+    """Wait until the server logs that it listens, without connecting to it."""
     deadline = time.monotonic() + core.READY_TIMEOUT_S
     while time.monotonic() < deadline:
         logs = core.docker("logs", name, check=False)
-        if "Server listening on" in logs.stdout + logs.stderr:
+        if marker in logs.stdout + logs.stderr:
             return
         state = core.docker("inspect", "--format", "{{.State.Running}}", name, check=False)
         if state.stdout.strip() != "true":
@@ -679,7 +679,14 @@ def _run_ssh_client_probe(network: str, name: str, image: str, server_args: list
                 "-o", "LogLevel=DEBUG2", *server_args,
                 timeout=60)
     wait_for_sshd(name)
-    app = f"{name}-app"
+    app_exit, app_output = run_ssh_client_app(network, f"{name}-app", app_image, app_dir)
+    logs = core.docker("logs", name, check=False)
+    fill_ssh_client_probe(probe, logs.stdout + logs.stderr, app_exit, app_output)
+
+
+def run_ssh_client_app(network: str, app: str, app_image: str,
+                       app_dir: Path) -> tuple[int, str]:
+    """Run the application once against the reference server; (exit code, output)."""
     try:
         proc = core.docker("run", "--rm", "--name", app, "--network", network,
                            *core._hardened_run_args(),
@@ -690,14 +697,136 @@ def _run_ssh_client_probe(network: str, name: str, image: str, server_args: list
                            "--env", "PQLITMUS_KNOWN_HOSTS=/pqlitmus/known_hosts",
                            "--volume", f"{app_dir}:/pqlitmus:ro", app_image,
                            timeout=core.PROBE_TIMEOUT_S, check=False)
-        app_exit, app_output = proc.returncode, proc.stdout + proc.stderr
+        return proc.returncode, proc.stdout + proc.stderr
     except core.InfraError:
         # A timed-out `docker run` leaves the container running.
         core.docker("rm", "--force", app, check=False)
-        app_exit = -1
-        app_output = f"the application did not exit within {core.PROBE_TIMEOUT_S}s"
-    logs = core.docker("logs", name, check=False)
-    fill_ssh_client_probe(probe, logs.stdout + logs.stderr, app_exit, app_output)
+        return -1, f"the application did not exit within {core.PROBE_TIMEOUT_S}s"
+
+
+# The SSH client peer matrix: reference servers other than OpenSSH.
+
+SSH_CLIENT_PEER_PROFILES = [
+    SshPeerProfile(
+        id="go-default", image="go-ssh", expects="pq",
+        label="Go x/crypto/ssh server, default settings",
+        why="x/crypto/ssh accepts mlkem768x25519-sha256 but has no sntrup761, so a client "
+            "that offers only sntrup761 as its post-quantum method gets a classical key "
+            "exchange from Go servers, unlike from OpenSSH. It is also an independent "
+            "implementation of the hybrid."),
+    SshPeerProfile(
+        id="go-classical", image="go-ssh", expects="classical",
+        label="Go x/crypto/ssh server without PQC",
+        args=SSH_SERVER_PEER_PROFILES[1].args,
+        why="A Go server that has not migrated: the x/crypto/ssh default list without "
+            "ML-KEM, as in versions before Go 1.24. It has no diffie-hellman-group16/18 "
+            "and no group exchange by default, unlike OpenSSH."),
+]
+GO_SERVER_READY = "ssh-probe: listening on port"
+
+
+def run_ssh_client_peer_probe(image: str, profile: SshPeerProfile, app_image: str,
+                              server_dir: Path, app_dir: Path) -> SshProbe:
+    """Let the application connect once to an ssh-probe server (JSON output)."""
+    probe = SshProbe(peer=profile.id, peer_args=list(profile.args), role="ssh-client")
+    settings = " ".join(profile.args) or "default settings"
+    probe.peer_desc = f"{profile.label} (`{settings}`)"
+    run_id = uuid.uuid4().hex[:12]
+    name, network = f"pqlitmus-sshd-{run_id}", f"pqlitmus-{run_id}"
+    core.docker("network", "create", "--internal", network)
+    try:
+        core.docker("run", "--detach", "--name", name, "--network", network,
+                    "--network-alias", SSH_SERVER_HOST, "--user", "10001:10001",
+                    "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                    "--read-only", "--volume", f"{server_dir}:/pqlitmus:ro", image,
+                    *profile.args, "-serve", "-port", str(SSH_SERVER_PORT),
+                    "-hostkey", "/pqlitmus/ssh_host_ed25519_key",
+                    "-authorized", "/pqlitmus/authorized_keys",
+                    "-user", SSH_SERVER_USER, "-timeout", f"{core.PROBE_TIMEOUT_S}s",
+                    timeout=60)
+        wait_for_sshd(name, GO_SERVER_READY)
+        app_exit, app_output = run_ssh_client_app(network, f"{name}-app", app_image, app_dir)
+        # The server prints its result once the connection ends; if the
+        # application never connected, it would wait for its own timeout.
+        try:
+            core.docker("wait", name, timeout=15)
+        except core.InfraError:
+            pass
+        logs = core.docker("logs", name, check=False)
+    finally:
+        core.docker("rm", "--force", name, check=False)
+        core.docker("network", "rm", network, check=False)
+    fill_ssh_client_peer_probe(probe, logs.stdout, logs.stderr, app_exit, app_output)
+    return probe
+
+
+def fill_ssh_client_peer_probe(probe: SshProbe, stdout: str, stderr: str, app_exit: int,
+                               app_output: str) -> None:
+    probe.app_exit = app_exit
+    probe.app_output = "\n".join(app_output.strip().splitlines()[-25:])
+    probe.raw_tail = "\n".join((stdout + stderr).strip().splitlines()[-40:])
+    line = next((x for x in reversed(stdout.strip().splitlines()) if x.startswith("{")), "")
+    try:
+        data = json.loads(line)
+    except ValueError:
+        probe.errors.append("the server never received a connection from the application")
+        return
+    probe.peer_version = str(data.get("peer", ""))
+    probe.group = data.get("kex") or None
+    if data.get("ok"):
+        probe.handshake_ok = True
+        probe.protocol = "SSH-2.0"
+    probe.authenticated = bool(data.get("authenticated"))
+    if data.get("error"):
+        probe.errors.append(str(data["error"])[:1000])
+        m = re.search(r"peer offered: \[([^\]]*)\]", str(data["error"]))
+        if m:
+            probe.client_kex = [k for k in re.findall(r'"([^"]+)"', m.group(1))
+                                if not PSEUDO_KEX_RE.match(k)]
+
+
+def check_ssh_client_peer(profile: SshPeerProfile, p: SshProbe) -> core.CheckResult:
+    title = f"SSH client, peer matrix: {profile.label}"
+    common = _ssh_client_outcome(p)
+    if common:
+        status, summary, details = common
+    elif profile.expects == "pq":
+        if not p.handshake_ok:
+            status = "fail"
+            summary = "Could not connect."
+            details = (f"This server supports {MLKEM_KEX} and classical methods, yet the "
+                       "application could not complete a key exchange with it. ")
+            if any("signature" in e or "MAC" in e for e in p.errors + [p.app_output or ""]):
+                details += ("The keys did not match: the application derives a different "
+                            "shared secret than this implementation. ")
+        elif not is_pq_kex(p.group):
+            status = "fail"
+            summary = f"Fell back to {p.group}."
+            details = ("This server supports a post-quantum key exchange, but the "
+                       "application's offer led to a classical one. ")
+            details += (f"Either the client does not offer {MLKEM_KEX} (this server has no "
+                        "sntrup761, so OpenSSH servers can hide the problem), or the client "
+                        "lists a classical method before it: in SSH the client's order "
+                        "decides. ")
+        else:
+            status, summary, details = "pass", f"Logged in after {p.group}.", ""
+    else:
+        if not p.handshake_ok:
+            status = "fail"
+            summary = "Cannot connect to a server without post-quantum key exchange."
+            details = ("This server has not migrated and accepts only classical methods. "
+                       "Keep classical methods in the client's list after the post-quantum "
+                       "ones. ")
+        elif is_pq_kex(p.group):
+            status = "fail"
+            summary = f"Reported {p.group}, which the server did not offer."
+            details = "This should be impossible; please report it as a pqlitmus bug. "
+        else:
+            status, summary, details = "pass", f"Logged in after {p.group}.", ""
+    if details and status == "fail":
+        details += f" Why this server is tested: {profile.why}"
+    return core.CheckResult(f"ssh-client.peer.{profile.id}", title, status, summary,
+                            " ".join(details.split()), asdict(p))
 
 
 def run_ssh_client_role(peer_images: dict[str, str], app_image: str) -> list[core.CheckResult]:
@@ -715,9 +844,13 @@ def run_ssh_client_role(peer_images: dict[str, str], app_image: str) -> list[cor
                                         app_image, server_dir, app_dir)
         downgrade = run_ssh_client_probe(modern, "openssh-10", [], app_image,
                                          server_dir, app_dir)
+        peers = [(prof, run_ssh_client_peer_probe(peer_images[prof.image], prof, app_image,
+                                                  server_dir, app_dir))
+                 for prof in SSH_CLIENT_PEER_PROFILES]
         core.log(f"ssh-client role: probes finished in {time.monotonic() - started:.1f}s")
-    return [check_ssh_client_interop(interop), check_ssh_client_fallback(fallback),
-            check_ssh_client_downgrade(downgrade)]
+    checks = [check_ssh_client_interop(interop), check_ssh_client_fallback(fallback),
+              check_ssh_client_downgrade(downgrade)]
+    return checks + [check_ssh_client_peer(prof, probe) for prof, probe in peers]
 
 
 def openssh_version(image: str) -> str:
