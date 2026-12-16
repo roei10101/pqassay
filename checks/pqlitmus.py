@@ -45,7 +45,26 @@ REPORT_MARKER = "<!-- pqlitmus-report -->"
 # always matches the Dockerfile in this checkout; if no such tag exists, the image is
 # built locally instead.
 REFERENCE_REGISTRY = "ghcr.io/roei10101/pqlitmus"
-REFERENCE_IMAGES = {"reference": "openssl-3.5", "legacy": "legacy"}
+
+
+@dataclass(frozen=True)
+class ReferenceImage:
+    """A reference peer image: built from reference/<directory>, optionally
+    from one named stage (target) of a multi-stage Dockerfile."""
+
+    directory: str
+    target: str | None = None
+
+    @property
+    def name(self) -> str:
+        """Image name in the registry (the target, or else the directory)."""
+        return self.target or self.directory
+
+
+REFERENCE_IMAGES = {
+    "reference": ReferenceImage("openssl-3.5"),
+    "legacy": ReferenceImage("legacy"),
+}
 PROBE_TIMEOUT_S = 30
 READY_TIMEOUT_S = 30
 
@@ -218,7 +237,8 @@ REGISTRY_ERROR_RE = re.compile(
     r"i/o timeout|TLS handshake timeout|connection reset", re.I)
 
 
-def build_image(tag: str, context: Path, dockerfile: Path | None = None) -> None:
+def build_image(tag: str, context: Path, dockerfile: Path | None = None,
+                target: str | None = None) -> None:
     """docker build, retrying with another base registry on registry errors."""
     started = time.monotonic()
     log(f"building {tag} from {context}")
@@ -228,6 +248,8 @@ def build_image(tag: str, context: Path, dockerfile: Path | None = None) -> None
                 "--build-arg", f"PQLITMUS_BASE_REGISTRY={registry}"]
         if dockerfile is not None:
             args += ["--file", str(dockerfile)]
+        if target is not None:
+            args += ["--target", target]
         args.append(str(context))
         try:
             docker(*args, timeout=900)
@@ -245,14 +267,15 @@ def build_image(tag: str, context: Path, dockerfile: Path | None = None) -> None
 def reference_image_tag(name: str) -> str:
     """Registry reference for a prebuilt reference image, e.g.
     ghcr.io/roei10101/pqlitmus/openssl-3.5:<16 hex digits>. The tag is a hash of
-    every file in the image's build directory, names included."""
-    directory = REFERENCE_IMAGES[name]
-    root = REPO_ROOT / "reference" / directory
+    every file in the image's build directory, names included, so images built
+    from different targets of one directory share a tag but not a name."""
+    image = REFERENCE_IMAGES[name]
+    root = REPO_ROOT / "reference" / image.directory
     digest = hashlib.sha256()
     for path in sorted(p for p in root.rglob("*") if p.is_file()):
         digest.update(path.relative_to(root).as_posix().encode() + b"\0")
         digest.update(path.read_bytes() + b"\0")
-    return f"{REFERENCE_REGISTRY}/{directory}:{digest.hexdigest()[:16]}"
+    return f"{REFERENCE_REGISTRY}/{image.name}:{digest.hexdigest()[:16]}"
 
 
 def ensure_reference_image(name: str, local_tag: str, allow_pull: bool) -> None:
@@ -266,7 +289,8 @@ def ensure_reference_image(name: str, local_tag: str, allow_pull: bool) -> None:
             log(f"pulled {remote} in {time.monotonic() - started:.1f}s")
             return
         log(f"no prebuilt image {remote}; building it")
-    build_image(local_tag, REPO_ROOT / "reference" / REFERENCE_IMAGES[name])
+    image = REFERENCE_IMAGES[name]
+    build_image(local_tag, REPO_ROOT / "reference" / image.directory, target=image.target)
 
 
 def openssl_version(image: str) -> str:
@@ -948,8 +972,10 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     if args.print_reference_tags:
-        for name, directory in REFERENCE_IMAGES.items():
-            print(f"{directory} {reference_image_tag(name)}")
+        # "<build directory> <registry tag> [<target>]", one image per line.
+        for name, image in REFERENCE_IMAGES.items():
+            print(" ".join(filter(None, [image.directory, reference_image_tag(name),
+                                         image.target])))
         return 0
     if args.no_build and not args.app_image:
         ap.error("--no-build requires --app-image")
