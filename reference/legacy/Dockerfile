@@ -1,0 +1,15 @@
+# Legacy TLS peer: OpenSSL 3.0 without any post-quantum key exchange.
+#
+# Used to check that a migrated application still falls back to a classical
+# key exchange (X25519 or an ECDHE curve) for peers that have not migrated.
+# The base image is pinned by digest so that runs are reproducible.
+FROM ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f
+
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openssl \
+ && rm -rf /var/lib/apt/lists/* \
+ && openssl version | grep -q '^OpenSSL 3\.0\.' \
+ && ! openssl list -kem-algorithms 2>/dev/null | grep -qi 'mlkem'
+
+LABEL org.opencontainers.image.title="pqproof legacy peer (OpenSSL 3.0, no PQC)"
+ENTRYPOINT ["openssl"]
