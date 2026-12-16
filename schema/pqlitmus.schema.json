@@ -26,6 +26,10 @@
     "ssh-server": {
       "$ref": "#/$defs/serverRole",
       "description": "The application as an SSH server. pqlitmus checks key exchange with OpenSSH clients of different ages."
+    },
+    "ssh-client": {
+      "$ref": "#/$defs/clientRole",
+      "description": "The application as an SSH client. The container must connect once to $PQLITMUS_HOST:$PQLITMUS_PORT, verify the host key in $PQLITMUS_KNOWN_HOSTS, log in as $PQLITMUS_SSH_USER with the key in $PQLITMUS_SSH_KEY, and exit 0 only if that succeeded."
     }
   },
   "$defs": {

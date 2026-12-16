@@ -16,7 +16,8 @@ Two protocols:
 - **TLS 1.3 with the hybrid group `X25519MLKEM768`**. The application can be
   tested as a TLS **server**, as a TLS **client**, or both.
 - **SSH key exchange with `mlkem768x25519-sha256`** (RFC 10042). The
-  application can be tested as an SSH **server**.
+  application can be tested as an SSH **server**, as an SSH **client**, or
+  both.
 
 Application as a server:
 
@@ -83,6 +84,30 @@ in. In SSH the client's preference order decides (RFC 4253, section 7.1), so
 the server's order of `KexAlgorithms` cannot downgrade a client; what can is a
 server list without any post-quantum method, which the downgrade check catches.
 
+The SSH server is also tested against Go `golang.org/x/crypto/ssh`
+(v0.62.0, built with Go 1.27.5), one report row each:
+
+| Client | Must get | Why it is in the matrix |
+| --- | --- | --- |
+| Go `x/crypto/ssh`, default settings | `mlkem768x25519-sha256` | Go's default list puts ML-KEM first; no `sntrup761x25519`, so a server that only added sntrup leaves Go clients classical |
+| Go `x/crypto/ssh` without ML-KEM | a classical method | a Go program that has not migrated; it knows only ECDH (P-256/384/521), `curve25519-sha256` and `diffie-hellman-group14`, no group16/18 or group exchange |
+
+The Go probe stops right after the key exchange (when the server asks for
+authentication), so it never logs in, and prints one line of JSON with the
+negotiated method.
+
+Application as an SSH client:
+
+| Check | Reference peer | Passes when |
+| --- | --- | --- |
+| Interoperability | OpenSSH 10.2 sshd accepting only `mlkem768x25519-sha256` | the client logs in after a key exchange with `mlkem768x25519-sha256` |
+| Classic fallback | OpenSSH 8.9 sshd without `sntrup761x25519` | the client logs in after a classical key exchange |
+| Prefers post-quantum | OpenSSH 10.2 sshd, default settings | the negotiated method is post-quantum |
+
+For the SSH client role, the method, the completion of the key exchange and
+the login are read from sshd's own debug log. As for TLS, the client's exit
+code must agree with it.
+
 The downgrade checks look at which group or method honest peers end up with.
 They do not simulate an active attacker on the network.
 
@@ -108,11 +133,15 @@ ssh-server:                # optional; the application as an SSH server
   dockerfile: Dockerfile.ssh
   context: .
   port: 2222               # port the SSH server listens on inside the container
+ssh-client:                # optional; the application as an SSH client
+  dockerfile: Dockerfile.ssh-client
+  context: .
 ```
 
-At least one of `server`, `client` and `ssh-server` is required. `dockerfile`
-and `context` default to `Dockerfile` and the directory of `pqlitmus.yml`;
-paths are relative to that directory and must stay inside the repository.
+At least one of `server`, `client`, `ssh-server` and `ssh-client` is
+required. `dockerfile` and `context` default to `Dockerfile` and the directory
+of `pqlitmus.yml`; paths are relative to that directory and must stay inside
+the repository.
 Unknown or repeated keys are errors, with a suggestion for likely typos, so a
 misspelled option never goes unnoticed.
 
@@ -132,6 +161,16 @@ exit 0 only if the TLS handshake succeeded:
 | `PQLITMUS_HOST` | host name of the reference server (matches its certificate) |
 | `PQLITMUS_PORT` | its port |
 | `PQLITMUS_CA_FILE` | PEM file with the certificate to trust |
+
+The SSH client image is also run once per check. It must connect, verify the
+host key, log in with the given key, and exit 0 only if that succeeded:
+
+| Variable | Value |
+| --- | --- |
+| `PQLITMUS_HOST`, `PQLITMUS_PORT` | the reference SSH server |
+| `PQLITMUS_SSH_USER` | user name to log in as |
+| `PQLITMUS_SSH_KEY` | private ed25519 key (OpenSSH format) |
+| `PQLITMUS_KNOWN_HOSTS` | `known_hosts` file with the server's host key |
 
 Add a workflow. There are two ways to run the gate.
 
@@ -223,6 +262,21 @@ pull requests from forks get a read-only token, so no comment is posted (the
 report is still in the job summary). Use it when every pull request author is
 trusted.
 
+### Pinning the version
+
+No release has been published yet, so the examples above use `@main`. Once
+releases exist ([CHANGELOG.md](CHANGELOG.md)), pin the action by its full
+commit SHA, with the version in a comment, so that the gate cannot change
+under you:
+
+```yaml
+      - uses: roei10101/pqlitmus@<full commit SHA>   # v0.1.0
+```
+
+`@v0` follows the latest 0.x release, if you prefer to get fixes without
+updating the workflow. Releases are made only from `main` after the full
+self-test passes ([docs/releasing.md](docs/releasing.md)).
+
 Run locally (requires Docker and Python 3.10+):
 
 ```sh
@@ -305,6 +359,18 @@ SSH server role (OpenSSH servers unless noted):
 | `ssh-broken-downgrade` | OpenSSH 10.2 with a pre-PQC hardening `KexAlgorithms` line | interop and downgrade fail |
 | `ssh-broken-hybrid-secret` | Go `x/crypto/ssh` patched to combine the secrets with SHA3-256 | interop and downgrade fail ("incorrect signature") |
 | `ssh-weak-no-ntru` | `mlkem768x25519-sha256` and classical, no `sntrup761x25519` | passes with an OpenSSH 9.x warning; fails with `strict: true` |
+| `ssh-broken-dh-only-fallback` | post-quantum methods and only `diffie-hellman-group16/18` and group exchange as classical fallback | all OpenSSH checks pass; the Go client without ML-KEM fails (only the peer matrix catches it) |
+
+SSH client role (OpenSSH clients):
+
+| Example | Client key exchange | Expected |
+| --- | --- | --- |
+| `ssh-client-baseline` | OpenSSH 9.6 defaults (no ML-KEM) | interop fails |
+| `ssh-client-good-migration` | OpenSSH 10.2 defaults | all pass |
+| `ssh-client-broken-no-fallback` | `mlkem768x25519-sha256` only | fallback fails |
+| `ssh-client-broken-downgrade` | `curve25519-sha256,mlkem768x25519-sha256` | downgrade fails |
+| `ssh-client-broken-interop` | `sntrup761x25519-sha512@openssh.com,curve25519-sha256` | interop fails |
+| `ssh-client-broken-ignores-errors` | `mlkem768x25519-sha256` only, always exits 0 | fallback fails despite exit code 0 |
 
 ## What is tested
 
@@ -313,18 +379,21 @@ SSH server role (OpenSSH servers unless noted):
 - Parsing of real `openssl s_server -trace` output from OpenSSL 3.5 and 3.0,
   including a HelloRetryRequest.
 - Parsing of real `ssh -vv` logs from OpenSSH 10.2, 9.6 and 8.9: completed,
-  refused, unreachable, and a wrong hybrid secret.
-- Parsing of real output of the Go, rustls and Java peers, and the peer
-  matrix decision logic.
+  refused, unreachable, and a wrong hybrid secret; and of real `sshd` logs from
+  OpenSSH 10.2 and 8.9.
+- Parsing of real output of the Go, rustls and Java TLS peers and of the Go
+  SSH peer, and the peer matrix decision logic.
 - End-to-end runs of every example against OpenSSL 3.5.5 (Ubuntu 26.04),
   OpenSSL 3.0.2 (Ubuntu 22.04), the peer matrix (Go 1.27.5, rustls 0.23.49,
   Java 27.0.1, Java 21.0.13), and OpenSSH 10.2p1, 9.6p1 and 8.9p1 (Ubuntu
-  26.04, 24.04, 22.04): `python3 tests/run_examples.py`.
+  26.04, 24.04, 22.04) and Go `x/crypto/ssh` v0.62.0:
+  `python3 tests/run_examples.py`.
 
 ## Known limitations
 
 - Only TLS 1.3 and only `X25519MLKEM768`; for SSH, only key exchange, with
-  OpenSSH as the only client implementation, and only the server role.
+  OpenSSH and (SSH server role only) Go `x/crypto/ssh` as reference
+  implementations. Dropbear and PuTTY are not peers yet.
 - For TLS 1.2 handshakes in the client role, the group is not reported.
 - The reference peer is the Ubuntu 26.04 OpenSSL package, not a build from an
   upstream release.
@@ -334,8 +403,8 @@ SSH server role (OpenSSH servers unless noted):
 - The peer matrix covers the server role only. In the client role the
   application is still tested against OpenSSL servers only.
 - BoringSSL (Chrome) is not in the peer matrix yet.
-- Not covered yet: the SSH client role, ML-DSA signatures, liboqs as a peer,
-  and known-answer tests (ACVP, Wycheproof).
+- Not covered yet: ML-DSA signatures, liboqs as a peer, and known-answer
+  tests (ACVP, Wycheproof).
 
 ## License
 
