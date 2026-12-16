@@ -276,6 +276,8 @@ class Config:
     ssh_server: RoleConfig | None = None
     # The application as an SSH client.
     ssh_client: RoleConfig | None = None
+    # Known-answer test harness (kat.py).
+    kat: RoleConfig | None = None
 
 
 def _parse_scalar(raw: str) -> str:
@@ -374,12 +376,13 @@ def _load_role(base: Path, root: Path, name: str, section: object,
     return RoleConfig(dockerfile=dockerfile, context=context, port=port)
 
 
-TOP_LEVEL_KEYS = {"version", "server", "client", "ssh-server", "ssh-client", "strict"}
+TOP_LEVEL_KEYS = {"version", "server", "client", "ssh-server", "ssh-client", "kat", "strict"}
 # Keys of each section; schema/pqlitmus.schema.json must list the same.
 ROLE_KEYS = {"server": {"dockerfile", "context", "port"},
              "client": {"dockerfile", "context"},
              "ssh-server": {"dockerfile", "context", "port"},
-             "ssh-client": {"dockerfile", "context"}}
+             "ssh-client": {"dockerfile", "context"},
+             "kat": {"dockerfile", "context"}}
 
 
 def load_config(path: Path, source_root: Path | None = None) -> Config:
@@ -405,9 +408,9 @@ def load_config(path: Path, source_root: Path | None = None) -> Config:
     strict_raw = str(data.get("strict", "false")).lower()
     if strict_raw not in ("true", "false"):
         raise ConfigError("'strict' must be true or false")
-    if not {"server", "client", "ssh-server", "ssh-client"} & set(data):
-        raise ConfigError("at least one of the 'server:', 'client:', 'ssh-server:' or "
-                          "'ssh-client:' sections is required")
+    if not {"server", "client", "ssh-server", "ssh-client", "kat"} & set(data):
+        raise ConfigError("at least one of the 'server:', 'client:', 'ssh-server:', "
+                          "'ssh-client:' or 'kat:' sections is required")
     if source_root is None:
         base = path.resolve().parent
         root = Path.cwd().resolve()
@@ -433,8 +436,9 @@ def load_config(path: Path, source_root: Path | None = None) -> Config:
                   if "ssh-server" in data else None)
     ssh_client = (_load_role(base, root, "ssh-client", data["ssh-client"], False)
                   if "ssh-client" in data else None)
+    kat = _load_role(base, root, "kat", data["kat"], False) if "kat" in data else None
     return Config(server=server, client=client, strict=strict_raw == "true",
-                  source_root=root, ssh_server=ssh_server, ssh_client=ssh_client)
+                  source_root=root, ssh_server=ssh_server, ssh_client=ssh_client, kat=kat)
 
 
 # --------------------------------------------------------------------------
@@ -1478,7 +1482,7 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
         tasks = []
         for role_name, role in (("server", cfg.server), ("client", cfg.client),
                                 ("ssh-server", cfg.ssh_server),
-                                ("ssh-client", cfg.ssh_client)):
+                                ("ssh-client", cfg.ssh_client), ("kat", cfg.kat)):
             if role is not None:
                 tasks.append((build_image, app_images[role_name], role.context,
                               role.dockerfile))
@@ -1533,10 +1537,15 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
             environment["ssh_peers"] = ssh_peers
         scope.append(f"SSH key exchange, {ssh_kex.MLKEM_KEX}, application as "
                      + " and ".join(ssh_roles))
+    if cfg.kat is not None:
+        import kat  # imported here: it imports this module
+        checks += kat.run_kat(app_images["kat"])
+        environment["kat_vectors"] = f"Wycheproof {kat.WYCHEPROOF_COMMIT[:12]}"
+        scope.append("known-answer tests of ML-KEM-768 and X25519")
 
     statuses = {c.status for c in checks}
     contexts = sorted({r.context for r in (cfg.server, cfg.client, cfg.ssh_server,
-                                           cfg.ssh_client) if r is not None})
+                                           cfg.ssh_client, cfg.kat) if r is not None})
     hints: list[str] = []
     for context in contexts:
         hints += [h for h in find_config_hints(context, cfg.source_root)
@@ -1695,6 +1704,22 @@ def _reproduce_section(result: dict) -> list[str]:
             "</details>", ""]
 
 
+def _render_kat_problem(c: dict) -> list[str]:
+    p = c["probe"]
+    out = [f"### {ICONS[c['status']]}: {c['title']}", "", c["details"], "",
+           f"- Test vectors: {p['peer_desc']}, {p['passed']} of {p['tested']} passed",
+           f"- Harness exit code: {p['app_exit']}"]
+    if p["errors"]:
+        out += ["", "<details><summary>Failed test vectors</summary>", ""]
+        out += code_block(p["errors"][:12])
+        out += ["</details>"]
+    if p["app_output"]:
+        out += ["", "<details><summary>Harness output (stderr)</summary>", ""]
+        out += code_block(p["app_output"].splitlines()[-15:])
+        out += ["</details>"]
+    return out + [""]
+
+
 def render_markdown(result: dict) -> str:
     out = [REPORT_MARKER, "## pqlitmus: post-quantum migration check", ""]
     overall = result["overall"]
@@ -1736,6 +1761,9 @@ def render_markdown(result: dict) -> str:
     problems = [c for c in result["checks"] if c["status"] != "pass"]
     for c in problems:
         p = c["probe"]
+        if p["role"] == "kat":
+            out += _render_kat_problem(c)
+            continue
         app_is_client = p["role"] in ("client", "ssh-client")
         peer_kind = "Server" if app_is_client else "Client"
         ssh = p["role"].startswith("ssh-")
@@ -1778,7 +1806,7 @@ def render_markdown(result: dict) -> str:
     env = result["environment"]
     labels = {"reference": "Reference TLS peer", "legacy": "Legacy TLS peer",
               "openssh-10": "SSH client", "openssh-9.6": "SSH client",
-              "openssh-8.9": "SSH client"}
+              "openssh-8.9": "SSH client", "kat_vectors": "Known-answer test vectors"}
     out += ["<details><summary>How this was tested</summary>", ""]
     for key, value in env.items():
         if key == "peers":
@@ -1792,9 +1820,12 @@ def render_markdown(result: dict) -> str:
         "outside network access and no secrets.",
         "- The downgrade checks look at which key exchange honest peers end up with. "
         "They do not simulate an active attacker on the network.",
-        "- Not covered yet: signatures and known-answer tests of key derivation.",
-        "", "</details>", "",
+        "- Not covered yet: signatures (ML-DSA).",
     ]
+    if "kat_vectors" not in env:
+        out.append("- Known-answer tests of ML-KEM and X25519 run only when pqlitmus.yml "
+                   "has a `kat:` harness.")
+    out += ["", "</details>", ""]
     out += _reproduce_section(result)
     return "\n".join(out) + "\n"
 
@@ -1809,7 +1840,8 @@ def run_base_checks(args: argparse.Namespace, run_tag: str) -> dict:
                           {"server": f"pqlitmus/app-under-test:base-server-{run_tag}",
                            "client": f"pqlitmus/app-under-test:base-client-{run_tag}",
                            "ssh-server": f"pqlitmus/app-under-test:base-ssh-server-{run_tag}",
-                           "ssh-client": f"pqlitmus/app-under-test:base-ssh-client-{run_tag}"},
+                           "ssh-client": f"pqlitmus/app-under-test:base-ssh-client-{run_tag}",
+                           "kat": f"pqlitmus/app-under-test:base-kat-{run_tag}"},
                           build=True, allow_pull=not args.no_pull,
                           ssh_images=ssh_peer_images(args.ssh_image_prefix))
     except (ConfigError, InfraError) as exc:
@@ -1839,6 +1871,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="tag for the ssh-server application image when other roles are set")
     ap.add_argument("--ssh-client-app-image", default=None,
                     help="tag for the ssh-client application image when other roles are set")
+    ap.add_argument("--kat-app-image", default=None,
+                    help="tag for the KAT harness image when other roles are set")
     ap.add_argument("--ssh-image-prefix", default="pqlitmus/ssh",
                     help="local tag prefix of the SSH reference clients (<prefix>:openssh-10)")
     ap.add_argument("--no-build", action="store_true",
@@ -1883,9 +1917,15 @@ def main(argv: list[str] | None = None) -> int:
                 and not args.ssh_client_app_image:
             raise ConfigError("--no-build with ssh-client and another role requires "
                               "--ssh-client-app-image")
+        only_kat = not (cfg.server or cfg.client or cfg.ssh_server or cfg.ssh_client)
+        kat_image = (args.kat_app_image or (args.app_image if only_kat else None)
+                     or f"pqlitmus/app-under-test:kat-{run_tag}")
+        if args.no_build and cfg.kat and not only_kat and not args.kat_app_image:
+            raise ConfigError("--no-build with kat and another role requires --kat-app-image")
         result = run_checks(cfg, args.ref_image, args.legacy_image,
                             {"server": server_image, "client": client_image,
-                             "ssh-server": ssh_image, "ssh-client": ssh_client_image},
+                             "ssh-server": ssh_image, "ssh-client": ssh_client_image,
+                             "kat": kat_image},
                             build=not args.no_build, allow_pull=not args.no_pull,
                             ssh_images=ssh_peer_images(args.ssh_image_prefix))
         code = 0 if result["overall"] == "pass" else 1

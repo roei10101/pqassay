@@ -51,8 +51,8 @@
         "properties": {
           "id": {
             "type": "string",
-            "pattern": "^(server|client|ssh-server|ssh-client)\\.[a-z0-9.-]+$",
-            "description": "Stable identifier, e.g. server.interop, client.fallback, ssh-server.downgrade or ssh-client.interop."
+            "pattern": "^(server|client|ssh-server|ssh-client|kat)\\.[a-z0-9.-]+$",
+            "description": "Stable identifier, e.g. server.interop, client.fallback, ssh-server.downgrade, ssh-client.interop or kat.mlkem768-decaps."
           },
           "title": {
             "type": "string"
@@ -72,7 +72,7 @@
           },
           "probe": {
             "type": "object",
-            "description": "The handshake behind the check.",
+            "description": "The handshake behind the check; for kat.* checks, the known-answer test run (handshake_ok: the harness answered).",
             "required": [
               "peer",
               "role",
@@ -93,7 +93,8 @@
                   "server",
                   "client",
                   "ssh-server",
-                  "ssh-client"
+                  "ssh-client",
+                  "kat"
                 ]
               },
               "handshake_ok": {
@@ -190,6 +191,16 @@
               "authenticated": {
                 "type": "boolean",
                 "description": "SSH client role only: the reference server accepted the application's login."
+              },
+              "tested": {
+                "type": "integer",
+                "description": "KAT only: number of test vectors."
+              },
+              "passed": {
+                "type": "integer"
+              },
+              "failed": {
+                "type": "integer"
               }
             }
           }
