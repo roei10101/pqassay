@@ -3,8 +3,9 @@
 
 Builds the reference, legacy and example images, runs checks/pqproof.py
 on each example and compares every check status and the exit code with
-tests/expected.json. Any difference fails the run. Every directory under
-examples/ must have an entry, so a new example cannot be added untested.
+tests/expected.json. Any difference fails the run. Every pqproof*.yml under
+examples/ must have an entry (keyed "<example>" for pqproof.yml and
+"<example>/<file>" for other configs), so nothing can be added untested.
 """
 
 import json
@@ -25,13 +26,21 @@ def build(tag, context):
                    check=True, stdout=subprocess.DEVNULL)
 
 
+def config_key(config):
+    """'<example>' for pqproof.yml, '<example>/<file>' for other configs."""
+    if config.name == "pqproof.yml":
+        return config.parent.name
+    return f"{config.parent.name}/{config.name}"
+
+
 def main():
     expected = {k: v for k, v in json.loads((ROOT / "tests" / "expected.json").read_text()).items()
                 if not k.startswith("_")}
     examples = sorted(p.name for p in (ROOT / "examples").iterdir() if p.is_dir())
-    missing = set(examples) ^ set(expected)
+    configs = sorted((ROOT / "examples").glob("*/pqproof*.yml"))
+    missing = {config_key(c) for c in configs} ^ set(expected)
     if missing:
-        print(f"examples and tests/expected.json disagree on: {sorted(missing)}")
+        print(f"example configs and tests/expected.json disagree on: {sorted(missing)}")
         return 1
 
     started = time.monotonic()
@@ -43,13 +52,15 @@ def main():
 
     failures = 0
     with tempfile.TemporaryDirectory() as tmp:
-        for name in examples:
-            out = Path(tmp) / f"{name}.json"
+        for config in configs:
+            name = config_key(config)
+            out = Path(tmp) / f"{name.replace('/', '_')}.json"
             proc = subprocess.run(
                 [sys.executable, str(RUNNER), "--no-build",
-                 "--config", str(ROOT / "examples" / name / "pqproof.yml"),
+                 "--config", str(config),
                  "--ref-image", REF, "--legacy-image", LEGACY,
-                 "--app-image", f"pqproof-example/{name}", "--json-out", str(out)],
+                 "--app-image", f"pqproof-example/{config.parent.name}",
+                 "--json-out", str(out)],
                 capture_output=True, text=True)
             result = json.loads(out.read_text())
             got = {c["id"]: c["status"] for c in result["checks"]}

@@ -23,6 +23,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
@@ -70,10 +71,20 @@ class InfraError(Exception):
 # --------------------------------------------------------------------------
 
 @dataclass
-class ServerConfig:
+class RoleConfig:
+    """How to build (and for servers, reach) the application in one role."""
+
     dockerfile: Path
     context: Path
-    port: int
+    port: int | None = None
+
+
+@dataclass
+class Config:
+    server: RoleConfig | None
+    client: RoleConfig | None
+    # strict: findings that are warnings by default become failures.
+    strict: bool = False
 
 
 def _parse_scalar(raw: str) -> str:
@@ -119,35 +130,48 @@ def parse_config_text(text: str) -> dict:
     return data
 
 
-def load_config(path: Path) -> ServerConfig:
+def _load_role(base: Path, name: str, section: object, needs_port: bool) -> RoleConfig:
+    if not isinstance(section, dict):
+        raise ConfigError(f"'{name}' must be a section with indented keys")
+    allowed = {"dockerfile", "context"} | ({"port"} if needs_port else set())
+    unknown = set(section) - allowed
+    if unknown:
+        raise ConfigError(f"unknown keys in '{name}': {', '.join(sorted(unknown))}")
+    context = (base / section.get("context", ".")).resolve()
+    dockerfile = (base / section.get("dockerfile", "Dockerfile")).resolve()
+    if not context.is_dir():
+        raise ConfigError(f"{name}: build context is not a directory: {context}")
+    if not dockerfile.is_file():
+        raise ConfigError(f"{name}: Dockerfile not found: {dockerfile}")
+    port = None
+    if needs_port:
+        try:
+            port = int(section.get("port", ""))
+        except ValueError:
+            raise ConfigError(f"'{name}.port' must be an integer") from None
+        if not 1 <= port <= 65535:
+            raise ConfigError(f"'{name}.port' must be between 1 and 65535")
+    return RoleConfig(dockerfile=dockerfile, context=context, port=port)
+
+
+def load_config(path: Path) -> Config:
     if not path.is_file():
         raise ConfigError(f"configuration file not found: {path}")
     data = parse_config_text(path.read_text(encoding="utf-8"))
-    unknown = set(data) - {"version", "server"}
+    unknown = set(data) - {"version", "server", "client", "strict"}
     if unknown:
         raise ConfigError(f"unknown top-level keys: {', '.join(sorted(unknown))}")
     if str(data.get("version")) != "0":
         raise ConfigError("'version: 0' is required (only format version 0 exists)")
-    server = data.get("server")
-    if not isinstance(server, dict):
-        raise ConfigError("a 'server:' section is required")
-    unknown = set(server) - {"dockerfile", "context", "port"}
-    if unknown:
-        raise ConfigError(f"unknown keys in 'server': {', '.join(sorted(unknown))}")
+    strict_raw = str(data.get("strict", "false")).lower()
+    if strict_raw not in ("true", "false"):
+        raise ConfigError("'strict' must be true or false")
+    if "server" not in data and "client" not in data:
+        raise ConfigError("at least one of the 'server:' or 'client:' sections is required")
     base = path.resolve().parent
-    context = (base / server.get("context", ".")).resolve()
-    dockerfile = (base / server.get("dockerfile", "Dockerfile")).resolve()
-    try:
-        port = int(server.get("port", ""))
-    except ValueError:
-        raise ConfigError("'server.port' must be an integer") from None
-    if not 1 <= port <= 65535:
-        raise ConfigError("'server.port' must be between 1 and 65535")
-    if not context.is_dir():
-        raise ConfigError(f"build context is not a directory: {context}")
-    if not dockerfile.is_file():
-        raise ConfigError(f"Dockerfile not found: {dockerfile}")
-    return ServerConfig(dockerfile=dockerfile, context=context, port=port)
+    server = _load_role(base, "server", data["server"], True) if "server" in data else None
+    client = _load_role(base, "client", data["client"], False) if "client" in data else None
+    return Config(server=server, client=client, strict=strict_raw == "true")
 
 
 # --------------------------------------------------------------------------
@@ -197,21 +221,34 @@ def openssl_version(image: str) -> str:
 
 @dataclass
 class Probe:
-    """One TLS handshake attempt from a reference peer against the app."""
+    """One TLS handshake between a reference peer and the application.
+
+    role is the application's role: for "server" the reference peer runs
+    openssl s_client with peer_args; for "client" it runs openssl s_server
+    with peer_args and the application connects to it.
+    """
 
     peer: str            # "reference" or "legacy"
-    client_args: list[str]
+    peer_args: list[str]
+    role: str = "server"
     handshake_ok: bool = False
     protocol: str | None = None
     group: str | None = None
     cipher: str | None = None
     errors: list[str] = field(default_factory=list)
     raw_tail: str = ""
+    # Client role only: the application's exit code and output, and the
+    # groups of any further handshakes the application completed.
+    app_exit: int | None = None
+    app_output: str = ""
+    other_groups: list[str] = field(default_factory=list)
+    peer_desc: str = ""
 
-    def describe_client(self) -> str:
-        args = " ".join(self.client_args) if self.client_args else "(default groups)"
+    def __post_init__(self) -> None:
         name = "OpenSSL 3.5" if self.peer == "reference" else "OpenSSL 3.0 (no PQC)"
-        return f"{name} client {args}"
+        tool = "s_client" if self.role == "server" else "s_server"
+        args = " ".join(self.peer_args) if self.peer_args else "(default groups)"
+        self.peer_desc = f"{name} `{tool} {args}`"
 
 
 def parse_s_client(output: str, probe: Probe) -> None:
@@ -240,7 +277,7 @@ def parse_s_client(output: str, probe: Probe) -> None:
 
 def run_probe(network: str, image: str, peer: str, host: str, port: int,
               client_args: list[str]) -> Probe:
-    probe = Probe(peer=peer, client_args=client_args)
+    probe = Probe(peer=peer, peer_args=client_args)
     proc = docker(
         "run", "--rm", "-i", "--network", network, "--cap-drop", "ALL",
         "--security-opt", "no-new-privileges", image,
@@ -252,13 +289,86 @@ def run_probe(network: str, image: str, peer: str, host: str, port: int,
     return probe
 
 
+# OpenSSL trace names for classical groups -> the names used in reports.
+TRACE_GROUP_NAMES = {
+    "ecdh_x25519": "X25519", "ecdh_x448": "X448", "secp256r1 (P-256)": "secp256r1",
+}
+RECORD_RE = re.compile(r"^(Sent|Received) (?:TLS )?Record")
+MESSAGE_RE = re.compile(r"^\s{4}(\w+), Length=")
+
+
+def parse_server_trace(trace: str) -> list[dict]:
+    """Split `openssl s_server -trace` output into handshakes.
+
+    Returns one dict per ClientHello the server received, in order:
+    {"group": key_share group the server chose, "tls13": bool, "completed":
+    True once the client's Finished message was received}. A ClientHello that
+    answers a HelloRetryRequest is counted as part of the same handshake.
+    Works with the trace formats of OpenSSL 3.0 and 3.5.
+    """
+    handshakes: list[dict] = []
+    direction = None
+    message = None
+    for line in trace.splitlines():
+        m = RECORD_RE.match(line)
+        if m:
+            direction, message = m.group(1), None
+            continue
+        m = MESSAGE_RE.match(line)
+        if m:
+            message = m.group(1)
+            if direction == "Received" and message == "ClientHello":
+                # The second ClientHello after a HelloRetryRequest belongs to
+                # the same handshake.
+                if not (handshakes and handshakes[-1].pop("hrr", False)):
+                    handshakes.append({"group": None, "tls13": False, "completed": False})
+            elif direction == "Received" and message == "Finished" and handshakes:
+                handshakes[-1]["completed"] = True
+            continue
+        if not handshakes or direction != "Sent" or message != "ServerHello":
+            continue
+        # A HelloRetryRequest is traced as a ServerHello whose key_share holds
+        # only the 2-byte group id, without a key.
+        if re.search(r"extension_type=key_share\(51\), length=2\s*$", line):
+            handshakes[-1]["hrr"] = True
+        m = re.search(r"NamedGroup: (.+?) \(\d+\)\s*$", line)
+        if m:
+            name = m.group(1).strip()
+            handshakes[-1]["group"] = TRACE_GROUP_NAMES.get(name, name)
+        elif re.search(r"^\s+TLS 1\.3 \(772\)\s*$", line):
+            handshakes[-1]["tls13"] = True
+    return handshakes
+
+
+def fill_client_probe(probe: Probe, trace: str, app_exit: int, app_output: str) -> None:
+    probe.app_exit = app_exit
+    probe.app_output = "\n".join(app_output.strip().splitlines()[-25:])
+    handshakes = parse_server_trace(trace)
+    completed = [h for h in handshakes if h["completed"]]
+    if completed:
+        first = completed[0]
+        probe.handshake_ok = True
+        probe.protocol = "TLSv1.3" if first["tls13"] else "TLSv1.2 or older"
+        probe.group = first["group"]
+        probe.other_groups = [h["group"] or "unknown" for h in completed[1:]]
+    elif handshakes:
+        probe.errors.append(f"the server received {len(handshakes)} ClientHello(s) but no "
+                            "handshake completed")
+    else:
+        probe.errors.append("the server never received a ClientHello from the application")
+    for line in trace.splitlines():
+        if re.search(r":error:|description=(?!close notify)", line):
+            probe.errors.append(line.strip())
+    probe.raw_tail = "\n".join(trace.strip().splitlines()[-25:])
+
+
 # --------------------------------------------------------------------------
 # Checks
 # --------------------------------------------------------------------------
 
 @dataclass
 class CheckResult:
-    id: str
+    id: str              # "<role>.<check>", e.g. "server.interop"
     title: str
     status: str          # pass | fail | warn
     summary: str
@@ -275,7 +385,7 @@ def _is_pq(group: str | None) -> bool:
 
 
 def check_interop(p: Probe) -> CheckResult:
-    title = "Interoperability with OpenSSL 3.5 (hybrid only)"
+    title = "Server: Interoperability with OpenSSL 3.5 (hybrid only)"
     if not p.handshake_ok:
         status, summary = "fail", f"Handshake failed when the client offered only {HYBRID_GROUP}."
         details = (f"An OpenSSL 3.5 client that offers only {HYBRID_GROUP} could not complete "
@@ -293,11 +403,11 @@ def check_interop(p: Probe) -> CheckResult:
     else:
         status, summary = "pass", f"TLS 1.3 handshake completed with {HYBRID_GROUP}."
         details = ""
-    return CheckResult("interop", title, status, summary, details, asdict(p))
+    return CheckResult("server.interop", title, status, summary, details, asdict(p))
 
 
 def check_fallback(p: Probe) -> CheckResult:
-    title = "Classic fallback for a client without PQC (OpenSSL 3.0)"
+    title = "Server: Classic fallback for a client without PQC (OpenSSL 3.0)"
     if not p.handshake_ok:
         status = "fail"
         summary = "A client without post-quantum support cannot connect."
@@ -322,11 +432,11 @@ def check_fallback(p: Probe) -> CheckResult:
         status = "pass"
         summary = f"Legacy client connected over TLS 1.3 with {p.group}."
         details = ""
-    return CheckResult("fallback", title, status, summary, details, asdict(p))
+    return CheckResult("server.fallback", title, status, summary, details, asdict(p))
 
 
 def check_downgrade(p: Probe) -> CheckResult:
-    title = "No downgrade when both sides support the hybrid group"
+    title = "Server: No downgrade when both sides support the hybrid group"
     if not p.handshake_ok:
         status = "fail"
         summary = "Handshake failed for a default OpenSSL 3.5 client."
@@ -344,11 +454,11 @@ def check_downgrade(p: Probe) -> CheckResult:
         status = "pass"
         summary = f"Default OpenSSL 3.5 client negotiated {HYBRID_GROUP}."
         details = ""
-    return CheckResult("downgrade", title, status, summary, details, asdict(p))
+    return CheckResult("server.downgrade", title, status, summary, details, asdict(p))
 
 
-def check_keyshare_preference(p: Probe) -> CheckResult:
-    title = "Hybrid preferred when the client's first key share is classical"
+def check_keyshare_preference(p: Probe, strict: bool = False) -> CheckResult:
+    title = "Server: Hybrid preferred when the client's first key share is classical"
     if p.handshake_ok and _is_hybrid(p.group):
         status = "pass"
         summary = f"Server selected {HYBRID_GROUP} although the client's only key share was X25519."
@@ -356,17 +466,104 @@ def check_keyshare_preference(p: Probe) -> CheckResult:
     elif p.handshake_ok:
         status = "warn"
         summary = f"Server accepted {p.group or 'an unknown group'} although the client also supports {HYBRID_GROUP}."
+        if strict:
+            status = "fail"
+            severity = ("This repository sets 'strict: true' in pqproof.yml, so this is "
+                        "reported as a failure.")
+        else:
+            severity = ("This respects the client's stated preference, so it is a warning, not "
+                        "a failure. Set 'strict: true' in pqproof.yml to treat it as a failure.")
         details = ("The client listed X25519 first and sent only an X25519 key share, but also "
                    f"advertised {HYBRID_GROUP}. The server took the classical key share instead "
-                   f"of requesting {HYBRID_GROUP} with a HelloRetryRequest. This respects the "
-                   "client's stated preference, so it is a warning, not a failure. With OpenSSL "
-                   "3.5, putting the hybrid group in its own tuple "
+                   f"of requesting {HYBRID_GROUP} with a HelloRetryRequest. " + severity +
+                   " With OpenSSL 3.5, putting the hybrid group in its own tuple "
                    f"(\"{HYBRID_GROUP} / X25519:P-256\") makes the server prefer it.")
     else:
-        status = "warn"
+        status = "fail" if strict else "warn"
         summary = "Handshake failed for a client preferring X25519 but supporting the hybrid group."
         details = "Unexpected: this client supports both a classical and the hybrid group."
-    return CheckResult("keyshare-preference", title, status, summary, details, asdict(p))
+    return CheckResult("server.keyshare-preference", title, status, summary, details, asdict(p))
+
+
+def _client_outcome(p: Probe) -> tuple[str, str, str] | None:
+    """Failures shared by all client-role checks, or None if the handshake is usable."""
+    if p.handshake_ok and p.app_exit not in (0, None):
+        return ("fail", f"The handshake completed, but the application exited with code {p.app_exit}.",
+                "The reference server saw a completed handshake, yet the application reported "
+                "failure. pqproof requires the client to exit 0 after a successful connection.")
+    if not p.handshake_ok and p.app_exit == 0:
+        return ("fail", "The application exited 0, but no TLS handshake completed.",
+                "The reference server never received the client's Finished message, so the "
+                "application's success cannot be confirmed. pqproof does not trust an exit code "
+                "alone.")
+    return None
+
+
+def check_client_interop(p: Probe) -> CheckResult:
+    title = "Client: interoperability with an OpenSSL 3.5 server (hybrid only)"
+    common = _client_outcome(p)
+    if common:
+        status, summary, details = common
+    elif not p.handshake_ok:
+        status = "fail"
+        summary = f"Could not connect to a server that accepts only {HYBRID_GROUP}."
+        details = (f"An OpenSSL 3.5 server that accepts only {HYBRID_GROUP} could not complete "
+                   "a handshake with the application. The client does not offer the standard "
+                   f"hybrid group {HYBRID_GROUP} (codepoint 0x11EC). Check its group list and "
+                   f"the exact spelling '{HYBRID_GROUP}' (pure 'MLKEM768' or draft Kyber groups "
+                   "are different groups).")
+    elif p.protocol != "TLSv1.3" or not _is_hybrid(p.group):
+        status = "fail"
+        summary = f"Connected with {p.protocol}, group {p.group or 'unknown'}."
+        details = f"The server accepts only {HYBRID_GROUP} over TLS 1.3."
+    else:
+        status, summary, details = "pass", f"TLS 1.3 handshake completed with {HYBRID_GROUP}.", ""
+    return CheckResult("client.interop", title, status, summary, details, asdict(p))
+
+
+def check_client_fallback(p: Probe) -> CheckResult:
+    title = "Client: classic fallback against a server without PQC (OpenSSL 3.0)"
+    common = _client_outcome(p)
+    if common:
+        status, summary, details = common
+    elif not p.handshake_ok:
+        status = "fail"
+        summary = "Cannot connect to a server without post-quantum support."
+        details = ("The application could not complete a handshake with an OpenSSL 3.0 server, "
+                   "which supports only classical key exchange. Servers that have not migrated "
+                   f"are unreachable. Keep classical groups after {HYBRID_GROUP} in the client's "
+                   f"list, e.g. \"{HYBRID_GROUP}:X25519:P-256\".")
+    elif p.protocol != "TLSv1.3":
+        status, summary = "warn", f"Connected, but with {p.protocol}."
+        details = "The fallback works, but not over TLS 1.3, which is all MVP 0 judges."
+    elif p.group not in CLASSICAL_GROUPS:
+        status, summary = "warn", f"Connected with an unrecognised group ({p.group})."
+        details = "The handshake succeeded, but pqproof does not recognise the reported group."
+    else:
+        status, summary, details = "pass", f"Connected over TLS 1.3 with {p.group}.", ""
+    return CheckResult("client.fallback", title, status, summary, details, asdict(p))
+
+
+def check_client_downgrade(p: Probe) -> CheckResult:
+    title = "Client: prefers the hybrid group when the server supports both"
+    common = _client_outcome(p)
+    if common:
+        status, summary, details = common
+    elif not p.handshake_ok:
+        status = "fail"
+        summary = "Could not connect to a server that supports both hybrid and classical groups."
+        details = "Unexpected: this server accepts X25519MLKEM768, X25519 and P-256."
+    elif not _is_hybrid(p.group) or any(not _is_hybrid(g) for g in p.other_groups):
+        groups = ", ".join([p.group or "unknown", *p.other_groups])
+        status = "fail"
+        summary = f"Negotiated {groups} although both sides support {HYBRID_GROUP}."
+        details = ("The server was configured to follow the client's preference, and the "
+                   f"client ended up with a classical group although it supports {HYBRID_GROUP}. "
+                   "The client lists a classical group before the hybrid one (or retried with a "
+                   f"classical group). List {HYBRID_GROUP} first.")
+    else:
+        status, summary, details = "pass", f"Negotiated {HYBRID_GROUP}.", ""
+    return CheckResult("client.downgrade", title, status, summary, details, asdict(p))
 
 
 # --------------------------------------------------------------------------
@@ -425,13 +622,14 @@ def wait_until_ready(network: str, probe_image: str, app: str, host: str, port: 
                      f"within {READY_TIMEOUT_S} seconds")
 
 
-def run_checks(cfg: ServerConfig, ref_image: str, legacy_image: str, app_image: str,
-               build: bool) -> dict:
-    if build:
-        build_image(ref_image, REPO_ROOT / "reference" / "openssl-3.5")
-        build_image(legacy_image, REPO_ROOT / "reference" / "legacy")
-        build_image(app_image, cfg.context, cfg.dockerfile)
+def _hardened_run_args() -> list[str]:
+    """docker run flags applied to every application container."""
+    return ["--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+            "--pids-limit", "256", "--memory", "512m", "--read-only", "--tmpfs", "/tmp"]
 
+
+def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
+                    app_image: str, strict: bool) -> tuple[list[CheckResult], str]:
     run_id = uuid.uuid4().hex[:12]
     network = f"pqproof-{run_id}"
     app = f"pqproof-app-{run_id}"
@@ -441,42 +639,160 @@ def run_checks(cfg: ServerConfig, ref_image: str, legacy_image: str, app_image: 
     docker("network", "create", "--internal", network)
     try:
         docker("run", "--detach", "--name", app, "--network", network,
-               "--network-alias", host, "--cap-drop", "ALL",
-               "--security-opt", "no-new-privileges", "--pids-limit", "256",
-               "--memory", "512m", "--read-only", "--tmpfs", "/tmp", app_image,
-               timeout=120)
+               "--network-alias", host, *_hardened_run_args(), app_image, timeout=120)
         started = time.monotonic()
-        wait_until_ready(network, ref_image, app, host, cfg.port)
-        log(f"application ready after {time.monotonic() - started:.1f}s; running probes")
+        wait_until_ready(network, ref_image, app, host, role.port)
+        log(f"server role: application ready after {time.monotonic() - started:.1f}s")
         started = time.monotonic()
-
-        interop = run_probe(network, ref_image, "reference", host, cfg.port,
+        interop = run_probe(network, ref_image, "reference", host, role.port,
                             ["-groups", HYBRID_GROUP])
-        fallback = run_probe(network, legacy_image, "legacy", host, cfg.port, [])
-        downgrade = run_probe(network, ref_image, "reference", host, cfg.port, [])
-        keyshare = run_probe(network, ref_image, "reference", host, cfg.port,
+        fallback = run_probe(network, legacy_image, "legacy", host, role.port, [])
+        downgrade = run_probe(network, ref_image, "reference", host, role.port, [])
+        keyshare = run_probe(network, ref_image, "reference", host, role.port,
                              ["-groups", f"X25519:{HYBRID_GROUP}"])
         app_logs = docker("logs", "--tail", "50", app, check=False)
-        log(f"probes finished in {time.monotonic() - started:.1f}s")
+        log(f"server role: probes finished in {time.monotonic() - started:.1f}s")
     finally:
         docker("rm", "--force", app, check=False)
         docker("network", "rm", network, check=False)
-
     checks = [check_interop(interop), check_fallback(fallback),
-              check_downgrade(downgrade), check_keyshare_preference(keyshare)]
+              check_downgrade(downgrade), check_keyshare_preference(keyshare, strict)]
+    return checks, (app_logs.stdout + app_logs.stderr).strip()
+
+
+SERVER_HOST = "pqproof-server"
+
+
+def wait_for_listening_server(name: str) -> None:
+    """Wait until s_server prints ACCEPT, without opening a connection to it.
+
+    A TCP readiness probe would show up in the trace as a broken handshake.
+    """
+    deadline = time.monotonic() + READY_TIMEOUT_S
+    while time.monotonic() < deadline:
+        logs = docker("logs", name, check=False)
+        if "ACCEPT" in logs.stdout + logs.stderr:
+            return
+        state = docker("inspect", "--format", "{{.State.Running}}", name, check=False)
+        if state.stdout.strip() != "true":
+            raise InfraError("the reference server exited during start-up:\n"
+                             + (logs.stdout + logs.stderr).strip()[-2000:])
+        time.sleep(0.2)
+    raise InfraError(f"the reference server did not start within {READY_TIMEOUT_S} seconds")
+
+SERVER_PORT = 4433
+
+
+def run_client_probe(network: str, peer_image: str, peer: str, server_args: list[str],
+                     app_image: str, server_dir: Path, ca_dir: Path) -> Probe:
+    """Start a reference server, let the application connect once, read the trace."""
+    probe = Probe(peer=peer, peer_args=server_args, role="client")
+    name = f"pqproof-server-{uuid.uuid4().hex[:12]}"
+    docker("run", "--detach", "--name", name, "--network", network,
+           "--network-alias", SERVER_HOST, "--cap-drop", "ALL",
+           "--security-opt", "no-new-privileges",
+           "--volume", f"{server_dir}:/pqproof:ro",
+           # s_server writes its trace through stdio; without stdbuf the end of
+           # the handshake stays in the buffer and never reaches the logs.
+           "--entrypoint", "stdbuf", peer_image, "-o0", "-e0", "openssl",
+           "s_server", "-accept", str(SERVER_PORT), "-www", "-trace",
+           "-cert", "/pqproof/cert.pem", "-key", "/pqproof/key.pem", *server_args,
+           timeout=60)
+    try:
+        wait_for_listening_server(name)
+        try:
+            proc = docker("run", "--rm", "--network", network, *_hardened_run_args(),
+                          "--env", f"PQPROOF_HOST={SERVER_HOST}",
+                          "--env", f"PQPROOF_PORT={SERVER_PORT}",
+                          "--env", "PQPROOF_CA_FILE=/pqproof/ca.pem",
+                          "--volume", f"{ca_dir}:/pqproof:ro", app_image,
+                          timeout=PROBE_TIMEOUT_S, check=False)
+            app_exit, app_output = proc.returncode, proc.stdout + proc.stderr
+        except InfraError:
+            app_exit, app_output = -1, f"the application did not exit within {PROBE_TIMEOUT_S}s"
+        trace = docker("logs", name, check=False)
+        fill_client_probe(probe, trace.stdout + trace.stderr, app_exit, app_output)
+    finally:
+        docker("rm", "--force", name, check=False)
+    return probe
+
+
+def make_server_certificate(ref_image: str, server_dir: Path, ca_dir: Path) -> None:
+    """Create a throwaway self-signed P-256 certificate for the reference servers."""
+    docker("run", "--rm", "--network", "none", "--user", f"{os.getuid()}:{os.getgid()}",
+           "--volume", f"{server_dir}:/out", ref_image,
+           "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+           "-keyout", "/out/key.pem", "-out", "/out/cert.pem", "-days", "2",
+           "-subj", f"/CN={SERVER_HOST}", "-addext", f"subjectAltName=DNS:{SERVER_HOST}",
+           timeout=60)
+    # The certificate is self-signed, so it is also the CA the client trusts.
+    (ca_dir / "ca.pem").write_bytes((server_dir / "cert.pem").read_bytes())
+    (server_dir / "key.pem").chmod(0o644)  # read by the peer containers' own users
+
+
+def run_client_role(ref_image: str, legacy_image: str, app_image: str) -> list[CheckResult]:
+    network = f"pqproof-{uuid.uuid4().hex[:12]}"
+    with tempfile.TemporaryDirectory(prefix="pqproof-") as tmp:
+        server_dir, ca_dir = Path(tmp) / "server", Path(tmp) / "ca"
+        server_dir.mkdir()
+        ca_dir.mkdir()
+        make_server_certificate(ref_image, server_dir, ca_dir)
+        docker("network", "create", "--internal", network)
+        try:
+            started = time.monotonic()
+            interop = run_client_probe(network, ref_image, "reference",
+                                       ["-groups", HYBRID_GROUP], app_image, server_dir, ca_dir)
+            fallback = run_client_probe(network, legacy_image, "legacy", [], app_image,
+                                        server_dir, ca_dir)
+            # A single tuple with client preference: the client's own order decides.
+            downgrade = run_client_probe(network, ref_image, "reference",
+                                         ["-groups", f"{HYBRID_GROUP}:X25519:P-256"],
+                                         app_image, server_dir, ca_dir)
+            log(f"client role: probes finished in {time.monotonic() - started:.1f}s")
+        finally:
+            docker("network", "rm", network, check=False)
+    return [check_client_interop(interop), check_client_fallback(fallback),
+            check_client_downgrade(downgrade)]
+
+
+def run_checks(cfg: Config, ref_image: str, legacy_image: str,
+               app_images: dict[str, str], build: bool) -> dict:
+    if build:
+        build_image(ref_image, REPO_ROOT / "reference" / "openssl-3.5")
+        build_image(legacy_image, REPO_ROOT / "reference" / "legacy")
+        for role_name, role in (("server", cfg.server), ("client", cfg.client)):
+            if role is not None:
+                build_image(app_images[role_name], role.context, role.dockerfile)
+
+    checks: list[CheckResult] = []
+    app_log = ""
+    roles = []
+    if cfg.server is not None:
+        server_checks, app_log = run_server_role(cfg.server, ref_image, legacy_image,
+                                                 app_images["server"], cfg.strict)
+        checks += server_checks
+        roles.append("server")
+    if cfg.client is not None:
+        checks += run_client_role(ref_image, legacy_image, app_images["client"])
+        roles.append("client")
+
     statuses = {c.status for c in checks}
-    overall = "fail" if "fail" in statuses else "pass"
+    contexts = sorted({r.context for r in (cfg.server, cfg.client) if r is not None})
+    hints: list[str] = []
+    for context in contexts:
+        hints += [h for h in find_config_hints(context) if h not in hints]
     return {
         "tool": "pqproof",
-        "scope": "MVP 0: TLS 1.3, X25519MLKEM768, application as server",
-        "overall": overall,
+        "scope": f"MVP 0: TLS 1.3, X25519MLKEM768, application as {' and '.join(roles)}",
+        "strict": cfg.strict,
+        "overall": "fail" if "fail" in statuses else "pass",
         "checks": [asdict(c) for c in checks],
         "environment": {
             "reference": openssl_version(ref_image),
             "legacy": openssl_version(legacy_image),
         },
-        "config_hints": find_config_hints(cfg.context),
-        "app_log_tail": (app_logs.stdout + app_logs.stderr).strip()[-4000:],
+        "config_hints": hints[:15],
+        "app_log_tail": app_log[-4000:],
     }
 
 
@@ -497,7 +813,8 @@ def render_markdown(result: dict) -> str:
     else:
         out.append("**Result: ⛔ pqproof could not run the checks.** Nothing was verified.")
     out.append("")
-    out.append(f"Scope: {result['scope']}.")
+    out.append(f"Scope: {result['scope']}."
+               + (" Strict mode is on." if result.get("strict") else ""))
     out.append("")
 
     if overall == "error":
@@ -512,15 +829,20 @@ def render_markdown(result: dict) -> str:
     problems = [c for c in result["checks"] if c["status"] != "pass"]
     for c in problems:
         p = c["probe"]
-        client = " ".join(p["client_args"]) or "(default groups)"
-        peer = "OpenSSL 3.5" if p["peer"] == "reference" else "OpenSSL 3.0, no PQC"
+        peer_kind = "Client" if p["role"] == "server" else "Server"
         out += [f"### {ICONS[c['status']]}: {c['title']}", "", c["details"], ""]
-        out.append(f"- Client: {peer}, `s_client {client}`".rstrip())
+        out.append(f"- Reference {peer_kind.lower()}: {p['peer_desc']}")
         out.append(f"- Handshake: {'completed' if p['handshake_ok'] else 'failed'}"
                    + (f", {p['protocol']}, group {p['group']}" if p["handshake_ok"] else ""))
+        if p["role"] == "client" and p["app_exit"] is not None:
+            out.append(f"- Application exit code: {p['app_exit']}")
         if p["errors"]:
-            out += ["", "<details><summary>Client errors</summary>", "", "```"]
+            out += ["", f"<details><summary>{peer_kind} errors</summary>", "", "```"]
             out += p["errors"][:10]
+            out += ["```", "</details>"]
+        if p["role"] == "client" and p["app_output"]:
+            out += ["", "<details><summary>Application output</summary>", "", "```"]
+            out += p["app_output"].splitlines()[-15:]
             out += ["```", "</details>"]
         out.append("")
 
@@ -538,10 +860,9 @@ def render_markdown(result: dict) -> str:
         f"- Legacy peer: {env['legacy']}",
         "- The application ran in a container on an internal Docker network with no "
         "outside network access and no secrets.",
-        "- The downgrade checks look at which group the server selects for honest clients. "
+        "- The downgrade checks look at which group honest peers end up with. "
         "They do not simulate an active attacker on the network.",
-        "- Not covered yet: the application as a TLS client, SSH, signatures, and "
-        "known-answer tests of key derivation.",
+        "- Not covered yet: SSH, signatures, and known-answer tests of key derivation.",
         "", "</details>", "",
     ]
     return "\n".join(out) + "\n"
@@ -556,23 +877,32 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ref-image", default="pqproof/reference:openssl-3.5")
     ap.add_argument("--legacy-image", default="pqproof/legacy:openssl-3.0")
     ap.add_argument("--app-image", default=None,
-                    help="tag for the application image (default: derived from run)")
+                    help="tag for the server-role application image (or the only role)")
+    ap.add_argument("--client-app-image", default=None,
+                    help="tag for the client-role application image when both roles are set")
     ap.add_argument("--no-build", action="store_true",
                     help="use existing images instead of building them")
     args = ap.parse_args(argv)
 
     if args.no_build and not args.app_image:
         ap.error("--no-build requires --app-image")
-    app_image = args.app_image or f"pqproof/app-under-test:{uuid.uuid4().hex[:12]}"
+    run_tag = uuid.uuid4().hex[:12]
     try:
         cfg = load_config(args.config)
-        result = run_checks(cfg, args.ref_image, args.legacy_image, app_image,
+        server_image = args.app_image or f"pqproof/app-under-test:server-{run_tag}"
+        client_image = (args.client_app_image
+                        or (args.app_image if cfg.server is None else None)
+                        or f"pqproof/app-under-test:client-{run_tag}")
+        if args.no_build and cfg.server and cfg.client and not args.client_app_image:
+            raise ConfigError("--no-build with both roles requires --client-app-image")
+        result = run_checks(cfg, args.ref_image, args.legacy_image,
+                            {"server": server_image, "client": client_image},
                             build=not args.no_build)
         code = 0 if result["overall"] == "pass" else 1
     except (ConfigError, InfraError) as exc:
         kind = "configuration error" if isinstance(exc, ConfigError) else "error"
         result = {"tool": "pqproof", "overall": "error",
-                  "scope": "MVP 0: TLS 1.3, X25519MLKEM768, application as server",
+                  "scope": "MVP 0: TLS 1.3, X25519MLKEM768",
                   "error": f"{kind}: {exc}", "checks": []}
         code = 2
 
