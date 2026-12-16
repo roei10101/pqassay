@@ -1139,26 +1139,44 @@ def ssh_peer_images(prefix: str) -> dict[str, str]:
     return {name: f"{prefix}:{name}" for name in SSH_PEER_NAMES}
 
 
+PREPARE_JOBS = 4
+
+
+def _run_side_by_side(tasks: list[tuple]) -> None:
+    """Run (function, *args) tasks in threads; re-raise the first error."""
+    with ThreadPoolExecutor(max_workers=PREPARE_JOBS) as pool:
+        futures = [pool.submit(func, *args) for func, *args in tasks]
+        errors = [f.exception() for f in futures if f.exception() is not None]
+    if errors:
+        raise errors[0]
+
+
 def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                app_images: dict[str, str], build: bool, allow_pull: bool = True,
                ssh_images: dict[str, str] | None = None) -> dict:
     tls = cfg.server is not None or cfg.client is not None
     ssh_images = ssh_images or ssh_peer_images("pqlitmus/ssh")
     if build:
-        if tls:
-            ensure_reference_image("reference", ref_image, allow_pull)
-            ensure_reference_image("legacy", legacy_image, allow_pull)
-        if cfg.server is not None:
-            for name in sorted({prof.image for prof in SERVER_PEER_PROFILES}):
-                ensure_reference_image(name, peer_image_tag(name), allow_pull)
-        if cfg.ssh_server is not None or cfg.ssh_client is not None:
-            for name in SSH_PEER_NAMES:
-                ensure_reference_image(name, ssh_images[name], allow_pull)
+        # Pulling the peers and building the application are independent and
+        # mostly wait on the network, so they run side by side. The
+        # application builds start first: they usually take the longest.
+        tasks = []
         for role_name, role in (("server", cfg.server), ("client", cfg.client),
                                 ("ssh-server", cfg.ssh_server),
                                 ("ssh-client", cfg.ssh_client)):
             if role is not None:
-                build_image(app_images[role_name], role.context, role.dockerfile)
+                tasks.append((build_image, app_images[role_name], role.context,
+                              role.dockerfile))
+        if tls:
+            tasks.append((ensure_reference_image, "reference", ref_image, allow_pull))
+            tasks.append((ensure_reference_image, "legacy", legacy_image, allow_pull))
+        if cfg.server is not None:
+            for name in sorted({prof.image for prof in SERVER_PEER_PROFILES}):
+                tasks.append((ensure_reference_image, name, peer_image_tag(name), allow_pull))
+        if cfg.ssh_server is not None or cfg.ssh_client is not None:
+            for name in SSH_PEER_NAMES:
+                tasks.append((ensure_reference_image, name, ssh_images[name], allow_pull))
+        _run_side_by_side(tasks)
 
     checks: list[CheckResult] = []
     app_log = ""
