@@ -21,6 +21,7 @@ sys.path.insert(0, str(ROOT / "checks"))
 import pqlitmus  # noqa: E402
 REF = "pqlitmus/reference:openssl-3.5"
 LEGACY = "pqlitmus/legacy:openssl-3.0"
+SSH_PREFIX = "pqlitmus/ssh"
 
 
 def build(tag, context):
@@ -53,6 +54,8 @@ def main():
     started = time.monotonic()
     build(REF, ROOT / "reference" / "openssl-3.5")
     build(LEGACY, ROOT / "reference" / "legacy")
+    for name, tag in pqlitmus.ssh_peer_images(SSH_PREFIX).items():
+        build(tag, ROOT / "reference" / pqlitmus.REFERENCE_IMAGES[name])
     for name in examples:
         build(f"pqlitmus-example/{name}", ROOT / "examples" / name)
     print(f"images built in {time.monotonic() - started:.0f}s")
@@ -66,6 +69,7 @@ def main():
                 [sys.executable, str(RUNNER), "--no-build",
                  "--config", str(config),
                  "--ref-image", REF, "--legacy-image", LEGACY,
+                 "--ssh-image-prefix", SSH_PREFIX,
                  "--app-image", f"pqlitmus-example/{config.parent.name}",
                  "--json-out", str(out)],
                 capture_output=True, text=True)
