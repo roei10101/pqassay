@@ -26,3 +26,35 @@ jobs:
       - uses: actions/checkout@v7
       - name: Run pqlitmus against all examples
         run: python3 tests/run_examples.py
+
+  action-hostile-output:
+    # Runs the action itself on an application whose output tries to break
+    # out of the report's code block and to issue workflow commands
+    # (::set-output result=pass, ::error). The result must still be "fail"
+    # and the injected text must stay inside a code block.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - id: pqlitmus
+        uses: ./
+        continue-on-error: true
+        with:
+          config: examples/client-hostile-output/pqlitmus.yml
+          comment: "false"
+      - name: Check that the injection had no effect
+        env:
+          RESULT: ${{ steps.pqlitmus.outputs.result }}
+          REPORT: ${{ steps.pqlitmus.outputs.report-path }}
+        run: |
+          test "$RESULT" = fail || { echo "result was '$RESULT', expected fail"; exit 1; }
+          python3 - "$REPORT" <<'PY'
+          import re, sys
+          text = open(sys.argv[1], encoding="utf-8").read()
+          block = re.search(r"^(`{4,})\n(.*?)^\1$", text, re.M | re.S)
+          assert block, "no long fence around the application output"
+          assert "## Injected heading" in block.group(2), "injected text is missing"
+          outside = text[:block.start()] + text[block.end():]
+          assert "## Injected heading" not in outside, "injected text escaped the block"
+          print("report escaping ok")
+          PY
