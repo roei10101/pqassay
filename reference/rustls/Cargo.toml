@@ -1,0 +1,14 @@
+[package]
+name = "tls-probe"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "pqlitmus reference peer: one TLS handshake with rustls, reported as JSON"
+
+[dependencies]
+# Default features: the aws-lc-rs crypto provider, which implements
+# X25519MLKEM768. Exact version so the image is reproducible (see Cargo.lock).
+rustls = "=0.23.49"
+
+[profile.release]
+strip = true

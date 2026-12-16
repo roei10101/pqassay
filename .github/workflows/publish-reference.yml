@@ -29,11 +29,12 @@ jobs:
         run: echo "$TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
       - name: Build and push images that are not published yet
         run: |
-          python3 checks/pqlitmus.py --print-reference-tags | while read -r dir tag; do
+          # Each line: <build directory> <registry tag> [<Dockerfile target>]
+          python3 checks/pqlitmus.py --print-reference-tags | while read -r dir tag target; do
             if docker manifest inspect "$tag" >/dev/null 2>&1; then
               echo "$tag already published"
               continue
             fi
-            docker build --tag "$tag" "reference/$dir"
+            docker build --tag "$tag" ${target:+--target "$target"} "reference/$dir"
             docker push "$tag"
           done
