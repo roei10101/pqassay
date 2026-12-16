@@ -165,13 +165,13 @@ def docker(*args: str, timeout: float | None = None, check: bool = True,
     except subprocess.TimeoutExpired as exc:
         raise InfraError(f"docker command timed out: {' '.join(cmd[:4])} ...") from exc
     if check and proc.returncode != 0:
-        tail = (proc.stderr or proc.stdout).strip().splitlines()[-15:]
+        tail = (proc.stderr + proc.stdout).strip().splitlines()[-60:]
         raise InfraError(f"docker {args[0]} failed:\n" + "\n".join(tail))
     return proc
 
 
 def build_image(tag: str, context: Path, dockerfile: Path | None = None) -> None:
-    args = ["build", "--quiet", "--tag", tag]
+    args = ["build", "--progress=plain", "--tag", tag]
     if dockerfile is not None:
         args += ["--file", str(dockerfile)]
     args.append(str(context))
