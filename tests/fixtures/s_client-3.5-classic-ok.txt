@@ -1,0 +1,48 @@
+Connecting to 172.19.0.2
+depth=0 CN=demo-tls-server
+verify error:num=18:self-signed certificate
+verify return:1
+depth=0 CN=demo-tls-server
+verify return:1
+DONE
+CONNECTED(00000003)
+---
+Certificate chain
+ 0 s:CN=demo-tls-server
+   i:CN=demo-tls-server
+   a:PKEY: EC, (prime256v1); sigalg: ecdsa-with-SHA256
+   v:NotBefore: Dec 16 19:52:19 2026 GMT; NotAfter: Dec 13 19:52:19 2036 GMT
+---
+Server certificate
+-----BEGIN CERTIFICATE-----
+MIIBiTCCAS+gAwIBAgIUcARboRm0gBxQ9zjZCJQ3KEeYxWAwCgYIKoZIzj0EAwIw
+GjEYMBYGA1UEAwwPZGVtby10bHMtc2VydmVyMB4XDTI2MTIxNjE5NTIxOVoXDTM2
+MTIxMzE5NTIxOVowGjEYMBYGA1UEAwwPZGVtby10bHMtc2VydmVyMFkwEwYHKoZI
+zj0CAQYIKoZIzj0DAQcDQgAEO7dkmLCRyV5HZm/Hg6AZi7tLQas4eq0mg21t8/h9
+onwudifT9dTjE8E9T2MKLkUy9QQnBUr/IyZqGPoTKjc+IaNTMFEwHQYDVR0OBBYE
+FH8lR0mg9Fz6X8PVrgZIQ88faA/8MB8GA1UdIwQYMBaAFH8lR0mg9Fz6X8PVrgZI
+Q88faA/8MA8GA1UdEwEB/wQFMAMBAf8wCgYIKoZIzj0EAwIDSAAwRQIhAJed7fF7
+xWgRi5Z4yz51jJgEx3rjPk0QZfQRnSNDvs+eAiANC6hVSrIMOJcQhfk4JA0ru0ED
+gLp8/1Y7BGuVCoxe0A==
+-----END CERTIFICATE-----
+subject=CN=demo-tls-server
+issuer=CN=demo-tls-server
+---
+No client certificate CA names sent
+Peer signing digest: SHA256
+Peer signature type: ecdsa_secp256r1_sha256
+Peer Temp Key: X25519, 253 bits
+---
+SSL handshake has read 781 bytes and written 391 bytes
+Verification error: self-signed certificate
+---
+New, TLSv1.3, Cipher is TLS_AES_256_GCM_SHA384
+Protocol: TLSv1.3
+Server public key is 256 bit
+This TLS version forbids renegotiation.
+Compression: NONE
+Expansion: NONE
+No ALPN negotiated
+Early data was not sent
+Verify return code: 18 (self-signed certificate)
+---

@@ -1,0 +1,27 @@
+name: pqproof demo
+
+# Runs the action from this repository on pull requests that change the demo
+# application, exactly as a user's repository would run it.
+on:
+  pull_request:
+    paths:
+      - "demo/**"
+      - ".github/workflows/demo.yml"
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  pqproof:
+    # Only demo pull requests (branches named demo/...) are migrations of the
+    # demo app. Other pull requests that touch demo/ would check the
+    # unmigrated baseline, which is expected to fail.
+    if: startsWith(github.head_ref, 'demo/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./
+        with:
+          config: demo/pqproof.yml

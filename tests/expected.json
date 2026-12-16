@@ -1,0 +1,9 @@
+{
+  "_comment": "Expected result of every example. Each broken example must fail the check it exists for; a check that does not catch its example must not ship.",
+  "baseline":           {"exit": 1, "checks": {"interop": "fail", "fallback": "pass", "downgrade": "fail", "keyshare-preference": "warn"}},
+  "good-migration":     {"exit": 0, "checks": {"interop": "pass", "fallback": "pass", "downgrade": "pass", "keyshare-preference": "pass"}},
+  "broken-no-fallback": {"exit": 1, "checks": {"interop": "pass", "fallback": "fail", "downgrade": "pass", "keyshare-preference": "pass"}},
+  "broken-downgrade":   {"exit": 1, "checks": {"interop": "pass", "fallback": "pass", "downgrade": "fail", "keyshare-preference": "warn"}},
+  "broken-interop":     {"exit": 1, "checks": {"interop": "fail", "fallback": "pass", "downgrade": "fail", "keyshare-preference": "warn"}},
+  "weak-flat-list":     {"exit": 0, "checks": {"interop": "pass", "fallback": "pass", "downgrade": "pass", "keyshare-preference": "warn"}}
+}
