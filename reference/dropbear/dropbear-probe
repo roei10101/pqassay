@@ -1,0 +1,40 @@
+#!/bin/sh
+# pqlitmus reference peer: Dropbear behind ssh-relay.
+#
+# Dropbear neither logs the negotiated key exchange method nor lets it be
+# configured, so ssh-relay sits between Dropbear and the application under
+# test, copies every byte unchanged and records both KEXINIT proposals.
+#
+#   dropbear-probe client HOST PORT
+#       dbclient connects once to HOST:PORT through the relay; it accepts
+#       any host key and has no key or password, so it stops at user
+#       authentication.
+#   dropbear-probe server
+#       Dropbear listens on port 2222 through the relay and accepts one
+#       login as "pqlitmus" with a key from /pqlitmus/authorized_keys, using
+#       the host key /pqlitmus/ssh_host_ed25519_key (OpenSSH format).
+#
+# Both print ssh-relay's JSON report on stdout.
+set -eu
+case "${1:-}" in
+client)
+    # DBCLIENT_OPTS is set per Dropbear release in the Dockerfile.
+    # shellcheck disable=SC2086
+    exec /usr/local/bin/ssh-relay client "$2:$3" -- \
+        dbclient -y -y $DBCLIENT_OPTS -p '{port}' -l pqlitmus 127.0.0.1 true </dev/null
+    ;;
+server)
+    # Dropbear only lets the user it runs as log in, and checks that the
+    # home directory and authorized_keys belong to that user.
+    mkdir -p -m 700 "$HOME/.ssh"
+    cp /pqlitmus/authorized_keys "$HOME/.ssh/authorized_keys"
+    chmod 600 "$HOME/.ssh/authorized_keys"
+    dropbearconvert openssh dropbear /pqlitmus/ssh_host_ed25519_key /tmp/host_key >/dev/null 2>&1
+    exec /usr/local/bin/ssh-relay server :2222 -- \
+        dropbear -F -E -s -m -r /tmp/host_key -P /tmp/dropbear.pid -p '127.0.0.1:{port}'
+    ;;
+*)
+    echo "usage: dropbear-probe client HOST PORT | dropbear-probe server" >&2
+    exit 2
+    ;;
+esac

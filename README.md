@@ -119,16 +119,29 @@ the server's order of `KexAlgorithms` cannot downgrade a client; what can is a
 server list without any post-quantum method, which the downgrade check catches.
 
 The SSH server is also tested against Go `golang.org/x/crypto/ssh`
-(v0.62.0, built with Go 1.27.5), one report row each:
+(v0.62.0, built with Go 1.27.5) and Dropbear, one report row each:
 
 | Client | Must get | Why it is in the matrix |
 | --- | --- | --- |
 | Go `x/crypto/ssh`, default settings | `mlkem768x25519-sha256` | Go's default list puts ML-KEM first; no `sntrup761x25519`, so a server that only added sntrup leaves Go clients classical |
 | Go `x/crypto/ssh` without ML-KEM | a classical method | a Go program that has not migrated; it knows only ECDH (P-256/384/521), `curve25519-sha256` and `diffie-hellman-group14`, no group16/18 or group exchange |
+| Dropbear 2025.89 (Ubuntu 26.04), default settings | a post-quantum method | the SSH implementation of most embedded Linux systems; offers `sntrup761x25519-sha512` first, then `mlkem768x25519-sha256`, an independent implementation of both |
+| Dropbear 2020.81 (Ubuntu 22.04) | a classical method | embedded devices that will not be updated: `curve25519`, ECDH and `diffie-hellman-group14` only |
 
 The Go probe stops right after the key exchange (when the server asks for
 authentication), so it never logs in, and prints one line of JSON with the
 negotiated method.
+
+Dropbear can neither log nor configure its key exchange method, so it runs
+behind `ssh-relay` (`reference/dropbear/relay`), a TCP relay that copies
+every byte unchanged and records the two KEXINIT proposals, which are sent in
+clear text. The method is the first one on the client's list that the server
+also offers (RFC 4253, section 7.1). The key exchange counts as completed
+only when Dropbear's own messages show that it got past it: the client's
+"No auth methods could be used" or password prompt, or the server's log of
+an authentication attempt. Dropbear 2020.81 cannot turn off password
+authentication, so it tries a few empty passwords, which the server under
+test sees as failed logins.
 
 Application as an SSH client:
 
@@ -142,17 +155,20 @@ For the SSH client role, the method, the completion of the key exchange and
 the login are read from sshd's own debug log. As for TLS, the client's exit
 code must agree with it.
 
-The SSH client also connects to Go `golang.org/x/crypto/ssh` servers, one
-report row each:
+The SSH client also connects to Go `golang.org/x/crypto/ssh` and Dropbear
+servers, one report row each:
 
 | Server | Must get | Why it is in the matrix |
 | --- | --- | --- |
 | Go `x/crypto/ssh`, default settings | `mlkem768x25519-sha256` | Go has no `sntrup761x25519`, so a client that offers only sntrup as its post-quantum method gets a classical key exchange from Go servers |
 | Go `x/crypto/ssh` without ML-KEM | a classical method | a Go server that has not migrated; no group16/18 or group exchange |
+| Dropbear 2025.89, default settings | a post-quantum method | embedded Linux servers; supports both `sntrup761x25519` and `mlkem768x25519` |
+| Dropbear 2020.81 | a classical method | embedded devices that will not be updated; no group16/18 |
 
 The Go server lets the application log in with its key and answers every
 command with exit status 0 without running anything; it reports the method
-and whether the login succeeded as JSON.
+and whether the login succeeded as JSON. Dropbear runs unprivileged behind
+`ssh-relay`, and the login is read from its log.
 
 The downgrade checks look at which group or method honest peers end up with.
 They do not simulate an active attacker on the network.
@@ -420,7 +436,7 @@ SSH server role (OpenSSH servers unless noted):
 | `ssh-broken-downgrade` | OpenSSH 10.2 with a pre-PQC hardening `KexAlgorithms` line | interop and downgrade fail |
 | `ssh-broken-hybrid-secret` | Go `x/crypto/ssh` patched to combine the secrets with SHA3-256 | interop and downgrade fail ("incorrect signature") |
 | `ssh-weak-no-ntru` | `mlkem768x25519-sha256` and classical, no `sntrup761x25519` | passes with an OpenSSH 9.x warning; fails with `strict: true` |
-| `ssh-broken-dh-only-fallback` | post-quantum methods and only `diffie-hellman-group16/18` and group exchange as classical fallback | all OpenSSH checks pass; the Go client without ML-KEM fails (only the peer matrix catches it) |
+| `ssh-broken-dh-only-fallback` | post-quantum methods and only `diffie-hellman-group16/18` and group exchange as classical fallback | all OpenSSH checks pass; the Go client without ML-KEM and Dropbear 2020.81 fail (only the peer matrix catches it) |
 
 SSH client role (OpenSSH clients):
 
@@ -430,7 +446,7 @@ SSH client role (OpenSSH clients):
 | `ssh-client-good-migration` | OpenSSH 10.2 defaults | all pass |
 | `ssh-client-broken-no-fallback` | `mlkem768x25519-sha256` only | fallback fails |
 | `ssh-client-broken-downgrade` | `curve25519-sha256,mlkem768x25519-sha256` | downgrade fails |
-| `ssh-client-broken-dh-only-fallback` | post-quantum methods and only `diffie-hellman-group16/18` as classical fallback | all OpenSSH checks pass; the Go server without ML-KEM fails (only the peer matrix catches it) |
+| `ssh-client-broken-dh-only-fallback` | post-quantum methods and only `diffie-hellman-group16/18` as classical fallback | all OpenSSH checks pass; the Go server without ML-KEM and Dropbear 2020.81 fail (only the peer matrix catches it) |
 | `ssh-client-broken-interop` | `sntrup761x25519-sha512@openssh.com,curve25519-sha256` | interop fails |
 | `ssh-client-broken-ignores-errors` | `mlkem768x25519-sha256` only, always exits 0 | fallback fails despite exit code 0 |
 
@@ -444,18 +460,20 @@ SSH client role (OpenSSH clients):
   refused, unreachable, and a wrong hybrid secret; and of real `sshd` logs from
   OpenSSH 10.2 and 8.9.
 - Parsing of real output of the Go, rustls and Java TLS peers and of the Go
-  SSH peer (client and server), and the peer matrix decision logic.
+  SSH peer (client and server), of real `ssh-relay` reports for Dropbear
+  2025.89 and 2020.81 (both roles), and the peer matrix decision logic.
 - End-to-end runs of every example against OpenSSL 3.5.5 (Ubuntu 26.04),
   OpenSSL 3.0.2 (Ubuntu 22.04), the peer matrix (Go 1.27.5, rustls 0.23.49,
   Java 27.0.1, Java 21.0.13, BoringSSL 7ed38a89a1a4), and OpenSSH 10.2p1,
-  9.6p1 and 8.9p1 (Ubuntu 26.04, 24.04, 22.04) and Go `x/crypto/ssh` v0.62.0:
+  9.6p1 and 8.9p1 (Ubuntu 26.04, 24.04, 22.04), Go `x/crypto/ssh` v0.62.0
+  and Dropbear 2025.89 and 2020.81:
   `python3 tests/run_examples.py`.
 
 ## Known limitations
 
 - Only TLS 1.3 and only `X25519MLKEM768`; for SSH, only key exchange, with
-  OpenSSH and Go `x/crypto/ssh` as reference implementations. Dropbear and
-  PuTTY are not peers yet.
+  OpenSSH, Go `x/crypto/ssh` and Dropbear as reference implementations.
+  PuTTY and libssh are not peers yet.
 - For TLS 1.2 handshakes in the client role, the group is not reported.
 - The reference peer is the Ubuntu 26.04 OpenSSL package, not a build from an
   upstream release.
