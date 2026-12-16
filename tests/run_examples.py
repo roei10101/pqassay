@@ -17,18 +17,20 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 RUNNER = ROOT / "checks" / "pqlitmus.py"
+sys.path.insert(0, str(ROOT / "checks"))
+import pqlitmus  # noqa: E402
 REF = "pqlitmus/reference:openssl-3.5"
 LEGACY = "pqlitmus/legacy:openssl-3.0"
 
 
 def build(tag, context):
-    proc = subprocess.run(["docker", "build", "--progress=plain", "--tag", tag, str(context)],
-                          capture_output=True, text=True)
-    if proc.returncode != 0:
-        # Show the build's own output (for example apt's error lines), not
-        # only the failing command.
-        print("\n".join((proc.stdout + proc.stderr).splitlines()[-80:]))
-        raise SystemExit(f"docker build failed for {tag}")
+    # Same build path as the runner: retries other base-image registries on
+    # registry errors and prints the build log on failure.
+    try:
+        pqlitmus.build_image(tag, context)
+    except pqlitmus.InfraError as exc:
+        print(exc)
+        raise SystemExit(f"docker build failed for {tag}") from None
 
 
 def config_key(config):

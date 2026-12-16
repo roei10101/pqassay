@@ -206,15 +206,40 @@ def log(message: str) -> None:
     print(f"[pqlitmus] {message}", file=sys.stderr, flush=True)
 
 
+# Registries that serve the Docker official images under the same digests.
+# Dockerfiles that declare ARG PQLITMUS_BASE_REGISTRY get the next one when a
+# registry refuses or rate-limits the pull; digest pins keep the result
+# identical.
+BASE_REGISTRIES = ["mirror.gcr.io/library", "public.ecr.aws/docker/library",
+                   "docker.io/library"]
+REGISTRY_ERROR_RE = re.compile(
+    r"toomanyrequests|429 Too Many Requests|failed to resolve source metadata|"
+    r"failed to authorize|failed to fetch oauth token|unexpected status code|"
+    r"i/o timeout|TLS handshake timeout|connection reset", re.I)
+
+
 def build_image(tag: str, context: Path, dockerfile: Path | None = None) -> None:
+    """docker build, retrying with another base registry on registry errors."""
     started = time.monotonic()
     log(f"building {tag} from {context}")
-    args = ["build", "--progress=plain", "--tag", tag]
-    if dockerfile is not None:
-        args += ["--file", str(dockerfile)]
-    args.append(str(context))
-    docker(*args, timeout=900)
-    log(f"built {tag} in {time.monotonic() - started:.1f}s")
+    attempts = BASE_REGISTRIES + BASE_REGISTRIES[:1]
+    for attempt, registry in enumerate(attempts, start=1):
+        args = ["build", "--progress=plain", "--tag", tag,
+                "--build-arg", f"PQLITMUS_BASE_REGISTRY={registry}"]
+        if dockerfile is not None:
+            args += ["--file", str(dockerfile)]
+        args.append(str(context))
+        try:
+            docker(*args, timeout=900)
+        except InfraError as exc:
+            if attempt == len(attempts) or not REGISTRY_ERROR_RE.search(str(exc)):
+                raise
+            log(f"registry error with {registry}; retrying with "
+                f"{attempts[attempt]} (attempt {attempt + 1}/{len(attempts)})")
+            time.sleep(5 * attempt)
+            continue
+        log(f"built {tag} in {time.monotonic() - started:.1f}s")
+        return
 
 
 def reference_image_tag(name: str) -> str:
