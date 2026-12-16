@@ -191,6 +191,9 @@ or SSH key exchange configuration.
 
 ## Usage
 
+New here? [docs/quickstart.md](docs/quickstart.md) walks through checking an
+nginx server in five minutes.
+
 Add `pqlitmus.yml` to your repository:
 
 ```yaml
@@ -412,6 +415,15 @@ workflow fails if any example's result differs from
 | `broken-tls12-only` | `X25519MLKEM768 / X25519:P-256`, but capped at TLS 1.2 | interop and downgrade fail, fallback warns |
 | `weak-flat-list` | `X25519MLKEM768:X25519:P-256` | passes with a key-share preference warning; fails with `strict: true` |
 | `broken-openssl-only-fallback` | `X25519MLKEM768 / X448` | all OpenSSL checks pass; the Go and rustls clients without PQC fail (only the peer matrix catches it) |
+
+nginx (Ubuntu 26.04 package, system OpenSSL 3.5), configured with
+`ssl_ecdh_curve`:
+
+| Example | `ssl_ecdh_curve` | Expected |
+| --- | --- | --- |
+| `nginx-good-migration` | `"X25519MLKEM768 / X25519:P-256"` | all pass |
+| `nginx-broken-old-curves` | `X25519:secp384r1` (a pre-PQC hardening line) | interop and downgrade fail |
+| `nginx-weak-flat-list` | `X25519MLKEM768:X25519:P-256` | passes with a key-share preference warning |
 
 Client role:
 
