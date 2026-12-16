@@ -131,6 +131,64 @@ class SshChecksTest(unittest.TestCase):
         self.assertIn("KexAlgorithms=-sntrup761x25519-sha512@openssh.com", p.peer_desc)
 
 
+# Real ssh-probe output (reference/go-ssh) against the SSH examples.
+GO_OK = '{"peer":"Go x/crypto/ssh v0.62.0 (go1.27.5)","ok":true,"kex":"mlkem768x25519-sha256"}'
+GO_CLASSICAL = '{"peer":"Go x/crypto/ssh v0.62.0 (go1.27.5)","ok":true,"kex":"ecdh-sha2-nistp384"}'
+GO_NO_COMMON = ('{"peer":"Go x/crypto/ssh v0.62.0 (go1.27.5)","ok":false,"error":"ssh: handshake '
+                'failed: ssh: no common algorithm for key exchange; we offered: '
+                '[\\"curve25519-sha256\\" \\"ext-info-c\\"], peer offered: '
+                '[\\"mlkem768x25519-sha256\\" \\"ext-info-s\\" '
+                '\\"kex-strict-s-v00@openssh.com\\"]"}')
+GO_BAD_SIGNATURE = ('{"peer":"Go x/crypto/ssh v0.62.0 (go1.27.5)","ok":false,"error":'
+                    '"ssh: handshake failed: ssh: signature did not verify"}')
+
+
+def go_probe(stdout, profile):
+    p = ssh_kex.SshProbe(peer=profile.id, peer_args=list(profile.args))
+    ssh_kex.fill_ssh_peer_probe(p, stdout)
+    return p
+
+
+class SshPeerMatrixTest(unittest.TestCase):
+    default, classical = ssh_kex.SSH_SERVER_PEER_PROFILES
+
+    def test_parse(self):
+        p = go_probe(GO_OK, self.default)
+        self.assertTrue(p.handshake_ok)
+        self.assertEqual(p.group, "mlkem768x25519-sha256")
+        self.assertEqual(p.peer_version, "Go x/crypto/ssh v0.62.0 (go1.27.5)")
+
+    def test_server_offer_from_error(self):
+        p = go_probe(GO_NO_COMMON, self.classical)
+        self.assertFalse(p.handshake_ok)
+        self.assertEqual(p.server_kex, ["mlkem768x25519-sha256"])
+
+    def test_no_result(self):
+        p = go_probe("panic: something", self.default)
+        self.assertFalse(p.handshake_ok)
+        self.assertIn("printed no result", p.errors[0])
+
+    def test_pq_client_must_get_pq(self):
+        self.assertEqual(ssh_kex.check_ssh_peer(self.default, go_probe(GO_OK, self.default)).status,
+                         "pass")
+        fell_back = ssh_kex.check_ssh_peer(self.default, go_probe(GO_CLASSICAL, self.default))
+        self.assertEqual(fell_back.status, "fail")
+        self.assertIn("does not implement sntrup761", fell_back.details)
+        bad = ssh_kex.check_ssh_peer(self.default, go_probe(GO_BAD_SIGNATURE, self.default))
+        self.assertEqual(bad.status, "fail")
+        self.assertIn("different shared secret", bad.details)
+
+    def test_classical_client_must_connect(self):
+        ok = ssh_kex.check_ssh_peer(self.classical,
+                                    go_probe(GO_CLASSICAL.replace("ecdh-sha2-nistp384",
+                                                                  "curve25519-sha256"),
+                                             self.classical))
+        self.assertEqual(ok.status, "pass")
+        locked_out = ssh_kex.check_ssh_peer(self.classical, go_probe(GO_NO_COMMON, self.classical))
+        self.assertEqual(locked_out.status, "fail")
+        self.assertEqual(locked_out.id, "ssh-server.peer.go-classical")
+
+
 class SshConfigTest(unittest.TestCase):
     def write(self, text):
         tmp = tempfile.TemporaryDirectory()

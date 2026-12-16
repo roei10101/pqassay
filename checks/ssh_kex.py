@@ -23,6 +23,7 @@ The application's exit code must agree with what sshd saw.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import tempfile
@@ -37,6 +38,7 @@ MLKEM_KEX = "mlkem768x25519-sha256"
 NTRU_KEX = {"sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com"}
 # Peer name -> (directory under reference/, description used in reports).
 SSH_PEERS = {
+    "go-ssh": "Go x/crypto/ssh",
     "openssh-10": "OpenSSH 10.2",
     "openssh-9.6": "OpenSSH 9.6 (sntrup761, no ML-KEM)",
     "openssh-8.9": "OpenSSH 8.9 (no PQC)",
@@ -271,6 +273,122 @@ def check_ssh_ntru_clients(p: SshProbe, strict: bool = False) -> core.CheckResul
 
 
 # --------------------------------------------------------------------------
+# Peer matrix: SSH implementations other than OpenSSH
+# --------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class SshPeerProfile:
+    """One client of the SSH peer matrix (application as SSH server).
+
+    expects is what a correctly migrated server must give this client: "pq"
+    (it supports mlkem768x25519-sha256, so it must get a post-quantum method)
+    or "classical" (it has not migrated, so it must still connect).
+    """
+
+    id: str
+    image: str                  # key in pqlitmus.REFERENCE_IMAGES
+    label: str
+    expects: str                # "pq" or "classical"
+    why: str
+    args: tuple[str, ...] = ()
+
+
+SSH_SERVER_PEER_PROFILES = [
+    SshPeerProfile(
+        id="go-default", image="go-ssh", expects="pq",
+        label="Go x/crypto/ssh client, default settings",
+        why="x/crypto/ssh offers mlkem768x25519-sha256 first but has no sntrup761, so a "
+            "server that offers only sntrup761 gives it a classical key exchange, unlike "
+            "OpenSSH. It is also an independent implementation of the hybrid."),
+    SshPeerProfile(
+        id="go-classical", image="go-ssh", expects="classical",
+        label="Go x/crypto/ssh client without PQC",
+        args=("-kex", "ecdh-sha2-nistp384,ecdh-sha2-nistp521,curve25519-sha256,"
+                      "ecdh-sha2-nistp256,diffie-hellman-group14-sha256,"
+                      "diffie-hellman-group14-sha1"),
+        why="A Go program that has not migrated: the x/crypto/ssh default list without "
+            "ML-KEM, as in versions before Go 1.24. It has no diffie-hellman-group16/18 "
+            "and no group exchange by default, unlike OpenSSH."),
+]
+
+
+def run_ssh_peer_probe(network: str, image: str, profile: SshPeerProfile, host: str,
+                       port: int) -> SshProbe:
+    """One key exchange from an ssh-probe peer (JSON output) to the application."""
+    probe = SshProbe(peer=profile.id, peer_args=list(profile.args))
+    settings = " ".join(profile.args) or "default settings"
+    probe.peer_desc = f"{profile.label} (`{settings}`)"
+    proc = core.docker(
+        "run", "--rm", "--network", network, "--cap-drop", "ALL",
+        "--security-opt", "no-new-privileges", "--read-only", image,
+        *profile.args, "-port", str(port), host,
+        timeout=core.PROBE_TIMEOUT_S, check=False)
+    fill_ssh_peer_probe(probe, proc.stdout, proc.stderr)
+    return probe
+
+
+def fill_ssh_peer_probe(probe: SshProbe, stdout: str, stderr: str = "") -> None:
+    line = next((x for x in reversed(stdout.strip().splitlines()) if x.startswith("{")), "")
+    try:
+        data = json.loads(line)
+    except ValueError:
+        probe.errors.append("the peer printed no result: " + (stderr or stdout).strip()[-500:])
+        return
+    probe.peer_version = str(data.get("peer", ""))
+    if data.get("ok"):
+        probe.handshake_ok = True
+        probe.protocol = "SSH-2.0"
+    probe.group = data.get("kex") or None
+    if data.get("error"):
+        probe.errors.append(str(data["error"])[:1000])
+        m = re.search(r"peer offered: \[([^\]]*)\]", str(data["error"]))
+        if m:
+            probe.server_kex = [k for k in re.findall(r'"([^"]+)"', m.group(1))
+                                if not PSEUDO_KEX_RE.match(k)]
+
+
+def check_ssh_peer(profile: SshPeerProfile, p: SshProbe) -> core.CheckResult:
+    title = f"SSH server, peer matrix: {profile.label}"
+    if profile.expects == "pq":
+        if not p.handshake_ok:
+            status = "fail"
+            summary = "Key exchange failed."
+            details = (f"This client supports {MLKEM_KEX} and classical methods, yet it could "
+                       "not complete a key exchange with the application. ")
+            if any("signature did not verify" in e for e in p.errors):
+                details += ("The server's signature over the exchange hash did not verify: "
+                            "the server derives a different shared secret than this "
+                            "implementation. ")
+        elif not is_pq_kex(p.group):
+            status = "fail"
+            summary = f"Fell back to {p.group}."
+            details = ("This client supports a post-quantum key exchange, but the "
+                       "application gave it a classical one. ")
+            if p.group and MLKEM_KEX not in (p.group,):
+                details += (f"It does not implement sntrup761, so it needs {MLKEM_KEX} on "
+                            "the server; OpenSSH clients can hide this problem because "
+                            "they also speak sntrup761. ")
+        else:
+            status, summary, details = "pass", f"Negotiated {p.group}.", ""
+    else:
+        if not p.handshake_ok:
+            status = "fail"
+            summary = "A client without post-quantum key exchange cannot connect."
+            details = ("This client has not migrated and offers only classical methods. "
+                       "Keep classical methods available after the post-quantum ones. ")
+        elif is_pq_kex(p.group):
+            status = "fail"
+            summary = f"Reported {p.group}, which it did not offer."
+            details = "This should be impossible; please report it as a pqlitmus bug. "
+        else:
+            status, summary, details = "pass", f"Connected with {p.group}.", ""
+    if details:
+        details += f"Why this client is tested: {profile.why}"
+    return core.CheckResult(f"ssh-server.peer.{profile.id}", title, status, summary,
+                            details.strip(), asdict(p))
+
+
+# --------------------------------------------------------------------------
 # Orchestration
 # --------------------------------------------------------------------------
 
@@ -301,6 +419,9 @@ def run_ssh_server_role(role: core.RoleConfig, peer_images: dict[str, str], app_
                                  LEGACY_CLASSICAL_ONLY)
         downgrade = run_ssh_probe(network, modern, "openssh-10", host, role.port, [])
         ntru_class = run_ssh_probe(network, ntru, "openssh-9.6", host, role.port, [])
+        peers = [(prof, run_ssh_peer_probe(network, peer_images[prof.image], prof, host,
+                                           role.port))
+                 for prof in SSH_SERVER_PEER_PROFILES]
         app_logs = core.docker("logs", "--tail", "50", app, check=False)
         core.log(f"ssh-server role: probes finished in {time.monotonic() - started:.1f}s")
     finally:
@@ -308,6 +429,7 @@ def run_ssh_server_role(role: core.RoleConfig, peer_images: dict[str, str], app_
         core.docker("network", "rm", network, check=False)
     checks = [check_ssh_interop(interop), check_ssh_fallback(fallback),
               check_ssh_downgrade(downgrade), check_ssh_ntru_clients(ntru_class, strict)]
+    checks += [check_ssh_peer(prof, probe) for prof, probe in peers]
     return checks, (app_logs.stdout + app_logs.stderr).strip()
 
 
