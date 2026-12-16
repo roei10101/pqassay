@@ -356,6 +356,66 @@ class ReferenceTagTest(unittest.TestCase):
         self.assertEqual(java21.rsplit(":", 1)[1], java27.rsplit(":", 1)[1])
 
 
+class CompareBaseTest(unittest.TestCase):
+    @staticmethod
+    def result(**statuses):
+        checks = [pqlitmus.check_interop(ok_probe("X25519MLKEM768"))]
+        out = []
+        for cid, status in statuses.items():
+            c = pqlitmus.asdict(checks[0])
+            c["id"], c["status"] = "server." + cid.replace("_", "-"), status
+            out.append(c)
+        overall = "fail" if any(c["status"] == "fail" for c in out) else "pass"
+        return {"overall": overall, "checks": out, "scope": "test", "strict": False,
+                "environment": {"reference": "ref", "legacy": "legacy"}}
+
+    def test_classifies_each_check(self):
+        head = self.result(interop="pass", fallback="fail", downgrade="fail",
+                           keyshare_preference="warn")
+        base = self.result(interop="fail", fallback="pass", downgrade="fail")
+        cmp = pqlitmus.compare_results(head, base)
+        changes = {k: v["change"] for k, v in cmp["changes"].items()}
+        self.assertEqual(changes, {
+            "server.interop": "fixed",
+            "server.fallback": "new-failure",
+            "server.downgrade": "still-failing",
+            "server.keyshare-preference": "new-check",
+        })
+        self.assertEqual(cmp["counts"], {"fixed": 1, "new-failure": 1,
+                                         "still-failing": 1, "new-check": 1})
+
+    def test_warning_is_not_a_failure(self):
+        head = self.result(keyshare_preference="warn")
+        base = self.result(keyshare_preference="pass")
+        cmp = pqlitmus.compare_results(head, base)
+        self.assertEqual(cmp["changes"]["server.keyshare-preference"]["change"], "unchanged")
+
+    def test_base_error_disables_comparison(self):
+        head = self.result(interop="pass")
+        cmp = pqlitmus.compare_results(head, {"overall": "error", "error": "no config"})
+        self.assertEqual(cmp["base_overall"], "error")
+        self.assertEqual(cmp["changes"], {})
+        head["comparison"] = cmp
+        report = pqlitmus.render_markdown(head)
+        self.assertIn("not available", report)
+        self.assertNotIn("Base branch |", report)
+
+    def test_report_shows_base_column_and_headline(self):
+        head = self.result(interop="pass", fallback="fail")
+        base = self.result(interop="fail", fallback="pass")
+        head["comparison"] = pqlitmus.compare_results(head, base)
+        report = pqlitmus.render_markdown(head)
+        self.assertIn("this PR introduces 1 new failure(s), fixes 1 failure(s).", report)
+        self.assertIn("| Check | Result | Base branch | What happened |", report)
+        self.assertIn("(fixed by this PR)", report)
+        self.assertIn("(new in this PR)", report)
+
+    def test_report_without_changes(self):
+        head = self.result(interop="pass")
+        head["comparison"] = pqlitmus.compare_results(head, self.result(interop="pass"))
+        self.assertIn("no check changed its result", pqlitmus.render_markdown(head))
+
+
 class ConfigTest(unittest.TestCase):
     def test_valid(self):
         data = pqlitmus.parse_config_text(

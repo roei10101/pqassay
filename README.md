@@ -161,6 +161,27 @@ pqlitmus rejects a build context or Dockerfile that resolves (after following
 symlinks) outside the pull request checkout, and the source-line hints ignore
 symlinks.
 
+#### Show what the pull request changed
+
+In secure mode the base revision is already checked out, so pqlitmus can run
+the same checks on it and compare:
+
+```yaml
+      - uses: roei10101/pqlitmus@main
+        with:
+          source: .pqlitmus-pr
+          compare-base: "true"
+```
+
+The report then opens with a line such as "Compared with the base branch, this
+PR introduces 1 new failure(s), fixes 2 failure(s)" and adds a Base branch
+column to the table. Failures that already exist on the base branch are listed
+as such, so a reviewer can tell a regression from an old problem. The pass or
+fail result still depends only on the pull request's own checks, and if the
+base branch cannot be checked (for example, it has no `pqlitmus.yml` yet) the
+comparison is left out. This roughly doubles the run time. The base revision is
+built from the base branch's own code, which is trusted in this mode.
+
 ### Simple: `pull_request`
 
 ```yaml
