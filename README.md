@@ -104,6 +104,17 @@ python3 checks/pqproof.py --config path/to/pqproof.yml
 - `docker build` itself has network access (to install packages), as in any
   CI build.
 
+## Reference images
+
+The reference peers are built from `reference/*/Dockerfile`. To save time, a
+run first tries to pull a prebuilt copy from
+`ghcr.io/roei10101/pqproof/<image>:<tag>`, where the tag is a hash of that
+image's build directory. A pulled image is therefore always built from the
+same Dockerfile as the one in the checkout. If the tag does not exist (or the
+package is not public), the image is built locally. `--no-pull` always builds.
+The images are published by `.github/workflows/publish-reference.yml` on
+pushes to `main`.
+
 ## Examples
 
 Every check ships with a broken example that it must catch. The self-test
