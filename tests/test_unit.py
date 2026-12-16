@@ -478,6 +478,16 @@ class ResultSchemaTest(unittest.TestCase):
     def test_full_result_matches_schema(self):
         self.assertEqual(self.validate(json.loads(json.dumps(self.sample()))), [])
 
+    def test_ssh_result_matches_schema(self):
+        import ssh_kex
+        probe = ssh_kex.SshProbe(peer="openssh-10", peer_args=[])
+        probe.server_kex = ["curve25519-sha256"]
+        check = pqlitmus.asdict(ssh_kex.check_ssh_interop(probe))
+        result = {"schema_version": 1, "tool": "pqlitmus", "overall": "fail",
+                  "scope": "test", "checks": [check],
+                  "environment": {"openssh-10": "OpenSSH_10.2p1"}}
+        self.assertEqual(self.validate(json.loads(json.dumps(result))), [])
+
     def test_error_result_matches_schema(self):
         result = {"schema_version": 1, "tool": "pqlitmus", "overall": "error",
                   "scope": "test", "error": "boom", "checks": []}
@@ -490,6 +500,42 @@ class ResultSchemaTest(unittest.TestCase):
         del result["checks"][1]["probe"]
         errors = self.validate(json.loads(json.dumps(result)))
         self.assertEqual(len(errors), 3, errors)
+
+
+class BuildRetryTest(unittest.TestCase):
+    def setUp(self):
+        self.calls = []
+        self.saved = (pqlitmus.docker, pqlitmus.MIRROR_SYNC_WAIT_S, pqlitmus.time.sleep)
+        pqlitmus.MIRROR_SYNC_WAIT_S = 0
+        pqlitmus.time.sleep = lambda s: None
+
+    def tearDown(self):
+        pqlitmus.docker, pqlitmus.MIRROR_SYNC_WAIT_S, pqlitmus.time.sleep = self.saved
+
+    def fake_docker(self, failures):
+        def docker(*args, **kwargs):
+            self.calls.append(args)
+            if failures:
+                raise pqlitmus.InfraError(failures.pop(0))
+        pqlitmus.docker = docker
+
+    def test_retries_a_mirror_sync(self):
+        self.fake_docker(["docker build failed:\nFile has unexpected size (1 != 2). "
+                          "Mirror sync in progress?"])
+        pqlitmus.build_image("t", Path("."))
+        self.assertEqual(len(self.calls), 2)
+
+    def test_gives_up_after_the_retries(self):
+        self.fake_docker(["Hash Sum mismatch"] * 5)
+        with self.assertRaises(pqlitmus.InfraError):
+            pqlitmus.build_image("t", Path("."))
+        self.assertEqual(len(self.calls), pqlitmus.MIRROR_SYNC_RETRIES + 1)
+
+    def test_does_not_retry_a_real_build_error(self):
+        self.fake_docker(["error: server.c:3: expected ';'"])
+        with self.assertRaises(pqlitmus.InfraError):
+            pqlitmus.build_image("t", Path("."))
+        self.assertEqual(len(self.calls), 1)
 
 
 class ConfigTest(unittest.TestCase):

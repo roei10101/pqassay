@@ -1,0 +1,4 @@
+Port 2222
+HostKey /app/ssh_host_ed25519_key
+PidFile none
+UsePAM no
