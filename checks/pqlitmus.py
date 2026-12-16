@@ -1087,11 +1087,30 @@ def run_client_app(network: str, app_image: str, ca_dir: Path) -> tuple[int, str
     return proc.returncode, proc.stdout + proc.stderr
 
 
-def run_client_probe(network: str, peer_image: str, peer: str, server_args: list[str],
+def run_client_probe(peer_image: str, peer: str, server_args: list[str],
                      app_image: str, server_dir: Path, ca_dir: Path) -> Probe:
-    """Start a reference server, let the application connect once, read the trace."""
+    """Start a reference server, let the application connect once, read the trace.
+
+    Every probe gets its own network. The reference server always has the
+    same alias, and on a shared network Docker's DNS can briefly still
+    resolve it to the previous probe's removed container, which makes the
+    application hang or talk to nothing.
+    """
     probe = Probe(peer=peer, peer_args=server_args, role="client")
-    name = f"pqlitmus-server-{uuid.uuid4().hex[:12]}"
+    run_id = uuid.uuid4().hex[:12]
+    network, name = f"pqlitmus-{run_id}", f"pqlitmus-server-{run_id}"
+    docker("network", "create", "--internal", network)
+    try:
+        return _run_client_probe_on(network, name, probe, peer_image, server_args,
+                                    app_image, server_dir, ca_dir)
+    finally:
+        docker("rm", "--force", name, check=False)
+        docker("network", "rm", network, check=False)
+
+
+def _run_client_probe_on(network: str, name: str, probe: Probe, peer_image: str,
+                         server_args: list[str], app_image: str, server_dir: Path,
+                         ca_dir: Path) -> Probe:
     docker("run", "--detach", "--name", name, "--network", network,
            "--network-alias", SERVER_HOST, "--cap-drop", "ALL",
            "--security-opt", "no-new-privileges",
@@ -1102,13 +1121,10 @@ def run_client_probe(network: str, peer_image: str, peer: str, server_args: list
            "s_server", "-accept", str(SERVER_PORT), "-www", "-trace",
            "-cert", "/pqlitmus/cert.pem", "-key", "/pqlitmus/key.pem", *server_args,
            timeout=60)
-    try:
-        wait_for_listening_server(name)
-        app_exit, app_output = run_client_app(network, app_image, ca_dir)
-        trace = docker("logs", name, check=False)
-        fill_client_probe(probe, trace.stdout + trace.stderr, app_exit, app_output)
-    finally:
-        docker("rm", "--force", name, check=False)
+    wait_for_listening_server(name)
+    app_exit, app_output = run_client_app(network, app_image, ca_dir)
+    trace = docker("logs", name, check=False)
+    fill_client_probe(probe, trace.stdout + trace.stderr, app_exit, app_output)
     return probe
 
 
@@ -1143,28 +1159,34 @@ def fill_client_peer_probe(probe: Probe, server_output: str, app_exit: int,
     probe.raw_tail = "\n".join(server_output.strip().splitlines()[-25:])
 
 
-def run_client_peer_probe(network: str, profile: PeerProfile, app_image: str,
+def run_client_peer_probe(profile: PeerProfile, app_image: str,
                           server_dir: Path, ca_dir: Path) -> Probe:
-    """Start a peer matrix server, let the application connect once, read its report."""
+    """Start a peer matrix server, let the application connect once, read its report.
+
+    Like run_client_probe, every probe gets its own network.
+    """
     probe = Probe(peer=profile.id, peer_args=list(profile.args), role="client")
     settings = " ".join([*profile.env, *profile.args]) or "default settings"
     probe.peer_desc = f"{profile.label} (`{settings}`)"
-    name = f"pqlitmus-server-{uuid.uuid4().hex[:12]}"
+    run_id = uuid.uuid4().hex[:12]
+    network, name = f"pqlitmus-{run_id}", f"pqlitmus-server-{run_id}"
     env_args = [arg for pair in profile.env for arg in ("--env", pair)]
-    docker("run", "--detach", "--name", name, "--network", network,
-           "--network-alias", SERVER_HOST, "--cap-drop", "ALL",
-           "--security-opt", "no-new-privileges", "--read-only", "--tmpfs", "/tmp",
-           "--volume", f"{server_dir}:/pqlitmus:ro", *env_args,
-           peer_image_tag(profile.image), "-accept", str(SERVER_PORT),
-           "-cert", "/pqlitmus/cert.pem", "-key", "/pqlitmus/key.pem", *profile.args,
-           timeout=60)
+    docker("network", "create", "--internal", network)
     try:
+        docker("run", "--detach", "--name", name, "--network", network,
+               "--network-alias", SERVER_HOST, "--cap-drop", "ALL",
+               "--security-opt", "no-new-privileges", "--read-only", "--tmpfs", "/tmp",
+               "--volume", f"{server_dir}:/pqlitmus:ro", *env_args,
+               peer_image_tag(profile.image), "-accept", str(SERVER_PORT),
+               "-cert", "/pqlitmus/cert.pem", "-key", "/pqlitmus/key.pem", *profile.args,
+               timeout=60)
         wait_for_listening_server(name)
         app_exit, app_output = run_client_app(network, app_image, ca_dir)
         output = docker("logs", name, check=False)
         fill_client_peer_probe(probe, output.stdout + output.stderr, app_exit, app_output)
     finally:
         docker("rm", "--force", name, check=False)
+        docker("network", "rm", network, check=False)
     return probe
 
 
@@ -1182,31 +1204,25 @@ def make_server_certificate(ref_image: str, server_dir: Path, ca_dir: Path) -> N
 
 
 def run_client_role(ref_image: str, legacy_image: str, app_image: str) -> list[CheckResult]:
-    network = f"pqlitmus-{uuid.uuid4().hex[:12]}"
     with tempfile.TemporaryDirectory(prefix="pqlitmus-") as tmp:
         server_dir, ca_dir = Path(tmp) / "server", Path(tmp) / "ca"
         server_dir.mkdir()
         ca_dir.mkdir()
         make_server_certificate(ref_image, server_dir, ca_dir)
-        docker("network", "create", "--internal", network)
-        try:
-            started = time.monotonic()
-            interop = run_client_probe(network, ref_image, "reference",
-                                       ["-groups", HYBRID_GROUP], app_image, server_dir, ca_dir)
-            fallback = run_client_probe(network, legacy_image, "legacy", [], app_image,
-                                        server_dir, ca_dir)
-            # A single tuple with client preference: the client's own order decides.
-            downgrade = run_client_probe(network, ref_image, "reference",
-                                         ["-groups", f"{HYBRID_GROUP}:X25519:P-256"],
-                                         app_image, server_dir, ca_dir)
-            log(f"client role: OpenSSL probes finished in {time.monotonic() - started:.1f}s")
-            started = time.monotonic()
-            # Sequential: every reference server uses the same host name.
-            peer_probes = [run_client_peer_probe(network, prof, app_image, server_dir, ca_dir)
-                           for prof in CLIENT_PEER_PROFILES]
-            log(f"client role: peer matrix finished in {time.monotonic() - started:.1f}s")
-        finally:
-            docker("network", "rm", network, check=False)
+        started = time.monotonic()
+        interop = run_client_probe(ref_image, "reference",
+                                   ["-groups", HYBRID_GROUP], app_image, server_dir, ca_dir)
+        fallback = run_client_probe(legacy_image, "legacy", [], app_image,
+                                    server_dir, ca_dir)
+        # A single tuple with client preference: the client's own order decides.
+        downgrade = run_client_probe(ref_image, "reference",
+                                     ["-groups", f"{HYBRID_GROUP}:X25519:P-256"],
+                                     app_image, server_dir, ca_dir)
+        log(f"client role: OpenSSL probes finished in {time.monotonic() - started:.1f}s")
+        started = time.monotonic()
+        peer_probes = [run_client_peer_probe(prof, app_image, server_dir, ca_dir)
+                       for prof in CLIENT_PEER_PROFILES]
+        log(f"client role: peer matrix finished in {time.monotonic() - started:.1f}s")
     checks = [check_client_interop(interop), check_client_fallback(fallback),
               check_client_downgrade(downgrade)]
     checks += [check_peer(prof, probe) for prof, probe in zip(CLIENT_PEER_PROFILES, peer_probes)]
@@ -1263,10 +1279,70 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
 
 
 # --------------------------------------------------------------------------
+# Base-branch comparison
+# --------------------------------------------------------------------------
+
+FAILING = {"fail"}
+
+
+def compare_results(head: dict, base: dict) -> dict:
+    """Classify each head check against the same check on the base branch.
+
+    change is one of: "new-failure" (failing now, not failing on the base),
+    "fixed" (failing on the base, not failing now), "still-failing",
+    "unchanged" (not failing on either side), or "new-check" (no such
+    check on the base, e.g. a role that the base configuration lacks).
+    """
+    if base.get("overall") == "error":
+        return {"base_overall": "error", "error": base.get("error", "unknown error"),
+                "changes": {}, "counts": {}}
+    base_status = {c["id"]: c["status"] for c in base.get("checks", [])}
+    changes: dict[str, dict] = {}
+    counts: dict[str, int] = {}
+    for check in head.get("checks", []):
+        before = base_status.get(check["id"])
+        now_failing = check["status"] in FAILING
+        if before is None:
+            change = "new-check"
+        elif now_failing and before not in FAILING:
+            change = "new-failure"
+        elif not now_failing and before in FAILING:
+            change = "fixed"
+        elif now_failing:
+            change = "still-failing"
+        else:
+            change = "unchanged"
+        changes[check["id"]] = {"base": before, "change": change}
+        counts[change] = counts.get(change, 0) + 1
+    return {"base_overall": base.get("overall"), "changes": changes, "counts": counts}
+
+
+# --------------------------------------------------------------------------
 # Report
 # --------------------------------------------------------------------------
 
 ICONS = {"pass": "✅ Pass", "fail": "❌ Fail", "warn": "⚠️ Warning", "error": "⛔ Error"}
+
+
+CHANGE_NOTES = {"new-failure": " (new in this PR)", "fixed": " (fixed by this PR)"}
+
+
+def _comparison_headline(comparison: dict) -> str:
+    if comparison.get("base_overall") == "error":
+        return ("Comparison with the base branch: not available, because the checks "
+                "could not run on the base branch.")
+    counts = comparison.get("counts", {})
+    parts = []
+    if counts.get("new-failure"):
+        parts.append(f"introduces {counts['new-failure']} new failure(s)")
+    if counts.get("fixed"):
+        parts.append(f"fixes {counts['fixed']} failure(s)")
+    if counts.get("still-failing"):
+        parts.append(f"leaves {counts['still-failing']} failure(s) that already exist "
+                     "on the base branch")
+    if not parts:
+        return "Compared with the base branch: no check changed its result."
+    return "Compared with the base branch, this PR " + ", ".join(parts) + "."
 
 
 def render_markdown(result: dict) -> str:
@@ -1279,6 +1355,9 @@ def render_markdown(result: dict) -> str:
     else:
         out.append("**Result: ⛔ pqlitmus could not run the checks.** Nothing was verified.")
     out.append("")
+    comparison = result.get("comparison")
+    if comparison and overall != "error":
+        out += [_comparison_headline(comparison), ""]
     out.append(f"Scope: {result['scope']}."
                + (" Strict mode is on." if result.get("strict") else ""))
     out.append("")
@@ -1287,9 +1366,20 @@ def render_markdown(result: dict) -> str:
         out += ["```", result.get("error", "unknown error"), "```", ""]
         return "\n".join(out) + "\n"
 
-    out += ["| Check | Result | What happened |", "| --- | --- | --- |"]
-    for c in result["checks"]:
-        out.append(f"| {c['title']} | {ICONS[c['status']]} | {c['summary']} |")
+    changes = comparison.get("changes", {}) if comparison else {}
+    if changes:
+        out += ["| Check | Result | Base branch | What happened |",
+                "| --- | --- | --- | --- |"]
+        for c in result["checks"]:
+            entry = changes.get(c["id"], {})
+            before = ICONS.get(entry.get("base"), "not run")
+            note = CHANGE_NOTES.get(entry.get("change"), "")
+            out.append(f"| {c['title']} | {ICONS[c['status']]}{note} | {before} | "
+                       f"{c['summary']} |")
+    else:
+        out += ["| Check | Result | What happened |", "| --- | --- | --- |"]
+        for c in result["checks"]:
+            out.append(f"| {c['title']} | {ICONS[c['status']]} | {c['summary']} |")
     out.append("")
 
     problems = [c for c in result["checks"] if c["status"] != "pass"]
@@ -1338,6 +1428,21 @@ def render_markdown(result: dict) -> str:
     return "\n".join(out) + "\n"
 
 
+def run_base_checks(args: argparse.Namespace, run_tag: str) -> dict:
+    """Run the same checks on the base checkout. Never raises: a base branch
+    that cannot be checked only disables the comparison."""
+    log("running the checks on the base branch for comparison")
+    try:
+        base_cfg = load_config(args.config)
+        return run_checks(base_cfg, args.ref_image, args.legacy_image,
+                          {"server": f"pqlitmus/app-under-test:base-server-{run_tag}",
+                           "client": f"pqlitmus/app-under-test:base-client-{run_tag}"},
+                          build=True, allow_pull=not args.no_pull)
+    except (ConfigError, InfraError) as exc:
+        log(f"base branch checks could not run: {str(exc).splitlines()[0]}")
+        return {"overall": "error", "error": str(exc)}
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--config", default="pqlitmus.yml", type=Path,
@@ -1345,6 +1450,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--source", type=Path, default=None,
                     help="secure mode: directory with a checkout of the code under test; "
                          "the config file is read from the current (trusted) checkout")
+    ap.add_argument("--compare-base", action="store_true",
+                    help="with --source: also run the checks on the base checkout (the "
+                         "current directory) and report what the pull request changed")
     ap.add_argument("--json-out", type=Path, help="write the JSON result here")
     ap.add_argument("--markdown-out", type=Path, help="write the Markdown report here")
     ap.add_argument("--ref-image", default="pqlitmus/reference:openssl-3.5")
@@ -1369,6 +1477,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.no_build and not args.app_image:
         ap.error("--no-build requires --app-image")
+    if args.compare_base and (args.source is None or args.no_build):
+        ap.error("--compare-base requires --source and cannot be used with --no-build")
     run_tag = uuid.uuid4().hex[:12]
     try:
         cfg = load_config(args.config, args.source)
@@ -1382,6 +1492,9 @@ def main(argv: list[str] | None = None) -> int:
                             {"server": server_image, "client": client_image},
                             build=not args.no_build, allow_pull=not args.no_pull)
         code = 0 if result["overall"] == "pass" else 1
+        if args.compare_base:
+            result["comparison"] = compare_results(
+                result, run_base_checks(args, run_tag))
     except (ConfigError, InfraError) as exc:
         kind = "configuration error" if isinstance(exc, ConfigError) else "error"
         result = {"tool": "pqlitmus", "overall": "error",
