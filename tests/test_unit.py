@@ -596,6 +596,82 @@ class BuildRetryTest(unittest.TestCase):
         self.assertEqual(len(self.calls), 1)
 
 
+class ConfigSchemaTest(unittest.TestCase):
+    """schema/pqlitmus.schema.json (for editors) must agree with the loader."""
+
+    def setUp(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import schema_check
+        self.validate = schema_check.validate
+        self.schema = json.loads((ROOT / "schema" / "pqlitmus.schema.json").read_text())
+
+    @staticmethod
+    def typed(value):
+        # The loader's YAML subset keeps scalars as strings; editors see YAML types.
+        if isinstance(value, dict):
+            return {k: ConfigSchemaTest.typed(v) for k, v in value.items()}
+        if value in ("true", "false"):
+            return value == "true"
+        return int(value) if value.isdigit() else value
+
+    def test_every_example_config_matches_the_schema(self):
+        configs = sorted((ROOT / "examples").glob("*/pqlitmus*.yml")) + [ROOT / "demo" / "pqlitmus.yml"]
+        self.assertGreater(len(configs), 20)
+        for config in configs:
+            data = self.typed(pqlitmus.parse_config_text(config.read_text()))
+            self.assertEqual(self.validate(data, self.schema), [], str(config))
+
+    def test_schema_lists_the_same_keys_as_the_loader(self):
+        props = self.schema["properties"]
+        self.assertEqual(set(props), pqlitmus.TOP_LEVEL_KEYS)
+        for role, keys in pqlitmus.ROLE_KEYS.items():
+            ref = props[role]["$ref"].rsplit("/", 1)[1]
+            self.assertEqual(set(self.schema["$defs"][ref]["properties"]), keys, role)
+
+    def test_schema_rejects_what_the_loader_rejects(self):
+        bad = [{"version": 1, "server": {"port": 1}},
+               {"version": 0, "server": {"port": 70000}},
+               {"version": 0, "server": {"dockerfile": "Dockerfile"}},
+               {"version": 0, "client": {"port": 4433}},
+               {"version": 0, "strict": "yes", "client": {}},
+               {"version": 0, "sever": {"port": 1}}]
+        for data in bad:
+            self.assertNotEqual(self.validate(data, self.schema), [], data)
+
+
+class ConfigErrorMessageTest(unittest.TestCase):
+    def load(self, text):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "Dockerfile").write_text("FROM scratch\n")
+            path = Path(d) / "pqlitmus.yml"
+            path.write_text(text)
+            with self.assertRaises(pqlitmus.ConfigError) as ctx:
+                pqlitmus.load_config(path)
+            return str(ctx.exception)
+
+    def test_duplicate_sections_are_rejected(self):
+        msg = self.load("version: 0\nserver:\n  port: 1\nserver:\n  port: 2\n")
+        self.assertEqual(msg, "line 4: duplicate key 'server'")
+
+    def test_duplicate_keys_in_a_section_are_rejected(self):
+        msg = self.load("version: 0\nserver:\n  port: 1\n  port: 2\n")
+        self.assertEqual(msg, "line 4: duplicate key 'port'")
+
+    def test_suggests_the_closest_top_level_key(self):
+        msg = self.load("version: 0\nsever:\n  port: 1\n")
+        self.assertIn("'sever' (did you mean 'server'?)", msg)
+
+    def test_suggests_the_closest_section_key(self):
+        msg = self.load("version: 0\nserver:\n  prot: 4433\n")
+        self.assertIn("unknown keys in 'server': 'prot' (did you mean 'port'?)", msg)
+        self.assertIn("Allowed: context, dockerfile, port", msg)
+
+    def test_client_has_no_port(self):
+        msg = self.load("version: 0\nclient:\n  port: 4433\n")
+        self.assertIn("unknown keys in 'client': 'port'", msg)
+
+
 class ConfigTest(unittest.TestCase):
     def test_valid(self):
         data = pqlitmus.parse_config_text(
