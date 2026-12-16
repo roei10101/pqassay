@@ -14,6 +14,10 @@ permissions:
 
 jobs:
   pqproof:
+    # Only demo pull requests (branches named demo/...) are migrations of the
+    # demo app. Other pull requests that touch demo/ would check the
+    # unmigrated baseline, which is expected to fail.
+    if: startsWith(github.head_ref, 'demo/')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
