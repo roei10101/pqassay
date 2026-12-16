@@ -48,11 +48,30 @@ server is also tested against these clients, one report row each:
 A failed handshake, TLS 1.2 or a classical group for a hybrid-capable client
 is a failure. For a client without post-quantum support, a failed handshake
 is a failure and TLS 1.2 or an unrecognised group is a warning. Every peer is
-a small `tls-probe` program under `reference/` that performs one handshake and
-prints one line of JSON (`ok`, `version`, `group`, `hello_retry_request`,
-`error`); it runs in the same isolated container setup as the OpenSSL peers.
+a small `tls-probe` program under `reference/` that acts as a client
+(`-connect`) or a server (`-accept`) and prints one line of JSON per handshake
+(`ok`, `version`, `group`, `hello_retry_request`, `error`); it runs in the same
+isolated container setup as the OpenSSL peers.
 The Java probe reads the negotiated group from the JDK's own handshake debug
 log, because JSSE has no API for it.
+
+### Peer matrix (application as a client)
+
+The same TLS stacks also run as servers, and the client application connects
+to each of them once, one report row each:
+
+| Server | Version | Must get | Why it is in the matrix |
+| --- | --- | --- | --- |
+| Go `crypto/tls`, default settings | Go 1.27.5 | `X25519MLKEM768` over TLS 1.3 | imposes its own preference for the hybrid group, with a HelloRetryRequest if needed |
+| Go `crypto/tls`, `GODEBUG=tlsmlkem=0` | Go 1.27.5 | a classical group over TLS 1.3 | a Go server that has not migrated; only X25519 and P-256/384/521 |
+| rustls, default settings (aws-lc-rs) | rustls 0.23.49 | `X25519MLKEM768` over TLS 1.3 | imposes its own order (X25519MLKEM768, P-384, X25519, P-256) |
+| rustls, `X25519:secp256r1:secp384r1` | rustls 0.23.49 | a classical group over TLS 1.3 | a rustls server that has not migrated; no X448 or ffdhe groups |
+| Java (SunJSSE), default settings | Java 27.0.1 | `X25519MLKEM768` over TLS 1.3 | follows the client's order of groups |
+| Java (SunJSSE), default settings | Java 21.0.13 LTS | a classical group over TLS 1.3 | the most widely deployed JDK; no post-quantum groups |
+
+The rules are those of the server-role matrix, plus the rule shared by all
+client-role checks: the application's exit code must agree with what the
+server saw.
 
 Application as a client:
 
@@ -374,6 +393,7 @@ Client role:
 | `client-broken-downgrade` | `X25519:X25519MLKEM768:P-256` | hybrid preference fails |
 | `client-broken-interop` | `MLKEM768:X25519:P-256` (pure ML-KEM) | interop and hybrid preference fail |
 | `client-broken-ignores-errors` | `X25519MLKEM768`, always exits 0 | fallback fails despite exit code 0 |
+| `client-broken-openssl-only-fallback` | `X25519MLKEM768:X448` | all OpenSSL checks pass; the Go and rustls servers without PQC are unreachable (only the peer matrix catches it) |
 | `client-hostile-output` | `X25519MLKEM768`, prints text that tries to break out of the report and issue workflow commands | fallback fails; the text shows up only inside a code block |
 
 SSH server role (OpenSSH servers unless noted):
@@ -431,8 +451,6 @@ SSH client role (OpenSSH clients):
 - In simple mode, pull requests from forks get no comment (secure mode
   comments on them). Secure mode has not yet been exercised on a real fork
   pull request.
-- The TLS peer matrix covers the server role only. In the client role the
-  application is still tested against OpenSSL servers only.
 - BoringSSL (Chrome) is not in the peer matrix yet.
 - Not covered yet: ML-DSA signatures, liboqs as a peer, and known-answer
   tests (ACVP, Wycheproof).
