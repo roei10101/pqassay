@@ -18,6 +18,9 @@ import urllib.error
 import urllib.request
 
 MARKER = "<!-- pqlitmus-report -->"
+# Comments written before the project was renamed from pqproof; they are
+# updated in place instead of leaving a stale report next to a new one.
+LEGACY_MARKERS = ("<!-- pqproof-report -->",)
 
 
 def api(method, url, token, body=None):
@@ -54,7 +57,7 @@ def main():
             if not comments:
                 break
             existing = next((c for c in comments
-                             if c.get("body", "").startswith(MARKER)), None)
+                             if c.get("body", "").startswith((MARKER, *LEGACY_MARKERS))), None)
             page += 1
         if existing:
             api("PATCH", f"{base}/repos/{repo}/issues/comments/{existing['id']}",
