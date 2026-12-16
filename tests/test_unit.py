@@ -41,6 +41,16 @@ class ParseSClientTest(unittest.TestCase):
         self.assertEqual(p.protocol, "TLSv1.3")
         self.assertEqual(p.group, "X25519")
 
+    def test_nist_curve_on_3_0_and_3_5(self):
+        # For NIST curves s_client prints "ECDH, prime256v1, 256 bits" and
+        # 3.5 prints no "Negotiated TLS1.3 group" line.
+        for name, peer in (("s_client-3.0-p256-ok.txt", "legacy"),
+                           ("s_client-3.5-p256-ok.txt", "reference")):
+            p = probe_from_fixture(name, peer=peer)
+            self.assertTrue(p.handshake_ok, name)
+            self.assertEqual(p.group, "prime256v1", name)
+            self.assertIn(p.group, pqlitmus.CLASSICAL_GROUPS)
+
     def test_failed_handshake_is_not_success(self):
         # s_client still prints "Protocol: TLSv1.3" here; it must not count.
         p = probe_from_fixture("s_client-3.0-handshake-failure.txt", peer="legacy")
