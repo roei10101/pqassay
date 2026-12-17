@@ -42,7 +42,7 @@ production, because the bugs are between two TLS stacks, not inside one:
 
 Scanners that inspect a deployed host see one handshake with one client.
 pqassay runs the whole matrix before the change is merged, whether a person
-or an AI migration agent wrote it.
+or an AI migration agent wrote it ([how to gate agent pull requests](docs/ai-agents.md)).
 
 ## What it checks
 
@@ -152,6 +152,8 @@ The full list is in [docs/checks.md](docs/checks.md#known-limitations).
 - [docs/quickstart.md](docs/quickstart.md): nginx in five minutes
 - [docs/monitoring.md](docs/monitoring.md): scheduled checks of a live endpoint,
   with an issue while it fails
+- [docs/ai-agents.md](docs/ai-agents.md): gating migrations written by AI coding
+  agents
 - [CHANGELOG.md](CHANGELOG.md)
 
 ## License
