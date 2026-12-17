@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Mutation corpus: does pqlitmus catch every server misconfiguration?
+"""Mutation corpus: does pqlitmus catch every TLS misconfiguration?
 
-Builds one image per mutant in tests/mutants/mutants.json (the server of
-examples/good-migration with one key exchange setting changed), runs the TLS
-server checks on it and compares with what the mutant is expected to break.
+Builds one image per mutant in tests/mutants/<corpus>/mutants.json and runs
+the TLS checks on it. The server corpus is the server of
+examples/good-migration with one key exchange setting changed; the client
+corpus is the client of examples/client-good-migration, changed the same way.
+Each result is compared with what the mutant is expected to break.
 The expectations come from how the real clients behave, written down per
 mutant, not from pqlitmus's own output.
 
@@ -29,7 +31,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-MUTANTS_DIR = ROOT / "tests" / "mutants"
+MUTANTS_ROOT = ROOT / "tests" / "mutants"
+CORPORA = ("server", "client")
 sys.path.insert(0, str(ROOT / "checks"))
 import pqlitmus  # noqa: E402
 
@@ -37,15 +40,16 @@ REF = "pqlitmus/reference:openssl-3.5"
 LEGACY = "pqlitmus/legacy:openssl-3.0"
 JOBS = int(os.environ.get("PQLITMUS_TEST_JOBS", "4"))
 SETTINGS = {"groups": "TLS_GROUPS", "server_preference": "SERVER_PREFERENCE",
-            "min_proto": "MIN_PROTO", "max_proto": "MAX_PROTO"}
+            "min_proto": "MIN_PROTO", "max_proto": "MAX_PROTO",
+            "always_exit_zero": "ALWAYS_EXIT_ZERO"}
 
 
 def say(message: str) -> None:
     print(message, flush=True)
 
 
-def load_mutants() -> list[dict]:
-    mutants = json.loads((MUTANTS_DIR / "mutants.json").read_text())["mutants"]
+def load_mutants(mutants_dir: Path) -> list[dict]:
+    mutants = json.loads((mutants_dir / "mutants.json").read_text())["mutants"]
     names = [m["name"] for m in mutants]
     if len(names) != len(set(names)):
         raise SystemExit("mutant names must be unique")
@@ -82,6 +86,8 @@ def judge(mutant: dict, statuses: dict[str, str], allow_missing: bool) -> tuple[
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--corpus", choices=CORPORA, default="server",
+                    help="which role's corpus to run (default: server)")
     ap.add_argument("--only", nargs="*", help="run only these mutants")
     ap.add_argument("--runner", default=str(ROOT / "checks" / "pqlitmus.py"),
                     help=argparse.SUPPRESS)  # local experiments with a patched runner
@@ -90,18 +96,22 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--markdown-out", type=Path, help="write the confusion matrix here")
     args = ap.parse_args(argv)
 
-    mutants = load_mutants()
+    mutants_dir = MUTANTS_ROOT / args.corpus
+    mutants = load_mutants(mutants_dir)
     if args.only:
         mutants = [m for m in mutants if m["name"] in args.only]
     started = time.monotonic()
-    cfg = pqlitmus.load_config(MUTANTS_DIR / "pqlitmus.yml")
+    cfg = pqlitmus.load_config(mutants_dir / "pqlitmus.yml")
     for name in pqlitmus.required_reference_images(cfg):
         tag = {"reference": REF, "legacy": LEGACY}.get(name) or pqlitmus.peer_image_tag(name)
         pqlitmus.ensure_reference_image(name, tag, allow_pull=True)
 
+    def image(m):
+        return f"pqlitmus-mutant/{args.corpus}-{m['name']}"
+
     def build(m):
         build_args = {SETTINGS[k]: str(v) for k, v in m.items() if k in SETTINGS}
-        pqlitmus.build_image(f"pqlitmus-mutant/{m['name']}", MUTANTS_DIR, build_args=build_args)
+        pqlitmus.build_image(image(m), mutants_dir, build_args=build_args)
 
     with ThreadPoolExecutor(max_workers=JOBS) as pool:
         list(pool.map(build, mutants))
@@ -111,9 +121,9 @@ def main(argv: list[str] | None = None) -> int:
         def run(m):
             out = Path(tmp) / f"{m['name']}.json"
             subprocess.run([sys.executable, args.runner, "--no-build",
-                            "--config", str(MUTANTS_DIR / "pqlitmus.yml"),
+                            "--config", str(mutants_dir / "pqlitmus.yml"),
                             "--ref-image", REF, "--legacy-image", LEGACY,
-                            "--app-image", f"pqlitmus-mutant/{m['name']}",
+                            "--app-image", image(m),
                             "--json-out", str(out)], capture_output=True, text=True)
             result = json.loads(out.read_text())
             if result["overall"] == "error":
@@ -131,7 +141,7 @@ def main(argv: list[str] | None = None) -> int:
     bad = 0
     for m, cell, problems, statuses in rows:
         counts[cell] = counts.get(cell, 0) + 1
-        failing = ", ".join(sorted(c.removeprefix("server.") for c, s in statuses.items()
+        failing = ", ".join(sorted(c.removeprefix(args.corpus + ".") for c, s in statuses.items()
                                    if s == "fail")) or "none"
         lines.append(f"| `{m['name']}` | {m['breaks']} | {m['expect']} | {cell} | {failing} |")
         if cell in ("missed", "false alarm", "error") or problems:
@@ -143,7 +153,7 @@ def main(argv: list[str] | None = None) -> int:
                         for k in ("caught", "missed", "false alarm", "passed", "error"))
     say(f"{len(rows)} mutants: {summary}; {time.monotonic() - started:.0f}s")
     if args.markdown_out:
-        args.markdown_out.write_text("## Mutation corpus\n\n" + summary + "\n\n"
+        args.markdown_out.write_text(f"## Mutation corpus ({args.corpus})\n\n" + summary + "\n\n"
                                      + "\n".join(lines) + "\n", encoding="utf-8")
     return 1 if bad else 0
 
