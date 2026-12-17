@@ -43,7 +43,10 @@ class VectorTest(unittest.TestCase):
                                   "mlkem1024-keygen": 100, "mlkem1024-encaps": 269,
                                   "mlkem1024-decaps": 202,
                                   "mlkem512-keygen": 100, "mlkem512-encaps": 261,
-                                  "mlkem512-decaps": 200, "x25519": 518})
+                                  "mlkem512-decaps": 200, "x25519": 518,
+                                  "x25519mlkem768-decaps": 24, "x25519mlkem768-encaps": 23,
+                                  "mlkem768x25519-sha256-decaps": 24,
+                                  "mlkem768x25519-sha256-encaps": 23})
 
     def test_every_size_has_its_own_operations(self):
         ops = {c.request["op"] for c in CASES}
@@ -74,6 +77,75 @@ class VectorTest(unittest.TestCase):
             path.write_text(json.dumps(data))
             with self.assertRaises(kat.VectorError):
                 kat.load_vectors(copy)
+
+
+class CombinerTest(unittest.TestCase):
+    """The hybrid combiner suites (kat/vectors/combiner)."""
+
+    def responses(self, suite_id, transform=None):
+        out = {}
+        for c in CASES:
+            if c.suite.id != suite_id:
+                continue
+            resp = answer(c)
+            if transform and "k" in resp:
+                resp["k"] = transform(resp["k"])
+            out[c.request["id"]] = resp
+        return out
+
+    def test_requests(self):
+        decaps = next(c for c in CASES if c.suite.id == "x25519mlkem768-decaps")
+        self.assertEqual(set(decaps.request), {"id", "op", "seed", "x25519_private", "share"})
+        self.assertEqual(decaps.request["op"], "x25519mlkem768.decaps")
+        encaps = next(c for c in CASES if c.suite.id == "mlkem768x25519-sha256-encaps")
+        self.assertEqual(set(encaps.request),
+                         {"id", "op", "client_share", "m", "x25519_private"})
+        self.assertEqual(set(encaps.expected), {"server_share", "k"})
+
+    def test_right_answers_pass(self):
+        for suite in ("x25519mlkem768-decaps", "x25519mlkem768-encaps",
+                      "mlkem768x25519-sha256-decaps", "mlkem768x25519-sha256-encaps"):
+            result = evaluate(suite, self.responses(suite))
+            self.assertEqual(result.status, "pass", suite)
+            self.assertEqual(result.probe["peer"], "combiner")
+            self.assertIn("OpenSSL 3.5", result.probe["peer_desc"])
+
+    def test_swapped_order_fails(self):
+        # X25519 secret first: the mistake the TLS combiner check exists for.
+        def swap(k):
+            return k[64:] + k[:64]
+        result = evaluate("x25519mlkem768-decaps",
+                          self.responses("x25519mlkem768-decaps", swap))
+        self.assertEqual(result.status, "fail")
+        self.assertIn("20 of 24 test vectors failed", result.summary)
+        self.assertIn("wrong k", result.probe["errors"][0])
+
+    def test_low_order_key_must_be_refused(self):
+        responses = self.responses("mlkem768x25519-sha256-decaps")
+        for c in CASES:
+            if c.suite.id == "mlkem768x25519-sha256-decaps" and "LowOrderPublic" in c.flags:
+                responses[c.request["id"]] = {"id": c.request["id"], "k": "00" * 32}
+        result = evaluate("mlkem768x25519-sha256-decaps", responses)
+        self.assertEqual(result.status, "fail")
+        self.assertIn("2 invalid inputs accepted", result.summary)
+
+    def test_label_names_combiner_vectors_only_when_used(self):
+        wy = evaluate("x25519", {c.request["id"]: answer(c) for c in CASES
+                                 if c.suite.id == "x25519"})
+        comb = evaluate("x25519mlkem768-decaps", self.responses("x25519mlkem768-decaps"))
+        self.assertNotIn("combiner", kat.vectors_label([wy]))
+        self.assertIn("combiner", kat.vectors_label([wy, comb]))
+
+    def test_modified_combiner_file_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = Path(tmp) / "c"
+            shutil.copytree(kat.COMBINER_DIR, copy)
+            path = copy / "x25519mlkem768_test.json"
+            data = json.loads(path.read_text())
+            data["testGroups"][0]["tests"][0]["k"] = "00" * 64
+            path.write_text(json.dumps(data))
+            with self.assertRaises(kat.VectorError):
+                kat.load_vectors(combiner_directory=copy)
 
 
 class JudgeTest(unittest.TestCase):
