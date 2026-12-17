@@ -198,6 +198,23 @@ class TemplateTest(unittest.TestCase):
         self.assertEqual(self.changes("main.go", 'package main\nvar s = "tlsmlkem=0"\n'
                                                  "// tlsmlkem=0\n"), [])
 
+    def test_dockerfile_godebug(self):
+        for old, new in (("ENV GODEBUG=tlsmlkem=0", "ENV GODEBUG=tlsmlkem=1"),
+                         ("ENV GODEBUG=x509sha1=1,tlsmlkem=0,http2client=0",
+                          "ENV GODEBUG=x509sha1=1,tlsmlkem=1,http2client=0"),
+                         ('ENV PORT=8443 GODEBUG="tlsmlkem=0"', 'ENV PORT=8443 GODEBUG="tlsmlkem=1"'),
+                         ("ENV GODEBUG tlsmlkem=0", "ENV GODEBUG tlsmlkem=1")):
+            with self.subTest(line=old):
+                [c] = self.changes("Dockerfile", old + "\n")
+                self.assertEqual((c.template, c.new), ("dockerfile-godebug-tlsmlkem", [new]))
+        # Already on, a variable, a RUN line, a comment, or not a Dockerfile: left alone.
+        for name, line in (("Dockerfile", "ENV GODEBUG=tlsmlkem=1"), ("Dockerfile", "ENV GODEBUG=$X"),
+                           ("Dockerfile", "RUN GODEBUG=tlsmlkem=0 go test ./..."),
+                           ("Dockerfile", "# ENV GODEBUG=tlsmlkem=0"),
+                           ("notes.yml", "ENV GODEBUG=tlsmlkem=0")):
+            with self.subTest(name=name, line=line):
+                self.assertEqual(self.changes(name, line + "\n"), [])
+
     def test_go_mod_is_searched(self):
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "go.mod").write_text("go 1.23\n")
