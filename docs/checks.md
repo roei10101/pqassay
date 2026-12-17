@@ -338,7 +338,8 @@ or SSH key exchange configuration.
   group; for SSH, only key exchange, with
   OpenSSH, Go `x/crypto/ssh`, Dropbear, PuTTY (client only) and libssh as
   reference implementations.
-- For TLS 1.2 handshakes in the client role, the group is not reported.
+- For TLS 1.2 handshakes in the client role, finite-field DHE groups are
+  not reported (TLS 1.2 sends the raw parameters, not a group name).
 - In simple mode, pull requests from forks get a comment only through the
   fork comment workflow, and that comment shows results without the
   explanations. Neither secure mode nor the fork comment workflow has been

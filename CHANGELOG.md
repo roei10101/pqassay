@@ -109,6 +109,9 @@ First public version. Everything below is tested by an example in
   throwaway CA instead of a self-signed one, so clients that refuse a CA
   certificate as the server's own (rustls/webpki) can connect, and P-384
   and P-521 in OpenSSL 3.0 traces are recognised as classical groups.
+- Client role: a TLS 1.2 handshake now reports its exact version and the
+  ECDHE group from the ServerKeyExchange ("Connected, but with TLSv1.2
+  (secp256r1)") instead of "TLSv1.2 or older" without a group.
 
 ### Not covered yet
 
