@@ -107,6 +107,8 @@ REFERENCE_IMAGES = {
     "openssl-4.1": ReferenceImage("openssl-4.1"),
     # QUIC (HTTP/3): quic-go, used only when pqassay.yml sets quic-port.
     "quic-go": ReferenceImage("quic-go"),
+    # gRPC client role (pqassay.yml client "grpc: true"): grpc-go server.
+    "grpc-go": ReferenceImage("grpc-go"),
     # SSH: OpenSSH clients (and, for the SSH client role, servers).
     "openssh-10": ReferenceImage("openssh-10"),
     "openssh-9.6": ReferenceImage("openssh-9.6"),
@@ -338,6 +340,8 @@ class RoleConfig:
     # TLS client role only: the application is a QUIC (HTTP/3) client,
     # pqassay.yml "quic: true".
     quic: bool = False
+    # TLS client role only: the application is a gRPC client, "grpc: true".
+    grpc: bool = False
     # Server roles only: seconds to wait for the application to accept TCP
     # connections after its container starts (pqassay.yml "startup-timeout").
     startup_timeout: int = READY_TIMEOUT_S
@@ -483,9 +487,17 @@ def _load_role(base: Path, root: Path, name: str, section: object,
     if quic_raw not in ("true", "false"):
         raise ConfigError(f"'{name}.quic' must be true or false")
     quic = quic_raw == "true"
-    if quic and (require_group or require_signature or client_certificate):
-        raise ConfigError(f"'{name}.quic: true' cannot be combined with require-group, "
-                          "require-signature or client-certificate yet")
+    grpc_raw = str(section.get("grpc", "false")).lower()
+    if grpc_raw not in ("true", "false"):
+        raise ConfigError(f"'{name}.grpc' must be true or false")
+    grpc = grpc_raw == "true"
+    for key, on in (("quic", quic), ("grpc", grpc)):
+        if on and (require_group or require_signature or client_certificate):
+            raise ConfigError(f"'{name}.{key}: true' cannot be combined with require-group, "
+                              "require-signature or client-certificate yet")
+    if quic and grpc:
+        raise ConfigError(f"'{name}': quic and grpc cannot both be true (gRPC over HTTP/3 "
+                          "is not covered)")
     startup_timeout = READY_TIMEOUT_S
     if "startup-timeout" in section:
         raw = section["startup-timeout"]
@@ -500,7 +512,8 @@ def _load_role(base: Path, root: Path, name: str, section: object,
     return RoleConfig(dockerfile=dockerfile, context=context, port=port,
                       require_group=require_group, require_signature=require_signature,
                       client_certificate=client_certificate == "required",
-                      quic_port=quic_port, quic=quic, startup_timeout=startup_timeout)
+                      quic_port=quic_port, quic=quic, grpc=grpc,
+                      startup_timeout=startup_timeout)
 
 
 TOP_LEVEL_KEYS = {"version", "server", "client", "ssh-server", "ssh-client", "kat", "strict"}
@@ -508,7 +521,7 @@ TOP_LEVEL_KEYS = {"version", "server", "client", "ssh-server", "ssh-client", "ka
 ROLE_KEYS = {"server": {"dockerfile", "context", "port", "require-group", "require-signature",
                         "startup-timeout", "client-certificate", "quic-port"},
              "client": {"dockerfile", "context", "require-group", "require-signature",
-                        "client-certificate", "quic"},
+                        "client-certificate", "quic", "grpc"},
              "ssh-server": {"dockerfile", "context", "port", "startup-timeout"},
              "ssh-client": {"dockerfile", "context"},
              "kat": {"dockerfile", "context"}}
@@ -3029,22 +3042,34 @@ def run_client_role(ref_image: str, legacy_image: str, app_image: str,
     return checks
 
 
-# QUIC client role (pqassay.yml client "quic: true"): quic-go HTTP/3
-# servers, one per probe, with these -groups (None: Go's defaults, which
-# offer X25519MLKEM768 first and keep the classical groups).
-QUIC_CLIENT_PROBES = (("quic-interop", HYBRID_GROUP),
-                      ("quic-fallback", "X25519:secp256r1"),
-                      ("quic-downgrade", None))
+# Client roles against a Go reference server (pqassay.yml client
+# "quic: true" or "grpc: true"): the application connects to a quic-go
+# HTTP/3 server or a grpc-go server, one per probe, with these -groups
+# (None: Go's defaults, which offer X25519MLKEM768 first and keep the
+# classical groups).
+GO_SERVER_PROBES = (("interop", HYBRID_GROUP),
+                    ("fallback", "X25519:secp256r1"),
+                    ("downgrade", None))
+# kind -> (reference image, server description, transport in titles)
+GO_SERVER_KINDS = {"quic": ("quic-go", "quic-go HTTP/3 server", "QUIC (HTTP/3)"),
+                   "grpc": ("grpc-go", "grpc-go server", "gRPC")}
+GO_SERVER_HINTS = {
+    "quic": "With quic-go, leave tls.Config.CurvePreferences unset (Go 1.24 or later) or put "
+            "tls.X25519MLKEM768 in it.",
+    "grpc": "grpcio (gRPC core) offers it by default from 1.83 (1.82 and older offer only "
+            "P-256); grpc-go follows Go's crypto/tls defaults (since Go 1.24).",
+}
 
 
-def run_quic_client_probe(app_image: str, groups: str | None, server_dir: Path,
-                          ca_dir: Path) -> Probe:
-    """Start a quic-go HTTP/3 server, let the application connect once and
-    read the server's JSON line for the first QUIC connection."""
+def run_go_server_client_probe(kind: str, app_image: str, groups: str | None,
+                               server_dir: Path, ca_dir: Path) -> Probe:
+    """Start a Go reference server of kind, let the application connect once
+    and read the server's JSON line for the first completed handshake."""
+    image, server_desc, _ = GO_SERVER_KINDS[kind]
     args = ["-groups", groups] if groups else []
-    probe = Probe(peer="quic-go-server", peer_args=args, role="client")
-    probe.peer_desc = ("quic-go HTTP/3 server" + (f" accepting only {groups.replace(':', ', ')}"
-                                                   if groups else ", default settings"))
+    probe = Probe(peer=f"{image}-server", peer_args=args, role="client")
+    probe.peer_desc = server_desc + (f" accepting only {groups.replace(':', ', ')}"
+                                     if groups else ", default settings")
     run_id = uuid.uuid4().hex[:12]
     network, name = f"pqassay-{run_id}", f"pqassay-server-{run_id}"
     docker("network", "create", "--internal", network)
@@ -3052,7 +3077,7 @@ def run_quic_client_probe(app_image: str, groups: str | None, server_dir: Path,
         docker("run", "--detach", "--name", name, "--network", network,
                "--network-alias", SERVER_HOST, "--cap-drop", "ALL",
                "--security-opt", "no-new-privileges", "--read-only",
-               "--volume", f"{server_dir}:/pqassay:ro", peer_image_tag("quic-go"),
+               "--volume", f"{server_dir}:/pqassay:ro", peer_image_tag(image),
                "-accept", str(SERVER_PORT), "-cert", "/pqassay/cert.pem",
                "-key", "/pqassay/key.pem", *args, timeout=60)
         wait_for_listening_server(name)
@@ -3063,74 +3088,80 @@ def run_quic_client_probe(app_image: str, groups: str | None, server_dir: Path,
         docker("network", "rm", network, check=False)
     probe.app_exit = app_exit
     probe.app_output = "\n".join(app_output.strip().splitlines()[-25:])
-    lines = [ln for ln in logs.stdout.splitlines() if ln.startswith("{")]
-    if lines:
-        parse_probe_json(lines[0], probe)
-        probe.raw_tail = "\n".join(lines[:5] + logs.stderr.strip().splitlines()[-10:])
-        if len(lines) > 1:
-            groups_seen = []
-            for ln in lines[1:]:
-                try:
-                    groups_seen.append(json.loads(ln).get("group") or "unknown")
-                except json.JSONDecodeError:
-                    pass
-            probe.other_groups = groups_seen
+    results = []
+    for line in logs.stdout.splitlines():
+        if line.startswith("{"):
+            try:
+                results.append(json.loads(line))
+            except json.JSONDecodeError:
+                pass
+    completed = [r for r in results if isinstance(r, dict) and r.get("ok") is True]
+    probe.raw_tail = "\n".join(logs.stdout.strip().splitlines()[:5]
+                               + logs.stderr.strip().splitlines()[-10:])
+    if completed:
+        parse_probe_json(json.dumps(completed[0]), probe)
+        probe.other_groups = [r.get("group") or "unknown" for r in completed[1:]]
     else:
-        probe.errors.append("the server saw no completed QUIC handshake from the application")
-        probe.raw_tail = logs.stderr.strip()[-2000:]
+        failed = [str(r.get("error")) for r in results if isinstance(r, dict) and r.get("error")]
+        probe.errors.append(f"the server saw no completed handshake from the application"
+                            + (f" ({failed[0]})" if failed else ""))
     return probe
 
 
-def check_quic_client(check: str, groups: str | None, p: Probe) -> CheckResult:
-    """Judge one QUIC client-role probe (see QUIC_CLIENT_PROBES)."""
-    titles = {"quic-interop": f"Client: QUIC (HTTP/3) interoperability ({HYBRID_GROUP} only)",
-              "quic-fallback": "Client: QUIC (HTTP/3) server without PQC",
-              "quic-downgrade": "Client: QUIC (HTTP/3) default server gets the hybrid group"}
+def check_go_server_client(kind: str, check: str, p: Probe) -> CheckResult:
+    """Judge one client-role probe against a Go reference server."""
+    _, _, transport = GO_SERVER_KINDS[kind]
+    titles = {"interop": f"Client: {transport} interoperability ({HYBRID_GROUP} only)",
+              "fallback": f"Client: {transport} server without PQC",
+              "downgrade": f"Client: {transport} default server gets the hybrid group"}
     common = _client_outcome(p)
     if common:
         status, summary, details = common
     elif not p.handshake_ok:
         status = "fail"
-        summary = f"Could not connect to a {p.peer_desc[0].lower() + p.peer_desc[1:]}."
+        summary = f"Could not connect to a {p.peer_desc}."
         details = {
-            "quic-interop": f"The application does not offer {HYBRID_GROUP} over QUIC. With "
-                            "quic-go, leave tls.Config.CurvePreferences unset (Go 1.24 or "
-                            "later) or put tls.X25519MLKEM768 in it.",
-            "quic-fallback": "The application offers no classical group over QUIC, so it "
-                             "cannot reach HTTP/3 servers that have not migrated.",
-            "quic-downgrade": "The application could not connect to a default quic-go server.",
+            "interop": f"The application does not offer {HYBRID_GROUP} over {transport}. "
+                       + GO_SERVER_HINTS[kind],
+            "fallback": f"The application offers no classical group over {transport}, so it "
+                        "cannot reach servers that have not migrated.",
+            "downgrade": f"The application could not connect to a default {p.peer_desc[:-len(', default settings')]}.",
         }[check] + (f" {p.errors[0][0].upper()}{p.errors[0][1:]}." if p.errors else "")
-    elif check == "quic-fallback":
-        status, summary, details = ("pass", f"Connected over QUIC with {p.group}"
+    elif check == "fallback":
+        status, summary, details = ("pass", f"Connected over {transport} with {p.group}"
                                     + (" after a HelloRetryRequest." if p.hello_retry_request
                                        else "."), "")
     elif _is_hybrid(p.group):
-        status, summary, details = "pass", f"QUIC handshake completed with {HYBRID_GROUP}.", ""
+        status = "pass"
+        summary = f"{transport} handshake completed with {HYBRID_GROUP}."
+        details = ""
     else:
         status = "fail"
-        summary = f"Negotiated {p.group or 'an unknown group'} over QUIC, not {HYBRID_GROUP}."
-        details = ("A default quic-go server, which supports the hybrid group, got a classical "
-                   "group: the application does not offer the hybrid group over QUIC.")
-    return CheckResult(f"client.{check}", titles[check], status, summary, details, asdict(p))
+        summary = f"Negotiated {p.group or 'an unknown group'} over {transport}, not {HYBRID_GROUP}."
+        details = (f"A default Go server, which supports the hybrid group, got a classical "
+                   f"group: the application does not offer the hybrid group over {transport}. "
+                   + GO_SERVER_HINTS[kind])
+    return CheckResult(f"client.{kind}-{check}", titles[check], status, summary, details,
+                       asdict(p))
 
 
-def run_quic_client_role(app_image: str, ref_image: str) -> list[CheckResult]:
-    """The application as a QUIC (HTTP/3) client: it connects once per probe
-    to a quic-go HTTP/3 server ($PQASSAY_HOST, UDP $PQASSAY_PORT) that
-    trusts the throwaway CA in $PQASSAY_CA_FILE."""
+def run_go_server_client_role(kind: str, app_image: str, ref_image: str) -> list[CheckResult]:
+    """The application as a QUIC (HTTP/3) or gRPC client: it connects once per
+    probe to a Go reference server ($PQASSAY_HOST, $PQASSAY_PORT, UDP for
+    QUIC) whose certificate the throwaway CA in $PQASSAY_CA_FILE issued."""
     with tempfile.TemporaryDirectory(prefix="pqassay-") as tmp:
         server_dir, ca_dir = Path(tmp) / "server", Path(tmp) / "ca"
         server_dir.mkdir()
         ca_dir.mkdir()
         make_server_certificate(ref_image, server_dir, ca_dir)
         started = time.monotonic()
-        with ThreadPoolExecutor(max_workers=len(QUIC_CLIENT_PROBES)) as pool:
+        with ThreadPoolExecutor(max_workers=len(GO_SERVER_PROBES)) as pool:
             probes = list(pool.map(
-                lambda c: run_quic_client_probe(app_image, c[1], server_dir, ca_dir),
-                QUIC_CLIENT_PROBES))
-        log(f"client role: QUIC probes finished in {time.monotonic() - started:.1f}s")
-    return [check_quic_client(check, groups, p)
-            for (check, groups), p in zip(QUIC_CLIENT_PROBES, probes)]
+                lambda c: run_go_server_client_probe(kind, app_image, c[1], server_dir, ca_dir),
+                GO_SERVER_PROBES))
+        log(f"client role: {kind} probes finished in {time.monotonic() - started:.1f}s")
+    return [check_go_server_client(kind, check, p)
+            for (check, _), p in zip(GO_SERVER_PROBES, probes)]
 
 
 def ssh_peer_images(prefix: str) -> dict[str, str]:
@@ -3161,6 +3192,8 @@ def required_reference_images(cfg: Config) -> list[str]:
     if (cfg.server is not None and cfg.server.quic_port) or (cfg.client is not None
                                                               and cfg.client.quic):
         names += sorted({prof.image for prof in QUIC_PEER_PROFILES})
+    if cfg.client is not None and cfg.client.grpc:
+        names.append("grpc-go")
     if cfg.ssh_server is not None or cfg.ssh_client is not None:
         names += list(SSH_PEER_NAMES)
     return names
@@ -3200,8 +3233,9 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                                                  app_images["server"], cfg.strict)
         checks += server_checks
         roles.append("server")
-    if cfg.client is not None and cfg.client.quic:
-        checks += run_quic_client_role(app_images["client"], ref_image)
+    if cfg.client is not None and (cfg.client.quic or cfg.client.grpc):
+        checks += run_go_server_client_role("quic" if cfg.client.quic else "grpc",
+                                            app_images["client"], ref_image)
         roles.append("client")
     elif cfg.client is not None:
         checks += run_client_role(ref_image, legacy_image, app_images["client"],
