@@ -1656,6 +1656,16 @@ Received Frame: Handshake done
         self.assertIn("The client saw: the server closed", c.details)
         self.assertEqual(pqassay.check_quic_fallback(p).status, "fail")
 
+    def test_quic_go_peer_only_with_quic_port(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "Dockerfile").write_text("FROM scratch\n")
+            path = Path(d) / "pqassay.yml"
+            path.write_text("version: 0\nserver:\n  port: 443\n")
+            self.assertNotIn("quic-go", pqassay.required_reference_images(pqassay.load_config(path)))
+            path.write_text("version: 0\nserver:\n  port: 443\n  quic-port: 443\n")
+            self.assertIn("quic-go", pqassay.required_reference_images(pqassay.load_config(path)))
+
     def test_no_answer(self):
         p = self.parse("Sent TLS Record\n    ClientHello, Length=1426\nSent Datagram\n")
         self.assertFalse(p.handshake_ok)

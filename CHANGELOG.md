@@ -12,7 +12,9 @@ section of a version as its release notes, so every release needs one.
 - QUIC (HTTP/3) checks in the server role (`quic-port`):
   `server.quic-interop`, `server.quic-downgrade` and `server.quic-fallback`,
   run with OpenSSL 3.5's QUIC client; the report says how many Initial
-  datagrams the hybrid ClientHello took. New example configs
+  datagrams the hybrid ClientHello took. A quic-go peer
+  (`server.peer.quic-go-default`, `server.peer.quic-go-classical`) joins the
+  peer matrix for the QUIC port. New example configs
   `caddy-good/pqassay.quic.yml` and `caddy-broken-curves/pqassay.quic.yml`.
 - Mutual TLS in the server role (`client-certificate: required`): the
   application gets throwaway client CAs in `$PQASSAY_CLIENT_CA_FILE`, every
