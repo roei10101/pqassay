@@ -1,0 +1,6 @@
+# Same as pqlitmus.yml, with strict mode: warnings become failures.
+version: 0
+strict: true
+client:
+  dockerfile: Dockerfile
+  context: .
