@@ -25,7 +25,9 @@
     "ssh-weak-no-ntru/pqassay.strict.yml": "verified",
     "ssh-client-broken-downgrade": "verified",
     "kat-broken-seed-order": "none",
-    "bun-broken-ecdh-curve": "verified"
+    "bun-broken-ecdh-curve": "verified",
+    "php-apache-broken-bookworm": "verified",
+    "ruby-puma-broken-bookworm": "verified"
   },
   "changes": {
     "baseline": [
@@ -328,6 +330,16 @@
         ]
       }
     ],
+    "php-apache-broken-bookworm": [
+      {
+        "path": "examples/php-apache-broken-bookworm/Dockerfile",
+        "line": 6,
+        "template": "image-debian-trixie",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/php:8.5-apache-trixie@sha256:<new digest>"
+        ]
+      }
+    ],
     "php-apache-broken-curves": [
       {
         "path": "examples/php-apache-broken-curves/httpd.conf",
@@ -335,6 +347,24 @@
         "template": "apache-sslopensslconfcmd",
         "new": [
           "    SSLOpenSSLConfCmd Curves \"X25519MLKEM768 / X25519:prime256v1:secp384r1\""
+        ]
+      }
+    ],
+    "ruby-puma-broken-bookworm": [
+      {
+        "path": "examples/ruby-puma-broken-bookworm/Dockerfile",
+        "line": 8,
+        "template": "image-debian-trixie",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/ruby:4.0-trixie@sha256:<new digest> AS build"
+        ]
+      },
+      {
+        "path": "examples/ruby-puma-broken-bookworm/Dockerfile",
+        "line": 20,
+        "template": "image-debian-trixie",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/ruby:4.0-slim-trixie@sha256:<new digest>"
         ]
       }
     ],
@@ -432,6 +462,14 @@
         "new": [
           "  ecdhCurve: \"X25519MLKEM768 / X25519:prime256v1:secp384r1\","
         ]
+      },
+      {
+        "path": "examples/node-https-broken-ecdh-curve/Dockerfile",
+        "line": 15,
+        "template": "image-debian-trixie",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/node:24-trixie-slim@sha256:<new digest>"
+        ]
       }
     ],
     "bun-broken-ecdh-curve": [
@@ -451,6 +489,14 @@
         "template": "openssl-source-group-list",
         "new": [
           "  ecdhCurve: \"X25519MLKEM768 / X25519:prime256v1:secp384r1\","
+        ]
+      },
+      {
+        "path": "examples/node-tls-client-broken-ecdh-curve/Dockerfile",
+        "line": 4,
+        "template": "image-debian-trixie",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/node:24-trixie-slim@sha256:<new digest>"
         ]
       }
     ],

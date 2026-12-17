@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT / "checks"))
 
 import pqassay  # noqa: E402
 import autofix  # noqa: E402
+import image_bump  # noqa: E402
 import suggest  # noqa: E402
 import fork_comment  # noqa: E402
 
@@ -70,7 +71,8 @@ class ExampleChangesTest(InRepo):
             if status == "verified":
                 self.assertIn(key, EXPECTED["changes"], key)
                 verified_templates |= {c["template"] for c in EXPECTED["changes"][key]}
-        templates = set(autofix.TLS_TEMPLATES) | set(autofix.SSH_TEMPLATES)
+        templates = (set(autofix.TLS_TEMPLATES) | set(autofix.SSH_TEMPLATES)
+                     | set(image_bump.UPGRADES))
         self.assertEqual(templates - verified_templates, set())
 
     def test_fixes_are_stable(self):
@@ -306,6 +308,105 @@ class ProposeTest(InRepo):
         report = autofix.render(fixes)
         self.assertIn("````````diff", report)
         self.assertIn("`a?b/c`", "\n".join(report))
+
+
+class ImageBumpTest(unittest.TestCase):
+    PINNED = "sha256:" + "a" * 64
+    NEW = "sha256:" + "b" * 64
+
+    def test_parse_ref(self):
+        ref = image_bump.parse_ref(f"localhost:5000/team/php:8.5-apache-bookworm@{self.PINNED}")
+        self.assertEqual((ref.name, ref.tag, ref.digest),
+                         ("localhost:5000/team/php", "8.5-apache-bookworm", self.PINNED))
+        self.assertEqual(image_bump.parse_ref("ubuntu").tag, None)
+        self.assertIsNone(image_bump.parse_ref("php:8@sha256:short"))
+
+    def test_debian_trixie(self):
+        f = image_bump.debian_trixie
+        self.assertEqual(f("ruby", "4.0-slim-bookworm"), "ruby:4.0-slim-trixie".split(":")[1])
+        self.assertEqual(f("node", "24-bookworm-slim"), "24-trixie-slim")
+        self.assertIsNone(f("php", "8.5-apache"))
+        self.assertIsNone(f("x", "notbookwormish"))
+
+    def test_from_lines(self):
+        lines = ["ARG REG=mirror.gcr.io/library",
+                 f"FROM --platform=linux/amd64 ${{REG}}/php:8.5-bookworm@{self.PINNED} AS base",
+                 "RUN true", "FROM base", "FROM php:8.5-cli-bookworm"]
+        found = image_bump.find_upgrades(lines)
+        self.assertEqual([(i, new) for i, _, new, _, _ in found], [
+            (1, "FROM --platform=linux/amd64 ${REG}/php:8.5-trixie@"
+                + image_bump.DIGEST_PLACEHOLDER + " AS base"),
+            (4, "FROM php:8.5-cli-trixie")])
+        self.assertEqual(image_bump.arg_defaults(lines), {"REG": "mirror.gcr.io/library"})
+
+    def test_lookup_names(self):
+        regs = ["mirror.gcr.io/library", "public.ecr.aws/docker/library"]
+        self.assertEqual(image_bump.lookup_names("${PQASSAY_BASE_REGISTRY}/php", {}, regs),
+                         ["mirror.gcr.io/library/php", "public.ecr.aws/docker/library/php"])
+        self.assertEqual(image_bump.lookup_names("php", {}, regs),
+                         ["php", "mirror.gcr.io/library/php", "public.ecr.aws/docker/library/php"])
+        self.assertEqual(image_bump.lookup_names("${UNKNOWN}/php", {}, regs), [])
+        self.assertEqual(image_bump.lookup_names("${R}/php", {"R": "ghcr.io/o"}, regs),
+                         ["ghcr.io/o/php"])
+
+    def change(self, lookup=("a:1", "b:1")):
+        return autofix.Change("Dockerfile", 1, 1, ["FROM x:bookworm@" + self.PINNED],
+                              ["FROM x:trixie@" + image_bump.DIGEST_PLACEHOLDER],
+                              "image-debian-trixie", "e", lookup=list(lookup))
+
+    def test_pins_are_resolved_or_the_change_is_dropped(self):
+        asked = []
+
+        def resolver(ref):
+            asked.append(ref)
+            return self.NEW if ref == "b:1" else None
+        done, dropped = autofix.resolve_pins([self.change()], resolver)
+        self.assertEqual(asked, ["a:1", "b:1"])
+        self.assertEqual(done[0].new, ["FROM x:trixie@" + self.NEW])
+        self.assertEqual(dropped, [])
+        done, dropped = autofix.resolve_pins([self.change()], lambda ref: "sha256:bad")
+        self.assertEqual(done, [])
+        self.assertIn("could not look up the digest", dropped[0])
+
+
+class ImageFixTest(InRepo):
+    KEY = "php-apache-broken-bookworm"
+
+    def test_image_upgrade_is_verified_with_the_new_digest(self):
+        cfg = example_config(self.KEY)
+        result = failed_result(EXAMPLES[self.KEY]["checks"])
+        digest = "sha256:" + "c" * 64
+
+        def run(fixed_cfg, suffix):
+            text = fixed_cfg.server.dockerfile.read_text()
+            self.assertIn(f"php:8.5-apache-trixie@{digest}", text)
+            return failed_result({cid: "pass" for cid in EXAMPLES[self.KEY]["checks"]})
+        fixes = autofix.propose(cfg, result, run, resolve_digest=lambda ref: digest)
+        self.assertEqual(fixes["status"], "verified")
+        self.assertNotIn("lookup", fixes["changes"][0])
+        self.assertIn(digest, fixes["patch"])
+
+    def test_no_digest_no_fix(self):
+        cfg = example_config(self.KEY)
+        fixes = autofix.propose(cfg, failed_result(EXAMPLES[self.KEY]["checks"]),
+                                lambda c, s: self.fail("must not run"),
+                                resolve_digest=lambda ref: None)
+        self.assertEqual(fixes["status"], "none")
+        self.assertIn("could not look up the digest", fixes["message"])
+
+    def test_configuration_is_tried_before_the_image(self):
+        key = "node-https-broken-ecdh-curve"
+        cfg = example_config(key)
+        runs = []
+
+        def run(fixed_cfg, suffix):
+            runs.append(fixed_cfg.server.dockerfile.read_text())
+            return failed_result({cid: "pass" for cid in EXAMPLES[key]["checks"]})
+        fixes = autofix.propose(cfg, failed_result(EXAMPLES[key]["checks"]), run,
+                                resolve_digest=lambda ref: "sha256:" + "d" * 64)
+        self.assertEqual(len(runs), 1)
+        self.assertNotIn("trixie", runs[0])
+        self.assertEqual([c["template"] for c in fixes["changes"]], ["openssl-source-group-list"])
 
 
 class SuggestTest(unittest.TestCase):
