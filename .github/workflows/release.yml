@@ -62,6 +62,12 @@ jobs:
   self-test:
     needs: verify
     uses: ./.github/workflows/self-test.yml
+    # A called workflow cannot have more permissions than its caller
+    # grants; the self-test's action-signed-evidence job signs a test pack.
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
 
   release:
     needs: [verify, self-test]

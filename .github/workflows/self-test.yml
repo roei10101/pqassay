@@ -181,6 +181,58 @@ jobs:
           echo "$alerts" | head -c 2000
           exit 1
 
+  action-signed-evidence:
+    # sign: "true" must attest the evidence pack, and the pack must verify
+    # offline with checks/attestation.py against this repository and this
+    # workflow; an edited copy must not. Forks get no OIDC token, so the
+    # job runs only for pushes and pull requests from this repository.
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: pqassay
+        uses: ./
+        with:
+          config: examples/kat-good/pqassay.yml
+          comment: "false"
+          evidence: "true"
+          evidence-artifact-name: pqassay-signed-evidence
+          evidence-retention-days: "7"
+          sign: "true"
+      - name: Verify the signed pack offline
+        env:
+          EVIDENCE: ${{ steps.pqassay.outputs.evidence-path }}
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW: ${{ github.repository }}/.github/workflows/self-test.yml
+        run: |
+          test -f "$EVIDENCE/attestation.sigstore.json"
+          # Fetched once with network access, as an auditor would ...
+          gh attestation trusted-root > "$RUNNER_TEMP/trusted_root.jsonl"
+          # ... then verified without a token.
+          env -u GH_TOKEN python3 checks/attestation.py verify "$EVIDENCE" \
+            --repo "$GITHUB_REPOSITORY" --signer-workflow "$WORKFLOW" \
+            --trusted-root "$RUNNER_TEMP/trusted_root.jsonl"
+          tampered="$RUNNER_TEMP/tampered"
+          cp -r "$EVIDENCE" "$tampered"
+          echo "edited" >> "$tampered/report.md"
+          set +e
+          env -u GH_TOKEN python3 checks/attestation.py verify "$tampered" \
+            --repo "$GITHUB_REPOSITORY" --trusted-root "$RUNNER_TEMP/trusted_root.jsonl"
+          code=$?
+          set -e
+          test "$code" = 1 || { echo "an edited pack gave exit code $code, expected 1"; exit 1; }
+          set +e
+          env -u GH_TOKEN python3 checks/attestation.py verify "$EVIDENCE" \
+            --repo octo-org/not-the-signer --trusted-root "$RUNNER_TEMP/trusted_root.jsonl"
+          code=$?
+          set -e
+          test "$code" = 1 || { echo "a wrong signer repository gave exit code $code, expected 1"; exit 1; }
+
   action-artifact:
     # comment: artifact must upload the result for the fork comment
     # workflow (on pull requests; on pushes the upload is skipped), and the
