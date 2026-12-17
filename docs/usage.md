@@ -117,7 +117,7 @@ pqassay rejects a build context or Dockerfile that resolves (after following
 symlinks) outside the pull request checkout, and the source-line hints ignore
 symlinks.
 
-### Time limit
+## Time limit
 
 Composite actions cannot put `timeout-minutes` on their own steps, so
 pqassay enforces a deadline for the whole run itself: the `timeout-minutes`

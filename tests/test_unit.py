@@ -1291,3 +1291,30 @@ class RunDeadlineTest(unittest.TestCase):
             self.assertEqual(result["overall"], "error")
             self.assertIn("did not finish within 0.02 minutes", result["error"])
             self.assertIn("did not finish", proc.stdout)
+
+
+class ToolVersionTest(unittest.TestCase):
+    def test_action_ref_or_local(self):
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"GITHUB_ACTION_REPOSITORY": "roei10101/pqassay",
+                                          "GITHUB_ACTION_REF": "v0"}):
+            self.assertEqual(pqassay.tool_version(), "roei10101/pqassay@v0")
+        with mock.patch.dict(os.environ, {"GITHUB_ACTION_REPOSITORY": "",
+                                          "GITHUB_ACTION_REF": ""}):
+            self.assertEqual(pqassay.tool_version(), "local checkout")
+        with mock.patch.dict(os.environ, {"GITHUB_ACTION_REPOSITORY": "a/b",
+                                          "GITHUB_ACTION_REF": "x; rm -rf /"}):
+            self.assertEqual(pqassay.tool_version(), "local checkout")
+
+
+class DocsVersionTest(unittest.TestCase):
+    def test_clone_commands_use_the_latest_release(self):
+        import re
+        versions = re.findall(r"^## \[(\d+\.\d+\.\d+)\] - ",
+                              (ROOT / "CHANGELOG.md").read_text(), re.M)
+        self.assertTrue(versions)
+        for doc in ("README.md", "docs/quickstart.md"):
+            tags = re.findall(r"git clone --depth 1 --branch (v\S+) https://github.com/"
+                              r"roei10101/pqassay", (ROOT / doc).read_text())
+            self.assertTrue(tags, doc)
+            self.assertEqual(set(tags), {f"v{versions[0]}"}, doc)
