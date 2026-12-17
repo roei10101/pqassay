@@ -9,7 +9,7 @@ import ecosystem_watch as ew  # noqa: E402
 
 PINS = {"go": "1.27.5", "x-crypto": "0.62.0", "rustls": "0.23.49", "java27": "27.0.1.1_4",
         "java21": "21.0.13.1_2", "libssh": "0.12.2", "boringssl": "a" * 40,
-        "openssl": "3.5.6"}
+        "openssl": "3.5.6", "openssl-newest": "3.6.1"}
 
 
 def feeds(go="1.27.5", crypto="0.62.0", rustls="0.23.49", boring="a" * 40, openssl35="3.5.6"):
@@ -60,7 +60,7 @@ class EcosystemWatchTest(unittest.TestCase):
         self.assertEqual(rows["BoringSSL"].status, "current")
         self.assertEqual(rows["OpenSSL 3.5 LTS"].status, "current")  # 3.6.1 is another series
         self.assertEqual(rows["OpenSSL (newest series)"].latest, "3.6.1")
-        self.assertEqual(rows["OpenSSL (newest series)"].status, "info")
+        self.assertEqual(rows["OpenSSL (newest series)"].status, "current")
         self.assertEqual(rows["OpenSSH (upstream)"].latest, "10.2.1")
         self.assertEqual(rows["Dropbear (upstream)"].latest, "2025.89")
 
@@ -77,6 +77,17 @@ class EcosystemWatchTest(unittest.TestCase):
         self.assertEqual(rows["OpenSSL 3.5 LTS"].status, "update")
         self.assertIn("5 update(s) available.", text)
         self.assertIn("| BoringSSL | aaaaaaaaaaaa | bbbbbbbbbbbb |", text)
+
+    def test_new_openssl_series(self):
+        def get(url):
+            if "openssl/openssl" in url:
+                return [{"tag_name": "openssl-4.0.0"}, {"tag_name": "openssl-3.6.1"},
+                        {"tag_name": "openssl-3.5.6"}]
+            return feeds()(url)
+        rows = {r.component: r for r in ew.collect(get, PINS)}
+        self.assertEqual(rows["OpenSSL (newest series)"].latest, "4.0.0")
+        self.assertEqual(rows["OpenSSL (newest series)"].status, "update")
+        self.assertEqual(rows["OpenSSL 3.5 LTS"].status, "current")
 
     def test_one_failing_feed_does_not_hide_the_others(self):
         def get(url):

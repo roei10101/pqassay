@@ -10,7 +10,8 @@ Markdown table. Exit code 0 if everything is current, 10 if updates exist,
 and 2 if a feed could not be read (the table still lists what was checked).
 
 OpenSSL is built from an upstream release and compared with the newest
-release of the same series (3.5 LTS). Components installed from Ubuntu
+release of the same series (3.5 LTS); the peer matrix's newest-OpenSSL peer
+is compared with the newest release of any series. Components installed from Ubuntu
 packages (OpenSSH, Dropbear, PuTTY) are pinned by base image digest; for them the table shows the newest
 upstream release for information, because a new upstream release reaches
 the reference images only through a newer distribution package.
@@ -90,6 +91,8 @@ def pinned(root: Path = REF) -> dict[str, str]:
         "libssh": _find(root / "libssh" / "Dockerfile", r"LIBSSH_TAG=libssh-(\S+)"),
         "boringssl": _find(root / "boringssl" / "Dockerfile", r"BORINGSSL_COMMIT=([0-9a-f]{40})"),
         "openssl": _find(root / "openssl-3.5" / "Dockerfile", r"OPENSSL_VERSION=(\d+\.\d+\.\d+)"),
+        "openssl-newest": _find(root / "openssl-4.1" / "Dockerfile",
+                                r"OPENSSL_VERSION=(\d+\.\d+\.\d+)"),
     }
 
 
@@ -186,8 +189,9 @@ def collect(get=http_json, pins: dict[str, str] | None = None) -> list[Row]:
          "reference/boringssl; no releases, newest commit on main"),
         ("OpenSSL 3.5 LTS", pins["openssl"], lambda: latest_openssl("3.5", get),
          "reference/openssl-3.5, built from the upstream release"),
-        ("OpenSSL (newest series)", "-", lambda: latest_openssl(get=get),
-         "for information: the reference stays on the 3.5 LTS series"),
+        ("OpenSSL (newest series)", pins["openssl-newest"], lambda: latest_openssl(get=get),
+         "reference/openssl-4.1, the peer matrix's newest OpenSSL; a new series also "
+         "needs a new directory and profile id"),
         ("OpenSSH (upstream)", "-", lambda: github_latest_tag(
             "openssh/openssh-portable", r"V_(\d+)_(\d+)_P(\d+)", get),
          "references use Ubuntu packages 10.2p1, 9.6p1, 8.9p1"),

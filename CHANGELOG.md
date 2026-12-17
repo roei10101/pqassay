@@ -84,6 +84,8 @@ First public version. Everything below is tested by an example in
 - The OpenSSL 3.5 reference is built from the upstream release tarball
   (3.5.10, SHA-256 verified) instead of the Ubuntu package, so it carries no
   distribution patches; the report names the upstream tag it was built from.
+- OpenSSL 4.1.1, the newest series, joins the peer matrix in both roles,
+  built from the upstream release next to the 3.5 LTS reference.
 - Versioned JSON result (`schema/result.schema.json`) and a JSON Schema for
   `pqlitmus.yml` for editor completion; duplicate and misspelled keys are
   errors.

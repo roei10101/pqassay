@@ -97,6 +97,7 @@ server is also tested against these clients, one report row each:
 | Java (SunJSSE), default settings | Java 21.0.13 LTS | a classical group over TLS 1.3 | the most widely deployed JDK; no post-quantum groups |
 | BoringSSL, default settings | commit `7ed38a89a1a4` | `X25519MLKEM768` over TLS 1.3 | the TLS library of Chrome and Android; sends X25519MLKEM768 and X25519 key shares, like Chrome |
 | BoringSSL, `X25519:P-256:P-384` | commit `7ed38a89a1a4` | a classical group over TLS 1.3 | a browser or service that has not enabled post-quantum key exchange |
+| OpenSSL, default settings | OpenSSL 4.1.1 (upstream) | `X25519MLKEM768` over TLS 1.3 | the newest OpenSSL series, whose defaults reach distributions and runtimes next; unlike 3.5 its default client also accepts `SecP256r1MLKEM768` |
 
 A failed handshake, TLS 1.2 or a classical group for a hybrid-capable client
 is a failure. For a client without post-quantum support, a failed handshake
@@ -123,6 +124,7 @@ to each of them once, one report row each:
 | Java (SunJSSE), default settings | Java 21.0.13 LTS | a classical group over TLS 1.3 | the most widely deployed JDK; no post-quantum groups |
 | BoringSSL, default settings | commit `7ed38a89a1a4` | `X25519MLKEM768` over TLS 1.3 | prefers the hybrid group, with a HelloRetryRequest if needed |
 | BoringSSL, `X25519:P-256:P-384` | commit `7ed38a89a1a4` | a classical group over TLS 1.3 | a BoringSSL server that has not migrated |
+| OpenSSL, default settings | OpenSSL 4.1.1 (upstream) | `X25519MLKEM768` over TLS 1.3 | the newest OpenSSL series; prefers the hybrid group in its own tuple, with a HelloRetryRequest if needed |
 
 The rules are those of the server-role matrix, plus the rule shared by all
 client-role checks: the application's exit code must agree with what the
@@ -317,7 +319,8 @@ or SSH key exchange configuration.
 - End-to-end runs of every example against OpenSSL 3.5.10 (built from the
   upstream release),
   OpenSSL 3.0.2 (Ubuntu 22.04), the peer matrix (Go 1.27.5, rustls 0.23.49,
-  Java 27.0.1, Java 21.0.13, BoringSSL 7ed38a89a1a4), and OpenSSH 10.2p1,
+  Java 27.0.1, Java 21.0.13, BoringSSL 7ed38a89a1a4,
+  OpenSSL 4.1.1), and OpenSSH 10.2p1,
   9.6p1 and 8.9p1 (Ubuntu 26.04, 24.04, 22.04), Go `x/crypto/ssh` v0.62.0
   Dropbear 2025.89 and 2020.81, PuTTY 0.83, and libssh 0.12.2 and 0.11.3:
   `python3 tests/run_examples.py`.
