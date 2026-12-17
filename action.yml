@@ -45,6 +45,26 @@ inputs:
       timeout-minutes on their own steps, so this is enforced by pqassay.
     required: false
     default: "12"
+  evidence:
+    description: >-
+      "true": upload an evidence pack for auditors as a workflow artifact
+      (evidence.md with the commit, run, peers, every check and the observed
+      cryptographic inventory, plus the result, report, CBOM, run metadata and
+      SHA256SUMS). The pack is always written; see the evidence-path output.
+    required: false
+    default: "false"
+  evidence-artifact-name:
+    description: >-
+      Name of the evidence artifact. Artifact names must be unique within a
+      workflow run, so set it per job when the action runs more than once.
+    required: false
+    default: pqassay-evidence
+  evidence-retention-days:
+    description: >-
+      Days to keep the evidence artifact (at most what the repository or
+      organization allows).
+    required: false
+    default: "90"
   github-token:
     description: >-
       Token used only to write the PR comment. Needs pull-requests write
@@ -67,6 +87,11 @@ outputs:
       Path of a CycloneDX 1.7 CBOM listing the cryptography observed in the
       handshakes (protocols, key exchange groups, signatures) and what tested it.
     value: ${{ steps.run.outputs.cbom }}
+  evidence-path:
+    description: >-
+      Directory of the evidence pack (evidence.md, result.json, report.md,
+      cbom.json, run.json, SHA256SUMS).
+    value: ${{ steps.run.outputs.evidence }}
 
 runs:
   using: composite
@@ -79,6 +104,9 @@ runs:
         PQASSAY_SOURCE: ${{ inputs.source }}
         PQASSAY_COMPARE_BASE: ${{ inputs.compare-base }}
         PQASSAY_TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}
+        # Recorded in the evidence pack as the pqassay version that ran.
+        PQASSAY_TOOL_REPOSITORY: ${{ github.action_repository }}
+        PQASSAY_TOOL_REF: ${{ github.action_ref }}
       run: |
         set +e
         out_dir="${RUNNER_TEMP}/pqassay"
@@ -106,7 +134,8 @@ runs:
           --timeout-minutes "$PQASSAY_TIMEOUT_MINUTES" \
           --json-out "$out_dir/result.json" \
           --markdown-out "$out_dir/report.md" \
-          --cbom-out "$out_dir/cbom.json"
+          --cbom-out "$out_dir/cbom.json" \
+          --evidence-out "$out_dir/evidence"
         code=$?
         echo "::${stop_marker}::"
         case "$code" in
@@ -120,6 +149,7 @@ runs:
           echo "report=$out_dir/report.md"
           echo "json=$out_dir/result.json"
           echo "cbom=$out_dir/cbom.json"
+          echo "evidence=$out_dir/evidence"
         } >> "$GITHUB_OUTPUT"
 
     - name: Annotate configuration lines
@@ -161,6 +191,15 @@ runs:
         name: pqassay-result
         path: ${{ steps.artifact.outputs.dir }}
         retention-days: 3
+        if-no-files-found: error
+
+    - name: Upload the evidence pack
+      if: ${{ always() && inputs.evidence == 'true' && steps.run.outputs.evidence != '' }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ inputs.evidence-artifact-name }}
+        path: ${{ steps.run.outputs.evidence }}
+        retention-days: ${{ inputs.evidence-retention-days }}
         if-no-files-found: error
 
     - name: Set job result
