@@ -1,0 +1,63 @@
+# Weekly check that the reference peers (Go, Java, rustls, libssh,
+# BoringSSL, ...) are the newest releases. Keeps one open issue,
+# "Reference peer updates available", up to date and closes it when
+# everything is current again. See tools/ecosystem_watch.py.
+name: ecosystem watch
+
+on:
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ecosystem-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compare pinned peers with the newest releases
+        id: watch
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set +e
+          python3 tools/ecosystem_watch.py --markdown-out "$RUNNER_TEMP/watch.md"
+          code=$?
+          cat "$RUNNER_TEMP/watch.md" >> "$GITHUB_STEP_SUMMARY"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          # 0 current, 10 updates available: both are normal results.
+          [ "$code" = 0 ] || [ "$code" = 10 ] || [ "$code" = 2 ]
+      - name: Open, update or close the tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CODE: ${{ steps.watch.outputs.code }}
+        run: |
+          title="Reference peer updates available"
+          number=$(gh issue list --state open --search "\"$title\" in:title" \
+                     --json number,title --jq ".[] | select(.title == \"$title\") | .number" | head -n 1)
+          if [ "$CODE" = 10 ]; then
+            if [ -n "$number" ]; then
+              gh issue edit "$number" --body-file "$RUNNER_TEMP/watch.md"
+            else
+              gh issue create --title "$title" --body-file "$RUNNER_TEMP/watch.md"
+            fi
+          elif [ "$CODE" = 0 ] && [ -n "$number" ]; then
+            gh issue close "$number" --comment "All pinned reference peers are current again."
+          fi
+      - name: Fail if a release feed could not be read
+        if: ${{ steps.watch.outputs.code == '2' }}
+        run: |
+          echo "::error::some release feeds could not be read; see the job summary"
+          exit 1
