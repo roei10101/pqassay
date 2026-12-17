@@ -280,6 +280,8 @@ CONFIG_HINT_PATTERNS = [
     r"ssl_conf_command\s+Groups", r"CurvePreferences", r"ecdh_curve",
     r"SSLOpenSSLConfCmd\s+(Groups|Curves)", r"SSL_OP_CIPHER_SERVER_PREFERENCE",
     r"ServerPreference", r"\bTLS_GROUPS\b",
+    # Erlang/OTP ssl (Elixir, Erlang): TLS 1.3 groups and TLS 1.2 curves.
+    r"supported_groups", r"\beccs\b",
     # SSH: OpenSSH/Dropbear config, Go x/crypto/ssh, libssh, paramiko, Apache MINA.
     r"KexAlgorithms", r"KeyExchanges", r"SSH_BIND_OPTIONS_KEY_EXCHANGE",
     r"SSH_OPTIONS_KEY_EXCHANGE", r"disabled_algorithms", r"setKeyExchangeFactories",
@@ -288,7 +290,7 @@ CONFIG_HINT_PATTERNS = [
 HINT_FILE_NAMES = {"Dockerfile", "sshd_config", "ssh_config"}
 HINT_FILE_SUFFIXES = {
     ".c", ".h", ".cc", ".cpp", ".hpp", ".go", ".rs", ".py", ".java", ".kt",
-    ".js", ".ts", ".rb", ".php", ".cs", ".conf", ".cnf", ".cfg", ".ini",
+    ".js", ".ts", ".rb", ".php", ".cs", ".ex", ".exs", ".erl", ".conf", ".cnf", ".cfg", ".ini",
     ".yml", ".yaml", ".toml", ".json", ".sh", ".env",
 }
 
