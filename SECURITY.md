@@ -16,8 +16,9 @@ first answer within a few days.
 
 ## Supported versions
 
-Until the first release, only `main` is supported. After it, the latest
-release of the current major version gets security fixes.
+Only the latest release gets security fixes. During the 0.x beta that is
+the newest v0.x release (the `v0` tag follows it). From v1.0.0 on, the
+latest release of the current major version is supported.
 
 ## Scope
 
