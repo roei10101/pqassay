@@ -142,7 +142,7 @@ on the command line). It knows the key exchange settings of nginx
 (`SSLOpenSSLConfCmd Curves|Groups`), HAProxy (`ssl-default-bind-curves`,
 `curves` on a `bind` line), `openssl.cnf` (`Groups =`), Caddy (`curves`),
 Envoy (`ecdh_curves`), Traefik and Go (`curvePreferences`,
-`CurvePreferences`, a `go.mod` go line older than 1.24, `tlsmlkem=0`), Node (`ecdhCurve`), Python (`set_ecdh_curve`,
+`CurvePreferences`, a `go.mod` go line older than 1.24, `tlsmlkem=0` in `go.mod`, `//go:debug` or a Dockerfile `ENV GODEBUG`), Node (`ecdhCurve`), Python (`set_ecdh_curve`,
 `set_groups`), Java (`jdk.tls.namedGroups`), Erlang/Elixir
 (`supported_groups`), OpenSSL group lists in C (`#define ...GROUPS`,
 `SSL_CTX_set1_groups_list`) and OpenSSH (`KexAlgorithms`, `-o

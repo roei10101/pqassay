@@ -74,6 +74,8 @@ section of a version as its release notes, so every release needs one.
   default curves have no X25519MLKEM768. pqassay adds `godebug tlsmlkem=1`,
   or flips an explicit `tlsmlkem=0` (`go.mod` or `//go:debug`). Example
   `go-net-http-broken-gomod-1.23`.
+- Verified fixes for `GODEBUG=tlsmlkem=0` set with `ENV` in a Dockerfile.
+  Example `go-net-http-broken-godebug-env`.
 
 ### Fixed
 
