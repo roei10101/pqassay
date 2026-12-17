@@ -17,19 +17,35 @@ First public version. Everything below is tested by an example in
   post-quantum support, no downgrade when both sides support the hybrid
   group, and hybrid preference when the client's first key share is
   classical (warning; failure with `strict: true`).
-- Peer matrix for the server role: Go `crypto/tls` and rustls, each with its
-  default and classical-only settings, plus Java 27 (hybrid support) and
-  Java 21 (none) with their defaults.
-- Application as a TLS client: interoperability, classic fallback and no
-  downgrade against OpenSSL 3.5 and 3.0 reference servers. The result comes
-  from the server's own handshake trace, not only from the client's exit code.
+- Application as a TLS client: interoperability, classic fallback and
+  preference for the hybrid group against OpenSSL 3.5 and 3.0 reference
+  servers. The result comes from the server's own handshake trace, and the
+  client's exit code must agree with it.
+- Peer matrix in both roles: Go `crypto/tls`, rustls, Java 27 and 21, and
+  BoringSSL, each with post-quantum support and without it.
+- When interoperability fails, the report names the other post-quantum
+  groups the application does support (NIST-curve hybrids, pure ML-KEM) and
+  which real clients or servers would still work with them.
+- ML-DSA server certificates: a server that signs with ML-DSA must still
+  serve a classical certificate to clients that cannot verify ML-DSA.
 
-### SSH key exchange
+### SSH key exchange with mlkem768x25519-sha256
 
 - Application as an SSH server: interoperability with an OpenSSH 10 client
   offering only `mlkem768x25519-sha256`, classic fallback for OpenSSH 8.9, no
   downgrade, and a warning for OpenSSH 9.x clients. A wrong hybrid shared
   secret is detected.
+- Application as an SSH client: interoperability, classic fallback and
+  preference for post-quantum against OpenSSH 10.2 and 8.9 servers, read from
+  sshd's own log; the client's exit code must agree with it.
+- Peer matrix in both roles: Go `x/crypto/ssh` with and without ML-KEM, and
+  Dropbear 2025.89 and 2020.81.
+
+### Known-answer tests
+
+- Optional `kat:` harness: ML-KEM-768 key generation, encapsulation and
+  decapsulation, and X25519, against pinned Wycheproof vectors, including
+  invalid keys, implicit rejection and low-order points.
 
 ### Running it
 
@@ -44,12 +60,17 @@ First public version. Everything below is tested by an example in
   report or issue workflow commands.
 - Prebuilt reference images on GHCR, tagged by a hash of their build files.
 - Versioned JSON result (`schema/result.schema.json`) and a JSON Schema for
-  `pqlitmus.yml` for editor completion.
+  `pqlitmus.yml` for editor completion; duplicate and misspelled keys are
+  errors.
 - Every report ends with the commands to rerun the same checks locally.
+- Working and broken examples for nginx, Go `net/http`, Java HTTPS, Python
+  `ssl` and paramiko, each catching a real-world misconfiguration.
 
 ### Not covered yet
 
 - Active attackers on the network (the downgrade checks look at what honest
   peers negotiate).
-- ML-DSA and other post-quantum signatures, and known-answer tests.
-- The application as an SSH client.
+- ML-DSA beyond the server's handshake signature (certificate chains,
+  composite certificates, client certificates), and other post-quantum
+  signatures.
+- TLS 1.2, other hybrid groups as the target, liboqs and ACVP vectors.
