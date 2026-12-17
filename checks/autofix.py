@@ -32,6 +32,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Callable
 
+import dep_bump
 import image_bump
 import pqassay
 
@@ -61,6 +62,9 @@ class Change:
     # Base image upgrades (image_bump.py): registry names to look the new
     # image up under, when the line pins a digest that must be replaced.
     lookup: list[str] | None = None
+    # Library upgrades (dep_bump.py): the pin to look up on PyPI; new holds
+    # a placeholder until then.
+    pending: dict | None = None
 
 
 # --------------------------------------------------------------------------
@@ -520,9 +524,10 @@ OPENSSL_LIST_TEMPLATES = {"nginx-ssl-ecdh-curve", "nginx-ssl-conf-command",
 # Finding changes
 # --------------------------------------------------------------------------
 
-def _source_files(root: Path):
+def _source_files(root: Path, extra: Callable[[Path], bool] = lambda path: False):
     """Files worth searching under root, like find_config_hints: no symlinks,
-    nothing under .git, only known suffixes, at most 512 KiB."""
+    nothing under .git, only known suffixes (or files extra accepts), at
+    most 512 KiB."""
     for path in sorted(root.rglob("*")):
         if path.is_symlink() or not path.is_file() or ".git" in path.parts:
             continue
@@ -530,7 +535,7 @@ def _source_files(root: Path):
             continue
         if (path.suffix.lower() not in pqassay.HINT_FILE_SUFFIXES | {".config", ".hrl",
                                                                      ".caddyfile"}
-                and path.name not in pqassay.HINT_FILE_NAMES):
+                and path.name not in pqassay.HINT_FILE_NAMES and not extra(path)):
             continue
         try:
             if path.stat().st_size > 512 * 1024:
@@ -608,7 +613,8 @@ def find_changes(cfg: "pqassay.Config", result: dict) -> list[Change]:
                     seen.add(key)
                     changes.append(change)
     for role, _ in roles:
-        for change in image_changes(role.dockerfile, cfg.source_root):
+        for change in image_changes(role.dockerfile, cfg.source_root) + \
+                pin_changes(role.context, cfg.source_root):
             key = (change.path, change.start_line)
             if key not in seen:
                 seen.add(key)
@@ -638,13 +644,47 @@ def image_changes(dockerfile: Path, source_root: Path) -> list[Change]:
     return changes
 
 
+def pin_changes(context: Path, source_root: Path) -> list[Change]:
+    """Library upgrades in the pip requirements files of a build context."""
+    changes = []
+    for path in _source_files(context, lambda p: dep_bump.is_requirements_file(p.name)):
+        if not dep_bump.is_requirements_file(path.name):
+            continue
+        try:
+            rel = path.relative_to(source_root).as_posix()
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeDecodeError, ValueError):
+            continue
+        for i, template, pending in dep_bump.find_pins(lines):
+            library = dep_bump.LIBRARIES[pending["package"]]
+            placeholder = dep_bump.render_pin(pending, "<newest>", [])
+            changes.append(Change(rel, i + 1, i + 1, [lines[i]], [placeholder], template,
+                                  library.explanation, pending=pending))
+    return changes
+
+
+UPGRADE_TEMPLATES = set(image_bump.UPGRADES) | dep_bump.TEMPLATES
+
+
 def resolve_pins(changes: list[Change],
-                 resolve_digest: "Callable[[str], str | None] | None") -> tuple[list[Change],
-                                                                              list[str]]:
-    """Fill in the digest of upgraded images that were pinned. Returns the
-    changes that could be completed and a note for each dropped one."""
+                 resolve_digest: "Callable[[str], str | None] | None",
+                 resolve_pypi: "Callable[[dict], tuple[str, list[str]] | None] | None" = None
+                 ) -> tuple[list[Change], list[str]]:
+    """Fill in what upgrades need from a registry: the digest of a pinned
+    image, the newest release (and its hashes) of a pinned library. Returns
+    the changes that could be completed and a note for each dropped one."""
     done, dropped = [], []
     for c in changes:
+        if c.pending:
+            release = resolve_pypi(c.pending) if resolve_pypi else None
+            if release:
+                version, hashes = release
+                done.append(replace(c, new=[dep_bump.render_pin(c.pending, version, hashes)],
+                                    pending=None))
+            else:
+                dropped.append(f"{c.path}:{c.start_line}: could not look up the newest "
+                               f"{c.pending['package']} release on PyPI")
+            continue
         if not c.lookup:
             done.append(c)
             continue
@@ -762,7 +802,9 @@ RunChecks = Callable[["pqassay.Config", str], dict]
 def propose(cfg: "pqassay.Config", result: dict, run_checks: RunChecks,
             time_left: Callable[[], float | None] = lambda: None,
             estimated_run_s: float = 0.0,
-            resolve_digest: Callable[[str], str | None] | None = None) -> dict:
+            resolve_digest: Callable[[str], str | None] | None = None,
+            resolve_pypi: Callable[[dict], tuple[str, list[str]] | None] | None = None
+            ) -> dict:
     """The "fixes" entry of the result.
 
     run_checks(config, tag_suffix) runs every check on a relocated config and
@@ -770,8 +812,8 @@ def propose(cfg: "pqassay.Config", result: dict, run_checks: RunChecks,
     deadline, or None without one. resolve_digest(name:tag) returns the
     registry digest of an image, for upgraded base images that were pinned.
 
-    Configuration changes are tried first, alone; base image upgrades are
-    added only if the configuration alone does not verify.
+    Configuration changes are tried first, alone; base image and library
+    upgrades are added only if the configuration alone does not verify.
     """
     if result.get("overall") != "fail":
         return {"status": "not-needed"}
@@ -789,9 +831,9 @@ def propose(cfg: "pqassay.Config", result: dict, run_checks: RunChecks,
                            "the application's build context. If the failure comes from the "
                            "TLS or SSH library itself (for example OpenSSL older than 3.5), "
                            "the fix is a newer library or base image."}
-    config = [c for c in changes if c.template not in image_bump.UPGRADES]
-    images, dropped = resolve_pins([c for c in changes if c.template in image_bump.UPGRADES],
-                                   resolve_digest)
+    config = [c for c in changes if c.template not in UPGRADE_TEMPLATES]
+    images, dropped = resolve_pins([c for c in changes if c.template in UPGRADE_TEMPLATES],
+                                   resolve_digest, resolve_pypi)
     attempts = []
     if config:
         attempts.append(config)
@@ -802,8 +844,8 @@ def propose(cfg: "pqassay.Config", result: dict, run_checks: RunChecks,
     if images:
         attempts.append(config + images)
     if not attempts:
-        return {"status": "none", "message": "pqassay found a base image to upgrade but "
-                + "; ".join(dropped) + "."}
+        return {"status": "none", "message": "pqassay found an image or library to upgrade "
+                "but " + "; ".join(dropped) + "."}
     fixes: dict = {}
     for number, attempt in enumerate(attempts, start=1):
         fixes = _try(cfg, result, attempt, run_checks, time_left, estimated_run_s)
@@ -822,7 +864,7 @@ def _try(cfg: "pqassay.Config", result: dict, changes: list[Change], run_checks:
     """Verify one set of changes."""
     patch = unified_diff(cfg.source_root, changes)
     entry = {"changes": [{k: v for k, v in asdict(c).items()
-                          if k not in ("alternative", "lookup")} for c in changes],
+                          if k not in ("alternative", "lookup", "pending")} for c in changes],
              "patch": patch}
     left = time_left()
     if left is not None and left < estimated_run_s * 1.2 + SAFETY_MARGIN_S:
