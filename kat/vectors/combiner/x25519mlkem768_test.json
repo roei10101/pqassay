@@ -2,7 +2,7 @@
   "algorithm": "X25519MLKEM768",
   "secret": "ML-KEM-768 shared secret || X25519 shared secret (64 bytes)",
   "generatorVersion": "pqassay tools/gen_combiner_vectors.py",
-  "source": "Expected values from OpenSSL 3.5 (kat/combiner/reference.c), OpenSSL 3.5.5 27 Jan 2026 (Library: OpenSSL 3.5.5 27 Jan 2026)",
+  "source": "Expected values from OpenSSL 3.5 (kat/combiner/reference.c), OpenSSL 3.5.10 1 Dec 2026 (Library: OpenSSL 3.5.10 1 Dec 2026)",
   "numberOfTests": 47,
   "notes": {
     "ImplicitRejection": "A modified ML-KEM ciphertext is not an error: decapsulation returns the FIPS 203 implicit-rejection secret.",
