@@ -1135,6 +1135,8 @@ class PolicyGroupTest(unittest.TestCase):
             # The default is pure ML-KEM-1024; the hybrid is accepted when set.
             self.assertEqual(cfg.server.require_group, "MLKEM1024")
             self.assertEqual(cfg.client.require_group, self.REQ)
+            self.assertEqual(cfg.server.require_group_source, "profile: cnsa2")
+            self.assertEqual(cfg.client.require_group_source, "require-group")
             path.write_text("version: 0\nprofile: cnsa2\nendpoint:\n  host: example.com\n")
             self.assertEqual(pqassay.load_config(path).endpoint.require_group, "MLKEM1024")
             for text, message in (
@@ -1160,6 +1162,10 @@ class PolicyGroupTest(unittest.TestCase):
         missing = check(self.REQ, failed_probe(), ok_probe("X25519MLKEM768"))
         self.assertEqual(missing.status, "fail")
         self.assertIn("does not accept it", missing.summary)
+        self.assertIn(f"requires {self.REQ} (require-group)", missing.details)
+        by_profile = check("MLKEM1024", failed_probe(), ok_probe("X25519MLKEM768"),
+                           source="profile: cnsa2")
+        self.assertIn("requires MLKEM1024 (profile: cnsa2)", by_profile.details)
         moved = check(self.REQ, good, ok_probe("X25519MLKEM768"))
         self.assertEqual(moved.status, "fail")
         self.assertIn("was given X25519MLKEM768", moved.summary)

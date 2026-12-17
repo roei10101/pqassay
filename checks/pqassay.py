@@ -320,6 +320,9 @@ class RoleConfig:
     # TLS roles only: a post-quantum group the team's policy requires
     # (pqassay.yml "require-group"), e.g. SecP384r1MLKEM1024 for CNSA 2.0.
     require_group: str | None = None
+    # Where require_group came from, for reports: "require-group" or the
+    # profile that set it ("profile: cnsa2").
+    require_group_source: str = "require-group"
     # Server roles only: seconds to wait for the application to accept TCP
     # connections after its container starts (pqassay.yml "startup-timeout").
     startup_timeout: int = READY_TIMEOUT_S
@@ -337,6 +340,7 @@ class EndpointConfig:
     host: str
     port: int = 443
     require_group: str | None = None
+    require_group_source: str = "require-group"
     max_handshake_bytes: int | None = None
     max_handshake_ms: float | None = None
 
@@ -514,6 +518,7 @@ def _apply_profile(profile: str | None, name: str,
     spec = PROFILES[profile]
     if role.require_group is None:
         role.require_group = spec["default_group"]
+        role.require_group_source = f"profile: {profile}"
     elif role.require_group not in spec["groups"]:
         raise ConfigError(f"'profile: {profile}' requires ML-KEM-1024, but '{name}.require-group' "
                           f"is {role.require_group}; use {' or '.join(spec['groups'])}, or "
@@ -1319,7 +1324,8 @@ def policy_offer(required: str) -> str:
     return ":".join(groups)
 
 
-def check_policy_group(required: str, only: Probe, preferred: Probe) -> CheckResult:
+def check_policy_group(required: str, only: Probe, preferred: Probe,
+                       source: str = "require-group") -> CheckResult:
     """The server must accept the group the policy requires, and must not talk
     a client that prefers it into another group."""
     title = f"Server: Policy group {required}"
@@ -1330,8 +1336,7 @@ def check_policy_group(required: str, only: Probe, preferred: Probe) -> CheckRes
     if not only.handshake_ok:
         status = "fail"
         summary = f"The policy requires {required}, but the server does not accept it."
-        details = (f"pqassay.yml requires {required} (require-group, or the cnsa2 "
-                   f"profile). An OpenSSL 3.5 client "
+        details = (f"pqassay.yml requires {required} ({source}). An OpenSSL 3.5 client "
                    f"that offers only {required} could not complete a handshake. " + fix)
     elif only.protocol != "TLSv1.3" or only.group != required:
         status = "fail"
@@ -1363,7 +1368,8 @@ def check_policy_group(required: str, only: Probe, preferred: Probe) -> CheckRes
     return CheckResult("server.policy-group", title, status, summary, details, asdict(probe))
 
 
-def check_client_policy_group(required: str, only: Probe, preferred: Probe) -> CheckResult:
+def check_client_policy_group(required: str, only: Probe, preferred: Probe,
+                              source: str = "require-group") -> CheckResult:
     """The client must offer the group the policy requires and use it whenever
     the server leaves the choice to the client."""
     title = f"Client: Policy group {required}"
@@ -1377,8 +1383,7 @@ def check_client_policy_group(required: str, only: Probe, preferred: Probe) -> C
         status = "fail"
         summary = (f"The policy requires {required}, but the client could not connect to a "
                    "server that accepts only it.")
-        details = (f"pqassay.yml requires {required} (require-group, or the cnsa2 "
-                   f"profile). An OpenSSL 3.5 server "
+        details = (f"pqassay.yml requires {required} ({source}). An OpenSSL 3.5 server "
                    f"that accepts only {required} could not complete a handshake with the "
                    f"application, so the client does not offer it.{offered} Add {required} to "
                    f"the client's group list, first: \"{policy_offer(required)}:P-256\".")
@@ -2311,7 +2316,8 @@ def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
     if session is not None:
         checks.append(check_session_keys(*session, strict))
     if policy is not None:
-        checks.append(check_policy_group(role.require_group, *policy))
+        checks.append(check_policy_group(role.require_group, *policy,
+                                         source=role.require_group_source))
     if cert_fallback is not None:
         checks.append(check_cert_fallback(cert_fallback, downgrade.signature))
     if role.max_handshake_bytes is not None or role.max_handshake_ms is not None:
@@ -2560,7 +2566,8 @@ def make_server_certificate(ref_image: str, server_dir: Path, ca_dir: Path) -> N
 
 
 def run_client_role(ref_image: str, legacy_image: str, app_image: str,
-                    require_group: str | None = None, strict: bool = False) -> list[CheckResult]:
+                    require_group: str | None = None, strict: bool = False,
+                    require_group_source: str = "require-group") -> list[CheckResult]:
     with tempfile.TemporaryDirectory(prefix="pqassay-") as tmp:
         server_dir, ca_dir = Path(tmp) / "server", Path(tmp) / "ca"
         server_dir.mkdir()
@@ -2615,7 +2622,8 @@ def run_client_role(ref_image: str, legacy_image: str, app_image: str,
         if share_check is not None:
             checks.append(share_check)
     if policy is not None:
-        checks.append(check_client_policy_group(require_group, *policy))
+        checks.append(check_client_policy_group(require_group, *policy,
+                                                source=require_group_source))
     checks += [check_peer(prof, probe, require_group)
                for prof, probe in zip(CLIENT_PEER_PROFILES, peer_probes)]
     return checks
@@ -2688,7 +2696,8 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
         roles.append("server")
     if cfg.client is not None:
         checks += run_client_role(ref_image, legacy_image, app_images["client"],
-                                  cfg.client.require_group, cfg.strict)
+                                  cfg.client.require_group, cfg.strict,
+                                  cfg.client.require_group_source)
         roles.append("client")
     scope = []
     if cfg.endpoint is not None:
