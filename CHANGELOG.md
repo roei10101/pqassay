@@ -9,6 +9,10 @@ section of a version as its release notes, so every release needs one.
 
 ### Added
 
+- Handshake size in the report: a collapsed table of the bytes client and
+  server sent in each OpenSSL handshake of the TLS server checks, and how
+  much the hybrid key exchange adds over the classical fallback.
+
 - docs/ai-agents.md: gating post-quantum migrations written by AI coding
   agents (required check in secure mode, CODEOWNERS on the gate, an
   instruction-file snippet) and the mistakes that pass local tests, each

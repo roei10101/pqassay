@@ -170,6 +170,12 @@ ciphertext comes from a fresh encapsulation to the client's key.
 
 ### Performance budget (optional)
 
+Every report on a TLS server also has a collapsed "Handshake size" table:
+the bytes the client and the server sent in each OpenSSL handshake, as
+`openssl s_client` counts them, and how much the hybrid handshake adds over
+the classical fallback (the OpenSSL 3.0 client, so other extensions differ
+too). It needs no configuration; the budget below turns size into a check.
+
 Post-quantum handshakes are bigger: the `X25519MLKEM768` shares add about
 2.3 KB, and an ML-DSA certificate chain adds kilobytes per certificate. Set a
 budget in the `server:` section and pqassay checks every pull request against
