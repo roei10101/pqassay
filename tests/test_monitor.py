@@ -45,10 +45,23 @@ class EndpointConfigTest(unittest.TestCase):
         self.assertEqual(cfg.endpoint.address, "example.com:443")
         self.assertEqual(cfg.endpoint.require_group, "SecP384r1MLKEM1024")
         self.assertEqual(cfg.endpoint.max_handshake_bytes, 14000)
+        self.assertIsNone(cfg.endpoint.require_signature)
         self.assertTrue(cfg.strict)
         self.assertIsNone(cfg.server)
         self.assertIn("reference", pqassay.required_reference_images(cfg))
         self.assertIn("go-tls", pqassay.required_reference_images(cfg))
+
+    def test_signature_policy(self):
+        cfg = load("version: 0\nendpoint:\n  host: example.com\n  require-signature: mldsa65\n")
+        self.assertEqual(cfg.endpoint.require_signature, "mldsa65")
+        self.assertIn("did you mean 'mldsa65'",
+                      error("version: 0\nendpoint:\n  host: a\n  require-signature: ML-DSA-65\n"))
+
+    def test_quic_port(self):
+        cfg = load("version: 0\nendpoint:\n  host: example.com\n  quic-port: 443\n")
+        self.assertEqual(cfg.endpoint.quic_port, 443)
+        self.assertIn("'endpoint.quic-port' must be a UDP port",
+                      error("version: 0\nendpoint:\n  host: a\n  quic-port: 70000\n"))
 
     def test_errors(self):
         self.assertIn("'endpoint.host' is required", error("version: 0\nendpoint:\n  port: 1\n"))

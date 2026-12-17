@@ -33,7 +33,7 @@ section of a version as its release notes, so every release needs one.
   warning, failure with `strict: true`). New examples `client-mtls-good`,
   `client-mtls-weak-no-mldsa` and `client-good-migration/pqassay.mtls.yml`.
 - ML-DSA signature policy (`require-signature: mldsa44|mldsa65|mldsa87`) for
-  the TLS server and client roles. Server: a client that offers the required
+  the TLS server and client roles and monitored endpoints. Server: a client that offers the required
   scheme first must get it (`server.policy-signature`), and the report names
   the certificate's key and issuer algorithm. Client: the application must
   verify a server whose CA and certificate both use it
