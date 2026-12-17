@@ -15,6 +15,16 @@ section of a version as its release notes, so every release needs one.
   inconclusive (`inconclusive:` error, exit code 2) instead of passing or
   failing the application.
 
+- Known-answer tests of the hybrid combiners (`kat:` harness, issue #38):
+  TLS `X25519MLKEM768` and SSH `mlkem768x25519-sha256`, client and server
+  side. 47 vectors each, with every expected value from OpenSSL 3.5's own
+  hybrid KEM (`tools/gen_combiner_vectors.py`). The broken examples
+  `kat-broken-combiner-order` and `kat-broken-ssh-sha3` fail them.
+
+- MCP server (`mcp-server/pqassay_mcp.py`): AI coding agents run the full
+  check matrix from their editor before opening a pull request. Tools
+  `pqassay_check`, `pqassay_explain` and `pqassay_check_endpoint`; paths are
+  confined to the workspace. See docs/mcp.md.
 - docs/ai-agents.md: gating post-quantum migrations written by AI coding
   agents (required check in secure mode, CODEOWNERS on the gate, an
   instruction-file snippet) and the mistakes that pass local tests, each
@@ -55,12 +65,37 @@ section of a version as its release notes, so every release needs one.
   GitHub code scanning as alerts on the configuration lines. In secure mode
   the alerts are filed under the pull request, not the base branch. Every
   example run validates its SARIF log against the OASIS schema.
+- Verified fixes: when checks fail, pqassay rewrites the key exchange
+  setting that causes it (nginx, Apache, HAProxy, `openssl.cnf`, Caddy,
+  Envoy, Traefik, Go, Node, Python, Java, Erlang/Elixir, OpenSSL group lists
+  in C, OpenSSH `KexAlgorithms`), rebuilds the application with the change
+  and runs every check again. Only a change that makes the run pass, with no
+  check getting worse, is offered: as a patch in the report and as GitHub
+  suggested changes on the pull request (`checks/suggest.py`). Action input
+  `suggest-fixes` (default `"true"`), `--suggest-fixes` on the command line,
+  `fixes` in the JSON result. Nothing is ever committed.
+- Examples `nginx-broken-conf-command` and `openssl-cnf-broken-groups`.
+- Verified fixes can upgrade a base image: Debian bookworm tags become
+  trixie (OpenSSL 3.0 to 3.5), keeping digest pins with the new tag's
+  digest. Configuration changes are tried first.
+- Verified fixes upgrade Eclipse Temurin images before 25.0.5 (no
+  X25519MLKEM768 by default) to the Temurin 25 line of the same variant.
 
 ### Fixed
 
 - The evidence pack recorded no pqassay version when run from the action
   (the runner leaves the action ref empty in composite actions); it now
   uses the action path like the report does.
+- A build step that crashes with SIGSEGV (exit code 139) is retried once.
+  The Swift toolchain occasionally crashed this way on loaded CI runners,
+  which turned a correct migration into an error report.
+- The pull request comment is shortened (at a line break, with open code
+  blocks and `<details>` closed) when the report exceeds GitHub's 65,536
+  character limit, instead of failing to post. The monitoring issue uses the
+  same shortening.
+- A comment that someone else started with pqassay's marker can no longer
+  keep the report off a pull request: comments written by a bot are updated
+  first, and one the token cannot edit is skipped.
 
 ## [0.1.1] - 2026-12-17
 

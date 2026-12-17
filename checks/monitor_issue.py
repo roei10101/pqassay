@@ -27,10 +27,7 @@ import urllib.error
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from comment import api  # noqa: E402
-
-# GitHub rejects issue bodies over 65,536 characters.
-MAX_BODY = 60000
+from comment import MAX_BODY, api, shorten  # noqa: E402,F401
 STATE_RE = re.compile(r"<!-- pqassay-monitor-state (\S+) -->")
 
 
@@ -61,9 +58,7 @@ def body(endpoint: str, state: str, report: str, run_url: str) -> str:
         head.append(f"Latest run: {run_url}")
     head.append("")
     text = "\n".join(head) + "\n" + report
-    if len(text) > MAX_BODY:
-        text = text[:MAX_BODY] + "\n\n(report shortened; the full report is in the run's job summary)\n"
-    return text
+    return shorten(text)
 
 
 def find_issue(base: str, repo: str, token: str, endpoint: str) -> dict | None:
