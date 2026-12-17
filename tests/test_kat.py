@@ -39,7 +39,23 @@ class VectorTest(unittest.TestCase):
     def test_counts(self):
         counts = {s: sum(c.suite.id == s for c in CASES) for s in SUITES}
         self.assertEqual(counts, {"mlkem768-keygen": 100, "mlkem768-encaps": 265,
-                                  "mlkem768-decaps": 201, "x25519": 518})
+                                  "mlkem768-decaps": 201,
+                                  "mlkem1024-keygen": 100, "mlkem1024-encaps": 269,
+                                  "mlkem1024-decaps": 202,
+                                  "mlkem512-keygen": 100, "mlkem512-encaps": 261,
+                                  "mlkem512-decaps": 200, "x25519": 518})
+
+    def test_every_size_has_its_own_operations(self):
+        ops = {c.request["op"] for c in CASES}
+        for size in (512, 768, 1024):
+            self.assertLessEqual({f"mlkem{size}.{o}" for o in ("keygen", "encaps", "decaps")},
+                                 ops)
+
+    def test_unsupported_size_is_left_out(self):
+        # A harness without ML-KEM-512 answers "unsupported": no check, no failure.
+        responses = {c.request["id"]: {"id": c.request["id"], "unsupported": True}
+                     for c in CASES if c.suite.id == "mlkem512-encaps"}
+        self.assertIsNone(evaluate("mlkem512-encaps", responses))
 
     def test_requests_carry_the_vector_inputs(self):
         case = next(c for c in CASES if c.suite.id == "mlkem768-encaps" and c.tc_id == 2)
