@@ -1,0 +1,117 @@
+# Threat model
+
+pqlitmus runs code from pull requests, and often from pull requests written
+by people or agents you do not fully trust. This document lists what it
+protects, from whom, how, and where the protection ends. If you find a gap,
+please report it as described in [SECURITY.md](../SECURITY.md).
+
+## Assets
+
+- The **repository token** of the workflow (`GITHUB_TOKEN` or the
+  `github-token` input), which can write pull request comments, and in
+  `pull_request_target` workflows runs with the base repository's
+  permissions.
+- **Secrets** of the repository and organization.
+- The **runner**: its file system, its Docker daemon, and the other jobs'
+  results.
+- The **gate's verdict** itself: a pull request should not be able to turn a
+  failing migration into a passing check, in the modes that promise that.
+- The **readers** of the pull request comment, who should not be shown
+  content the pull request author injected into it.
+
+## Adversary
+
+The author of the pull request under test. They control the code, the
+Dockerfiles and, in simple mode, the workflow files and `pqlitmus.yml` of the
+pull request. They do not control the base branch.
+
+## What pqlitmus does
+
+### The application under test
+
+- It is built from the pull request's Dockerfile and only ever **runs inside
+  a container**, never on the runner itself.
+- The container gets **no secrets and no token**: none are passed as
+  environment variables, files or build arguments.
+- It runs on an **internal Docker network** (`--internal`) whose only other
+  members are the reference peers, so it has no route to the internet, the
+  runner or cloud metadata endpoints. The KAT harness runs with no network
+  at all.
+- It runs with `--cap-drop ALL`, `no-new-privileges`, a read-only root file
+  system with a small `/tmp`, and limits on processes and memory.
+- Every Docker call has a timeout, so a hanging application cannot keep the
+  job running indefinitely.
+
+### The build
+
+- `docker build` runs the pull request's `RUN` steps on the runner's Docker
+  daemon. **Build steps have network access**, because real Dockerfiles
+  install packages. They run in build containers, not on the runner, and see
+  only the build context, which is the pull request's own checkout. Check it
+  out with `persist-credentials: false`, as every workflow in the README
+  does: otherwise `actions/checkout` stores the token in `.git/config`
+  inside that directory, where a Dockerfile could copy it. Paths in
+  `pqlitmus.yml` must stay inside the repository, also after symlinks are
+  followed, so a pull request cannot send other runner files as its build
+  context.
+- What a build step can do with network access: reach the internet, for
+  example to download packages or to send out the pull request's own code,
+  which the author already has. It cannot read the token or secrets, which
+  are not in the build.
+
+### The workflow token and the verdict
+
+- In **secure mode** (`pull_request_target`), the workflow, the action and
+  `pqlitmus.yml` come from the base branch. The pull request's code is
+  checked out into a separate directory with `persist-credentials: false`,
+  and is used only as a Docker build context. The token is passed only to
+  the step that writes the comment. The pull request therefore cannot change
+  the checks, skip them or reach the token.
+- In **simple mode** (`pull_request`), the pull request controls its own
+  workflow file and configuration. It can skip or change the gate. The token
+  is read-only for forks. This mode is for repositories where every author is
+  trusted, and the README says so.
+- **Fork comments**: the `workflow_run` poster never checks out or runs the
+  pull request's code and trusts nothing in the uploaded result. It posts
+  only to the open pull request whose head is the commit that was tested,
+  and only the overall result and each check's validated id and status.
+
+### Output from the pull request
+
+- The application's output, build logs and source lines are shown only
+  inside fenced code blocks whose fence is longer than any backtick run in
+  the text, with terminal control sequences removed and lines capped. They
+  cannot add Markdown, HTML, links or images to the comment. Mentions inside
+  code blocks do not notify anyone.
+- While pqlitmus runs, **workflow commands are turned off**
+  (`::stop-commands::` with a random marker), so a pull request that prints
+  `::set-output`, `::add-mask` or `::error` cannot drive the runner.
+- Names chosen by the application under test that appear outside code blocks
+  (for example SSH algorithm names) are reduced to the characters such names
+  use.
+
+### Reference peers
+
+- Reference images are built from this repository's `reference/` directory
+  and published to GHCR under a tag that is a hash of their build files. A
+  run uses a prebuilt image only if its tag matches the files it would build
+  from, and otherwise builds it locally.
+- Base images are pinned by digest.
+
+## Limits
+
+- **Active network attackers are not simulated.** The downgrade checks look
+  at what honest peers negotiate.
+- **Simple mode is bypassable** by design, as described above.
+- **Build steps have network access** (see above). If that is unacceptable
+  for your repository, prebuild the application image in a trusted job and
+  point pqlitmus at it.
+- **Docker itself is the isolation boundary.** A container escape through a
+  kernel or Docker vulnerability would reach the runner. GitHub-hosted
+  runners are single-use virtual machines, which limits the impact; on
+  self-hosted runners, run pqlitmus only on ephemeral machines.
+- **Resource use**: a pull request can make the job slow or large up to the
+  limits of the runner and the timeouts. Set `timeout-minutes` on the job.
+- The reference peers are third-party software (OpenSSL, OpenSSH, Go,
+  rustls, Java, BoringSSL, Dropbear). pqlitmus pins their versions but does
+  not audit them.

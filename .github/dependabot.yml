@@ -1,0 +1,11 @@
+# Keep the actions used by this repository's workflows and by action.yml
+# current. Reference images are pinned by digest and versioned by hand,
+# because a change to them changes their published tags.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "Update GitHub Actions:"
