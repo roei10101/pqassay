@@ -1,9 +1,9 @@
 /*
  * demo-tls-client: a minimal TLS client used as the application under test
- * in pqlitmus's client-role examples.
+ * in pqassay's client-role examples.
  *
- * It connects once to $PQLITMUS_HOST:$PQLITMUS_PORT, verifies the server
- * certificate against $PQLITMUS_CA_FILE and the host name, sends one HTTP
+ * It connects once to $PQASSAY_HOST:$PQASSAY_PORT, verifies the server
+ * certificate against $PQASSAY_CA_FILE and the host name, sends one HTTP
  * request and exits 0 only if the TLS handshake succeeded.
  *
  * BROKEN: this variant retries a failed handshake with classical groups
@@ -91,14 +91,14 @@ static int attempt(SSL_CTX *ctx, const char *host, const char *port, const char 
 
 int main(void)
 {
-    const char *host = getenv("PQLITMUS_HOST");
-    const char *port = getenv("PQLITMUS_PORT");
-    const char *ca_file = getenv("PQLITMUS_CA_FILE");
+    const char *host = getenv("PQASSAY_HOST");
+    const char *port = getenv("PQASSAY_PORT");
+    const char *ca_file = getenv("PQASSAY_CA_FILE");
     SSL_CTX *ctx;
     int ok;
 
     if (host == NULL || port == NULL || ca_file == NULL) {
-        fprintf(stderr, "PQLITMUS_HOST, PQLITMUS_PORT and PQLITMUS_CA_FILE must be set\n");
+        fprintf(stderr, "PQASSAY_HOST, PQASSAY_PORT and PQASSAY_CA_FILE must be set\n");
         return 2;
     }
     ctx = SSL_CTX_new(TLS_client_method());

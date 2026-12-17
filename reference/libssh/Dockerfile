@@ -17,12 +17,12 @@
 # All base images are pinned by digest and the libssh tag by commit.
 
 # Registry that serves the Docker official images. The digest pins make the
-# result identical whichever mirror is used; pqlitmus switches mirrors when
+# result identical whichever mirror is used; pqassay switches mirrors when
 # one is rate-limited.
-ARG PQLITMUS_BASE_REGISTRY=mirror.gcr.io/library
+ARG PQASSAY_BASE_REGISTRY=mirror.gcr.io/library
 ARG UBUNTU=ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 
-FROM ${PQLITMUS_BASE_REGISTRY}/${UBUNTU} AS build-0.12
+FROM ${PQASSAY_BASE_REGISTRY}/${UBUNTU} AS build-0.12
 ARG LIBSSH_TAG=libssh-0.12.2
 ARG LIBSSH_COMMIT=07430deb9b97b751ec5ea5a7fc307f40bf042e0a
 RUN apt-get -o Acquire::Retries=5 update \
@@ -40,7 +40,7 @@ COPY libssh-probe.c /src/
 RUN gcc -O2 -Wall -Wextra -Werror -Wno-deprecated-declarations -o /libssh-probe /src/libssh-probe.c \
       -I/opt/libssh/include -L/opt/libssh/lib -Wl,-rpath,/opt/libssh/lib -lssh
 
-FROM ${PQLITMUS_BASE_REGISTRY}/${UBUNTU} AS libssh-0.12
+FROM ${PQASSAY_BASE_REGISTRY}/${UBUNTU} AS libssh-0.12
 RUN apt-get -o Acquire::Retries=5 update \
  && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
       libssl3t64 zlib1g \
@@ -49,10 +49,10 @@ COPY --from=build-0.12 /opt/libssh/lib /opt/libssh/lib
 COPY --from=build-0.12 /libssh-probe /usr/local/bin/libssh-probe
 RUN libssh-probe 2>&1 | grep -q usage && ldd /usr/local/bin/libssh-probe | grep -q '/opt/libssh/lib/libssh.so'
 USER 65534:65534
-LABEL org.opencontainers.image.title="pqlitmus SSH reference peer (libssh 0.12.2)"
+LABEL org.opencontainers.image.title="pqassay SSH reference peer (libssh 0.12.2)"
 ENTRYPOINT ["/usr/local/bin/libssh-probe"]
 
-FROM ${PQLITMUS_BASE_REGISTRY}/${UBUNTU} AS build-0.11
+FROM ${PQASSAY_BASE_REGISTRY}/${UBUNTU} AS build-0.11
 RUN apt-get -o Acquire::Retries=5 update \
  && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
       gcc libc6-dev libssh-dev \
@@ -61,12 +61,12 @@ RUN apt-get -o Acquire::Retries=5 update \
 COPY libssh-probe.c /src/
 RUN gcc -O2 -Wall -Wextra -Werror -Wno-deprecated-declarations -o /libssh-probe /src/libssh-probe.c -lssh
 
-FROM ${PQLITMUS_BASE_REGISTRY}/${UBUNTU} AS libssh-0.11
+FROM ${PQASSAY_BASE_REGISTRY}/${UBUNTU} AS libssh-0.11
 RUN apt-get -o Acquire::Retries=5 update \
  && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends libssh-4 \
  && rm -rf /var/lib/apt/lists/* \
  && dpkg-query -W -f='${Version}' libssh-4 | grep -q '^0\.11\.3-'
 COPY --from=build-0.11 /libssh-probe /usr/local/bin/libssh-probe
 USER 65534:65534
-LABEL org.opencontainers.image.title="pqlitmus SSH reference peer (libssh 0.11.3, classical)"
+LABEL org.opencontainers.image.title="pqassay SSH reference peer (libssh 0.11.3, classical)"
 ENTRYPOINT ["/usr/local/bin/libssh-probe"]

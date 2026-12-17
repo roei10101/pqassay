@@ -6,17 +6,17 @@
 # publishes next to it (openssl-<version>.tar.gz.sha256). X25519MLKEM768 is
 # provided by the default provider; no oqs-provider is involved.
 #
-# Configure options: ssl-trace is off upstream by default and pqlitmus needs
+# Configure options: ssl-trace is off upstream by default and pqassay needs
 # `s_server -trace` to see the groups a client offers; no-docs and no-tests
 # only skip work. Base images are pinned by digest so runs are reproducible.
 ARG OPENSSL_VERSION=3.5.10
 ARG OPENSSL_SHA256=809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03
 
 # Registry that serves the Docker official images. The digest pin makes the
-# result identical whichever mirror is used; pqlitmus switches mirrors when
+# result identical whichever mirror is used; pqassay switches mirrors when
 # one is rate-limited.
-ARG PQLITMUS_BASE_REGISTRY=mirror.gcr.io/library
-FROM ${PQLITMUS_BASE_REGISTRY}/ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS build
+ARG PQASSAY_BASE_REGISTRY=mirror.gcr.io/library
+FROM ${PQASSAY_BASE_REGISTRY}/ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS build
 ARG OPENSSL_VERSION
 ARG OPENSSL_SHA256
 
@@ -42,16 +42,16 @@ RUN tar -xzf /src/openssl.tar.gz -C /src \
  && make install_sw install_ssldirs \
  && rm -rf /opt/openssl/lib/*.a /opt/openssl/include
 
-FROM ${PQLITMUS_BASE_REGISTRY}/ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+FROM ${PQASSAY_BASE_REGISTRY}/ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 ARG OPENSSL_VERSION
 COPY --from=build /opt/openssl /opt/openssl
 ENV PATH=/opt/openssl/bin:$PATH
 # Fail the build unless the binary is the pinned release and has the hybrid
-# group and the trace support pqlitmus relies on.
+# group and the trace support pqassay relies on.
 RUN openssl version | grep -q "^OpenSSL ${OPENSSL_VERSION} " \
  && openssl list -kem-algorithms | grep -q 'X25519MLKEM768' \
  && openssl s_server -help 2>&1 | grep -q -- '-trace'
 
-LABEL org.opencontainers.image.title="pqlitmus reference peer (OpenSSL ${OPENSSL_VERSION})" \
-      io.pqlitmus.upstream-tag="openssl-${OPENSSL_VERSION}"
+LABEL org.opencontainers.image.title="pqassay reference peer (OpenSSL ${OPENSSL_VERSION})" \
+      io.pqassay.upstream-tag="openssl-${OPENSSL_VERSION}"
 ENTRYPOINT ["openssl"]

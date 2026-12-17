@@ -8,12 +8,12 @@
 const fs = require("node:fs");
 const tls = require("node:tls");
 
-const host = process.env.PQLITMUS_HOST;
+const host = process.env.PQASSAY_HOST;
 const options = {
   host,
-  port: Number(process.env.PQLITMUS_PORT),
+  port: Number(process.env.PQASSAY_PORT),
   servername: host,
-  ca: fs.readFileSync(process.env.PQLITMUS_CA_FILE),
+  ca: fs.readFileSync(process.env.PQASSAY_CA_FILE),
   minVersion: "TLSv1.2",
   ecdhCurve: "X25519:prime256v1:secp384r1",
 };

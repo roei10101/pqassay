@@ -1,7 +1,7 @@
 # Cryptographer review packet
 
-This document is for an independent reviewer of pqlitmus. It states, for
-every check, what pqlitmus claims, how it gets the evidence, which peers it
+This document is for an independent reviewer of pqassay. It states, for
+every check, what pqassay claims, how it gets the evidence, which peers it
 uses, and what it cannot see. The detailed rules are in
 [checks.md](checks.md); the threat model of the tool itself is in
 [threat-model.md](threat-model.md). Every claim below has an example in
@@ -15,7 +15,7 @@ uses, and what it cannot see. The detailed rules are in
    evidence supports?
 2. Is the evidence for "handshake completed with group G" sound for each
    peer (see "How a handshake is judged")?
-3. Which blind spots matter most for teams that rely on pqlitmus as a merge
+3. Which blind spots matter most for teams that rely on pqassay as a merge
    gate, and in what order should we close them?
 4. Is the peer set (versions, settings) representative enough for the
    claims, or does any verdict rest on one implementation's quirk?
@@ -29,7 +29,7 @@ groups as a policy option), the server's handshake signature with ML-DSA,
 SSH key exchange (`mlkem768x25519-sha256`, `sntrup761x25519-sha512`), and
 known-answer tests of ML-KEM-512/768/1024 and X25519 through a harness.
 
-Out of scope: pqlitmus implements no cryptography. It never generates keys
+Out of scope: pqassay implements no cryptography. It never generates keys
 or shared secrets itself (except throwaway test certificates and SSH keys,
 made with the reference OpenSSL and OpenSSH).
 
@@ -104,7 +104,7 @@ errors fails.
 Ordered by how much we think they matter; the reviewer's view on the order
 is question 3.
 
-1. **No active or malformed inputs in live handshakes.** pqlitmus never
+1. **No active or malformed inputs in live handshakes.** pqassay never
    sends a hybrid key share with a malformed, missing or mismatched
    component, so it does not show that an implementation fails closed
    rather than continuing with the X25519 half alone. The IETF analysis of
@@ -113,7 +113,7 @@ is question 3.
    by the optional known-answer tests.
 2. **Large and fragmented ClientHellos.** A hybrid ClientHello is about
    1.5 KB and often spans two TCP segments; servers or proxies that read it
-   with one `recv` fail for real clients. pqlitmus's peers run on one Docker
+   with one `recv` fail for real clients. pqassay's peers run on one Docker
    network and do not force the split, so this class is not tested yet.
    (`s_client -max_send_frag 512` splits the ClientHello into three
    records; a probe built on it is on the backlog.)

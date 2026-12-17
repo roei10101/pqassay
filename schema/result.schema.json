@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/roei10101/pqlitmus/blob/main/schema/result.schema.json",
-  "title": "pqlitmus result",
-  "description": "The JSON written by pqlitmus --json-out. schema_version changes only when a field is removed or changes meaning; new optional fields can appear without a version change.",
+  "$id": "https://github.com/roei10101/pqassay/blob/main/schema/result.schema.json",
+  "title": "pqassay result",
+  "description": "The JSON written by pqassay --json-out. schema_version changes only when a field is removed or changes meaning; new optional fields can appear without a version change.",
   "type": "object",
   "required": [
     "schema_version",
@@ -16,7 +16,7 @@
       "const": 1
     },
     "tool": {
-      "const": "pqlitmus"
+      "const": "pqassay"
     },
     "overall": {
       "enum": [

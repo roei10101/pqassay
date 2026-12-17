@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Print GitHub workflow annotations for a failed pqlitmus result.
+"""Print GitHub workflow annotations for a failed pqassay result.
 
-Reads the JSON result of checks/pqlitmus.py and, if the migration failed,
+Reads the JSON result of checks/pqassay.py and, if the migration failed,
 prints one ::warning annotation per configuration line the report lists
 under "Where to look", so the lines show up in the pull request's
 "Files changed" view.
 
-The action runs pqlitmus itself with workflow commands turned off, because
+The action runs pqassay itself with workflow commands turned off, because
 its output contains text from the pull request. This script runs after
-that, prints only pqlitmus's own message, and escapes everything taken from
+that, prints only pqassay's own message, and escapes everything taken from
 the result (file names come from the pull request) as workflow command
 data, so nothing in it can end or inject a command.
 """
@@ -39,8 +39,8 @@ def annotations(result: dict) -> list[str]:
     if not failed:
         return []
     what = failed[0] if len(failed) == 1 else f"{failed[0]} and {len(failed) - 1} more"
-    message = (f"pqlitmus: {len(failed)} check(s) failed ({what}). This line looks like key "
-               "exchange configuration; see the pqlitmus report in the job summary.")
+    message = (f"pqassay: {len(failed)} check(s) failed ({what}). This line looks like key "
+               "exchange configuration; see the pqassay report in the job summary.")
     out = []
     for hint in result.get("config_hints", []):
         m = HINT_RE.match(str(hint))
@@ -50,7 +50,7 @@ def annotations(result: dict) -> list[str]:
         if path.startswith("/") or ".." in Path(path).parts:
             continue  # only paths inside the repository can be annotated
         out.append(f"::warning file={escape_property(path)},line={int(m.group('line'))},"
-                   f"title=pqlitmus::{escape_data(message)}")
+                   f"title=pqassay::{escape_data(message)}")
         if len(out) >= MAX_ANNOTATIONS:
             break
     return out
@@ -63,7 +63,7 @@ def main(argv: list[str]) -> int:
     try:
         result = json.loads(Path(argv[1]).read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
-        print(f"pqlitmus annotations skipped: {exc}", file=sys.stderr)
+        print(f"pqassay annotations skipped: {exc}", file=sys.stderr)
         return 0
     for line in annotations(result if isinstance(result, dict) else {}):
         print(line)

@@ -1,6 +1,6 @@
 # Field study: post-quantum key exchange in public nginx configurations
 
-Issue #30 asked for evidence that pqlitmus catches migration mistakes that
+Issue #30 asked for evidence that pqassay catches migration mistakes that
 pass local tests. The obvious source, the PQCMigrate-Bench benchmark
 (arXiv 2612.06106, December 2026), turned out to have no TLS tasks, and its
 agents' patches are not published. Its two interoperability failures are
@@ -30,7 +30,7 @@ through the same TLS server checks a pull request gets.
    (`tests/mutants/server`). That is the server of `examples/good-migration`
    on OpenSSL 3.5, which applies the group list with
    `SSL_CTX_set1_groups_list`, as nginx does for `ssl_ecdh_curve`, plus the
-   server preference and protocol versions. pqlitmus then ran its TLS server
+   server preference and protocol versions. pqassay then ran its TLS server
    checks on it: `python3 tools/field_study.py tools/field-study/nginx-ssl-ecdh-curve.json`.
 
 This run used the OpenSSL 3.5 and 3.0 peers, the four Go client profiles and
@@ -72,7 +72,7 @@ What the failures are:
   configurations use a flat list, and 455 of those let a hybrid-capable
   client that sends an X25519 key share first stay on X25519. OpenSSL's
   tuple syntax (`X25519MLKEM768/X25519:P-256`) would move it to the hybrid
-  group. pqlitmus reports this as a warning, or as a failure with
+  group. pqassay reports this as a warning, or as a failure with
   `strict: true`. Of the 94 configurations with tuples, 83 pass every check.
 - **Rejected settings: 5 configurations** use oqs-provider group names
   (`p384_mlkem768`, `x25519_mlkem512`, frodo, bike) or `auto`, which OpenSSL
@@ -88,10 +88,10 @@ What the failures are:
   against another OpenSSL can behave differently. For example, OpenSSL 3.0
   rejects `X25519MLKEM768` outright.
 - 18 configurations target a CNSA 2.0-style policy (`SecP384r1MLKEM1024`
-  or `MLKEM1024` first). pqlitmus's default interoperability check expects
+  or `MLKEM1024` first). pqassay's default interoperability check expects
   `X25519MLKEM768`. Such a team would set `require-group`, which changes
   that one verdict but not the fallback failures.
-- The verdicts are pqlitmus's own. What each peer does is checked by the
+- The verdicts are pqassay's own. What each peer does is checked by the
   examples and the mutation corpus, not by this study.
 
 ## Rerun

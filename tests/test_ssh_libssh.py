@@ -14,7 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "checks"))
 
-import pqlitmus  # noqa: E402,F401  (registers the core module for ssh_kex)
+import pqassay  # noqa: E402,F401  (registers the core module for ssh_kex)
 import ssh_kex  # noqa: E402
 
 SERVER_PEERS = {p.id: p for p in ssh_kex.SSH_SERVER_PEER_PROFILES}

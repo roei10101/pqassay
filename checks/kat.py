@@ -7,9 +7,9 @@ modified ciphertext that must be answered by implicit rejection, a low-order
 X25519 public key. Those need known-answer tests: fixed inputs with known
 outputs, here from Project Wycheproof (kat/vectors/wycheproof).
 
-pqlitmus never computes any of these values itself. The application exposes
+pqassay never computes any of these values itself. The application exposes
 the code under test through a small harness program (the `kat:` section of
-pqlitmus.yml) that answers JSON requests on stdin; see docs/checks.md. The harness
+pqassay.yml) that answers JSON requests on stdin; see docs/checks.md. The harness
 runs with no network, a read-only file system and no capabilities.
 """
 
@@ -20,7 +20,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import pqlitmus as core
+import pqassay as core
 
 VECTOR_DIR = Path(__file__).resolve().parent.parent / "kat" / "vectors" / "wycheproof"
 WYCHEPROOF_COMMIT = "cb2308fa39a7451e03405ef4796d62dc9924d82d"

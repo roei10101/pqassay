@@ -13,7 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "checks"))
 
-import pqlitmus  # noqa: E402,F401  (registers the core module for kat)
+import pqassay  # noqa: E402,F401  (registers the core module for kat)
 import kat  # noqa: E402
 
 VECTORS = kat.load_vectors()

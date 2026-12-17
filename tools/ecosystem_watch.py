@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Ecosystem watch: are the pinned reference peers still the newest releases?
 
-pqlitmus's verdicts are only as good as its reference peers. New releases of
+pqassay's verdicts are only as good as its reference peers. New releases of
 Go, Java, rustls, libssh or BoringSSL can change defaults (for example the
-groups offered first), so a stale pin means pqlitmus tests against clients
+groups offered first), so a stale pin means pqassay tests against clients
 users no longer run. This script reads the versions pinned in reference/,
 asks each project's official release feed for the newest one, and prints a
 Markdown table. Exit code 0 if everything is current, 10 if updates exist,
@@ -33,7 +33,7 @@ from typing import Callable
 
 ROOT = Path(__file__).resolve().parent.parent
 REF = ROOT / "reference"
-USER_AGENT = "pqlitmus-ecosystem-watch (https://github.com/roei10101/pqlitmus)"
+USER_AGENT = "pqassay-ecosystem-watch (https://github.com/roei10101/pqassay)"
 TIMEOUT_S = 30
 
 
@@ -222,7 +222,7 @@ def _short(component: str, version: str | None) -> str:
 
 def render(rows: list[Row]) -> str:
     updates = [r for r in rows if r.status == "update"]
-    out = ["## pqlitmus reference peers: ecosystem watch", ""]
+    out = ["## pqassay reference peers: ecosystem watch", ""]
     out.append(f"{len(updates)} update(s) available." if updates
                else "All pinned reference peers are current.")
     out += ["", "| Component | Pinned | Newest | Status | Where |", "| --- | --- | --- | --- | --- |"]

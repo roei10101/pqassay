@@ -15,7 +15,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "checks"))
 
-import pqlitmus  # noqa: E402
+import pqassay  # noqa: E402
 import ssh_kex  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -194,26 +194,26 @@ class SshConfigTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         (Path(tmp.name) / "Dockerfile").write_text("FROM scratch\n")
-        path = Path(tmp.name) / "pqlitmus.yml"
+        path = Path(tmp.name) / "pqassay.yml"
         path.write_text(text)
         return path
 
     def test_ssh_server_section_alone(self):
-        cfg = pqlitmus.load_config(self.write(
+        cfg = pqassay.load_config(self.write(
             "version: 0\nssh-server:\n  dockerfile: Dockerfile\n  port: 2222\n"))
         self.assertIsNone(cfg.server)
         self.assertIsNone(cfg.client)
         self.assertEqual(cfg.ssh_server.port, 2222)
 
     def test_ssh_server_with_tls_server(self):
-        cfg = pqlitmus.load_config(self.write(
+        cfg = pqassay.load_config(self.write(
             "version: 0\nserver:\n  port: 4433\nssh-server:\n  port: 22\n"))
         self.assertEqual(cfg.server.port, 4433)
         self.assertEqual(cfg.ssh_server.port, 22)
 
     def test_ssh_server_requires_port(self):
-        with self.assertRaises(pqlitmus.ConfigError):
-            pqlitmus.load_config(self.write("version: 0\nssh-server:\n  context: .\n"))
+        with self.assertRaises(pqassay.ConfigError):
+            pqassay.load_config(self.write("version: 0\nssh-server:\n  context: .\n"))
 
 
 class SshReportTest(unittest.TestCase):
@@ -223,7 +223,7 @@ class SshReportTest(unittest.TestCase):
         result = {"overall": "fail", "scope": "MVP 0: SSH", "strict": False,
                   "checks": [asdict(check)], "environment": {"openssh-10": "OpenSSH_10.2p1"},
                   "config_hints": []}
-        report = pqlitmus.render_markdown(result)
+        report = pqassay.render_markdown(result)
         self.assertIn("- Reference client: OpenSSH 10.2 `ssh -o KexAlgorithms="
                       "mlkem768x25519-sha256`", report)
         self.assertIn("- Key exchange: failed", report)

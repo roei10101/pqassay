@@ -4,7 +4,7 @@
 // the server's ServerHello and then waits for the server's next message
 // without ever checking the server's key share. It stands in for custom
 // and embedded TLS stacks that skip this validation; every mainstream
-// stack pqlitmus tested (OpenSSL 3.5, Go, Java 27, BoringSSL, wolfSSL)
+// stack pqassay tested (OpenSSL 3.5, Go, Java 27, BoringSSL, wolfSSL)
 // aborts with an alert instead. It never completes a handshake, so the
 // interoperability checks fail too; the example exists for
 // client.hybrid-share-validation.
@@ -69,7 +69,7 @@ func readRecord(conn net.Conn) (byte, []byte, error) {
 }
 
 func main() {
-	host, port := os.Getenv("PQLITMUS_HOST"), os.Getenv("PQLITMUS_PORT")
+	host, port := os.Getenv("PQASSAY_HOST"), os.Getenv("PQASSAY_PORT")
 	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, port), 10*time.Second)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

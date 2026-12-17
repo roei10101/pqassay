@@ -1,6 +1,6 @@
 // tls-probe: TLS handshakes with Go's crypto/tls, reported as JSON.
 //
-// This is a pqlitmus reference peer with two modes:
+// This is a pqassay reference peer with two modes:
 //
 //   - client (-connect host:port): connects once to the application under
 //     test and prints one JSON object describing the handshake.
@@ -25,7 +25,7 @@
 // whole ClientHello from one read fails on them (see tldr.fail).
 //
 // In client mode the certificate is not verified, like `openssl s_client`
-// without -verify_return_error: pqlitmus judges key exchange, not the
+// without -verify_return_error: pqassay judges key exchange, not the
 // certificate.
 package main
 
@@ -116,7 +116,7 @@ func printResult(res result) {
 // the client's request (until a blank line, the end of the stream or a
 // short timeout), answers with one line and closes the connection. Closing
 // before the client has sent its request would make the client's write
-// fail, which pqlitmus would wrongly blame on the client.
+// fail, which pqassay would wrongly blame on the client.
 func answer(conn *tls.Conn) {
 	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
 	var request []byte
@@ -130,7 +130,7 @@ func answer(conn *tls.Conn) {
 		}
 	}
 	_ = conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
-	_, _ = conn.Write([]byte("HTTP/1.0 200 OK\r\n\r\npqlitmus tls-probe\n"))
+	_, _ = conn.Write([]byte("HTTP/1.0 200 OK\r\n\r\npqassay tls-probe\n"))
 	_ = conn.CloseWrite()
 }
 

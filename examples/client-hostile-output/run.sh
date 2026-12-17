@@ -1,6 +1,6 @@
 #!/bin/sh
 # Runs the hybrid-only client, then prints text that tries to break out of
-# the report's code block and to issue GitHub workflow commands. pqlitmus
+# the report's code block and to issue GitHub workflow commands. pqassay
 # must show all of it as plain text in the report and in the job log.
 /app/demo-tls-client
 code=$?

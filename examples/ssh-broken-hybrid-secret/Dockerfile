@@ -7,8 +7,8 @@
 #
 # The bug is applied as a patch to the vendored library (see
 # hybrid-secret-sha3.patch); main.go itself is an ordinary server.
-ARG PQLITMUS_BASE_REGISTRY=mirror.gcr.io/library
-FROM ${PQLITMUS_BASE_REGISTRY}/golang:1.26@sha256:5f240956f965ebed294243ca174e775f8357e25d3a7bce8923d69c0909b08f7f AS build
+ARG PQASSAY_BASE_REGISTRY=mirror.gcr.io/library
+FROM ${PQASSAY_BASE_REGISTRY}/golang:1.26@sha256:5f240956f965ebed294243ca174e775f8357e25d3a7bce8923d69c0909b08f7f AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download

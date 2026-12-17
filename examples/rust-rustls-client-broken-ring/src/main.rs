@@ -29,9 +29,9 @@ fn provider() -> Arc<CryptoProvider> {
 // ----------------------------------------------------------------------------
 
 fn run() -> Result<(), String> {
-    let host = std::env::var("PQLITMUS_HOST").map_err(|_| "PQLITMUS_HOST is not set")?;
-    let port = std::env::var("PQLITMUS_PORT").map_err(|_| "PQLITMUS_PORT is not set")?;
-    let ca_file = std::env::var("PQLITMUS_CA_FILE").map_err(|_| "PQLITMUS_CA_FILE is not set")?;
+    let host = std::env::var("PQASSAY_HOST").map_err(|_| "PQASSAY_HOST is not set")?;
+    let port = std::env::var("PQASSAY_PORT").map_err(|_| "PQASSAY_PORT is not set")?;
+    let ca_file = std::env::var("PQASSAY_CA_FILE").map_err(|_| "PQASSAY_CA_FILE is not set")?;
     let mut roots = RootCertStore::empty();
     for cert in CertificateDer::pem_file_iter(&ca_file).map_err(|e| e.to_string())? {
         roots.add(cert.map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;

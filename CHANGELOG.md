@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to pqlitmus are listed here. The format follows
+All notable changes to pqassay are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 [Semantic Versioning](https://semver.org/). The release workflow publishes the
 section of a version as its release notes, so every release needs one.
@@ -95,7 +95,7 @@ First public version. Everything below is tested by an example in
   post-quantum security category and the check and peer that saw each one.
   Every example's CBOM is validated against the official schema in CI.
 - Versioned JSON result (`schema/result.schema.json`) and a JSON Schema for
-  `pqlitmus.yml` for editor completion; duplicate and misspelled keys are
+  `pqassay.yml` for editor completion; duplicate and misspelled keys are
   errors.
 - `startup-timeout` for the `server` and `ssh-server` roles (default 30
   seconds, at most 600) for applications that take long to start; the

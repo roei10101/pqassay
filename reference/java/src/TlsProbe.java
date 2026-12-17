@@ -1,7 +1,7 @@
 /*
  * tls-probe: TLS handshakes with Java's JSSE (SunJSSE), reported as JSON.
  *
- * This is a pqlitmus reference peer with two modes, both using the JDK's
+ * This is a pqassay reference peer with two modes, both using the JDK's
  * default TLS configuration or the named groups given by -groups:
  *
  *   client (-connect host:port): connects once to the application under test
@@ -22,7 +22,7 @@
  * whenever a result was printed.
  *
  * In client mode the certificate is not verified, like `openssl s_client`
- * without -verify_return_error: pqlitmus judges key exchange, not the
+ * without -verify_return_error: pqassay judges key exchange, not the
  * certificate.
  *
  * Built with --release 21 so that the same source runs on Java 21 (no
@@ -207,7 +207,7 @@ public final class TlsProbe {
         PrivateKey key = KeyFactory.getInstance(algorithm).generatePrivate(new PKCS8EncodedKeySpec(pkcs8));
         KeyStore store = KeyStore.getInstance("PKCS12");
         store.load(null, null);
-        char[] password = "pqlitmus".toCharArray();
+        char[] password = "pqassay".toCharArray();
         store.setKeyEntry("server", key, password, chain);
         KeyManagerFactory kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
         kmf.init(store, password);
@@ -220,7 +220,7 @@ public final class TlsProbe {
      * Behave like openssl s_server -www after the handshake: read the client's
      * request (until a blank line, the end of the stream or a short timeout),
      * answer with one line and close. Closing before the client has sent its
-     * request would make the client's write fail, which pqlitmus would wrongly
+     * request would make the client's write fail, which pqassay would wrongly
      * blame on the client.
      */
     static void answer(SSLSocket socket) {
@@ -244,7 +244,7 @@ public final class TlsProbe {
         }
         try {
             socket.getOutputStream().write(
-                    "HTTP/1.0 200 OK\r\n\r\npqlitmus tls-probe\n".getBytes(StandardCharsets.US_ASCII));
+                    "HTTP/1.0 200 OK\r\n\r\npqassay tls-probe\n".getBytes(StandardCharsets.US_ASCII));
             socket.getOutputStream().flush();
         } catch (IOException e) {
             // The client has gone; the handshake result is already recorded.

@@ -1,8 +1,8 @@
 /*
- * kat-harness: the pqlitmus known-answer test contract, implemented with
+ * kat-harness: the pqassay known-answer test contract, implemented with
  * OpenSSL 3.5 (EVP API, ML-KEM-512/768/1024 and X25519).
  *
- * pqlitmus writes one JSON request per line on stdin and expects one JSON
+ * pqassay writes one JSON request per line on stdin and expects one JSON
  * response per line on stdout, matched by "id". Byte strings are hex.
  *
  *   {"id":"..","op":"mlkemN.keygen","seed":".."}          -> {"id":"..","ek":".."}

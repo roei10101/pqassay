@@ -23,7 +23,7 @@ debug1: Local version string SSH-2.0-OpenSSH_10.2p1 Ubuntu-2ubuntu3.8
 debug1: Remote protocol version 2.0, remote software version Go
 debug1: compat_banner: no match: Go
 debug2: fd 3 setting O_NONBLOCK
-debug1: Authenticating to app:2222 as 'pqlitmus'
+debug1: Authenticating to app:2222 as 'pqassay'
 debug1: SSH2_MSG_KEXINIT sent
 debug1: SSH2_MSG_KEXINIT received
 debug2: local client KEXINIT proposal

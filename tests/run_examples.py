@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""End-to-end self-test: run pqlitmus against every example and compare.
+"""End-to-end self-test: run pqassay against every example and compare.
 
-Builds the reference, legacy and example images, runs checks/pqlitmus.py
+Builds the reference, legacy and example images, runs checks/pqassay.py
 on each example and compares every check status and the exit code with
-tests/expected.json. Any difference fails the run. Every pqlitmus*.yml under
-examples/ must have an entry (keyed "<example>" for pqlitmus.yml and
+tests/expected.json. Any difference fails the run. Every pqassay*.yml under
+examples/ must have an entry (keyed "<example>" for pqassay.yml and
 "<example>/<file>" for other configs), so nothing can be added untested.
 """
 
@@ -19,18 +19,18 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-RUNNER = ROOT / "checks" / "pqlitmus.py"
+RUNNER = ROOT / "checks" / "pqassay.py"
 sys.path.insert(0, str(ROOT / "checks"))
-import pqlitmus  # noqa: E402
+import pqassay  # noqa: E402
 import schema_check  # noqa: E402  (tests/ is on sys.path as the script directory)
 import cbom_check  # noqa: E402
-REF = "pqlitmus/reference:openssl-3.5"
-LEGACY = "pqlitmus/legacy:openssl-3.0"
-SSH_PREFIX = "pqlitmus/ssh"
+REF = "pqassay/reference:openssl-3.5"
+LEGACY = "pqassay/legacy:openssl-3.0"
+SSH_PREFIX = "pqassay/ssh"
 # Pulls, builds and example runs are independent (every run uses its own
 # containers and networks), so they run a few at a time. GitHub's standard
 # Linux runners have 4 CPUs.
-JOBS = int(os.environ.get("PQLITMUS_TEST_JOBS", "4"))
+JOBS = int(os.environ.get("PQASSAY_TEST_JOBS", "4"))
 
 
 def say(message):
@@ -47,15 +47,15 @@ def build(tag, context):
     # Same build path as the runner: retries other base-image registries on
     # registry errors and prints the build log on failure.
     try:
-        pqlitmus.build_image(tag, context)
+        pqassay.build_image(tag, context)
         return None
-    except pqlitmus.InfraError as exc:
+    except pqassay.InfraError as exc:
         return f"docker build failed for {tag}:\n{exc}"
 
 
 def config_key(config):
-    """'<example>' for pqlitmus.yml, '<example>/<file>' for other configs."""
-    if config.name == "pqlitmus.yml":
+    """'<example>' for pqassay.yml, '<example>/<file>' for other configs."""
+    if config.name == "pqassay.yml":
         return config.parent.name
     return f"{config.parent.name}/{config.name}"
 
@@ -67,7 +67,7 @@ GROUPS = {"tls-server": "server", "tls-client": "client",
 
 
 def config_sections(config):
-    return set(pqlitmus.parse_config_text(config.read_text()))
+    return set(pqassay.parse_config_text(config.read_text()))
 
 
 def main(argv=None):
@@ -77,7 +77,7 @@ def main(argv=None):
     args = ap.parse_args(argv)
     expected = {k: v for k, v in json.loads((ROOT / "tests" / "expected.json").read_text()).items()
                 if not k.startswith("_")}
-    configs = sorted((ROOT / "examples").glob("*/pqlitmus*.yml"))
+    configs = sorted((ROOT / "examples").glob("*/pqassay*.yml"))
     # These checks cover the whole set in every group, so no job can miss
     # an example that no group would run.
     missing = {config_key(c) for c in configs} ^ set(expected)
@@ -96,25 +96,25 @@ def main(argv=None):
     started = time.monotonic()
     # Reference peers: pulled from GHCR when an image built from exactly
     # these files is published there, built locally otherwise.
-    tags = {"reference": REF, "legacy": LEGACY, **pqlitmus.ssh_peer_images(SSH_PREFIX)}
+    tags = {"reference": REF, "legacy": LEGACY, **pqassay.ssh_peer_images(SSH_PREFIX)}
 
     def reference(name):
         try:
-            pqlitmus.ensure_reference_image(name, tags.get(name, pqlitmus.peer_image_tag(name)),
+            pqassay.ensure_reference_image(name, tags.get(name, pqassay.peer_image_tag(name)),
                                             allow_pull=True)
             return None
-        except pqlitmus.InfraError as exc:
+        except pqassay.InfraError as exc:
             return f"could not pull or build the reference image {name}:\n{exc}"
 
     # Only the peers that the selected examples use.
     needed = []
     for config in configs:
-        for name in pqlitmus.required_reference_images(pqlitmus.load_config(config)):
+        for name in pqassay.required_reference_images(pqassay.load_config(config)):
             if name not in needed:
                 needed.append(name)
     errors = [e for e in parallel(reference, needed) if e]
     say(f"reference images ready in {time.monotonic() - started:.0f}s")
-    errors += [e for e in parallel(lambda name: build(f"pqlitmus-example/{name}",
+    errors += [e for e in parallel(lambda name: build(f"pqassay-example/{name}",
                                                       ROOT / "examples" / name), examples) if e]
     if errors:
         for err in errors:
@@ -133,7 +133,7 @@ def main(argv=None):
                  "--config", str(config),
                  "--ref-image", REF, "--legacy-image", LEGACY,
                  "--ssh-image-prefix", SSH_PREFIX,
-                 "--app-image", f"pqlitmus-example/{config.parent.name}",
+                 "--app-image", f"pqassay-example/{config.parent.name}",
                  "--json-out", str(out), "--cbom-out", str(cbom_out)],
                 capture_output=True, text=True)
             result = json.loads(out.read_text())

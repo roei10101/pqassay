@@ -1,6 +1,6 @@
-name: pqlitmus fork comment
+name: pqassay fork comment
 description: >-
-  Post the pqlitmus verdict on pull requests from forks, from a workflow_run
+  Post the pqassay verdict on pull requests from forks, from a workflow_run
   workflow, without running any code from the pull request.
 author: roei10101
 branding:
@@ -8,7 +8,7 @@ branding:
   color: blue
 
 # Use in a workflow triggered by workflow_run of the workflow that runs
-# pqlitmus with `comment: artifact`. See "Pull requests from forks" in the
+# pqassay with `comment: artifact`. See "Pull requests from forks" in the
 # README. This action needs no checkout: it reads only the artifact and the
 # GitHub API.
 

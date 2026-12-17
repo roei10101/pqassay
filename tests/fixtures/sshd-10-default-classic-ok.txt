@@ -11,7 +11,7 @@ debug1: rexec_argv[2]='-e'
 debug1: rexec_argv[3]='-p'
 debug1: rexec_argv[4]='2222'
 debug1: rexec_argv[5]='-h'
-debug1: rexec_argv[6]='/pqlitmus/ssh_host_ed25519_key'
+debug1: rexec_argv[6]='/pqassay/ssh_host_ed25519_key'
 debug1: rexec_argv[7]='-o'
 debug1: rexec_argv[8]='PidFile=none'
 debug1: rexec_argv[9]='-o'
@@ -19,7 +19,7 @@ debug1: rexec_argv[10]='UsePAM=no'
 debug1: rexec_argv[11]='-o'
 debug1: rexec_argv[12]='StrictModes=no'
 debug1: rexec_argv[13]='-o'
-debug1: rexec_argv[14]='AuthorizedKeysFile=/pqlitmus/authorized_keys'
+debug1: rexec_argv[14]='AuthorizedKeysFile=/pqassay/authorized_keys'
 debug1: rexec_argv[15]='-o'
 debug1: rexec_argv[16]='PasswordAuthentication=no'
 debug1: rexec_argv[17]='-o'
@@ -119,49 +119,49 @@ debug2: reserved 0  [preauth]
 debug1: KEX done [preauth]
 debug1: SSH2_MSG_EXT_INFO received [preauth]
 debug1: kex_ext_info_check_ver: ext-info-in-auth@openssh.com=<0> [preauth]
-debug1: userauth-request for user pqlitmus service ssh-connection method none [preauth]
+debug1: userauth-request for user pqassay service ssh-connection method none [preauth]
 debug1: attempt 0 failures 0 [preauth]
 debug2: parse_server_config_depth: config reprocess config len 4308
 debug2: parse_server_config_depth: config  len 0
 debug2: monitor_read: 8 used once, disabling now
-debug2: input_userauth_request: setting up authctxt for pqlitmus [preauth]
+debug2: input_userauth_request: setting up authctxt for pqassay [preauth]
 debug1: kex_server_update_ext_info: Sending SSH2_MSG_EXT_INFO [preauth]
 debug2: input_userauth_request: try method none [preauth]
 debug2: monitor_read: 4 used once, disabling now
-debug1: userauth-request for user pqlitmus service ssh-connection method publickey [preauth]
+debug1: userauth-request for user pqassay service ssh-connection method publickey [preauth]
 debug1: attempt 1 failures 0 [preauth]
 debug2: input_userauth_request: try method publickey [preauth]
-debug2: userauth_pubkey: valid user pqlitmus querying public key ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILmruzxxINTMgiyaL7Q6QJ4ZqzO/rT2H98zsMBhr+Jzt [preauth]
+debug2: userauth_pubkey: valid user pqassay querying public key ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILmruzxxINTMgiyaL7Q6QJ4ZqzO/rT2H98zsMBhr+Jzt [preauth]
 debug1: userauth_pubkey: publickey test pkalg ssh-ed25519 pkblob ED25519 SHA256:02cGWbCxKmBRyrP1Wcq/fTxxy/oHnbTr4rWEraWWhzs [preauth]
 debug1: temporarily_use_uid: 10001/10001 (e=10001/10001)
 debug1: restore_uid: (unprivileged)
 debug1: temporarily_use_uid: 10001/10001 (e=10001/10001)
-debug1: trying public key file /pqlitmus/authorized_keys
+debug1: trying public key file /pqassay/authorized_keys
 debug1: fd 8 clearing O_NONBLOCK
-debug1: /pqlitmus/authorized_keys:1: matching key found: ED25519 SHA256:02cGWbCxKmBRyrP1Wcq/fTxxy/oHnbTr4rWEraWWhzs
-debug1: /pqlitmus/authorized_keys:1: key options: agent-forwarding port-forwarding pty user-rc x11-forwarding
-Accepted key ED25519 SHA256:02cGWbCxKmBRyrP1Wcq/fTxxy/oHnbTr4rWEraWWhzs found at /pqlitmus/authorized_keys:1
-debug2: auth_check_authkeys_file: /pqlitmus/authorized_keys: processed 1/1 lines
+debug1: /pqassay/authorized_keys:1: matching key found: ED25519 SHA256:02cGWbCxKmBRyrP1Wcq/fTxxy/oHnbTr4rWEraWWhzs
+debug1: /pqassay/authorized_keys:1: key options: agent-forwarding port-forwarding pty user-rc x11-forwarding
+Accepted key ED25519 SHA256:02cGWbCxKmBRyrP1Wcq/fTxxy/oHnbTr4rWEraWWhzs found at /pqassay/authorized_keys:1
+debug2: auth_check_authkeys_file: /pqassay/authorized_keys: processed 1/1 lines
 debug1: restore_uid: (unprivileged)
 debug2: userauth_pubkey: authenticated 0 pkalg ssh-ed25519 [preauth]
-Postponed publickey for pqlitmus from 172.21.0.3 port 58754 ssh2 [preauth]
-debug1: userauth-request for user pqlitmus service ssh-connection method publickey-hostbound-v00@openssh.com [preauth]
+Postponed publickey for pqassay from 172.21.0.3 port 58754 ssh2 [preauth]
+debug1: userauth-request for user pqassay service ssh-connection method publickey-hostbound-v00@openssh.com [preauth]
 debug1: attempt 2 failures 0 [preauth]
 debug2: input_userauth_request: try method publickey-hostbound-v00@openssh.com [preauth]
-debug2: userauth_pubkey: valid user pqlitmus attempting public key ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILmruzxxINTMgiyaL7Q6QJ4ZqzO/rT2H98zsMBhr+Jzt [preauth]
+debug2: userauth_pubkey: valid user pqassay attempting public key ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILmruzxxINTMgiyaL7Q6QJ4ZqzO/rT2H98zsMBhr+Jzt [preauth]
 debug1: temporarily_use_uid: 10001/10001 (e=10001/10001)
 debug1: restore_uid: (unprivileged)
 debug1: temporarily_use_uid: 10001/10001 (e=10001/10001)
-debug1: trying public key file /pqlitmus/authorized_keys
+debug1: trying public key file /pqassay/authorized_keys
 debug1: fd 8 clearing O_NONBLOCK
-debug1: /pqlitmus/authorized_keys:1: matching key found: ED25519 SHA256:02cGWbCxKmBRyrP1Wcq/fTxxy/oHnbTr4rWEraWWhzs
-debug1: /pqlitmus/authorized_keys:1: key options: agent-forwarding port-forwarding pty user-rc x11-forwarding
-Accepted key ED25519 SHA256:02cGWbCxKmBRyrP1Wcq/fTxxy/oHnbTr4rWEraWWhzs found at /pqlitmus/authorized_keys:1
-debug2: auth_check_authkeys_file: /pqlitmus/authorized_keys: processed 1/1 lines
+debug1: /pqassay/authorized_keys:1: matching key found: ED25519 SHA256:02cGWbCxKmBRyrP1Wcq/fTxxy/oHnbTr4rWEraWWhzs
+debug1: /pqassay/authorized_keys:1: key options: agent-forwarding port-forwarding pty user-rc x11-forwarding
+Accepted key ED25519 SHA256:02cGWbCxKmBRyrP1Wcq/fTxxy/oHnbTr4rWEraWWhzs found at /pqassay/authorized_keys:1
+debug2: auth_check_authkeys_file: /pqassay/authorized_keys: processed 1/1 lines
 debug1: restore_uid: (unprivileged)
 debug1: auth_activate_options: setting new authentication options
-Accepted publickey for pqlitmus from 172.21.0.3 port 58754 ssh2: ED25519 SHA256:02cGWbCxKmBRyrP1Wcq/fTxxy/oHnbTr4rWEraWWhzs
-debug1: monitor_child_preauth: user pqlitmus authenticated by privileged process
+Accepted publickey for pqassay from 172.21.0.3 port 58754 ssh2: ED25519 SHA256:02cGWbCxKmBRyrP1Wcq/fTxxy/oHnbTr4rWEraWWhzs
+debug1: monitor_child_preauth: user pqassay authenticated by privileged process
 debug1: auth_activate_options: setting new authentication options [preauth]
 debug2: userauth_pubkey: authenticated 1 pkalg ssh-ed25519 [preauth]
 debug1: monitor_read_log: child log fd closed
@@ -191,7 +191,7 @@ debug1: server_input_channel_req: channel 0 request exec reply 1
 debug1: session_by_channel: session 0 channel 0
 debug1: session_input_channel_req: session 0 req exec
 debug2: channel_set_xtype: labeled channel 0 as session:command (inactive timeout 0)
-Starting session: command for pqlitmus from 172.21.0.3 port 58754 id 0
+Starting session: command for pqassay from 172.21.0.3 port 58754 id 0
 debug2: fd 11 setting O_NONBLOCK
 debug2: fd 10 setting O_NONBLOCK
 debug2: fd 13 setting O_NONBLOCK
@@ -222,13 +222,13 @@ debug2: channel 0: is dead
 debug2: channel 0: gc: notify user
 debug1: session_by_channel: session 0 channel 0
 debug1: session_close_by_channel: channel 0 child 0
-Close session: user pqlitmus from 172.21.0.3 port 58754 id 0
+Close session: user pqassay from 172.21.0.3 port 58754 id 0
 debug2: channel 0: gc: user detached
 debug2: channel 0: is dead
 debug2: channel 0: garbage collecting
 debug1: channel 0: free: server-session, nchannels 1
 Received disconnect from 172.21.0.3 port 58754:11: disconnected by user
-Disconnected from user pqlitmus 172.21.0.3 port 58754
+Disconnected from user pqassay 172.21.0.3 port 58754
 debug1: do_cleanup
 debug1: temporarily_use_uid: 10001/10001 (e=10001/10001)
 debug1: restore_uid: (unprivileged)

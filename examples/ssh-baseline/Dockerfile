@@ -2,11 +2,11 @@
 # default configuration). It offers sntrup761x25519 but not ML-KEM.
 #
 # OpenSSH server running as an unprivileged user, so that it works under the
-# hardened container settings pqlitmus applies (no capabilities, read-only
+# hardened container settings pqassay applies (no capabilities, read-only
 # root file system). The host key is generated at build time and only used
 # inside the test network.
-ARG PQLITMUS_BASE_REGISTRY=mirror.gcr.io/library
-FROM ${PQLITMUS_BASE_REGISTRY}/ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18
+ARG PQASSAY_BASE_REGISTRY=mirror.gcr.io/library
+FROM ${PQASSAY_BASE_REGISTRY}/ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18
 RUN apt-get -o Acquire::Retries=5 update \
  && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends openssh-server \
  && rm -rf /var/lib/apt/lists/*

@@ -14,7 +14,7 @@ under the Apache License 2.0; see [LICENSE](LICENSE).
 | `mlkem_512_keygen_seed_test.json`, `mlkem_512_encaps_test.json`, `mlkem_512_test.json` | `kat.mlkem512-keygen`, `-encaps`, `-decaps` | the same for ML-KEM-512 |
 | `x25519_test.json` | `kat.x25519` | X25519 (RFC 7748), including low-order and non-canonical public keys |
 
-`SHA256SUMS` pins each file; pqlitmus refuses to run with a file that does
+`SHA256SUMS` pins each file; pqassay refuses to run with a file that does
 not match. To update, copy the new files from the same directory of the
 Wycheproof repository, update the commit above, and regenerate `SHA256SUMS`
 with `sha256sum *.json > SHA256SUMS`.

@@ -1,9 +1,9 @@
-"""CycloneDX CBOM (cryptography bill of materials) from a pqlitmus result.
+"""CycloneDX CBOM (cryptography bill of materials) from a pqassay result.
 
 The CBOM lists the cryptography the application under test was *observed*
 to use: the protocols it spoke in each role, the key exchange groups and
 methods it negotiated with each reference peer, the groups it offered or
-accepted where pqlitmus saw them, and the server's handshake signature. It
+accepted where pqassay saw them, and the server's handshake signature. It
 is evidence from a test run, not a static inventory of the source tree:
 an algorithm the application supports but that no peer ended up using is
 only listed if it was seen in an offer. Algorithms the known-answer tests
@@ -236,7 +236,7 @@ def _version_of(protocol: str | None) -> str | None:
 
 def build_cbom(result: dict, application: str = "application under test",
                timestamp: datetime | None = None, serial: str | None = None) -> dict:
-    """The CBOM for one pqlitmus result (the dict written by --json-out)."""
+    """The CBOM for one pqassay result (the dict written by --json-out)."""
     timestamp = timestamp or datetime.now(timezone.utc)
     env = result.get("environment", {})
     peer_versions = {**env.get("peers", {}), **env.get("ssh_peers", {})}
@@ -267,7 +267,7 @@ def build_cbom(result: dict, application: str = "application under test",
                 "cryptoFunctions", [])
             if function not in functions:
                 functions.append(function)
-        note(ref, "pqlitmus:known-answer-test",
+        note(ref, "pqassay:known-answer-test",
              f"{check['id']}: {check['status']}" + (f" ({kat_vectors})" if kat_vectors else ""))
 
     for check in result.get("checks", []):
@@ -288,9 +288,9 @@ def build_cbom(result: dict, application: str = "application under test",
         if family == "ssh":
             offered += probe.get("server_kex" if role == "ssh-server" else "client_kex") or []
         for name in offered:
-            note(algorithm(kind, name), "pqlitmus:offered-in", check["id"])
+            note(algorithm(kind, name), "pqassay:offered-in", check["id"])
         for name in probe.get("accepted_pq_groups") or []:
-            note(algorithm(kind, name), "pqlitmus:accepted-in", check["id"])
+            note(algorithm(kind, name), "pqassay:accepted-in", check["id"])
 
         version = _version_of(probe.get("protocol"))
         if not probe.get("handshake_ok") or version is None:
@@ -302,11 +302,11 @@ def build_cbom(result: dict, application: str = "application under test",
         refs = []
         if probe.get("group"):
             ref = algorithm(kind, probe["group"])
-            note(ref, "pqlitmus:negotiated-with", source)
+            note(ref, "pqassay:negotiated-with", source)
             refs.append(ref)
         if probe.get("signature"):
             ref = algorithm("signature", probe["signature"])
-            note(ref, "pqlitmus:signed-for", source)
+            note(ref, "pqassay:signed-for", source)
             refs.append(ref)
         for ref in refs:
             if ref not in proto["refs"]:
@@ -333,7 +333,7 @@ def build_cbom(result: dict, application: str = "application under test",
             "bom-ref": f"crypto/protocol/{pkey}",
             "name": f"{'TLS' if family == 'tls' else 'SSH'} {version} ({ROLE_LABELS[role]})",
             "cryptoProperties": {"assetType": "protocol", "protocolProperties": props},
-            "properties": [{"name": "pqlitmus:observed-in", "value": cid}
+            "properties": [{"name": "pqassay:observed-in", "value": cid}
                            for cid in proto["sources"]],
         })
     for ref in sorted(algorithms):
@@ -342,18 +342,18 @@ def build_cbom(result: dict, application: str = "application under test",
             component["properties"] = [{"name": n, "value": v} for n, v in evidence[ref]]
         components.append(component)
 
-    metadata_props = [{"name": "pqlitmus:overall", "value": result.get("overall", "error")},
-                      {"name": "pqlitmus:result-schema-version",
+    metadata_props = [{"name": "pqassay:overall", "value": result.get("overall", "error")},
+                      {"name": "pqassay:result-schema-version",
                        "value": str(result.get("schema_version", ""))}]
     for check in result.get("checks", []):
-        metadata_props.append({"name": f"pqlitmus:check:{check['id']}",
+        metadata_props.append({"name": f"pqassay:check:{check['id']}",
                                "value": check["status"]})
     for key, value in env.items():
         if isinstance(value, dict):
             continue
-        metadata_props.append({"name": f"pqlitmus:peer:{key}", "value": str(value)})
+        metadata_props.append({"name": f"pqassay:peer:{key}", "value": str(value)})
     for key, value in sorted(peer_versions.items()):
-        metadata_props.append({"name": f"pqlitmus:peer:{key}", "value": str(value)})
+        metadata_props.append({"name": f"pqassay:peer:{key}", "value": str(value)})
 
     app_ref = "application"
     crypto_refs = [c["bom-ref"] for c in components]
@@ -366,11 +366,11 @@ def build_cbom(result: dict, application: str = "application under test",
             "timestamp": timestamp.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "lifecycles": [{"phase": "post-build"}],
             "tools": {"components": [{
-                "type": "application", "name": "pqlitmus",
+                "type": "application", "name": "pqassay",
                 "description": "Post-quantum TLS and SSH migration checks; this CBOM lists "
                                "the cryptography observed in handshakes with reference peers.",
                 "externalReferences": [{"type": "vcs",
-                                        "url": "https://github.com/roei10101/pqlitmus"}]}]},
+                                        "url": "https://github.com/roei10101/pqassay"}]}]},
             "component": {"type": "application", "bom-ref": app_ref, "name": application},
             "properties": metadata_props,
         },

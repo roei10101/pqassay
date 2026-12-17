@@ -2,7 +2,7 @@
 
 Copied unchanged from the CycloneDX specification repository, tag `1.7.2`
 (https://github.com/CycloneDX/specification/tree/1.7.2/schema), Apache-2.0
-licensed. `tests/cbom_check.py` validates the CBOMs that pqlitmus writes
+licensed. `tests/cbom_check.py` validates the CBOMs that pqassay writes
 against them; nothing at runtime uses them.
 
 | File | SHA-256 |

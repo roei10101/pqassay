@@ -2,7 +2,7 @@
   "_comment": [
     "Mutation corpus for the TLS server checks (run with tests/run_mutants.py).",
     "Each mutant is examples/good-migration's server with one change to its key exchange settings.",
-    "breaks: which real clients the change hurts, worked out from how those clients behave, not from pqlitmus's output.",
+    "breaks: which real clients the change hurts, worked out from how those clients behave, not from pqassay's output.",
     "expect: pass (no check may fail) or fail (at least one check must fail).",
     "must_fail / must_warn: checks that must report exactly that; must_not_warn: checks that must not warn.",
     "Settings: groups (OpenSSL list syntax), server_preference (0 or 1), min_proto and max_proto (OpenSSL constants)."
