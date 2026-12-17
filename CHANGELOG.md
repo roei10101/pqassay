@@ -9,6 +9,17 @@ section of a version as its release notes, so every release needs one.
 
 ### Added
 
+- Compliance report for auditors (action input `compliance`, e.g.
+  `cnsa2,omb` or `all`; `--compliance` and `--compliance-pdf` on the command
+  line; `checks/compliance.py` to render it from any `result.json`). Maps the
+  checks to 36 cited requirements of NSA CNSA 2.0, OMB M-26-15, NIST
+  (FIPS 203, SP 800-227, IR 8547), RFC 10024 and RFC 10042, the EU PQC
+  roadmap and the UK NCSC timelines, and marks each as evidenced, partly
+  evidenced, failed, not shown by the run, or not covered by pqassay, with a
+  "what this report does not prove" section. Written into the evidence pack
+  as Markdown, HTML, JSON and, with Chrome, PDF. The mapping is
+  `compliance/frameworks.json` with its own schema.
+- The result names each TLS role's `require-group` (`policy`).
 - gRPC examples: `python-grpc-good` (grpcio 1.86.1: hybrid by default, with
   a key-share warning) and `python-grpc-broken-1.82` (grpcio 1.82 and older
   accept only P-256), and a gRPC row in the support matrix.
