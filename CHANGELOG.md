@@ -38,6 +38,8 @@ section of a version as its release notes, so every release needs one.
   offers X25519MLKEM768.
 - Verified fixes move Deno before 2.4.2 (no post-quantum key exchange, no
   setting for it) to the current Deno image of the same flavour.
+- Verified fixes upgrade Node.js before 22 (bundled OpenSSL 3.0) to Node 24
+  LTS. New example `node-https-broken-node20`.
 
 ### Fixed
 
