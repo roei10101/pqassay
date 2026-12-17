@@ -90,16 +90,6 @@
         ]
       }
     ],
-    "go-net-http-broken-max-tls12": [
-      {
-        "path": "examples/go-net-http-broken-max-tls12/main.go",
-        "line": 50,
-        "template": "go-max-version",
-        "new": [
-          "\t\t\tMaxVersion: tls.VersionTLS13,"
-        ]
-      }
-    ],
     "weak-flat-list/pqassay.strict.yml": [
       {
         "path": "examples/weak-flat-list/server.c",
@@ -367,6 +357,16 @@
         "template": "go-curve-preferences",
         "new": [
           "\t\t\tCurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.CurveP256, tls.X25519},"
+        ]
+      }
+    ],
+    "go-net-http-broken-max-tls12": [
+      {
+        "path": "examples/go-net-http-broken-max-tls12/main.go",
+        "line": 50,
+        "template": "go-max-version",
+        "new": [
+          "\t\t\tMaxVersion: tls.VersionTLS13,"
         ]
       }
     ],
