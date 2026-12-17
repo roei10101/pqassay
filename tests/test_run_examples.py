@@ -50,6 +50,21 @@ class ShardTest(unittest.TestCase):
             count = counts.pop()
             self.assertEqual({i for i, _ in shards}, set(range(1, count + 1)), group)
 
+    def test_mismatch_details_explain_only_the_differing_checks(self):
+        result = {"checks": [
+            {"id": "client.interop", "status": "pass", "summary": "fine", "details": ""},
+            {"id": "client.peer.java27-default", "status": "fail",
+             "summary": "The application could not connect.",
+             "details": "TLS connection failed: timed out\n" + "x" * 5000},
+        ]}
+        lines = run_examples.mismatch_details(
+            result, {"client.interop": "pass", "client.peer.java27-default": "pass"})
+        text = "\n".join(lines)
+        self.assertIn("client.peer.java27-default is fail, expected pass:", text)
+        self.assertIn("TLS connection failed: timed out", text)
+        self.assertNotIn("client.interop", text)
+        self.assertLess(len(text), run_examples.MISMATCH_DETAIL_CHARS + 200)
+
     def test_parse_shard(self):
         self.assertEqual(run_examples.parse_shard("2/4"), (2, 4))
         for bad in ("0/4", "5/4", "x", "1/0", "1"):
