@@ -1432,6 +1432,82 @@ class SignaturePolicyTest(unittest.TestCase):
         self.assertEqual(self.client("ecdsa_secp256r1_sha256").status, "fail")
 
 
+class MutualTlsTest(unittest.TestCase):
+    """client-certificate: required (mTLS) in the server role."""
+
+    def config(self, text):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "Dockerfile").write_text("FROM scratch\n")
+            path = Path(d) / "pqassay.yml"
+            path.write_text(text)
+            return pqassay.load_config(path)
+
+    def test_config(self):
+        cfg = self.config("version: 0\nserver:\n  port: 1\n  client-certificate: required\n")
+        self.assertTrue(cfg.server.client_certificate)
+        self.assertFalse(self.config("version: 0\nserver:\n  port: 1\n").server.client_certificate)
+        with self.assertRaises(pqassay.ConfigError):
+            self.config("version: 0\nserver:\n  port: 1\n  client-certificate: optional\n")
+        with self.assertRaises(pqassay.ConfigError):
+            self.config("version: 0\nclient:\n  client-certificate: required\n")
+
+    def test_http_status_line_between_s_client_lines(self):
+        # s_client's stderr can land in the middle of the answer.
+        m = pqassay.HTTP_STATUS_RE.search("---\nrHTTP/1.1 200 OK\r\nServer: x\nead R BLOCK\n")
+        self.assertEqual(m.group(1), "HTTP/1.1 200 OK")
+
+    def probe(self, ok=True, response="", error=None):
+        p = ok_probe("X25519MLKEM768") if ok else failed_probe()
+        p.app_response = response
+        if error:
+            p.errors = [error]
+        return p
+
+    def test_no_cert_refused_in_handshake(self):
+        c = pqassay.check_client_certificate_required(
+            self.probe(ok=False, error="tlsv13 alert certificate required"),
+            self.probe(), [])
+        self.assertEqual((c.id, c.status), ("server.client-certificate-required", "pass"))
+        self.assertIn("certificate required", c.details)
+
+    def test_no_cert_refused_by_http_status(self):
+        c = pqassay.check_client_certificate_required(
+            self.probe(response="HTTP/1.1 400 Bad Request"),
+            self.probe(response="HTTP/1.1 200 OK"), ["rustls-default"])
+        self.assertEqual(c.status, "pass")
+        self.assertIn("'HTTP/1.1 400 Bad Request'", c.details)
+        self.assertIn("left out of the peer matrix: rustls-default", c.details)
+
+    def test_no_cert_let_in_fails(self):
+        c = pqassay.check_client_certificate_required(
+            self.probe(response="HTTP/1.1 200 OK"), self.probe(response="HTTP/1.1 200 OK"), [])
+        self.assertEqual(c.status, "fail")
+        self.assertIn("ssl_verify_client on", c.details)
+        # Not HTTP: no answer either way, and no alert, counts as let in.
+        c = pqassay.check_client_certificate_required(self.probe(), self.probe(), [])
+        self.assertEqual(c.status, "fail")
+
+    def test_valid_certificate_refused_fails(self):
+        c = pqassay.check_client_certificate_required(
+            self.probe(ok=False), self.probe(ok=False, error="alert unknown ca"), [])
+        self.assertEqual(c.status, "fail")
+        self.assertIn("ssl_client_certificate", c.details)
+
+    def test_mldsa_client(self):
+        base = self.probe(response="HTTP/1.1 200 OK")
+        c = pqassay.check_mldsa_client_auth(self.probe(response="HTTP/1.1 200 OK"), base)
+        self.assertEqual((c.id, c.status), ("server.mldsa-client-auth", "pass"))
+        refused = self.probe(response="HTTP/1.1 400 Bad Request")
+        self.assertEqual(pqassay.check_mldsa_client_auth(refused, base).status, "warn")
+        self.assertEqual(pqassay.check_mldsa_client_auth(refused, base, strict=True).status, "fail")
+        # No answer where the classical client got one: refused.
+        self.assertEqual(pqassay.check_mldsa_client_auth(self.probe(), base).status, "warn")
+        c = pqassay.check_mldsa_client_auth(self.probe(ok=False), self.probe(ok=False))
+        self.assertEqual(c.status, "warn")
+        self.assertIn("Not judged", c.summary)
+
+
 class RunDeadlineTest(unittest.TestCase):
     def test_tracks_and_forgets_named_resources(self):
         live = pqassay._LIVE_RESOURCES
