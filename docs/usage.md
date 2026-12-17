@@ -281,3 +281,11 @@ same Dockerfile as the one in the checkout. If the tag does not exist (or the
 package is not public), the image is built locally. `--no-pull` always builds.
 The images are published by `.github/workflows/publish-reference.yml` on
 pushes to `main`.
+
+Every Monday, `.github/workflows/ecosystem-watch.yml` compares the pinned
+peers (Go, `golang.org/x/crypto`, rustls, Java 27 and 21, libssh, BoringSSL)
+with the newest releases from each project's own feed, and lists upstream
+OpenSSL, OpenSSH and Dropbear releases for information. When a peer is
+behind, it keeps one issue, "Reference peer updates available", up to date,
+and closes it once everything is current. Run it locally with
+`python3 tools/ecosystem_watch.py`.

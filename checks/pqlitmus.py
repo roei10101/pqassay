@@ -528,11 +528,11 @@ MIRROR_SYNC_WAIT_S = 30
 
 
 def build_image(tag: str, context: Path, dockerfile: Path | None = None,
-                target: str | None = None) -> None:
+                target: str | None = None, build_args: dict[str, str] | None = None) -> None:
     """docker build, retrying on registry errors and package mirror syncs."""
     for sync_attempt in range(MIRROR_SYNC_RETRIES + 1):
         try:
-            return _build_image_once(tag, context, dockerfile, target)
+            return _build_image_once(tag, context, dockerfile, target, build_args)
         except InfraError as exc:
             if sync_attempt == MIRROR_SYNC_RETRIES or not MIRROR_SYNC_RE.search(str(exc)):
                 raise
@@ -542,7 +542,7 @@ def build_image(tag: str, context: Path, dockerfile: Path | None = None,
 
 
 def _build_image_once(tag: str, context: Path, dockerfile: Path | None,
-                      target: str | None) -> None:
+                      target: str | None, build_args: dict[str, str] | None = None) -> None:
     """docker build, retrying with another base registry on registry errors."""
     started = time.monotonic()
     log(f"building {tag} from {context}")
@@ -554,6 +554,8 @@ def _build_image_once(tag: str, context: Path, dockerfile: Path | None,
             args += ["--file", str(dockerfile)]
         if target is not None:
             args += ["--target", target]
+        for key, value in (build_args or {}).items():
+            args += ["--build-arg", f"{key}={value}"]
         args.append(str(context))
         try:
             docker(*args, timeout=900)
@@ -1646,30 +1648,35 @@ def run_client_role(ref_image: str, legacy_image: str, app_image: str,
         server_dir.mkdir()
         ca_dir.mkdir()
         make_server_certificate(ref_image, server_dir, ca_dir)
-        started = time.monotonic()
-        interop = run_client_probe(ref_image, "reference",
-                                   ["-groups", HYBRID_GROUP], app_image, server_dir, ca_dir)
-        fallback = run_client_probe(legacy_image, "legacy", [], app_image,
-                                    server_dir, ca_dir)
-        # A single tuple with client preference: the client's own order decides.
-        downgrade = run_client_probe(ref_image, "reference",
-                                     ["-groups", f"{HYBRID_GROUP}:X25519:P-256"],
-                                     app_image, server_dir, ca_dir)
-        policy = None
+        # (image, peer, s_server arguments) of each OpenSSL probe.
+        openssl_probes = [
+            (ref_image, "reference", ["-groups", HYBRID_GROUP]),            # interop
+            (legacy_image, "legacy", []),                                   # fallback
+            # A single tuple with client preference: the client's own order decides.
+            (ref_image, "reference", ["-groups", f"{HYBRID_GROUP}:X25519:P-256"]),
+        ]
         if require_group:
             # The second server accepts both hybrid groups in one tuple and
             # follows the client's preference, so the client's choice shows.
-            policy = (run_client_probe(ref_image, "reference", ["-groups", require_group],
-                                       app_image, server_dir, ca_dir),
-                      run_client_probe(ref_image, "reference",
-                                       ["-groups", f"{HYBRID_GROUP}:{require_group}:X25519:P-256"]
-                                       if require_group != HYBRID_GROUP
-                                       else ["-groups", f"{HYBRID_GROUP}:X25519:P-256"],
-                                       app_image, server_dir, ca_dir))
+            both = (f"{HYBRID_GROUP}:{require_group}:X25519:P-256"
+                    if require_group != HYBRID_GROUP else f"{HYBRID_GROUP}:X25519:P-256")
+            openssl_probes += [(ref_image, "reference", ["-groups", require_group]),
+                               (ref_image, "reference", ["-groups", both])]
+        # Every probe has its own network and reference server, so they are
+        # independent and run a few at a time.
+        started = time.monotonic()
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            probes = list(pool.map(
+                lambda p: run_client_probe(p[0], p[1], p[2], app_image, server_dir, ca_dir),
+                openssl_probes))
+        interop, fallback, downgrade = probes[:3]
+        policy = tuple(probes[3:5]) if require_group else None
         log(f"client role: OpenSSL probes finished in {time.monotonic() - started:.1f}s")
         started = time.monotonic()
-        peer_probes = [run_client_peer_probe(prof, app_image, server_dir, ca_dir)
-                       for prof in CLIENT_PEER_PROFILES]
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            peer_probes = list(pool.map(
+                lambda prof: run_client_peer_probe(prof, app_image, server_dir, ca_dir),
+                CLIENT_PEER_PROFILES))
         log(f"client role: peer matrix finished in {time.monotonic() - started:.1f}s")
     checks = [check_client_interop(interop), check_client_fallback(fallback),
               check_client_downgrade(downgrade)]

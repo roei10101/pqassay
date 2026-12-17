@@ -290,6 +290,13 @@ or SSH key exchange configuration.
   9.6p1 and 8.9p1 (Ubuntu 26.04, 24.04, 22.04), Go `x/crypto/ssh` v0.62.0
   Dropbear 2025.89 and 2020.81, PuTTY 0.83, and libssh 0.12.2 and 0.11.3:
   `python3 tests/run_examples.py`.
+- A mutation corpus of 30 TLS servers, each the good migration with one key
+  exchange setting changed (group list, order, tuples, server preference,
+  protocol versions). For each one, [`tests/mutants/mutants.json`](../tests/mutants/mutants.json)
+  records which real clients it breaks, worked out from how those clients
+  behave. Every mutant that breaks a client must fail and every harmless one
+  must pass; the job summary shows the confusion matrix:
+  `python3 tests/run_mutants.py`.
 
 ## Known limitations
 
