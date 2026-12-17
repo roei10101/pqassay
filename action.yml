@@ -1,9 +1,8 @@
 name: pqlitmus
+# The Marketplace shows at most 125 characters of the description.
 description: >-
-  Verify that a post-quantum migration actually works: TLS 1.3 with
-  X25519MLKEM768 against OpenSSL 3.5 and SSH with mlkem768x25519-sha256 against
-  OpenSSH 10, classic fallback for peers without PQC, and no downgrade.
-  Reports the result as a pull request comment.
+  Gate post-quantum migration PRs: TLS X25519MLKEM768 and SSH ML-KEM interop,
+  fallback and downgrade checks against real peers.
 author: roei10101
 branding:
   icon: shield
