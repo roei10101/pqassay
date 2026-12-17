@@ -279,3 +279,71 @@ jobs:
           assert not wrong, wrong
           print(f"compliance report ok: {len(status)} requirements")
           PY
+
+  action-monitor:
+    # Monitor mode (endpoint input) against a live server: the example is
+    # started on the runner with a published port, and the probes reach it
+    # through the Docker bridge gateway, the way they reach a host on the
+    # internet. The good server must pass and the one without a classical
+    # fallback must fail on exactly that.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - example: good-migration
+            port: 4433
+            result: pass
+            fallback: pass
+          - example: broken-no-fallback
+            port: 4433
+            result: fail
+            fallback: fail
+    name: action-monitor (${{ matrix.example }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Start the example as a live endpoint
+        id: endpoint
+        env:
+          EXAMPLE: ${{ matrix.example }}
+          PORT: ${{ matrix.port }}
+        run: |
+          docker build --quiet --tag "monitor-target" "examples/$EXAMPLE"
+          docker run --detach --name monitor-target --publish "18443:$PORT" monitor-target
+          gateway="$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')"
+          for _ in $(seq 30); do
+            if timeout 2 bash -c "exec 3<>/dev/tcp/127.0.0.1/18443"; then
+              echo "endpoint=$gateway:18443" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs monitor-target
+          exit 1
+      - id: pqassay
+        uses: ./
+        continue-on-error: true
+        with:
+          endpoint: ${{ steps.endpoint.outputs.endpoint }}
+          comment: "false"
+      - name: Check the monitor result
+        env:
+          RESULT: ${{ steps.pqassay.outputs.result }}
+          RESULT_JSON: ${{ steps.pqassay.outputs.json-path }}
+          ENDPOINT: ${{ steps.endpoint.outputs.endpoint }}
+          WANT_RESULT: ${{ matrix.result }}
+          WANT_FALLBACK: ${{ matrix.fallback }}
+        run: |
+          test "$RESULT" = "$WANT_RESULT" || { echo "result was '$RESULT', expected $WANT_RESULT"; exit 1; }
+          python3 - "$RESULT_JSON" <<'PY'
+          import json, os, sys
+          result = json.load(open(sys.argv[1], encoding="utf-8"))
+          assert result.get("endpoint") == os.environ["ENDPOINT"], result.get("endpoint")
+          checks = {c["id"]: c["status"] for c in result["checks"]}
+          assert checks.get("server.interop") == "pass", checks
+          assert checks.get("server.fallback") == os.environ["WANT_FALLBACK"], checks
+          # Monitor mode never sends invalid key shares to a live host.
+          assert "server.hybrid-share-validation" not in checks, checks
+          print(f"monitor mode ok: {len(checks)} checks, overall {result['overall']}")
+          PY
