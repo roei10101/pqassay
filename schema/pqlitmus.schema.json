@@ -49,6 +49,12 @@
       "enum": ["X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024", "MLKEM768", "MLKEM1024"],
       "description": "Optional policy: a post-quantum group the application must accept and use whenever the peer leaves the choice to it, for example SecP384r1MLKEM1024 for a CNSA 2.0-style policy. Adds the check <role>.policy-group."
     },
+    "startupTimeout": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 600,
+      "description": "Seconds to wait for the application to accept TCP connections on its port after the container starts. Default 30."
+    },
     "serverRole": {
       "type": "object",
       "required": ["port"],
@@ -61,7 +67,8 @@
           "minimum": 1,
           "maximum": 65535,
           "description": "Port the application listens on inside its container."
-        }
+        },
+        "startup-timeout": {"$ref": "#/$defs/startupTimeout"}
       }
     },
     "clientRole": {
@@ -80,7 +87,8 @@
         "dockerfile": {"$ref": "#/$defs/dockerfile"},
         "context": {"$ref": "#/$defs/context"},
         "port": {"$ref": "#/$defs/serverRole/properties/port"},
-        "require-group": {"$ref": "#/$defs/requireGroup"}
+        "require-group": {"$ref": "#/$defs/requireGroup"},
+        "startup-timeout": {"$ref": "#/$defs/startupTimeout"}
       }
     },
     "tlsClientRole": {
