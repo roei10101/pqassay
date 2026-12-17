@@ -131,6 +131,8 @@ the migration goes wrong in that stack (summary per stack in
 | `rust-rustls-client-broken-ring` | the same client with the ring provider | interop and downgrade fail |
 | `dotnet-kestrel-good` | ASP.NET Core 10 Kestrel on the `aspnet:10.0-resolute` image (Ubuntu 26.04, system OpenSSL 3.5) | all pass |
 | `dotnet-kestrel-broken-default-tag` | the same code on `aspnet:10.0`, the default tag (Ubuntu 24.04, OpenSSL 3.0): .NET on Linux uses the system OpenSSL | interop and downgrade fail |
+| `powershell-client-good` | PowerShell 7.6 `Invoke-WebRequest` on the .NET 10 `-resolute` images (Ubuntu 26.04, OpenSSL 3.5) | all pass |
+| `powershell-client-broken-noble` | the same script on the default .NET 10 tags (Ubuntu 24.04, OpenSSL 3.0.13, no post-quantum groups) | interop and downgrade fail |
 | `java-https-good` | Java 27 `HttpsServer`, default SunJSSE groups | passes with a key-share preference warning: SunJSSE accepts a client's first `X25519` key share instead of asking for the hybrid; also warns on invalid hybrid shares (SunJSSE answers a share one byte short with a ServerHello) |
 | `java-https-broken-named-groups` | Java, `-Djdk.tls.namedGroups=x25519,secp256r1,secp384r1` | interop and downgrade fail |
 | `kotlin-spring-boot-good` | Kotlin 2.5 + Spring Boot 4.2 (embedded Tomcat 11, SunJSSE) on Java 25.0.5 LTS: SunJSSE offers `X25519MLKEM768` by default from 25.0.5 (October 2026) and Java 27 | passes with the SunJSSE key-share preference and invalid-share warnings |
