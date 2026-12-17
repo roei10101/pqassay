@@ -96,7 +96,13 @@ First public version. Everything below is tested by an example in
   errors.
 - Every report ends with the commands to rerun the same checks locally.
 - Working and broken examples for nginx, Go `net/http`, Java HTTPS, Python
-  `ssl` and paramiko, each catching a real-world misconfiguration.
+  `ssl`, Node.js, .NET Kestrel, rustls (server and client; the broken pair
+  uses the ring crypto provider, which has no ML-KEM) and paramiko, each
+  catching a real-world misconfiguration.
+- Client role: the reference servers now use a certificate signed by a
+  throwaway CA instead of a self-signed one, so clients that refuse a CA
+  certificate as the server's own (rustls/webpki) can connect, and P-384
+  and P-521 in OpenSSL 3.0 traces are recognised as classical groups.
 
 ### Not covered yet
 

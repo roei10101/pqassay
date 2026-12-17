@@ -789,6 +789,7 @@ def run_peer_probe(network: str, profile: PeerProfile, host: str, port: int) -> 
 # OpenSSL trace names for classical groups -> the names used in reports.
 TRACE_GROUP_NAMES = {
     "ecdh_x25519": "X25519", "ecdh_x448": "X448", "secp256r1 (P-256)": "secp256r1",
+    "secp384r1 (P-384)": "secp384r1", "secp521r1 (P-521)": "secp521r1",
 }
 # IANA codepoints of the post-quantum groups, for traces of OpenSSL versions
 # that print them as "UNKNOWN (<codepoint>)".
@@ -1903,15 +1904,28 @@ def run_client_share_probe(mode: str, app_image: str, ca_dir: Path) -> tuple[str
 
 
 def make_server_certificate(ref_image: str, server_dir: Path, ca_dir: Path) -> None:
-    """Create a throwaway self-signed P-256 certificate for the reference servers."""
-    docker("run", "--rm", "--network", "none", "--user", f"{os.getuid()}:{os.getgid()}",
-           "--volume", f"{server_dir}:/out", ref_image,
-           "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
-           "-keyout", "/out/key.pem", "-out", "/out/cert.pem", "-days", "2",
-           "-subj", f"/CN={SERVER_HOST}", "-addext", f"subjectAltName=DNS:{SERVER_HOST}",
-           timeout=60)
-    # The certificate is self-signed, so it is also the CA the client trusts.
-    (ca_dir / "ca.pem").write_bytes((server_dir / "cert.pem").read_bytes())
+    """Create a throwaway P-256 CA and a server certificate it signed.
+
+    The client trusts the CA (ca_dir/ca.pem); the reference servers use the
+    server certificate (server_dir/cert.pem, key.pem). A single self-signed
+    certificate would be simpler, but webpki (rustls) rightly rejects a CA
+    certificate used as the server's own ("CaUsedAsEndEntity"), and OpenSSL
+    marks a self-signed `req -x509` certificate as a CA.
+    """
+    with tempfile.TemporaryDirectory(prefix="pqlitmus-ca-") as tmp:
+        # The CA key stays out of every container but these two.
+        run_as = ["run", "--rm", "--network", "none", "--user", f"{os.getuid()}:{os.getgid()}",
+                  "--volume", f"{tmp}:/ca", "--volume", f"{server_dir}:/out", ref_image]
+        docker(*run_as, "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+               "-nodes", "-keyout", "/ca/ca-key.pem", "-out", "/ca/ca.pem", "-days", "2",
+               "-subj", "/CN=pqlitmus throwaway test CA", timeout=60)
+        docker(*run_as, "req", "-x509", "-CA", "/ca/ca.pem", "-CAkey", "/ca/ca-key.pem",
+               "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+               "-keyout", "/out/key.pem", "-out", "/out/cert.pem", "-days", "2",
+               "-subj", f"/CN={SERVER_HOST}", "-addext", f"subjectAltName=DNS:{SERVER_HOST}",
+               "-addext", "basicConstraints=critical,CA:FALSE",
+               "-addext", "extendedKeyUsage=serverAuth", timeout=60)
+        (ca_dir / "ca.pem").write_bytes((Path(tmp) / "ca.pem").read_bytes())
     (server_dir / "key.pem").chmod(0o644)  # read by the peer containers' own users
 
 

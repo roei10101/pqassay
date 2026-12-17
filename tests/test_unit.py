@@ -114,6 +114,14 @@ class ParseServerTraceTest(unittest.TestCase):
                            "offered": ["X25519MLKEM768", "X25519", "secp256r1", "X448",
                                        "secp384r1", "secp521r1", "ffdhe2048", "ffdhe3072"]}])
 
+    def test_p384_on_3_0_is_a_known_classical_group(self):
+        # A rustls client against the OpenSSL 3.0 fallback server: the trace
+        # names the group "secp384r1 (P-384)", which must not be reported as
+        # an unrecognised group.
+        handshakes = self.parse("s_server-3.0-rustls-p384.txt")
+        self.assertEqual(handshakes[0]["group"], "secp384r1")
+        self.assertIn(handshakes[0]["group"], pqlitmus.CLASSICAL_GROUPS)
+
     def test_no_shared_group(self):
         self.assertEqual(self.parse("s_server-3.0-no-shared-group.txt"),
                          [{"group": None, "tls13": False, "completed": False,
