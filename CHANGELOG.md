@@ -30,6 +30,8 @@ First public version. Everything below is tested by an example in
   serve a classical certificate to clients that cannot verify ML-DSA.
 - Failed runs annotate the configuration lines the report points to, so
   they are marked in the pull request's "Files changed" view.
+- A weekly ecosystem watch reports reference peers that have newer
+  releases, so the peers stay the versions users actually run.
 - Policy groups: `require-group` in the `server:` or `client:` section (for
   example `SecP384r1MLKEM1024` for a CNSA 2.0-style policy) adds a check
   that the application accepts that group and uses it whenever the peer
