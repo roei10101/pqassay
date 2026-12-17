@@ -86,6 +86,11 @@ First public version. Everything below is tested by an example in
   distribution patches; the report names the upstream tag it was built from.
 - OpenSSL 4.1.1, the newest series, joins the peer matrix in both roles,
   built from the upstream release next to the 3.5 LTS reference.
+- CycloneDX 1.7 CBOM of the cryptography observed in the run (`--cbom-out`,
+  action output `cbom-path`): protocols per role, the key exchange groups,
+  SSH methods and signatures negotiated, offered or accepted, with their
+  post-quantum security category and the check and peer that saw each one.
+  Every example's CBOM is validated against the official schema in CI.
 - Versioned JSON result (`schema/result.schema.json`) and a JSON Schema for
   `pqlitmus.yml` for editor completion; duplicate and misspelled keys are
   errors.
