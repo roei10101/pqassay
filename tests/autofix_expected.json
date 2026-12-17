@@ -525,6 +525,16 @@
         ]
       }
     ],
+    "quic-go-client-broken-curve-preferences": [
+      {
+        "path": "examples/quic-go-client-broken-curve-preferences/main.go",
+        "line": 26,
+        "template": "go-curve-preferences",
+        "new": [
+          "\t\tCurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.X25519, tls.CurveP256}}"
+        ]
+      }
+    ],
     "kotlin-spring-boot-broken-java21": [
       {
         "path": "examples/kotlin-spring-boot-broken-java21/Dockerfile",
