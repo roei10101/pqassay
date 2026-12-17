@@ -150,6 +150,8 @@ The full list is in [docs/checks.md](docs/checks.md#known-limitations).
   forks), pinning, outputs, reference images
 - [docs/examples.md](docs/examples.md): every example and its expected result
 - [docs/support-matrix.md](docs/support-matrix.md): which languages, runtimes and servers offer the hybrid by default, from which version, and what breaks it
+- [docs/signed-evidence.md](docs/signed-evidence.md): signing the evidence
+  pack (Sigstore) and verifying it offline, with the trust model
 - [docs/compliance.md](docs/compliance.md): the checks mapped to CNSA 2.0,
   OMB M-26-15, NIST, RFC 10024/10042, the EU roadmap and the UK NCSC
   timelines, as a report for auditors (Markdown, HTML, PDF)

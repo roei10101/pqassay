@@ -350,6 +350,12 @@ where Chrome is installed, `.pdf`): every requirement of the chosen
 frameworks with what this run evidences, what failed, and what pqassay does
 not cover. See [docs/compliance.md](compliance.md).
 
+With `sign: "true"` (and `id-token: write`, `attestations: write`) the
+action also signs the pack with a GitHub artifact attestation and adds
+`attestation.sigstore.json`; `python3 checks/attestation.py verify <pack>`
+checks it, offline if needed. See [docs/signed-evidence.md](signed-evidence.md)
+for what a signature does and does not prove.
+
 ### Code scanning (SARIF)
 
 Every run writes a [SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html)
