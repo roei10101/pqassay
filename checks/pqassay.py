@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""pqassay MVP 0: TLS 1.3 X25519MLKEM768 migration checks.
+"""pqassay: post-quantum (ML-KEM hybrid) migration checks for TLS and SSH.
 
 Builds the application under test from its pqassay.yml, starts it in an
 isolated Docker network and runs TLS handshakes against it from reference
@@ -1239,7 +1239,7 @@ def check_fallback(p: Probe) -> CheckResult:
     elif p.protocol != "TLSv1.3":
         status = "warn"
         summary = f"Legacy client connected, but with {p.protocol} and {p.group or 'an unknown group'}."
-        details = ("The fallback works, but not over TLS 1.3. MVP 0 only covers TLS 1.3, so this "
+        details = ("The fallback works, but not over TLS 1.3. pqassay only judges TLS 1.3, so this "
                    "result is reported without being judged.")
     elif p.group not in CLASSICAL_GROUPS:
         status = "warn"
@@ -1984,7 +1984,7 @@ def check_peer(profile: PeerProfile, p: Probe, policy_group: str | None = None) 
         elif p.protocol != "TLSv1.3":
             status = "warn"
             summary = f"Connected, but with {p.protocol}."
-            details = ("The fallback works, but not over TLS 1.3. MVP 0 only covers TLS 1.3, "
+            details = ("The fallback works, but not over TLS 1.3. pqassay only judges TLS 1.3, "
                        "so this result is reported without being judged.")
         elif p.group not in CLASSICAL_GROUPS:
             status = "warn"
@@ -2052,7 +2052,7 @@ def check_client_fallback(p: Probe) -> CheckResult:
     elif p.protocol != "TLSv1.3":
         with_group = f" ({p.group})" if p.group else ""
         status, summary = "warn", f"Connected, but with {p.protocol}{with_group}."
-        details = "The fallback works, but not over TLS 1.3, which is all MVP 0 judges."
+        details = "The fallback works, but not over TLS 1.3, which is all pqassay judges."
     elif p.group not in CLASSICAL_GROUPS:
         status, summary = "warn", f"Connected with an unrecognised group ({p.group})."
         details = "The handshake succeeded, but pqassay does not recognise the reported group."
@@ -2701,7 +2701,7 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
     return {
         "schema_version": RESULT_SCHEMA_VERSION,
         "tool": "pqassay",
-        "scope": "MVP 0: " + "; ".join(scope),
+        "scope": "; ".join(scope),
         "strict": cfg.strict,
         "overall": "fail" if "fail" in statuses else "pass",
         "checks": [asdict(c) for c in checks],
@@ -3007,9 +3007,10 @@ def render_markdown(result: dict) -> str:
     comparison = result.get("comparison")
     if comparison and overall != "error":
         out += [_comparison_headline(comparison), ""]
-    out.append(f"Scope: {result['scope']}."
-               + (" Strict mode is on." if result.get("strict") else ""))
-    out.append("")
+    if result.get("scope"):
+        out.append(f"Scope: {result['scope']}."
+                   + (" Strict mode is on." if result.get("strict") else ""))
+        out.append("")
 
     if overall == "error":
         out += [*code_block(result.get("error", "unknown error")), ""]
@@ -3338,7 +3339,7 @@ def main(argv: list[str] | None = None) -> int:
         kind = "configuration error" if isinstance(exc, ConfigError) else "error"
         result = {"schema_version": RESULT_SCHEMA_VERSION, "tool": "pqassay",
                   "overall": "error",
-                  "scope": "MVP 0",
+                  "scope": "",
                   "error": f"{kind}: {exc}", "checks": []}
         code = 2
         if args.endpoint:
@@ -3409,7 +3410,7 @@ def _deadline_reached(args: argparse.Namespace) -> None:
     log(f"the run exceeded --timeout-minutes {args.timeout_minutes:g}; stopping")
     remove_live_resources()
     result = {"schema_version": RESULT_SCHEMA_VERSION, "tool": "pqassay",
-              "overall": "error", "scope": "MVP 0", "checks": [],
+              "overall": "error", "scope": "", "checks": [],
               "error": (f"error: the run did not finish within {args.timeout_minutes:g} "
                         "minutes (timeout-minutes) and was stopped. This usually means a "
                         "slow image build or a hanging application; the log above shows "
