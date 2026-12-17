@@ -3348,7 +3348,8 @@ def required_reference_images(cfg: Config) -> list[str]:
     profiles = (SERVER_PEER_PROFILES if serves else []) + \
         (CLIENT_PEER_PROFILES if cfg.client is not None else [])
     names += sorted({prof.image for prof in profiles})
-    if cfg.server is not None and cfg.server.quic_port:
+    server = cfg.server or cfg.endpoint
+    if server is not None and server.quic_port:
         names += sorted({prof.image for prof in QUIC_PEER_PROFILES})
     if cfg.ssh_server is not None or cfg.ssh_client is not None:
         names += list(SSH_PEER_NAMES)
