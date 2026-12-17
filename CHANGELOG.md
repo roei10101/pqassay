@@ -36,6 +36,8 @@ section of a version as its release notes, so every release needs one.
 - Verified fixes move .NET 10 runtime images (`aspnet`, `runtime`,
   `runtime-deps`) to the `10.0-resolute` tags, whose system OpenSSL 3.5
   offers X25519MLKEM768.
+- Verified fixes move Deno before 2.4.2 (no post-quantum key exchange, no
+  setting for it) to the current Deno image of the same flavour.
 
 ### Fixed
 
