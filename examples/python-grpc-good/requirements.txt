@@ -1,0 +1,4 @@
+# Pinned with hashes (pip --require-hashes). Wheels for CPython 3.14 on
+# x86_64 Linux; regenerate with `pip download` + `pip hash` for other targets.
+grpcio==1.86.1 --hash=sha256:85e08f5c95683a33ec4ddf77a2a05c7ac1a20cc42de0a748186eca6cf5a21823
+typing-extensions==4.16.0 --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8
