@@ -176,7 +176,7 @@ class TemplateTest(unittest.TestCase):
         [c] = self.changes("Server.pm", '    "SSL_ecdh_curve" => "prime256v1",\n')
         self.assertEqual(c.new, ['    "SSL_ecdh_curve" => "X25519MLKEM768 / X25519:prime256v1",'])
         # Already hybrid, a variable, or "auto": left alone.
-        for line in ("SSL_ecdh_curve => 'X25519MLKEM768:X25519',", "SSL_ecdh_curve => $c,",
+        for line in ("SSL_ecdh_curve => 'X25519MLKEM768 / X25519:P-256',", "SSL_ecdh_curve => $c,",
                      "SSL_ecdh_curve => 'auto',"):
             with self.subTest(line=line):
                 self.assertEqual(self.changes("server.pl", line + "\n"), [])
