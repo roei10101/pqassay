@@ -350,7 +350,6 @@ class EndpointConfig:
     host: str
     port: int = 443
     require_group: str | None = None
-    # Not configurable for endpoints yet; probe_tls_server reads them.
     require_signature: str | None = None
     quic_port: int | None = None
     max_handshake_bytes: int | None = None
@@ -479,22 +478,8 @@ def _load_role(base: Path, root: Path, name: str, section: object,
         raise ConfigError(f"'{name}.client-certificate' must be 'required' (mutual TLS), "
                           f"got {client_certificate!r}")
     require_signature = section.get("require-signature")
-    if require_signature is not None and require_signature not in POLICY_SIGNATURES:
-        close = difflib.get_close_matches(require_signature.lower().replace("-", ""),
-                                          POLICY_SIGNATURES, n=1, cutoff=0.6)
-        raise ConfigError(f"'{name}.require-signature' must be one of "
-                          f"{', '.join(POLICY_SIGNATURES)}, got {require_signature!r}"
-                          + (f" (did you mean '{close[0]}'?)" if close else ""))
-    quic_port = None
-    if "quic-port" in section:
-        raw = section["quic-port"]
-        try:
-            quic_port = int(raw)
-        except ValueError:
-            quic_port = 0
-        if not 1 <= quic_port <= 65535:
-            raise ConfigError(f"'{name}.quic-port' must be a UDP port between 1 and 65535, "
-                              f"got {raw!r}")
+    _check_require_signature(name, require_signature)
+    quic_port = _quic_port(section, name)
     startup_timeout = READY_TIMEOUT_S
     if "startup-timeout" in section:
         raw = section["startup-timeout"]
@@ -540,8 +525,8 @@ ROLE_KEYS = {"server": {"dockerfile", "context", "port", "require-group", "requi
              "ssh-server": {"dockerfile", "context", "port", "startup-timeout"},
              "ssh-client": {"dockerfile", "context"},
              "kat": {"dockerfile", "context"},
-             "endpoint": {"host", "port", "require-group", "max-handshake-bytes",
-                          "max-handshake-ms"}}
+             "endpoint": {"host", "port", "require-group", "require-signature", "quic-port",
+                          "max-handshake-bytes", "max-handshake-ms"}}
 
 # A DNS name or an IPv4 address; nothing a shell or docker could read as an
 # option or a second argument.
@@ -563,6 +548,30 @@ def _check_require_group(name: str, value: str | None) -> None:
                           + (f" (did you mean '{close[0]}'?)" if close else ""))
 
 
+def _quic_port(section: dict, name: str) -> int | None:
+    """The optional UDP port of a QUIC (HTTP/3) listener."""
+    if "quic-port" not in section:
+        return None
+    raw = section["quic-port"]
+    try:
+        port = int(raw)
+    except ValueError:
+        port = 0
+    if not 1 <= port <= 65535:
+        raise ConfigError(f"'{name}.quic-port' must be a UDP port between 1 and 65535, "
+                          f"got {raw!r}")
+    return port
+
+
+def _check_require_signature(name: str, value: str | None) -> None:
+    if value is not None and value not in POLICY_SIGNATURES:
+        close = difflib.get_close_matches(value.lower().replace("-", ""),
+                                          POLICY_SIGNATURES, n=1, cutoff=0.6)
+        raise ConfigError(f"'{name}.require-signature' must be one of "
+                          f"{', '.join(POLICY_SIGNATURES)}, got {value!r}"
+                          + (f" (did you mean '{close[0]}'?)" if close else ""))
+
+
 def _load_endpoint(section: object) -> EndpointConfig:
     if not isinstance(section, dict):
         raise ConfigError("'endpoint' must be a section with indented keys")
@@ -581,8 +590,11 @@ def _load_endpoint(section: object) -> EndpointConfig:
         raise ConfigError("'endpoint.port' must be between 1 and 65535")
     require_group = section.get("require-group")
     _check_require_group("endpoint", require_group)
+    require_signature = section.get("require-signature")
+    _check_require_signature("endpoint", require_signature)
     return EndpointConfig(
         host=host, port=port, require_group=require_group,
+        require_signature=require_signature, quic_port=_quic_port(section, "endpoint"),
         max_handshake_bytes=_budget(section, "endpoint", "max-handshake-bytes", int, 500,
                                     1_000_000),
         max_handshake_ms=_budget(section, "endpoint", "max-handshake-ms", float, 0.1, 60_000))
