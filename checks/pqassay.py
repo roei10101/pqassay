@@ -2484,12 +2484,18 @@ def make_server_certificate(ref_image: str, server_dir: Path, ca_dir: Path) -> N
                   "--volume", f"{tmp}:/ca", "--volume", f"{server_dir}:/out", ref_image]
         docker(*run_as, "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
                "-nodes", "-keyout", "/ca/ca-key.pem", "-out", "/ca/ca.pem", "-days", "2",
-               "-subj", "/CN=pqassay throwaway test CA", timeout=60)
+               "-subj", "/CN=pqassay throwaway test CA",
+               # Python 3.13+ verifies with VERIFY_X509_STRICT by default,
+               # which rejects a CA certificate without a key usage
+               # extension ("CA cert does not include key usage extension").
+               "-addext", "basicConstraints=critical,CA:TRUE",
+               "-addext", "keyUsage=critical,keyCertSign,cRLSign", timeout=60)
         docker(*run_as, "req", "-x509", "-CA", "/ca/ca.pem", "-CAkey", "/ca/ca-key.pem",
                "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
                "-keyout", "/out/key.pem", "-out", "/out/cert.pem", "-days", "2",
                "-subj", f"/CN={SERVER_HOST}", "-addext", f"subjectAltName=DNS:{SERVER_HOST}",
                "-addext", "basicConstraints=critical,CA:FALSE",
+               "-addext", "keyUsage=critical,digitalSignature",
                "-addext", "extendedKeyUsage=serverAuth", timeout=60)
         (ca_dir / "ca.pem").write_bytes((Path(tmp) / "ca.pem").read_bytes())
     (server_dir / "key.pem").chmod(0o644)  # read by the peer containers' own users

@@ -158,6 +158,8 @@ The full list is in [docs/checks.md](docs/checks.md#known-limitations).
   with an issue while it fails
 - [docs/ai-agents.md](docs/ai-agents.md): gating migrations written by AI coding
   agents
+- [docs/mcp.md](docs/mcp.md): MCP server, so a coding agent runs the checks
+  before it opens the pull request
 - [CHANGELOG.md](CHANGELOG.md)
 
 ## License
