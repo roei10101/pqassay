@@ -2776,6 +2776,19 @@ def run_base_checks(args: argparse.Namespace, run_tag: str) -> dict:
         return {"overall": "error", "error": str(exc)}
 
 
+def image_digest(ref: str) -> str | None:
+    """The registry digest (sha256:...) of an image tag, without pulling it.
+    For multi-platform images this is the digest of the index, the value a
+    Dockerfile pins. None if the registry cannot be asked."""
+    # The plain output reads only the top manifest; --format with .Manifest
+    # also fetches every platform's manifest, which trips registry quotas.
+    proc = docker("buildx", "imagetools", "inspect", ref, timeout=60, check=False)
+    if proc.returncode != 0:
+        return None
+    m = re.search(r"^Digest:\s+(sha256:[0-9a-f]{64})\s*$", proc.stdout, re.MULTILINE)
+    return m.group(1) if m else None
+
+
 def suggest_fixes(args: argparse.Namespace, cfg: Config, result: dict, run_tag: str,
                   started: float, head_run_s: float) -> dict:
     """Propose and verify a configuration fix (autofix.py). Never raises
@@ -2800,7 +2813,8 @@ def suggest_fixes(args: argparse.Namespace, cfg: Config, result: dict, run_tag: 
             return None
         return args.timeout_minutes * 60 - (time.monotonic() - started)
 
-    fixes = autofix.propose(cfg, result, run_fixed, time_left, head_run_s)
+    fixes = autofix.propose(cfg, result, run_fixed, time_left, head_run_s,
+                            resolve_digest=image_digest)
     log(f"fix: {fixes['status']}")
     return fixes
 
