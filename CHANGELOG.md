@@ -9,6 +9,16 @@ section of a version as its release notes, so every release needs one.
 
 ### Added
 
+- Performance budget for the TLS server role: `max-handshake-bytes` and
+  `max-handshake-ms` in `server:` turn on the check `server.performance`.
+  Size is what an OpenSSL 3.5 client reads during the handshake (the
+  server's whole flight, ML-DSA chains included); time is the median of 50
+  full handshakes from a Go client, with the classical X25519 time for
+  comparison. New Go peer mode `-bench N`. Examples
+  `perf-good-mldsa-leaf`, `perf-broken-mldsa-chain`,
+  `perf-broken-slow-handshake`. OpenSSL probes now record the handshake byte
+  counts in the result, and `compare-base` reports when a pull request
+  changes the server's handshake size by 10% and 500 bytes or more.
 - Compliance report for auditors (action input `compliance`, e.g.
   `cnsa2,omb` or `all`; `--compliance` and `--compliance-pdf` on the command
   line; `checks/compliance.py` to render it from any `result.json`). Maps the

@@ -88,7 +88,15 @@
         "context": {"$ref": "#/$defs/context"},
         "port": {"$ref": "#/$defs/serverRole/properties/port"},
         "require-group": {"$ref": "#/$defs/requireGroup"},
-        "startup-timeout": {"$ref": "#/$defs/startupTimeout"}
+        "startup-timeout": {"$ref": "#/$defs/startupTimeout"},
+        "max-handshake-bytes": {
+          "description": "Performance budget: most bytes the server may send during a full handshake with an OpenSSL 3.5 client (check server.performance).",
+          "type": "integer", "minimum": 500, "maximum": 1000000
+        },
+        "max-handshake-ms": {
+          "description": "Performance budget: highest median time in milliseconds for a full handshake from a Go client on the test machine (check server.performance).",
+          "type": "number", "minimum": 0.1, "maximum": 60000
+        }
       }
     },
     "tlsClientRole": {
