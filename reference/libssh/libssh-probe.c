@@ -195,12 +195,13 @@ static void serve_session(ssh_session session, struct result *r, const char *aut
                    && (subtype == SSH_CHANNEL_REQUEST_EXEC
                        || subtype == SSH_CHANNEL_REQUEST_SHELL)) {
             ssh_message_channel_request_reply_success(msg);
-            ssh_message_free(msg);
             ssh_channel_request_send_exit_status(channel, 0);
             ssh_channel_send_eof(channel);
             ssh_channel_close(channel);
-            ssh_channel_free(channel);
-            return;
+            /* Keep reading until the client disconnects: disconnecting
+             * first races with the client's processing of the exit status,
+             * and OpenSSH then reports "closed by remote host" (255). */
+            handled = 1;
         } else if (type == SSH_REQUEST_CHANNEL && subtype == SSH_CHANNEL_REQUEST_ENV) {
             ssh_message_channel_request_reply_success(msg);
             handled = 1;
