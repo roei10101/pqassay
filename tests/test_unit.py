@@ -1528,6 +1528,87 @@ class PerformanceBudgetTest(unittest.TestCase):
         self.assertIsNone(classical)
 
 
+class ProxyForwardingTest(unittest.TestCase):
+    """pqassay.yml "upstream:" and the check server.proxy-forwarding."""
+
+    config = StartupTimeoutTest.config
+    error = StartupTimeoutTest.error
+    server = "version: 0\nserver:\n  port: 8443\n"
+
+    def upstream(self):
+        return self.config(self.server + "upstream:\n  port: 9443\n").upstream
+
+    def test_config(self):
+        self.assertIsNone(self.config(self.server).upstream)
+        up = self.upstream()
+        self.assertEqual((up.host, up.path, up.role.port), ("app", "/", 9443))
+        self.assertEqual(up.role.startup_timeout, pqassay.READY_TIMEOUT_S)
+        up = self.config(self.server + "upstream:\n  port: 9443\n  host: backend\n"
+                         "  path: /healthz?full=1\n  startup-timeout: 90\n").upstream
+        self.assertEqual((up.host, up.path, up.role.startup_timeout),
+                         ("backend", "/healthz?full=1", 90))
+
+    def test_config_errors(self):
+        self.assertIn("needs a 'server:' section",
+                      self.error("version: 0\nkat:\n  context: .\nupstream:\n  port: 9443\n"))
+        self.assertIn("'upstream.port' must be an integer",
+                      self.error(self.server + "upstream:\n  host: app\n"))
+        for host in ("app-under-test", "app.internal", "-x", "a b"):
+            self.assertIn("'upstream.host'",
+                          self.error(self.server + f"upstream:\n  port: 1\n  host: {host}\n"),
+                          host)
+        for path in ("healthz", "/a b", "/" + "x" * 200):
+            self.assertIn("'upstream.path'",
+                          self.error(self.server + f"upstream:\n  port: 1\n  path: {path}\n"),
+                          path)
+        self.assertIn("unknown keys in 'upstream'",
+                      self.error(self.server + "upstream:\n  port: 1\n  require-group: MLKEM768\n"))
+        self.assertIn("cannot be combined",
+                      self.error("version: 0\nendpoint:\n  host: example.com\n"
+                                 "upstream:\n  port: 1\n"))
+
+    def outcome(self, stdout, handshake=True, log=None):
+        p = probe_from_fixture("s_client-3.5-hybrid-ok.txt" if handshake
+                               else "s_client-3.0-handshake-failure.txt")
+        m = pqassay.HTTP_STATUS_RE.search(stdout)
+        return pqassay.check_proxy_forwarding(p, m.group(0).strip() if m else None,
+                                              self.upstream(), log)
+
+    def test_pass_on_an_answer_from_the_application(self):
+        c = self.outcome("---\nread R BLOCK\nHTTP/1.1 200 ok\r\nContent-Type: text/html\r\n")
+        self.assertEqual((c.id, c.status), ("server.proxy-forwarding", "pass"))
+        self.assertIn('"HTTP/1.1 200 ok" from app:9443', c.summary)
+        self.assertEqual(c.probe["http_status"], "HTTP/1.1 200 ok")
+        # An application error is the application's answer, not the proxy's.
+        self.assertEqual(self.outcome("HTTP/1.1 500 Internal Server Error\r\n").status, "pass")
+
+    def test_gateway_errors_fail_with_the_proxy_log(self):
+        log = pqassay.upstream_log_lines(
+            "2026/12/17 [notice] start worker process 7\n"
+            "2026/12/17 [error] SSL_do_handshake() failed (SSL: error:0A000410) "
+            "while SSL handshaking to upstream, client: 172.22.0.4\n")
+        self.assertEqual(len(log), 1)
+        for code in ("502 Bad Gateway", "503 Service Unavailable", "504 Gateway Timeout"):
+            c = self.outcome(f"HTTP/1.1 {code}\r\nServer: nginx\r\n", log=log)
+            self.assertEqual(c.status, "fail", code)
+            self.assertIn(code, c.summary)
+            self.assertIn("handshaking to upstream", c.details)
+
+    def test_no_response_or_no_handshake_fails(self):
+        c = self.outcome("closed\n")
+        self.assertEqual(c.status, "fail")
+        self.assertIn("no HTTP response", c.summary)
+        c = self.outcome("", handshake=False)
+        self.assertEqual(c.status, "fail")
+        self.assertIn("server.interop", c.details)
+
+    def test_upstream_log_lines_keep_the_last_few(self):
+        lines = [f"[error] {i} connect() failed while connecting to upstream" for i in range(5)]
+        self.assertEqual(pqassay.upstream_log_lines("\n".join(lines)), lines[-3:])
+        self.assertEqual(pqassay.upstream_log_lines("nothing relevant"), [])
+        self.assertTrue(pqassay.upstream_log_lines("upstream " + "x" * 1000)[0].endswith(" ..."))
+
+
 class HandshakeSizeComparisonTest(unittest.TestCase):
     def result(self, size):
         probe = {"peer": "reference", "role": "server", "handshake_ok": True,
