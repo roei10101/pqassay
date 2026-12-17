@@ -52,6 +52,17 @@ section of a version as its release notes, so every release needs one.
   with ML-DSA (they leave ML-DSA out of `signature_algorithms_cert`).
 - The CBOM marks client-role signatures as verified (`pqassay:verified-in`)
   rather than signed.
+- SARIF 2.1.0 output (`--sarif-out`, action output `sarif-path`) and the
+  action input `code-scanning`, which uploads failed and warned checks to
+  GitHub code scanning as alerts on the configuration lines. In secure mode
+  the alerts are filed under the pull request, not the base branch. Every
+  example run validates its SARIF log against the OASIS schema.
+
+### Fixed
+
+- The evidence pack recorded no pqassay version when run from the action
+  (the runner leaves the action ref empty in composite actions); it now
+  uses the action path like the report does.
 
 ## [0.1.1] - 2026-12-17
 
