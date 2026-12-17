@@ -1,0 +1,12 @@
+{
+	admin off
+	auto_https off
+}
+
+:8443 {
+	# No "curves" subdirective: Caddy's own defaults apply. Since Caddy
+	# 2.10 they are x25519mlkem768, x25519 and secp256r1; Caddy 2.9 and
+	# earlier set x25519 and secp256r1 only, overriding Go's defaults.
+	tls /etc/caddy/tls/cert.pem /etc/caddy/tls/key.pem
+	respond "hello from Caddy" 200
+}

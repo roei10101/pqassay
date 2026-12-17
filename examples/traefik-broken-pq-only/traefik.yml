@@ -1,0 +1,10 @@
+# Static configuration: one TLS entry point; routes and TLS options are in
+# dynamic.yml.
+entryPoints:
+  websecure:
+    address: ":8443"
+providers:
+  file:
+    filename: /etc/traefik/dynamic.yml
+log:
+  level: WARN

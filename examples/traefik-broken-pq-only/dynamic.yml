@@ -1,0 +1,32 @@
+# Dynamic configuration. Traefik has no built-in "answer with 200"
+# handler, so the router points at an always-down service: the check only
+# needs the TLS handshake, and the HTTP answer (503) does not matter.
+http:
+  routers:
+    app:
+      entryPoints: [websecure]
+      rule: "PathPrefix(`/`)"
+      service: app
+      tls: {}
+  services:
+    app:
+      loadBalancer:
+        servers:
+          - url: "http://127.0.0.1:9"
+tls:
+  stores:
+    default:
+      defaultCertificate:
+        certFile: /etc/traefik/tls/cert.pem
+        keyFile: /etc/traefik/tls/key.pem
+  options:
+    default:
+      # What Traefik's start-up warning asks for: "To only allow
+      # post-quantum key exchanges, set minVersion to VersionTLS13, and only
+      # use X25519MLKEM768, ...". Clients without post-quantum support
+      # (Java 21, Go with tlsmlkem=0, OpenSSL 3.0, older browsers and
+      # proxies) can then no longer connect. Fix: keep the defaults until
+      # every client supports the hybrid.
+      minVersion: VersionTLS13
+      curvePreferences:
+        - X25519MLKEM768

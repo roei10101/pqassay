@@ -1,0 +1,30 @@
+# Dynamic configuration. Traefik has no built-in "answer with 200"
+# handler, so the router points at an always-down service: the check only
+# needs the TLS handshake, and the HTTP answer (503) does not matter.
+http:
+  routers:
+    app:
+      entryPoints: [websecure]
+      rule: "PathPrefix(`/`)"
+      service: app
+      tls: {}
+  services:
+    app:
+      loadBalancer:
+        servers:
+          - url: "http://127.0.0.1:9"
+tls:
+  stores:
+    default:
+      defaultCertificate:
+        certFile: /etc/traefik/tls/cert.pem
+        keyFile: /etc/traefik/tls/key.pem
+  options:
+    default:
+      minVersion: VersionTLS12
+      # A list from before post-quantum groups, as in many Traefik
+      # hardening guides. It replaces Go's defaults, so X25519MLKEM768 is
+      # never negotiated. Fix: delete it, or add X25519MLKEM768.
+      curvePreferences:
+        - CurveP256
+        - X25519
