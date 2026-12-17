@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/roei10101/pqproof/blob/main/schema/result.schema.json",
+  "$id": "https://github.com/roei10101/pqlitmus/blob/main/schema/result.schema.json",
   "title": "pqlitmus result",
   "description": "The JSON written by pqlitmus --json-out. schema_version changes only when a field is removed or changes meaning; new optional fields can appear without a version change.",
   "type": "object",

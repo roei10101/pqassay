@@ -34,14 +34,13 @@ the problem, delete the tag (`git push origin :v0.1.0`) and tag again.
 
 Open items, each Roei's decision; none is done by a workflow:
 
-- [ ] Rename the GitHub repository from `pqproof` to `pqlitmus` (GitHub
-      redirects the old URLs). Then update `TOOL_REPOSITORY` in
-      `checks/pqlitmus.py`, the `$id` of both schemas and the raw URLs in the
-      README and `docs/quickstart.md`.
+- [x] Rename the GitHub repository from `pqproof` to `pqlitmus` (done
+      2026-12-17; GitHub redirects the old URLs). `TOOL_REPOSITORY`, the
+      schema `$id`s and the documented URLs point to the new name.
 - [ ] Make every GHCR package under `pqlitmus/` public. The release workflow
       refuses to release while one is missing or private.
 - [ ] Turn on immutable releases (below).
-- [ ] Replace the README's "MVP 0, work in progress" status with the release
+- [ ] Replace the README's "pre-release" status with the release
       status and decide the launch wording.
 - [ ] For a Marketplace listing: check that the name `pqlitmus` is free there,
       on PyPI and for the domains you want; the action's description already

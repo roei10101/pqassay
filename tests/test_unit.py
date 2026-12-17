@@ -474,6 +474,38 @@ class ReferenceTagTest(unittest.TestCase):
         self.assertEqual(java21.rsplit(":", 1)[1], java27.rsplit(":", 1)[1])
 
 
+class OpensslVersionTest(unittest.TestCase):
+    """openssl_version adds the upstream tag label of source-built images."""
+
+    def version(self, label: str, inspect_rc: int = 0) -> str:
+        import subprocess
+        from unittest import mock
+
+        def fake_docker(*args, **kwargs):
+            if args[0] == "run":
+                return subprocess.CompletedProcess(args, 0, "OpenSSL 3.5.10 1 Dec 2026\n", "")
+            return subprocess.CompletedProcess(args, inspect_rc, label + "\n", "")
+        with mock.patch.object(pqlitmus, "docker", fake_docker):
+            return pqlitmus.openssl_version("img")
+
+    def test_source_build_names_its_tag(self):
+        self.assertEqual(self.version("openssl-3.5.10"),
+                         "OpenSSL 3.5.10 1 Dec 2026 (built from upstream tag openssl-3.5.10)")
+
+    def test_package_build_has_no_tag(self):
+        self.assertEqual(self.version("<no value>"), "OpenSSL 3.5.10 1 Dec 2026")
+        self.assertEqual(self.version("", inspect_rc=1), "OpenSSL 3.5.10 1 Dec 2026")
+
+    def test_reference_dockerfile_pins_version_and_checksum(self):
+        import re
+        text = (pqlitmus.REPO_ROOT / "reference" / "openssl-3.5" / "Dockerfile").read_text()
+        self.assertRegex(text, r"(?m)^ARG OPENSSL_VERSION=3\.5\.\d+$")
+        self.assertRegex(text, r"(?m)^ARG OPENSSL_SHA256=[0-9a-f]{64}$")
+        self.assertIn("ADD --checksum=sha256:${OPENSSL_SHA256}", text)
+        self.assertIn(f'{pqlitmus.UPSTREAM_TAG_LABEL}="openssl-${{OPENSSL_VERSION}}"', text)
+        self.assertTrue(re.search(r"enable-ssl-trace", text))
+
+
 class CompareBaseTest(unittest.TestCase):
     @staticmethod
     def result(**statuses):
