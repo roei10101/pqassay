@@ -51,6 +51,13 @@ section of a version as its release notes, so every release needs one.
 - The evidence pack recorded no pqassay version when run from the action
   (the runner leaves the action ref empty in composite actions); it now
   uses the action path like the report does.
+- The pull request comment is shortened (at a line break, with open code
+  blocks and `<details>` closed) when the report exceeds GitHub's 65,536
+  character limit, instead of failing to post. The monitoring issue uses the
+  same shortening.
+- A comment that someone else started with pqassay's marker can no longer
+  keep the report off a pull request: comments written by a bot are updated
+  first, and one the token cannot edit is skipped.
 
 ## [0.1.1] - 2026-12-17
 
