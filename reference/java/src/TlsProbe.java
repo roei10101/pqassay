@@ -246,6 +246,12 @@ public final class TlsProbe {
             socket.getOutputStream().write(
                     "HTTP/1.0 200 OK\r\n\r\npqassay tls-probe\n".getBytes(StandardCharsets.US_ASCII));
             socket.getOutputStream().flush();
+            // End the reply with a plain close_notify. Closing a TLS 1.3
+            // socket whose peer has not closed its side makes SunJSSE send a
+            // user_canceled alert first, and curl (OpenSSL) then reports
+            // "Connection closed abruptly" for a reply delimited by the end
+            // of the connection, as this HTTP/1.0 reply is.
+            socket.shutdownOutput();
         } catch (IOException e) {
             // The client has gone; the handshake result is already recorded.
         }
