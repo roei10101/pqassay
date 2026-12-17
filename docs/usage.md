@@ -159,7 +159,10 @@ reviewer can apply it with one click. pqassay never commits anything.
 - Rewrites keep the classical groups you had, put `X25519MLKEM768` first in
   its own group tuple (OpenSSL) or first in the list, and add `X25519` and
   `P-256` (or `curve25519-sha256` and `sntrup761x25519` for SSH) when they
-  are missing. With `require-group`, the policy group goes first. Lists
+  are missing. With `require-group`, the policy group goes first. If an
+  OpenSSL-style list with group tuples does not pass (BoringSSL-based stacks
+  such as Bun do not accept tuples), pqassay tries the same list once more
+  as one plain list. Lists
   with syntax pqassay does not fully understand (`DEFAULT`, `?`, `*`, `-`,
   OpenSSH `+`/`-`/`^`) are left alone.
 - Verifying adds one more run of the checks, only when they fail. It is

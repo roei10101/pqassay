@@ -275,6 +275,11 @@
         "message": {
           "type": "string"
         },
+        "attempt": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Which attempt this is: 1 for the first choice of change, 2 for its fallback (OpenSSL group lists without group tuples)."
+        },
         "patch": {
           "type": "string",
           "description": "Unified diff against the code under test, for git apply."

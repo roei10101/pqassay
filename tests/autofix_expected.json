@@ -24,7 +24,8 @@
     "ssh-broken-no-fallback": "verified",
     "ssh-weak-no-ntru/pqassay.strict.yml": "verified",
     "ssh-client-broken-downgrade": "verified",
-    "kat-broken-seed-order": "none"
+    "kat-broken-seed-order": "none",
+    "bun-broken-ecdh-curve": "verified"
   },
   "changes": {
     "baseline": [
@@ -430,6 +431,16 @@
         "template": "openssl-source-group-list",
         "new": [
           "  ecdhCurve: \"X25519MLKEM768 / X25519:prime256v1:secp384r1\","
+        ]
+      }
+    ],
+    "bun-broken-ecdh-curve": [
+      {
+        "path": "examples/bun-broken-ecdh-curve/server.mjs",
+        "line": 13,
+        "template": "openssl-source-group-list",
+        "new": [
+          "      ecdhCurve: \"X25519MLKEM768 / X25519:prime256v1:secp384r1\","
         ]
       }
     ],

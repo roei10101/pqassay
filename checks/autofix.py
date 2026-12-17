@@ -53,6 +53,10 @@ class Change:
     new: list[str]
     template: str        # id of the template that produced it
     explanation: str
+    # Second choice, tried only if the change does not verify: the same
+    # OpenSSL group list without group tuples, for stacks that parse the
+    # list syntax but not tuples (BoringSSL).
+    alternative: list[str] | None = None
 
 
 # --------------------------------------------------------------------------
@@ -74,7 +78,8 @@ P256_NAMES = {"secp256r1", "prime256v1", "p-256"}
 HYBRID = "X25519MLKEM768"
 
 
-def fix_openssl_groups(value: str, spaced: bool = True, prefer: str = HYBRID) -> str | None:
+def fix_openssl_groups(value: str, spaced: bool = True, prefer: str = HYBRID,
+                       flat: bool = False) -> str | None:
     """A fixed OpenSSL group list ("X25519MLKEM768 / X25519:P-256" style),
     or None if the value is already fine or uses syntax pqassay leaves alone.
 
@@ -103,7 +108,9 @@ def fix_openssl_groups(value: str, spaced: bool = True, prefer: str = HYBRID) ->
         second.insert(0, "X25519")
     if not P256_NAMES & set(lowered):
         second.append("P-256")
-    sep = " / " if spaced else "/"
+    # flat: one plain list, for TLS stacks that take OpenSSL's list syntax
+    # but not its group tuples (BoringSSL, so Bun, Envoy's string options).
+    sep = ":" if flat else " / " if spaced else "/"
     fixed = ":".join(first) + sep + ":".join(second)
     if _norm(fixed) == _norm(value):
         return None
@@ -198,13 +205,13 @@ def _openssl_value_line(regex: re.Pattern, explanation: str,
                         quote_always: bool = False) -> Template:
     """Lines of the form <prefix><optional quote><OpenSSL group list><same quote><rest>."""
     def template(lines: list[str], i: int, path: Path,
-                 prefer: str = HYBRID) -> Match | None:
+                 prefer: str = HYBRID, flat: bool = False) -> Match | None:
         m = regex.match(lines[i])
         if not m:
             return None
         quote = m.group("q") or ""
         fixed = fix_openssl_groups(m.group("v"), spaced=bool(quote) or quote_always,
-                                   prefer=prefer)
+                                   prefer=prefer, flat=flat)
         if fixed is None:
             return None
         if quote_always and not quote:
@@ -225,12 +232,12 @@ NGINX_CONF_COMMAND = _openssl_value_line(re.compile(
     r'^(?P<pre>\s*ssl_conf_command\s+(?:Groups|Curves)\s+)(?P<q>"?)(?P<v>[^";\s][^";]*?)'
     r'(?P=q)(?P<post>\s*;.*)$'), "nginx: " + EXPLAIN_OPENSSL, quote_always=True)
 def _apache(lines: list[str], i: int, path: Path,
-            prefer: str = HYBRID) -> Match | None:
+            prefer: str = HYBRID, flat: bool = False) -> Match | None:
     m = re.match(r'^(?P<pre>\s*SSLOpenSSLConfCmd\s+(?:Groups|Curves)\s+)'
                  r'(?:"(?P<qv>[^"]+)"|(?P<v>[^\s"]+))(?P<post>.*)$', lines[i])
     if not m:
         return None
-    fixed = fix_openssl_groups(m.group("qv") or m.group("v"), prefer=prefer)
+    fixed = fix_openssl_groups(m.group("qv") or m.group("v"), prefer=prefer, flat=flat)
     if fixed is None:
         return None
     return i, i, [f'{m.group("pre")}"{fixed}"{m.group("post")}'], \
@@ -238,7 +245,7 @@ def _apache(lines: list[str], i: int, path: Path,
 
 
 def _haproxy(lines: list[str], i: int, path: Path,
-             prefer: str = HYBRID) -> Match | None:
+             prefer: str = HYBRID, flat: bool = False) -> Match | None:
     line = lines[i]
     m = (re.match(r'^(?P<pre>\s*ssl-default-(?:bind|server)-curves\s+)(?P<v>\S+)(?P<post>.*)$',
                   line)
@@ -246,21 +253,21 @@ def _haproxy(lines: list[str], i: int, path: Path,
                      r'(?P<post>.*)$', line))
     if not m:
         return None
-    fixed = fix_openssl_groups(m.group("v"), spaced=False, prefer=prefer)
+    fixed = fix_openssl_groups(m.group("v"), spaced=False, prefer=prefer, flat=flat)
     if fixed is None:
         return None
     return i, i, [f"{m.group('pre')}{fixed}{m.group('post')}"], "HAProxy: " + EXPLAIN_OPENSSL
 
 
 def _openssl_cnf(lines: list[str], i: int, path: Path,
-                 prefer: str = HYBRID) -> Match | None:
+                 prefer: str = HYBRID, flat: bool = False) -> Match | None:
     if path.suffix.lower() not in (".cnf", ".conf", ".cfg") or path.name == "nginx.conf":
         return None
     m = re.match(r'^(?P<pre>\s*(?:Groups|Curves)\s*=\s*)(?P<v>[^#\s][^#]*?)(?P<post>\s*(?:#.*)?)$',
                  lines[i])
     if not m:
         return None
-    fixed = fix_openssl_groups(m.group("v"), prefer=prefer)
+    fixed = fix_openssl_groups(m.group("v"), prefer=prefer, flat=flat)
     if fixed is None:
         return None
     return i, i, [f"{m.group('pre')}{fixed}{m.group('post')}"], \
@@ -281,11 +288,11 @@ SOURCE_LIST_RE = re.compile(
 
 
 def _source_list(lines: list[str], i: int, path: Path,
-                 prefer: str = HYBRID) -> Match | None:
+                 prefer: str = HYBRID, flat: bool = False) -> Match | None:
     m = SOURCE_LIST_RE.match(lines[i])
     if not m:
         return None
-    fixed = fix_openssl_groups(m.group("v"), prefer=prefer)
+    fixed = fix_openssl_groups(m.group("v"), prefer=prefer, flat=flat)
     if fixed is None:
         return None
     q = m.group("q")
@@ -293,7 +300,7 @@ def _source_list(lines: list[str], i: int, path: Path,
 
 
 def _python_set_ecdh_curve(lines: list[str], i: int, path: Path,
-                           prefer: str = HYBRID) -> Match | None:
+                           prefer: str = HYBRID, flat: bool = False) -> Match | None:
     """ssl.SSLContext.set_ecdh_curve takes a single curve and replaces the
     whole group list; set_groups (Python 3.15) takes an OpenSSL list."""
     if path.suffix != ".py":
@@ -302,7 +309,7 @@ def _python_set_ecdh_curve(lines: list[str], i: int, path: Path,
                  r'(?P<post>.*)$', lines[i])
     if not m:
         return None
-    fixed = fix_openssl_groups(m.group("v"), prefer=prefer)
+    fixed = fix_openssl_groups(m.group("v"), prefer=prefer, flat=flat)
     if fixed is None:
         return None
     q = m.group("q")
@@ -551,8 +558,13 @@ def find_changes_in_file(path: Path, rel: str, templates: dict[str, Template],
             found = template(lines, i, path, prefer=prefer)
             if found:
                 start, end, new, explanation = found
+                alternative = None
+                if name in OPENSSL_LIST_TEMPLATES:
+                    flat = template(lines, i, path, prefer=prefer, flat=True)
+                    if flat and flat[2] != new:
+                        alternative = flat[2]
                 changes.append(Change(rel, start + 1, end + 1, lines[start:end + 1], new,
-                                      name, explanation))
+                                      name, explanation, alternative))
                 i = end
                 break
         i += 1
@@ -716,8 +728,30 @@ def propose(cfg: "pqassay.Config", result: dict, run_checks: RunChecks,
                            "the application's build context. If the failure comes from the "
                            "TLS or SSH library itself (for example OpenSSL older than 3.5), "
                            "the fix is a newer library or base image."}
+    attempts = [changes]
+    if any(c.alternative for c in changes):
+        attempts.append([replace(c, new=c.alternative, alternative=None,
+                                 explanation=c.explanation + FLAT_NOTE)
+                         if c.alternative else c for c in changes])
+    fixes: dict = {}
+    for number, attempt in enumerate(attempts, start=1):
+        fixes = _try(cfg, result, attempt, run_checks, time_left, estimated_run_s)
+        fixes["attempt"] = number
+        if fixes["status"] in ("verified", "skipped"):
+            break
+    return fixes
+
+
+FLAT_NOTE = (" Written as one plain list: the version with group tuples did not pass the "
+             "checks, and some TLS libraries, such as BoringSSL, do not accept tuples.")
+
+
+def _try(cfg: "pqassay.Config", result: dict, changes: list[Change], run_checks: RunChecks,
+         time_left: Callable[[], float | None], estimated_run_s: float) -> dict:
+    """Verify one set of changes."""
     patch = unified_diff(cfg.source_root, changes)
-    entry = {"changes": [asdict(c) for c in changes], "patch": patch}
+    entry = {"changes": [{k: v for k, v in asdict(c).items() if k != "alternative"}
+                         for c in changes], "patch": patch}
     left = time_left()
     if left is not None and left < estimated_run_s * 1.2 + SAFETY_MARGIN_S:
         return {**entry, "status": "skipped",

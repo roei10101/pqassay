@@ -245,6 +245,26 @@ class ProposeTest(InRepo):
         self.assertIn("got worse: `server.fallback`", report)
         self.assertIn("not verified as a fix; do not apply blindly", report)
 
+    def test_flat_list_is_the_second_attempt(self):
+        seen = []
+
+        def tuples_rejected(cfg, suffix):
+            fixed = (cfg.server.context / "nginx.conf").read_text()
+            seen.append(fixed)
+            if " / " in fixed:
+                raise pqassay.InfraError("the application container exited during start-up")
+            return self.passing_flat()
+        fixes = autofix.propose(self.cfg, self.result, tuples_rejected)
+        self.assertEqual(len(seen), 2)
+        self.assertEqual((fixes["status"], fixes["attempt"]), ("verified", 2))
+        self.assertEqual(fixes["changes"][0]["new"],
+                         ['        ssl_ecdh_curve "X25519MLKEM768:X25519:secp384r1:P-256";'])
+        self.assertIn("one plain list", fixes["changes"][0]["explanation"])
+        self.assertNotIn("alternative", fixes["changes"][0])
+
+    def passing_flat(self):
+        return failed_result({cid: "pass" for cid in EXAMPLES[self.KEY]["checks"]})
+
     def test_infrastructure_error_is_not_verified(self):
         def broken(cfg, suffix):
             raise pqassay.InfraError("docker build failed:\nlog")
