@@ -122,6 +122,61 @@ jobs:
           print(f"report escaping ok ({len(blocks)} fenced blocks)")
           PY
 
+  action-code-scanning:
+    # code-scanning: "true" must upload a SARIF log that GitHub accepts, with
+    # the alert on the configuration line. Pull requests from this repository
+    # only: fork tokens cannot upload, and on main the deliberately weak
+    # example would show up as alerts of the repository itself. The example
+    # only produces a warning, which does not fail the pull request's code
+    # scanning check.
+    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: pqassay
+        uses: ./
+        with:
+          config: examples/nginx-weak-flat-list/pqassay.yml
+          comment: "false"
+          code-scanning: "true"
+      - name: Check the SARIF log and the alert GitHub made from it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SARIF: ${{ steps.pqassay.outputs.sarif-path }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          python3 - "$SARIF" <<'PY'
+          import json, sys
+          run = json.load(open(sys.argv[1]))["runs"][0]
+          got = {(r["ruleId"], r["level"]) for r in run["results"]}
+          assert got == {("server.keyshare-preference", "warning")}, got
+          print("SARIF ok:", got)
+          PY
+          ref="refs/pull/${PR_NUMBER}/merge"
+          for attempt in $(seq 1 24); do
+            alerts=$(gh api -X GET "repos/${GITHUB_REPOSITORY}/code-scanning/alerts" \
+              -f ref="$ref" -f tool_name=pqassay -f per_page=100 2>/dev/null || true)
+            if echo "$alerts" | python3 -c '
+          import json, sys
+          alerts = json.load(sys.stdin)
+          hits = [a for a in alerts if a["rule"]["id"] == "server.keyshare-preference"
+                  and a["most_recent_instance"]["location"]["path"]
+                  == "examples/nginx-weak-flat-list/nginx.conf"
+                  and a["most_recent_instance"]["location"]["start_line"] == 28]
+          sys.exit(0 if hits else 1)' 2>/dev/null; then
+              echo "code scanning alert found on nginx.conf line 28"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "no matching code scanning alert after 2 minutes"
+          echo "$alerts" | head -c 2000
+          exit 1
+
   action-artifact:
     # comment: artifact must upload the result for the fork comment
     # workflow (on pull requests; on pushes the upload is skipped), and the
