@@ -46,6 +46,10 @@ HYBRID_GROUP = "X25519MLKEM768"
 # not accept HYBRID_GROUP, pqlitmus tries each of these to explain why.
 OTHER_HYBRID_GROUPS = ("SecP256r1MLKEM768", "SecP384r1MLKEM1024")
 PURE_MLKEM_GROUPS = ("MLKEM768", "MLKEM1024")
+# Groups a policy may require (pqlitmus.yml "require-group"). HYBRID_GROUP is
+# checked anyway; the others are what policies such as CNSA 2.0 (ML-KEM-1024)
+# or a FIPS-only stack (NIST curves) ask for.
+POLICY_GROUPS = (HYBRID_GROUP, *OTHER_HYBRID_GROUPS, *PURE_MLKEM_GROUPS)
 # TLS 1.3 signature algorithms without ML-DSA, for the certificate fallback
 # probe: an OpenSSL 3.5 client that cannot verify ML-DSA signatures.
 CLASSICAL_SIGALGS = ":".join((
@@ -281,6 +285,9 @@ class RoleConfig:
     dockerfile: Path
     context: Path
     port: int | None = None
+    # TLS roles only: a post-quantum group the team's policy requires
+    # (pqlitmus.yml "require-group"), e.g. SecP384r1MLKEM1024 for CNSA 2.0.
+    require_group: str | None = None
 
 
 @dataclass
@@ -392,13 +399,20 @@ def _load_role(base: Path, root: Path, name: str, section: object,
             raise ConfigError(f"'{name}.port' must be an integer") from None
         if not 1 <= port <= 65535:
             raise ConfigError(f"'{name}.port' must be between 1 and 65535")
-    return RoleConfig(dockerfile=dockerfile, context=context, port=port)
+    require_group = section.get("require-group")
+    if require_group is not None and require_group not in POLICY_GROUPS:
+        close = difflib.get_close_matches(require_group, POLICY_GROUPS, n=1, cutoff=0.6)
+        raise ConfigError(f"'{name}.require-group' must be one of {', '.join(POLICY_GROUPS)}, "
+                          f"got {require_group!r}"
+                          + (f" (did you mean '{close[0]}'?)" if close else ""))
+    return RoleConfig(dockerfile=dockerfile, context=context, port=port,
+                      require_group=require_group)
 
 
 TOP_LEVEL_KEYS = {"version", "server", "client", "ssh-server", "ssh-client", "kat", "strict"}
 # Keys of each section; schema/pqlitmus.schema.json must list the same.
-ROLE_KEYS = {"server": {"dockerfile", "context", "port"},
-             "client": {"dockerfile", "context"},
+ROLE_KEYS = {"server": {"dockerfile", "context", "port", "require-group"},
+             "client": {"dockerfile", "context", "require-group"},
              "ssh-server": {"dockerfile", "context", "port"},
              "ssh-client": {"dockerfile", "context"},
              "kat": {"dockerfile", "context"}}
@@ -980,6 +994,105 @@ def check_downgrade(p: Probe, server_has_hybrid: bool = True) -> CheckResult:
     return CheckResult("server.downgrade", title, status, summary, details, asdict(p))
 
 
+def policy_offer(required: str) -> str:
+    """Group list of a client that follows the policy but stays compatible:
+    the required group first (with the only key share), then the usual ones."""
+    groups = [required] + [g for g in (HYBRID_GROUP, "X25519") if g != required]
+    return ":".join(groups)
+
+
+def check_policy_group(required: str, only: Probe, preferred: Probe) -> CheckResult:
+    """The server must accept the group the policy requires, and must not talk
+    a client that prefers it into another group."""
+    title = f"Server: Policy group {required}"
+    probe = only
+    fix = (f"List {required} in the same tuple as {HYBRID_GROUP}, or before it, e.g. the "
+           f"OpenSSL group list \"{required}:{HYBRID_GROUP} / X25519:P-256\". Both hybrid "
+           f"groups then work, and each client gets the one it prefers.")
+    if not only.handshake_ok:
+        status = "fail"
+        summary = f"The policy requires {required}, but the server does not accept it."
+        details = (f"pqlitmus.yml requires {required} (require-group). An OpenSSL 3.5 client "
+                   f"that offers only {required} could not complete a handshake. " + fix)
+    elif only.protocol != "TLSv1.3" or only.group != required:
+        status = "fail"
+        summary = (f"The policy requires {required}; a client offering only it got "
+                   f"{only.protocol}, group {only.group or 'unknown'}.")
+        details = "The policy group is only defined for TLS 1.3. " + fix
+    elif not preferred.handshake_ok:
+        probe = preferred
+        status = "fail"
+        summary = f"Handshake failed for a client that offers {policy_offer(required)}."
+        details = (f"The server accepts {required} on its own, but a client that prefers it and "
+                   f"also offers {HYBRID_GROUP} and X25519 could not connect.")
+    elif preferred.group != required:
+        probe = preferred
+        status = "fail"
+        summary = (f"The policy requires {required}, but a client that prefers it was given "
+                   f"{preferred.group or 'an unknown group'}.")
+        details = (f"An OpenSSL 3.5 client offered {policy_offer(required)}, with its key share "
+                   f"for {required}. The server accepts {required} (a client offering only it "
+                   f"connects), yet it chose {preferred.group or 'another group'}"
+                   + (" after a HelloRetryRequest" if preferred.hello_retry_request else "")
+                   + ". The server's group order puts that group in an earlier tuple (or "
+                   "server preference is on), so clients that follow the policy are moved off "
+                   f"it. " + fix)
+    else:
+        status = "pass"
+        summary = f"Accepts {required}, and a client that prefers it gets it."
+        details = ""
+    return CheckResult("server.policy-group", title, status, summary, details, asdict(probe))
+
+
+def check_client_policy_group(required: str, only: Probe, preferred: Probe) -> CheckResult:
+    """The client must offer the group the policy requires and use it whenever
+    the server leaves the choice to the client."""
+    title = f"Client: Policy group {required}"
+    probe = only
+    offered = f" The application offered: {', '.join(only.offered_groups)}." \
+        if only.offered_groups else ""
+    common = _client_outcome(only)
+    if common:
+        status, summary, details = common
+    elif not only.handshake_ok:
+        status = "fail"
+        summary = (f"The policy requires {required}, but the client could not connect to a "
+                   "server that accepts only it.")
+        details = (f"pqlitmus.yml requires {required} (require-group). An OpenSSL 3.5 server "
+                   f"that accepts only {required} could not complete a handshake with the "
+                   f"application, so the client does not offer it.{offered} Add {required} to "
+                   f"the client's group list, first: \"{policy_offer(required)}:P-256\".")
+    elif only.protocol != "TLSv1.3" or only.group != required:
+        status = "fail"
+        summary = f"Connected with {only.protocol}, group {only.group or 'unknown'}."
+        details = f"The server accepts only {required} over TLS 1.3."
+    else:
+        probe = preferred
+        common = _client_outcome(preferred)
+        groups = [preferred.group or "unknown", *preferred.other_groups]
+        if common:
+            status, summary, details = common
+        elif not preferred.handshake_ok:
+            status = "fail"
+            summary = f"Could not connect to a server that accepts {required} and {HYBRID_GROUP}."
+            details = "Unexpected: the client connects when the server accepts only the policy group."
+        elif any(g != required for g in groups):
+            status = "fail"
+            summary = (f"The policy requires {required}, but the client chose "
+                       f"{', '.join(groups)} when the server let it pick.")
+            details = (f"The server accepted {required}, {HYBRID_GROUP}, X25519 and P-256 in one "
+                       "tuple and followed the client's preference. The client supports "
+                       f"{required} (it connects to a server that accepts only that group), yet "
+                       "it preferred another group, so the policy group is used only when the "
+                       f"server insists. List {required} first and send its key share: "
+                       f"\"{policy_offer(required)}:P-256\".")
+            if preferred.offered_groups:
+                details += f" The application offered: {', '.join(preferred.offered_groups)}."
+        else:
+            status, summary, details = "pass", f"Offers {required} and prefers it.", ""
+    return CheckResult("client.policy-group", title, status, summary, details, asdict(probe))
+
+
 def _is_mldsa(signature: str | None) -> bool:
     return bool(signature) and signature.lower().startswith("mldsa")
 
@@ -1066,11 +1179,13 @@ def check_keyshare_preference(p: Probe, strict: bool = False,
     return CheckResult("server.keyshare-preference", title, status, summary, details, asdict(p))
 
 
-def check_peer(profile: PeerProfile, p: Probe) -> CheckResult:
+def check_peer(profile: PeerProfile, p: Probe, policy_group: str | None = None) -> CheckResult:
     """Judge one peer matrix handshake against what the profile expects.
 
     p.role is the application's role; for "client", the rules shared by all
     client-role checks (exit code must agree with the handshake) come first.
+    policy_group is the role's require-group: getting it is what the policy
+    wants, so it is not reported as "post-quantum, but not X25519MLKEM768".
     """
     role = p.role
     title = f"{role.capitalize()}: against a {profile.label}" if role == "client" \
@@ -1091,6 +1206,10 @@ def check_peer(profile: PeerProfile, p: Probe) -> CheckResult:
         elif p.protocol != "TLSv1.3":
             status, summary = "fail", f"Connected with {p.protocol}, not TLS 1.3."
             details = "Hybrid ML-KEM key exchange is only defined for TLS 1.3."
+        elif policy_group and p.group == policy_group and p.group != HYBRID_GROUP:
+            status = "pass"
+            summary = f"TLS 1.3 with {p.group}{retry}, the group the policy requires."
+            details = ""
         elif _is_pq(p.group) and not _is_hybrid(p.group):
             status = "warn"
             summary = f"Negotiated {p.group}{retry}: post-quantum, but not {HYBRID_GROUP}."
@@ -1329,6 +1448,12 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
                              ["-groups", f"X25519:{HYBRID_GROUP}"])
         if not interop.handshake_ok:
             interop.accepted_pq_groups = accepted_pq_groups(network, ref_image, host, role.port)
+        policy = None
+        if role.require_group:
+            policy = (run_probe(network, ref_image, "reference", host, role.port,
+                                ["-groups", role.require_group]),
+                      run_probe(network, ref_image, "reference", host, role.port,
+                                ["-groups", policy_offer(role.require_group)]))
         # Only servers that sign with ML-DSA need a classical certificate too.
         cert_fallback = None
         if _is_mldsa(downgrade.signature):
@@ -1350,9 +1475,12 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
     checks = [check_interop(interop), check_fallback(fallback),
               check_downgrade(downgrade, has_hybrid),
               check_keyshare_preference(keyshare, strict, has_hybrid)]
+    if policy is not None:
+        checks.append(check_policy_group(role.require_group, *policy))
     if cert_fallback is not None:
         checks.append(check_cert_fallback(cert_fallback, downgrade.signature))
-    checks += [check_peer(prof, probe) for prof, probe in zip(SERVER_PEER_PROFILES, peer_probes)]
+    checks += [check_peer(prof, probe, role.require_group)
+               for prof, probe in zip(SERVER_PEER_PROFILES, peer_probes)]
     if cert_fallback is not None and not cert_fallback.handshake_ok:
         _blame_mldsa_only_certificate(checks)
     return checks, (app_logs.stdout + app_logs.stderr).strip()
@@ -1511,7 +1639,8 @@ def make_server_certificate(ref_image: str, server_dir: Path, ca_dir: Path) -> N
     (server_dir / "key.pem").chmod(0o644)  # read by the peer containers' own users
 
 
-def run_client_role(ref_image: str, legacy_image: str, app_image: str) -> list[CheckResult]:
+def run_client_role(ref_image: str, legacy_image: str, app_image: str,
+                    require_group: str | None = None) -> list[CheckResult]:
     with tempfile.TemporaryDirectory(prefix="pqlitmus-") as tmp:
         server_dir, ca_dir = Path(tmp) / "server", Path(tmp) / "ca"
         server_dir.mkdir()
@@ -1526,6 +1655,17 @@ def run_client_role(ref_image: str, legacy_image: str, app_image: str) -> list[C
         downgrade = run_client_probe(ref_image, "reference",
                                      ["-groups", f"{HYBRID_GROUP}:X25519:P-256"],
                                      app_image, server_dir, ca_dir)
+        policy = None
+        if require_group:
+            # The second server accepts both hybrid groups in one tuple and
+            # follows the client's preference, so the client's choice shows.
+            policy = (run_client_probe(ref_image, "reference", ["-groups", require_group],
+                                       app_image, server_dir, ca_dir),
+                      run_client_probe(ref_image, "reference",
+                                       ["-groups", f"{HYBRID_GROUP}:{require_group}:X25519:P-256"]
+                                       if require_group != HYBRID_GROUP
+                                       else ["-groups", f"{HYBRID_GROUP}:X25519:P-256"],
+                                       app_image, server_dir, ca_dir))
         log(f"client role: OpenSSL probes finished in {time.monotonic() - started:.1f}s")
         started = time.monotonic()
         peer_probes = [run_client_peer_probe(prof, app_image, server_dir, ca_dir)
@@ -1533,7 +1673,10 @@ def run_client_role(ref_image: str, legacy_image: str, app_image: str) -> list[C
         log(f"client role: peer matrix finished in {time.monotonic() - started:.1f}s")
     checks = [check_client_interop(interop), check_client_fallback(fallback),
               check_client_downgrade(downgrade)]
-    checks += [check_peer(prof, probe) for prof, probe in zip(CLIENT_PEER_PROFILES, peer_probes)]
+    if policy is not None:
+        checks.append(check_client_policy_group(require_group, *policy))
+    checks += [check_peer(prof, probe, require_group)
+               for prof, probe in zip(CLIENT_PEER_PROFILES, peer_probes)]
     return checks
 
 
@@ -1598,7 +1741,8 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
         checks += server_checks
         roles.append("server")
     if cfg.client is not None:
-        checks += run_client_role(ref_image, legacy_image, app_images["client"])
+        checks += run_client_role(ref_image, legacy_image, app_images["client"],
+                                  cfg.client.require_group)
         roles.append("client")
     environment: dict = {}
     if tls:
@@ -1974,7 +2118,8 @@ def render_markdown(result: dict) -> str:
         "outside network access and no secrets.",
         "- The downgrade checks look at which key exchange honest peers end up with. "
         "They do not simulate an active attacker on the network.",
-        "- Not covered yet: signatures (ML-DSA).",
+        "- ML-DSA: only the server's handshake signature is checked, not certificate "
+        "chains or client certificates.",
     ]
     if "kat_vectors" not in env:
         out.append("- Known-answer tests of ML-KEM and X25519 run only when pqlitmus.yml "

@@ -884,3 +884,72 @@ class ConfigTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PolicyGroupTest(unittest.TestCase):
+    REQ = "SecP384r1MLKEM1024"
+
+    def test_config(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "pqlitmus.yml"
+            (Path(d) / "Dockerfile").write_text("FROM scratch\n")
+            path.write_text(f"version: 0\nserver:\n  port: 1\n  require-group: {self.REQ}\n"
+                            f"client:\n  require-group: MLKEM1024\n")
+            cfg = pqlitmus.load_config(path)
+            self.assertEqual(cfg.server.require_group, self.REQ)
+            self.assertEqual(cfg.client.require_group, "MLKEM1024")
+            path.write_text("version: 0\nserver:\n  port: 1\n  require-group: SecP384r1MLKEM768\n")
+            with self.assertRaises(pqlitmus.ConfigError) as ctx:
+                pqlitmus.load_config(path)
+            self.assertIn("did you mean", str(ctx.exception))
+            path.write_text("version: 0\nssh-server:\n  port: 1\n  require-group: MLKEM1024\n")
+            with self.assertRaises(pqlitmus.ConfigError):
+                pqlitmus.load_config(path)
+
+    def test_policy_offer(self):
+        self.assertEqual(pqlitmus.policy_offer(self.REQ),
+                         "SecP384r1MLKEM1024:X25519MLKEM768:X25519")
+        self.assertEqual(pqlitmus.policy_offer("X25519MLKEM768"), "X25519MLKEM768:X25519")
+
+    def test_server(self):
+        check = pqlitmus.check_policy_group
+        good = ok_probe(self.REQ)
+        self.assertEqual(check(self.REQ, good, ok_probe(self.REQ)).status, "pass")
+        missing = check(self.REQ, failed_probe(), ok_probe("X25519MLKEM768"))
+        self.assertEqual(missing.status, "fail")
+        self.assertIn("does not accept it", missing.summary)
+        moved = check(self.REQ, good, ok_probe("X25519MLKEM768"))
+        self.assertEqual(moved.status, "fail")
+        self.assertIn("was given X25519MLKEM768", moved.summary)
+        self.assertIn(f'"{self.REQ}:X25519MLKEM768 / X25519:P-256"', moved.details)
+        self.assertEqual(moved.probe["group"], "X25519MLKEM768")
+        self.assertEqual(check(self.REQ, ok_probe(self.REQ, "TLSv1.2"), good).status, "fail")
+
+    def test_client(self):
+        check = pqlitmus.check_client_policy_group
+
+        def client(group, app_exit=0):
+            p = ok_probe(group)
+            p.role, p.app_exit = "client", app_exit
+            return p
+        self.assertEqual(check(self.REQ, client(self.REQ), client(self.REQ)).status, "pass")
+        absent = failed_probe(role="client", app_exit=1)
+        absent.offered_groups = ["X25519MLKEM768", "X25519"]
+        result = check(self.REQ, absent, client("X25519MLKEM768"))
+        self.assertEqual(result.status, "fail")
+        self.assertIn("offered: X25519MLKEM768, X25519", result.details)
+        result = check(self.REQ, client(self.REQ), client("X25519MLKEM768"))
+        self.assertEqual(result.status, "fail")
+        self.assertIn("chose X25519MLKEM768", result.summary)
+        # Exit code 0 without a completed handshake is never trusted.
+        self.assertEqual(check(self.REQ, failed_probe(role="client", app_exit=0),
+                               client(self.REQ)).status, "fail")
+
+    def test_peer_getting_the_policy_group_is_not_a_warning(self):
+        profile = pqlitmus.CLIENT_PEER_PROFILES[0]
+        probe = ok_probe(self.REQ, role="client", app_exit=0)
+        self.assertEqual(pqlitmus.check_peer(profile, probe).status, "warn")
+        check = pqlitmus.check_peer(profile, probe, self.REQ)
+        self.assertEqual(check.status, "pass")
+        self.assertIn("the group the policy requires", check.summary)
