@@ -44,6 +44,8 @@ server is quick.
 `max-handshake-bytes` and `max-handshake-ms` (TLS server role only) set a
 performance budget and turn on the check `server.performance`; see
 [Performance budget](checks.md#performance-budget-optional).
+Instead of `dockerfile` and `context`, any role can name a prebuilt image
+with `image:`; see [Testing a prebuilt image](#testing-a-prebuilt-image).
 Unknown or repeated keys are errors, with a suggestion for likely typos, so a
 misspelled option never goes unnoticed.
 
@@ -132,6 +134,44 @@ networks it started and fails the step. Keep the job's own `timeout-minutes`
 a few minutes higher, as in the examples above (15), so the report is
 written before GitHub cancels the job. A typical run takes 2 to 6 minutes,
 most of it building the application's image.
+
+## Testing a prebuilt image
+
+By default pqassay builds each role's image from `dockerfile` and `context`.
+If your image needs more than a plain `docker build` (a build system of its
+own, build arguments, a private base image, a monorepo target), build it in
+an earlier step of the same job and name it with `image:` instead:
+
+```yaml
+version: 0
+server:
+  image: my-app:pr      # instead of dockerfile/context
+  port: 8443
+```
+
+pqassay uses the image as it is on the runner's Docker daemon, or pulls it
+from its registry if it is not there, and runs it under the same
+restrictions as an image it built itself. `image` cannot be combined with
+`dockerfile` or `context` in the same role, and `compare-base` needs a build
+for the base revision, so it is refused with `image`. File and line hints
+for failing checks come from a build context, so a role with `image` gets
+none.
+
+In secure mode, the step that builds the pull request's image runs the pull
+request's code: give it no secrets and no write token, exactly as pqassay
+does for its own builds, for example:
+
+```yaml
+      - name: Build the pull request's image (untrusted code: no secrets)
+        run: docker build --tag my-app:pr .pqassay-pr
+      - uses: roei10101/pqassay@v0
+        with:
+          source: .pqassay-pr
+```
+
+To take the network away from the build as well, build with
+`docker build --network none` (every dependency must then come from the
+build context or a cached base image).
 
 ## Show what the pull request changed
 

@@ -126,8 +126,9 @@ pull request. They do not control the base branch.
   at what honest peers negotiate.
 - **Simple mode is bypassable** by design, as described above.
 - **Build steps have network access** (see above). If that is unacceptable
-  for your repository, prebuild the application image in a trusted job and
-  point pqassay at it.
+  for your repository, build the image yourself without network
+  (`docker build --network none`) and name it with `image:` in pqassay.yml
+  ([Testing a prebuilt image](usage.md#testing-a-prebuilt-image)).
 - **Monitor mode connects out.** With `endpoint`, the probes run on a Docker
   network with outside access, because the endpoint is on the internet.
   Nothing from a pull request runs then. In simple mode a pull request could
