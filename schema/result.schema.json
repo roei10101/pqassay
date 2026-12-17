@@ -255,6 +255,135 @@
       "type": "string",
       "description": "Shell commands that rerun the same checks locally."
     },
+    "fixes": {
+      "type": "object",
+      "description": "Present with --suggest-fixes when checks failed: a configuration fix pqassay proposed and whether re-running every check with it applied made the run pass (checks/autofix.py).",
+      "required": [
+        "status"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "verified",
+            "not-verified",
+            "skipped",
+            "none",
+            "not-needed"
+          ],
+          "description": "verified: with the change, every check passed and none got worse. not-verified: the change was tried and did not make the run pass. skipped: a change was found but not tried (time limit or --no-build). none: nothing pqassay knows how to change."
+        },
+        "message": {
+          "type": "string"
+        },
+        "patch": {
+          "type": "string",
+          "description": "Unified diff against the code under test, for git apply."
+        },
+        "changes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "path",
+              "start_line",
+              "end_line",
+              "old",
+              "new",
+              "template",
+              "explanation"
+            ],
+            "properties": {
+              "path": {
+                "type": "string",
+                "description": "Relative to the root of the code under test."
+              },
+              "start_line": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "end_line": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "old": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "new": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "template": {
+                "type": "string"
+              },
+              "explanation": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "verification": {
+          "type": "object",
+          "required": [
+            "overall",
+            "checks"
+          ],
+          "properties": {
+            "overall": {
+              "enum": [
+                "pass",
+                "fail",
+                "error"
+              ]
+            },
+            "checks": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "id",
+                  "before",
+                  "after"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "before": {
+                    "enum": [
+                      "pass",
+                      "fail",
+                      "warn",
+                      null
+                    ]
+                  },
+                  "after": {
+                    "enum": [
+                      "pass",
+                      "fail",
+                      "warn",
+                      null
+                    ],
+                    "description": "null: the check did not apply with the fix."
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "seconds": {
+              "type": "integer"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
     "comparison": {
       "type": "object",
       "description": "Present with --compare-base.",
