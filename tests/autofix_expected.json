@@ -338,6 +338,16 @@
         ]
       }
     ],
+    "go-client-broken-curve-preferences": [
+      {
+        "path": "examples/go-client-broken-curve-preferences/curves.go",
+        "line": 9,
+        "template": "go-curve-preferences",
+        "new": [
+          "\tcfg.CurvePreferences = []tls.CurveID{tls.X25519MLKEM768, tls.X25519, tls.CurveP256}"
+        ]
+      }
+    ],
     "python-ssl-broken-ecdh-curve": [
       {
         "path": "examples/python-ssl-broken-ecdh-curve/server.py",
