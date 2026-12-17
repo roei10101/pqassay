@@ -453,9 +453,16 @@ def load_config(path: Path, source_root: Path | None = None) -> Config:
 # Docker helpers
 # --------------------------------------------------------------------------
 
+# Every docker call is bounded, so nothing the application does can keep a
+# job running indefinitely; calls that need longer pass their own timeout.
+DOCKER_DEFAULT_TIMEOUT_S = 300
+
+
 def docker(*args: str, timeout: float | None = None, check: bool = True,
            stdin: str | None = None) -> subprocess.CompletedProcess:
     cmd = ["docker", *args]
+    if timeout is None:
+        timeout = DOCKER_DEFAULT_TIMEOUT_S
     try:
         proc = subprocess.run(cmd, input=stdin, capture_output=True, text=True,
                               timeout=timeout)

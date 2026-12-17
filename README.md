@@ -318,6 +318,7 @@ permissions:
 jobs:
   pqlitmus:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7          # base revision: trusted
         with:
@@ -376,8 +377,11 @@ permissions:
 jobs:
   pqlitmus:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false   # keeps the token out of the build context
       - uses: roei10101/pqlitmus@main   # no release tag exists yet
 ```
 
@@ -403,8 +407,11 @@ permissions:
 jobs:
   pqlitmus:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: roei10101/pqlitmus@main
         with:
           comment: artifact
@@ -423,6 +430,7 @@ permissions:
 jobs:
   comment:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: roei10101/pqlitmus/fork-comment@main
 ```
@@ -481,6 +489,12 @@ meaning, so tools can rely on it. Check ids such as `server.interop` and
   never to the step that builds and runs your application.
 - `docker build` itself has network access (to install packages), as in any
   CI build.
+- Output from the pull request cannot add Markdown to the comment or issue
+  workflow commands to the runner.
+
+[docs/threat-model.md](docs/threat-model.md) explains what this protects,
+from whom, and where it stops. To report a vulnerability, see
+[SECURITY.md](SECURITY.md).
 
 ## Reference images
 
