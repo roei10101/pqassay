@@ -42,28 +42,42 @@ class KatSuite:
     why: str
 
 
+def mlkem_suites(size: int) -> list[KatSuite]:
+    """The three ML-KEM checks of one parameter set (FIPS 203)."""
+    name = f"ML-KEM-{size}"
+    return [
+        KatSuite(
+            id=f"mlkem{size}-keygen", file=f"mlkem_{size}_keygen_seed_test.json",
+            op=f"mlkem{size}.keygen", title=f"{name} key generation (Wycheproof)",
+            inputs={"seed": "seed"}, outputs={"ek": "ek"},
+            why="The encapsulation key derived from a 64-byte seed (d || z) must match FIPS "
+                "203. A wrong seed layout or byte order gives keys that no other "
+                "implementation can use."),
+        KatSuite(
+            id=f"mlkem{size}-encaps", file=f"mlkem_{size}_encaps_test.json",
+            op=f"mlkem{size}.encaps", title=f"{name} encapsulation (Wycheproof)",
+            inputs={"ek": "ek", "m": "m"}, outputs={"c": "c", "k": "K"},
+            why="Encapsulation with fixed randomness must give the FIPS 203 ciphertext and "
+                "shared secret, and must reject encapsulation keys that fail the modulus "
+                "check (FIPS 203, section 7.2) or have the wrong length."),
+        KatSuite(
+            id=f"mlkem{size}-decaps", file=f"mlkem_{size}_test.json",
+            op=f"mlkem{size}.decaps", title=f"{name} decapsulation (Wycheproof)",
+            inputs={"seed": "seed", "c": "c"}, outputs={"k": "K"},
+            why="Decapsulation must return the FIPS 203 shared secret, including the "
+                "implicit-rejection secret for modified ciphertexts, and reject malformed "
+                "keys and ciphertexts."),
+    ]
+
+
+# ML-KEM-768 is the one in X25519MLKEM768 and mlkem768x25519-sha256; 1024 is
+# in CNSA 2.0 and the NIST-curve hybrids (SecP384r1MLKEM1024,
+# mlkem1024nistp384-sha384); 512 is in FIPS 203 but no hybrid uses it. A
+# harness answers "unsupported" for the sizes it does not implement.
 SUITES = [
-    KatSuite(
-        id="mlkem768-keygen", file="mlkem_768_keygen_seed_test.json", op="mlkem768.keygen",
-        title="ML-KEM-768 key generation (Wycheproof)",
-        inputs={"seed": "seed"}, outputs={"ek": "ek"},
-        why="The encapsulation key derived from a 64-byte seed (d || z) must match FIPS "
-            "203. A wrong seed layout or byte order gives keys that no other "
-            "implementation can use."),
-    KatSuite(
-        id="mlkem768-encaps", file="mlkem_768_encaps_test.json", op="mlkem768.encaps",
-        title="ML-KEM-768 encapsulation (Wycheproof)",
-        inputs={"ek": "ek", "m": "m"}, outputs={"c": "c", "k": "K"},
-        why="Encapsulation with fixed randomness must give the FIPS 203 ciphertext and "
-            "shared secret, and must reject encapsulation keys that fail the modulus "
-            "check (FIPS 203, section 7.2) or have the wrong length."),
-    KatSuite(
-        id="mlkem768-decaps", file="mlkem_768_test.json", op="mlkem768.decaps",
-        title="ML-KEM-768 decapsulation (Wycheproof)",
-        inputs={"seed": "seed", "c": "c"}, outputs={"k": "K"},
-        why="Decapsulation must return the FIPS 203 shared secret, including the "
-            "implicit-rejection secret for modified ciphertexts, and reject malformed "
-            "keys and ciphertexts."),
+    *mlkem_suites(768),
+    *mlkem_suites(1024),
+    *mlkem_suites(512),
     KatSuite(
         id="x25519", file="x25519_test.json", op="x25519",
         title="X25519 (Wycheproof)",

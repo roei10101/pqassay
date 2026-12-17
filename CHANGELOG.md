@@ -44,8 +44,8 @@ First public version. Everything below is tested by an example in
 
 ### Known-answer tests
 
-- Optional `kat:` harness: ML-KEM-768 key generation, encapsulation and
-  decapsulation, and X25519, against pinned Wycheproof vectors, including
+- Optional `kat:` harness: ML-KEM-512, ML-KEM-768 and ML-KEM-1024 key
+  generation, encapsulation and decapsulation, and X25519, against pinned Wycheproof vectors, including
   invalid keys, implicit rejection and low-order points.
 
 ### Running it
