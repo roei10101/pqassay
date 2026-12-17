@@ -1439,10 +1439,26 @@ def _cert_field(text: str, pattern: str) -> str | None:
     return match.group(1).strip() if match else None
 
 
+def _cert_time(value: str | None) -> str | None:
+    """OpenSSL's "Jan  6 18:41:49 2027 GMT" as ISO 8601 UTC, or None."""
+    if not value:
+        return None
+    try:
+        parsed = time.strptime(" ".join(value.split()), "%b %d %H:%M:%S %Y %Z")
+    except ValueError:
+        return None
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", parsed)
+
+
+def _epoch(iso: str) -> int:
+    return calendar.timegm(time.strptime(iso, "%Y-%m-%dT%H:%M:%SZ"))
+
+
 def parse_certificate_text(text: str) -> dict:
     """The facts the chain check needs from one `openssl x509 -text` dump:
     subject, issuer, key ("EC P-256", "RSA 2048", "ML-DSA-65", "ED25519"),
-    signature algorithm, notAfter (ISO 8601, UTC) and whether it is a CA."""
+    signature algorithm, notBefore and notAfter (ISO 8601, UTC, None if
+    unreadable) and whether it is a CA."""
     subject = _cert_field(text, r"^\s*Subject:\s*(.*)$") or ""
     issuer = _cert_field(text, r"^\s*Issuer:\s*(.*)$") or ""
     algorithm = _cert_field(text, r"^\s*Public Key Algorithm:\s*(.*)$") or "unknown"
@@ -1455,19 +1471,12 @@ def parse_certificate_text(text: str) -> dict:
         key = f"RSA {bits or '?'}"
     else:
         key = algorithm
-    not_after = _cert_field(text, r"^\s*Not After\s*:\s*(.*)$")
-    expires = None
-    if not_after:
-        try:
-            parsed = time.strptime(" ".join(not_after.split()), "%b %d %H:%M:%S %Y %Z")
-            expires = time.strftime("%Y-%m-%dT%H:%M:%SZ", parsed)
-        except ValueError:
-            expires = None
     return {
         "subject": subject, "issuer": issuer, "key": key,
         "key_bits": int(bits) if bits else None,
         "signature": _cert_field(text, r"^\s*Signature Algorithm:\s*(.*)$") or "unknown",
-        "not_after": expires,
+        "not_before": _cert_time(_cert_field(text, r"^\s*Not Before\s*:\s*(.*)$")),
+        "not_after": _cert_time(_cert_field(text, r"^\s*Not After\s*:\s*(.*)$")),
         "ca": bool(re.search(r"^\s*CA:TRUE", text, re.MULTILINE)),
         "self_signed": bool(subject) and subject == issuer,
     }
@@ -1502,6 +1511,10 @@ def run_chain_probe(network: str, ref_image: str, host: str, port: int) -> Probe
 # root through a P-256 CA key get a full-page warning from this date.
 # Locally trusted private PKIs are exempt.
 CHROME_P256_CA_DISTRUST = "2027-03-15"
+# The leaf warns when less than this many days, or less than a third of
+# its lifetime, is left, whichever is shorter: a 90-day certificate warns at
+# 14 days, a 6-day one (Let's Encrypt short-lived) at 2 days, so certificates
+# that renew on schedule never warn.
 CERT_EXPIRY_WARN_DAYS = 14
 WEAK_SIGNATURE_RE = re.compile(r"sha1|md5|md2", re.IGNORECASE)
 
@@ -1525,19 +1538,28 @@ def check_certificate_chain(p: Probe, strict: bool = False,
     title = "Server: Certificate chain (expiry, key sizes, Chrome P-256 CA distrust)"
     now = time.time() if now is None else now
     chain = p.chain
-    failures, warnings = [], []
+    failures, warnings, notes = [], [], []
     for index, cert in enumerate(chain):
         label = _cert_label(index, cert)
-        expires = cert.get("not_after")
-        if expires:
-            left = calendar.timegm(time.strptime(expires, "%Y-%m-%dT%H:%M:%SZ")) - now
+        starts, expires = cert.get("not_before"), cert.get("not_after")
+        if not starts or not expires:
+            notes.append(f"The validity period of {label} could not be read, so its expiry "
+                         "was not checked.")
+        else:
+            left = _epoch(expires) - now
+            lifetime = _epoch(expires) - _epoch(starts)
+            threshold = min(CERT_EXPIRY_WARN_DAYS * 86400, lifetime / 3)
             if left < 0:
                 failures.append(f"{label} expired on {expires}.")
-            elif index == 0 and left < CERT_EXPIRY_WARN_DAYS * 86400:
-                warnings.append(f"{label} expires on {expires}, in less than "
-                                f"{CERT_EXPIRY_WARN_DAYS} days.")
-        if cert.get("key", "").startswith("RSA") and (cert.get("key_bits") or 0) < 2048:
-            failures.append(f"{label} has an RSA {cert.get('key_bits') or '?'}-bit key; "
+            elif _epoch(starts) > now:
+                failures.append(f"{label} is not valid before {starts}.")
+            elif index == 0 and left < threshold:
+                warnings.append(f"{label} expires on {expires}, with less than a third of "
+                                f"its lifetime or {CERT_EXPIRY_WARN_DAYS} days left; check "
+                                "that renewal works.")
+        bits = cert.get("key_bits")
+        if cert.get("key", "").startswith("RSA") and bits is not None and bits < 2048:
+            failures.append(f"{label} has an RSA {bits}-bit key; "
                             "browsers and the CA/Browser Forum require at least 2048 bits.")
         if WEAK_SIGNATURE_RE.search(cert.get("signature", "")) and not cert.get("self_signed"):
             failures.append(f"{label} is signed with {cert['signature']}, which browsers "
@@ -1570,7 +1592,8 @@ def check_certificate_chain(p: Probe, strict: bool = False,
         summary = warnings[0]
     else:
         status = "pass"
-        summary = (f"{len(chain)} certificate(s) checked: none expired, no weak key or "
+        count = f"{len(chain)} certificates" if len(chain) != 1 else "1 certificate"
+        summary = (f"{count} checked: all within their validity period, no weak key or "
                    "signature, no ECDSA P-256 CA key.")
     parts = [f"The chain the server sends to a client without ML-DSA:\n{listing}"]
     if failures:
@@ -1589,6 +1612,7 @@ def check_certificate_chain(p: Probe, strict: bool = False,
             + ("This repository sets 'strict: true', so it is a failure." if strict else
                "It is a warning; set 'strict: true' in pqassay.yml to fail on it."))
     parts.append(readiness)
+    parts += notes
     return CheckResult("server.certificate-chain", title, status, summary,
                        "\n\n".join(parts), asdict(p))
 

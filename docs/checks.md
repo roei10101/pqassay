@@ -67,7 +67,8 @@ classical signature algorithms), and judges each one:
 | A certificate signed with SHA-1 or MD5 (self-signed roots excepted) | fail |
 | A CA certificate in the chain has an ECDSA P-256 key | warn (fail with `strict: true`) |
 | The issuer the server does not send signed with `ecdsa-with-SHA256`, so it probably has a P-256 key | warn (fail with `strict: true`) |
-| The leaf expires within 14 days | warn (fail with `strict: true`) |
+| A certificate is not valid yet | fail |
+| The leaf has less than 14 days or a third of its lifetime left, whichever is shorter (so short-lived certificates that renew on schedule do not warn) | warn (fail with `strict: true`) |
 
 Chrome plans to stop trusting ECDSA P-256 CA keys on 2027-03-15 and to show
 a full-page warning for sites whose chain goes through one

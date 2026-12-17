@@ -150,10 +150,39 @@ class CheckTest(unittest.TestCase):
         self.assertIn("expired on 2025-01-01", result.summary)
 
     def test_leaf_expiring_soon_warns(self):
-        result = check(LEAF_P256.replace("Jan  6 18:41:49 2027", "Dec 20 18:41:49 2026"),
-                       CA_P384)
+        # A 90-day certificate with 3 days left.
+        leaf = LEAF_P256.replace("Dec 17 18:41:49 2026", "Sep 21 18:41:49 2026").replace(
+            "Jan  6 18:41:49 2027", "Dec 20 18:41:49 2026")
+        result = check(leaf, CA_P384)
         self.assertEqual(result.status, "warn")
         self.assertIn("expires on 2026-12-20", result.summary)
+
+    def test_short_lived_leaf_on_schedule_passes(self):
+        # A 6-day certificate (Let's Encrypt short-lived) with 3 days left:
+        # half its lifetime, so renewal is on schedule.
+        leaf = LEAF_P256.replace("Dec 17 18:41:49 2026", "Dec 14 20:00:00 2026").replace(
+            "Jan  6 18:41:49 2027", "Dec 20 20:00:00 2026")
+        self.assertEqual(check(leaf, CA_P384).status, "pass")
+
+    def test_not_yet_valid_fails(self):
+        leaf = LEAF_P256.replace("Dec 17 18:41:49 2026", "Dec 30 00:00:00 2026").replace(
+            "Jan  6", "Jun  6")
+        result = check(leaf, CA_P384)
+        self.assertEqual(result.status, "fail")
+        self.assertIn("not valid before 2026-12-30", result.summary)
+
+    def test_unreadable_validity_is_reported(self):
+        leaf = LEAF_P256.replace("Not After : Jan  6 18:41:49 2027 GMT", "Not After : soon")
+        result = check(leaf, CA_P384)
+        self.assertEqual(result.status, "pass")
+        self.assertIn("could not be read", result.details)
+
+    def test_rsa_of_unknown_size_is_not_failed(self):
+        rsa = RSA_1024_SHA1.replace("Public-Key: (1024 bit)", "Public-Key:").replace(
+            "sha1WithRSAEncryption", "sha256WithRSAEncryption")
+        result = check(LEAF_P256.replace("Jan  6", "Jun  6"), rsa)
+        self.assertEqual(result.status, "pass", result.details)
+        self.assertIn("key RSA ?", result.details)
 
     def test_weak_rsa_and_sha1_fail(self):
         result = check(LEAF_P256.replace("Jan  6", "Jun  6"), RSA_1024_SHA1)
