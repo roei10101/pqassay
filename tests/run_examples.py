@@ -67,6 +67,28 @@ GROUPS = {"tls-server": "server", "tls-client": "client",
           "ssh-server": "ssh-server", "ssh-client": "ssh-client", "kat": "kat"}
 
 
+def parse_shard(text):
+    """'I/N' -> (I, N), with 1 <= I <= N."""
+    try:
+        index, count = (int(part) for part in text.split("/"))
+    except ValueError:
+        raise ValueError(f"--shard must look like 2/3, not {text!r}") from None
+    if not 1 <= index <= count:
+        raise ValueError(f"--shard {text}: need 1 <= I <= N")
+    return index, count
+
+
+def select_shard(configs, index, count):
+    """The configs of the index-th of count shards. Shards split by example
+    directory, so an example's image is built in one job only, and go round
+    robin over the sorted names, which spreads examples of one stack (and
+    their slow builds, such as rust-* or swift-*) over different jobs.
+    Every config is in exactly one shard."""
+    examples = sorted({c.parent.name for c in configs})
+    mine = set(examples[index - 1::count])
+    return [c for c in configs if c.parent.name in mine]
+
+
 def config_sections(config):
     return set(pqassay.parse_config_text(config.read_text()))
 
@@ -75,7 +97,14 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--group", choices=["all", *GROUPS], default="all",
                     help="run only the examples of one role (default: all)")
+    ap.add_argument("--shard", default="1/1", metavar="I/N",
+                    help="run only the I-th of N equal parts of the selected examples, "
+                         "so a large group can be split across CI jobs (default: 1/1)")
     args = ap.parse_args(argv)
+    try:
+        shard, shards = parse_shard(args.shard)
+    except ValueError as exc:
+        ap.error(str(exc))
     expected = {k: v for k, v in json.loads((ROOT / "tests" / "expected.json").read_text()).items()
                 if not k.startswith("_")}
     # Examples whose fix (checks/autofix.py) is verified end to end here.
@@ -93,8 +122,10 @@ def main(argv=None):
         return 1
     if args.group != "all":
         configs = [c for c in configs if GROUPS[args.group] in config_sections(c)]
+    configs = select_shard(configs, shard, shards)
     examples = sorted({c.parent.name for c in configs})
-    say(f"group {args.group}: {len(configs)} configs, {len(examples)} example images")
+    say(f"group {args.group}, shard {shard}/{shards}: {len(configs)} configs, "
+        f"{len(examples)} example images")
 
     started = time.monotonic()
     # Reference peers: pulled from GHCR when an image built from exactly
