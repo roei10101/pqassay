@@ -93,7 +93,8 @@ SSH client role (OpenSSH clients):
 | `ssh-client-broken-ignores-errors` | `mlkem768x25519-sha256` only, always exits 0 | fallback fails despite exit code 0 |
 
 Real application stacks, each with a good migration and the most common way
-the migration goes wrong in that stack:
+the migration goes wrong in that stack (summary per stack in
+[support-matrix.md](support-matrix.md)):
 
 | Example | Stack and setting | Expected |
 | --- | --- | --- |
