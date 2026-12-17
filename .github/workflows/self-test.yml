@@ -10,6 +10,19 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels the run for its previous commit:
+# only the newest commit's result counts, and the old run only holds
+# runners that other runs are waiting for. Every other run (pushes to main,
+# the merge queue, the release workflow calling this one) gets a group of
+# its own, its run ID, so it is never cancelled, and is never replaced
+# while pending by a later run either, which a shared group would do even
+# without cancel-in-progress.
+concurrency:
+  group: >-
+    self-test-${{ github.event_name == 'pull_request'
+    && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   unit:
     runs-on: ubuntu-24.04
