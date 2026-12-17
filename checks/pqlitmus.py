@@ -5,7 +5,8 @@ Builds the application under test from its pqlitmus.yml, starts it in an
 isolated Docker network and runs TLS handshakes against it from reference
 peers:
 
-  * OpenSSL 3.5 (reference/openssl-3.5), which supports X25519MLKEM768
+  * OpenSSL 3.5 LTS (reference/openssl-3.5), built from the upstream release,
+    which supports X25519MLKEM768
   * OpenSSL 3.0 (reference/legacy), which has no post-quantum key exchange
 
 `ssh-server:` and `ssh-client:` sections add SSH key exchange checks against
@@ -599,9 +600,23 @@ def ensure_reference_image(name: str, local_tag: str, allow_pull: bool) -> None:
     build_image(local_tag, REPO_ROOT / "reference" / image.directory, target=image.target)
 
 
+# Image label naming the upstream release tag a reference image was built
+# from (reference/openssl-3.5); images from distribution packages have none.
+UPSTREAM_TAG_LABEL = "io.pqlitmus.upstream-tag"
+
+
 def openssl_version(image: str) -> str:
+    """`openssl version` of an image, e.g. "OpenSSL 3.5.10 1 Dec 2026", plus
+    the upstream tag it was built from when the image carries one."""
     proc = docker("run", "--rm", "--network", "none", image, "version", timeout=60)
-    return proc.stdout.strip()
+    version = proc.stdout.strip()
+    inspect = docker("image", "inspect", "--format",
+                     f'{{{{index .Config.Labels "{UPSTREAM_TAG_LABEL}"}}}}', image,
+                     timeout=60, check=False)
+    tag = inspect.stdout.strip() if inspect.returncode == 0 else ""
+    if tag and tag != "<no value>":
+        version += f" (built from upstream tag {tag})"
+    return version
 
 
 # --------------------------------------------------------------------------
