@@ -7,6 +7,8 @@ section of a version as its release notes, so every release needs one.
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-17
+
 ### Added
 
 - Session resumption and key freshness in the TLS server role
@@ -14,6 +16,33 @@ section of a version as its release notes, so every release needs one.
   `strict: true`): a resumed connection must still run a key exchange (no
   `psk_ke`), and the server's ephemeral X25519 share must change between
   connections. New example `nginx-weak-psk-resumption`.
+- Evidence pack for auditors: `evidence.md` with the commit, run, peers,
+  every check and the observed handshakes, plus the raw results and an
+  unsigned `SHA256SUMS`. Action inputs `evidence`, `evidence-artifact-name`
+  and `evidence-retention-days`, output `evidence-path`; `--evidence-out`
+  on the command line.
+- Reports name the pqassay version that produced them ("How this was
+  tested").
+- PHP on Apache examples: `php-apache-good`, `php-apache-broken-curves` and
+  `php-apache-broken-bookworm` (Debian 12 ships OpenSSL 3.0, which has no
+  post-quantum groups).
+- Issue forms for wrong results and bugs; security reports go to private
+  advisories. SECURITY.md says which release is supported.
+
+### Changed
+
+- The README quick start has a copy-paste workflow for the secure mode and
+  says how long a run takes (2 to 6 minutes).
+
+### Fixed
+
+- The report's "Run these checks on your machine" commands cloned `main`
+  and the report said "local checkout" even when the action ran from a
+  release, because the runner leaves the action ref empty inside composite
+  actions. Both now read the repository and ref from the action path, and
+  fall back to the newest release instead of `main`.
+- `--print-reference-tags` no longer prints a traceback when its output is
+  piped into a command that exits early.
 
 ## [0.1.0] - 2026-12-17
 

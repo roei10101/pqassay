@@ -8,7 +8,7 @@ BoringSSL (Chrome's TLS library), OpenSSH 10.2, 9.6 and 8.9, Dropbear, PuTTY
 and libssh. The verdict and the explanation land in the pull request as a
 comment.
 
-> **Status: beta (v0.1.0).** The checks work and are tested, but the
+> **Status: beta (v0.1.1).** The checks work and are tested, but the
 > configuration format and the report layout may still change before 1.0.
 > Everything this page claims is backed by an example in [`examples/`](examples) that the
 > self-test runs on every change; anything not listed under
@@ -78,7 +78,7 @@ locally.
 3. Try it locally (Docker and Python 3.10+):
 
    ```sh
-   git clone --depth 1 --branch v0.1.0 https://github.com/roei10101/pqassay /tmp/pqassay
+   git clone --depth 1 --branch v0.1.1 https://github.com/roei10101/pqassay /tmp/pqassay
    python3 /tmp/pqassay/checks/pqassay.py --config pqassay.yml
    ```
 
