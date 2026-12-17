@@ -1413,6 +1413,7 @@ def check_cert_fallback(p: Probe, pq_signature: str | None) -> CheckResult:
 # Prints every certificate the server sends to a client without ML-DSA, the
 # way a browser sees the chain today, as `openssl x509 -text` without the hex
 # dumps. Arguments: host, port, then extra s_client arguments.
+CHAIN_MAX_CERTS = 10
 CHAIN_SCRIPT = r"""set -u
 host=$1; port=$2; shift 2
 openssl s_client -connect "$host:$port" -servername "$host" -showcerts "$@" \
@@ -1421,7 +1422,7 @@ awk '/-----BEGIN CERTIFICATE-----/{n++; f="/tmp/cert" n ".pem"}
      f{print > f}
      /-----END CERTIFICATE-----/{close(f); f=""}' /tmp/chain.txt
 i=1
-while [ -f "/tmp/cert$i.pem" ] && [ "$i" -le 10 ]; do
+while [ -f "/tmp/cert$i.pem" ] && [ "$i" -le {CHAIN_MAX_CERTS} ]; do
   echo "=== pqassay certificate $i"
   openssl x509 -in "/tmp/cert$i.pem" -noout -text -nameopt RFC2253 \
     -certopt no_sigdump,no_serial,no_version | grep -v '^ *[0-9a-f][0-9a-f]:'
@@ -1429,7 +1430,7 @@ while [ -f "/tmp/cert$i.pem" ] && [ "$i" -le 10 ]; do
 done
 echo "=== pqassay s_client"
 cat /tmp/chain.txt /tmp/chain.err | grep -v '^[A-Za-z0-9+/=]*$'
-"""
+""".replace("{CHAIN_MAX_CERTS}", str(CHAIN_MAX_CERTS))
 CHAIN_CERT_MARKER = "=== pqassay certificate "
 CHAIN_END_MARKER = "=== pqassay s_client"
 
@@ -1612,6 +1613,9 @@ def check_certificate_chain(p: Probe, strict: bool = False,
             + ("This repository sets 'strict: true', so it is a failure." if strict else
                "It is a warning; set 'strict: true' in pqassay.yml to fail on it."))
     parts.append(readiness)
+    if len(chain) >= CHAIN_MAX_CERTS:
+        notes.append(f"Only the first {CHAIN_MAX_CERTS} certificates the server sent were "
+                     "checked.")
     parts += notes
     return CheckResult("server.certificate-chain", title, status, summary,
                        "\n\n".join(parts), asdict(p))

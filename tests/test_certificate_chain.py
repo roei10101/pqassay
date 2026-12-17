@@ -191,6 +191,12 @@ class CheckTest(unittest.TestCase):
         self.assertIn("1024-bit", result.details)
         self.assertIn("sha1WithRSAEncryption", result.details)
 
+    def test_long_chain_says_what_was_checked(self):
+        cas = [CA_P384] * (pqassay.CHAIN_MAX_CERTS - 1)
+        result = check(LEAF_P256.replace("Jan  6", "Jun  6"), *cas)
+        self.assertIn(f"Only the first {pqassay.CHAIN_MAX_CERTS} certificates", result.details)
+        self.assertIn('[ "$i" -le 10 ]', pqassay.CHAIN_SCRIPT)
+
     def test_mldsa_readiness_is_reported(self):
         result = check(LEAF_P256.replace("Jan  6", "Jun  6"), CA_P384)
         self.assertIn("No certificate in this chain uses ML-DSA", result.details)
