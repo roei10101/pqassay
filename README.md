@@ -137,7 +137,7 @@ the server's order of `KexAlgorithms` cannot downgrade a client; what can is a
 server list without any post-quantum method, which the downgrade check catches.
 
 The SSH server is also tested against Go `golang.org/x/crypto/ssh`
-(v0.62.0, built with Go 1.27.5) and Dropbear, one report row each:
+(v0.62.0, built with Go 1.27.5), Dropbear and PuTTY, one report row each:
 
 | Client | Must get | Why it is in the matrix |
 | --- | --- | --- |
@@ -145,19 +145,23 @@ The SSH server is also tested against Go `golang.org/x/crypto/ssh`
 | Go `x/crypto/ssh` without ML-KEM | a classical method | a Go program that has not migrated; it knows only ECDH (P-256/384/521), `curve25519-sha256` and `diffie-hellman-group14`, no group16/18 or group exchange |
 | Dropbear 2025.89 (Ubuntu 26.04), default settings | a post-quantum method | the SSH implementation of most embedded Linux systems; offers `sntrup761x25519-sha512` first, then `mlkem768x25519-sha256`, an independent implementation of both |
 | Dropbear 2020.81 (Ubuntu 22.04) | a classical method | embedded devices that will not be updated: `curve25519`, ECDH and `diffie-hellman-group14` only |
+| PuTTY 0.83 `plink` (Ubuntu 26.04), default settings | a post-quantum method | the most widely used SSH client on Windows, with its own implementation of every hybrid; offers `sntrup761x25519-sha512` first, then `mlkem768x25519-sha256`, `mlkem1024nistp384-sha384` and `mlkem768nistp256-sha256` |
 
 The Go probe stops right after the key exchange (when the server asks for
 authentication), so it never logs in, and prints one line of JSON with the
 negotiated method.
 
-Dropbear can neither log nor configure its key exchange method, so it runs
+Dropbear and PuTTY can neither log the key exchange method under its SSH
+name nor configure it on the command line, so they run
 behind `ssh-relay` (`reference/ssh-relay/relay`), a TCP relay that copies
 every byte unchanged and records the two KEXINIT proposals, which are sent in
 clear text. The method is the first one on the client's list that the server
 also offers (RFC 4253, section 7.1). The key exchange counts as completed
-only when Dropbear's own messages show that it got past it: the client's
-"No auth methods could be used" or password prompt, or the server's log of
-an authentication attempt. Dropbear 2020.81 cannot turn off password
+only when the peer's own messages show that it got past it: Dropbear's
+"No auth methods could be used" or password prompt, or its server log of
+an authentication attempt; PuTTY's password prompt or "No supported
+authentication methods available". PuTTY accepts the host key once
+without storing it. Dropbear 2020.81 cannot turn off password
 authentication, so it tries a few empty passwords, which the server under
 test sees as failed logins.
 
@@ -596,21 +600,21 @@ each):
   OpenSSH 10.2 and 8.9.
 - Parsing of real output of the Go, rustls and Java TLS peers and of the Go
   SSH peer (client and server), of real `ssh-relay` reports for Dropbear
-  2025.89 and 2020.81 (both roles), and the peer matrix decision logic.
+  2025.89 and 2020.81 (both roles) and PuTTY 0.83, and the peer matrix decision logic.
 - Known-answer test logic (expected values, rejections, missing and
   unsupported answers) and the checksum pinning of the vector files.
 - End-to-end runs of every example against OpenSSL 3.5.5 (Ubuntu 26.04),
   OpenSSL 3.0.2 (Ubuntu 22.04), the peer matrix (Go 1.27.5, rustls 0.23.49,
   Java 27.0.1, Java 21.0.13, BoringSSL 7ed38a89a1a4), and OpenSSH 10.2p1,
   9.6p1 and 8.9p1 (Ubuntu 26.04, 24.04, 22.04), Go `x/crypto/ssh` v0.62.0
-  and Dropbear 2025.89 and 2020.81:
+  Dropbear 2025.89 and 2020.81, and PuTTY 0.83:
   `python3 tests/run_examples.py`.
 
 ## Known limitations
 
 - Only TLS 1.3 and only `X25519MLKEM768`; for SSH, only key exchange, with
-  OpenSSH, Go `x/crypto/ssh` and Dropbear as reference implementations.
-  PuTTY and libssh are not peers yet.
+  OpenSSH, Go `x/crypto/ssh`, Dropbear and PuTTY (client only) as reference
+  implementations. libssh is not a peer yet.
 - For TLS 1.2 handshakes in the client role, the group is not reported.
 - The reference peer is the Ubuntu 26.04 OpenSSL package, not a build from an
   upstream release.

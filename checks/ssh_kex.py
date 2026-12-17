@@ -310,6 +310,12 @@ DROPBEAR_2020_WHY = (
     "updated: curve25519, ECDH (P-256/384/521) and diffie-hellman-group14 only, fixed at "
     "build time.")
 
+PUTTY_WHY = (
+    "PuTTY is the most widely used SSH client on Windows, with its own implementation of "
+    "every hybrid: 0.83 offers sntrup761x25519-sha512 first, then mlkem768x25519-sha256, "
+    "mlkem1024nistp384-sha384 and mlkem768nistp256-sha256. Its key exchange list is set in "
+    "saved sessions, so most users run the default.")
+
 SSH_SERVER_PEER_PROFILES = [
     SshPeerProfile(
         id="go-default", image="go-ssh", expects="pq",
@@ -334,6 +340,10 @@ SSH_SERVER_PEER_PROFILES = [
         id="dropbear-2020", image="dropbear-2020", expects="classical", kind="relay",
         label="Dropbear 2020.81 client (no PQC)",
         why=DROPBEAR_2020_WHY),
+    SshPeerProfile(
+        id="putty-0.83", image="putty-0.83", expects="pq", kind="relay",
+        label="PuTTY 0.83 plink, default settings",
+        why=PUTTY_WHY),
 ]
 
 
@@ -370,6 +380,13 @@ def relay_software(version: str) -> str:
     return version.split("-", 2)[2] if version.count("-") >= 2 else version
 
 
+def relay_peer_name(version: str) -> str:
+    """'SSH-2.0-dropbear_2025.89' -> 'Dropbear 2025.89',
+    'SSH-2.0-PuTTY_Release_0.83' -> 'PuTTY 0.83'."""
+    return (relay_software(version).replace("dropbear_", "Dropbear ")
+            .replace("PuTTY_Release_", "PuTTY "))
+
+
 def _load_relay_report(stdout: str, stderr: str, probe: SshProbe) -> dict | None:
     line = next((x for x in reversed(stdout.strip().splitlines()) if x.startswith("{")), "")
     try:
@@ -382,10 +399,12 @@ def _load_relay_report(stdout: str, stderr: str, probe: SshProbe) -> dict | None
 # dbclient's final message ("Connection to ... exited: <reason>") once it
 # decrypted a message from the server under the new keys: the reasons that
 # can only come from the user authentication phase or later.
+# plink's equivalents: the password prompt, or the list of methods the
+# server offers when it takes no password.
 DBCLIENT_AFTER_KEX_RE = re.compile(
     r"exited: (No auth methods could be used|Disconnect received|Exited normally)|"
-    r"'s password:")
-DBCLIENT_EXIT_RE = re.compile(r"exited: (.+)$", re.M)
+    r"'s password:|No supported authentication methods available|Server refused our key")
+DBCLIENT_EXIT_RE = re.compile(r"(?:exited|FATAL ERROR): (.+)$", re.M)
 
 
 def fill_relay_client_probe(probe: SshProbe, stdout: str, stderr: str = "") -> None:
@@ -396,8 +415,7 @@ def fill_relay_client_probe(probe: SshProbe, stdout: str, stderr: str = "") -> N
     client_kex = [k for k in data.get("client_kex") or [] if not PSEUDO_KEX_RE.match(k)]
     probe.server_kex = [k for k in data.get("server_kex") or [] if not PSEUDO_KEX_RE.match(k)]
     probe.server_software = relay_software(data.get("server_version") or "") or None
-    probe.peer_version = relay_software(data.get("client_version") or "").replace(
-        "dropbear_", "Dropbear ")
+    probe.peer_version = relay_peer_name(data.get("client_version") or "")
     output = data.get("command_output") or ""
     probe.raw_tail = output
     probe.group = negotiate_kex(client_kex, probe.server_kex)
@@ -439,7 +457,7 @@ def check_ssh_peer(profile: SshPeerProfile, p: SshProbe) -> core.CheckResult:
             summary = "Key exchange failed."
             details = (f"This client supports {MLKEM_KEX} and classical methods, yet it could "
                        "not complete a key exchange with the application. ")
-            if any(re.search(r"signature did not verify|Bad hostkey signature", e)
+            if any(re.search(r"signature did not verify|Bad hostkey signature|Signature from server.s host key is invalid", e)
                    for e in p.errors):
                 details += ("The server's signature over the exchange hash did not verify: "
                             "the server derives a different shared secret than this "
@@ -875,8 +893,7 @@ def fill_relay_server_probe(probe: SshProbe, stdout: str, stderr: str, app_exit:
         return
     probe.client_kex = [k for k in data.get("client_kex") or [] if not PSEUDO_KEX_RE.match(k)]
     server_kex = [k for k in data.get("server_kex") or [] if not PSEUDO_KEX_RE.match(k)]
-    probe.peer_version = relay_software(data.get("server_version") or "").replace(
-        "dropbear_", "Dropbear ")
+    probe.peer_version = relay_peer_name(data.get("server_version") or "")
     log = data.get("command_output") or ""
     probe.raw_tail = log
     if not data.get("client_version"):

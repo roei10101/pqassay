@@ -1,14 +1,20 @@
-# Reference SSH peers: Dropbear, the SSH implementation of most embedded
-# Linux systems (OpenWrt, Buildroot, many routers and IoT devices).
+# Reference SSH peers that run behind ssh-relay: Dropbear, the SSH
+# implementation of most embedded Linux systems (OpenWrt, Buildroot, many
+# routers and IoT devices), and PuTTY, the most widely used SSH client on
+# Windows.
 #
 #   target dropbear-2025: Dropbear 2025.89 (Ubuntu 26.04). Offers
 #                         sntrup761x25519-sha512 first, then
 #                         mlkem768x25519-sha256, then classical methods.
 #   target dropbear-2020: Dropbear 2020.81 (Ubuntu 22.04). Classical only:
 #                         curve25519, ECDH and diffie-hellman-group14.
+#   target putty-0.83:    PuTTY 0.83 plink (Ubuntu 26.04), client only.
+#                         Offers sntrup761x25519 first, then
+#                         mlkem768x25519, mlkem1024nistp384 and
+#                         mlkem768nistp256, then classical methods.
 #
-# Neither release can configure or log the key exchange method, so the
-# probe runs Dropbear behind ssh-relay (relay/), a byte-for-byte TCP relay
+# None of them can configure or log the key exchange method from the command
+# line, so the probe runs them behind ssh-relay (relay/), a byte-for-byte TCP relay
 # that records the clear-text KEXINIT proposals; see dropbear-probe.
 # All base images are pinned by digest so that runs are reproducible.
 
@@ -50,3 +56,14 @@ ENV DBCLIENT_OPTS=""
 USER 65534:65534
 LABEL org.opencontainers.image.title="pqlitmus SSH reference peer (Dropbear 2020.81, classical)"
 ENTRYPOINT ["/bin/sh", "/usr/local/bin/dropbear-probe"]
+
+FROM ${PQLITMUS_BASE_REGISTRY}/ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS putty-0.83
+RUN apt-get -o Acquire::Retries=5 update \
+ && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends putty-tools \
+ && rm -rf /var/lib/apt/lists/* \
+ && plink -V | grep -q '^plink: Release 0\.83$'
+COPY --from=relay /ssh-relay /usr/local/bin/ssh-relay
+COPY putty-probe /usr/local/bin/putty-probe
+USER 65534:65534
+LABEL org.opencontainers.image.title="pqlitmus SSH reference peer (PuTTY 0.83)"
+ENTRYPOINT ["/bin/sh", "/usr/local/bin/putty-probe"]

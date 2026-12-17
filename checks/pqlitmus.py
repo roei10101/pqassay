@@ -101,9 +101,10 @@ REFERENCE_IMAGES = {
     "go-ssh": ReferenceImage("go-ssh"),
     "dropbear-2025": ReferenceImage("ssh-relay", "dropbear-2025"),
     "dropbear-2020": ReferenceImage("ssh-relay", "dropbear-2020"),
+    "putty-0.83": ReferenceImage("ssh-relay", "putty-0.83"),
 }
 SSH_PEER_NAMES = ("openssh-10", "openssh-9.6", "openssh-8.9", "go-ssh", "dropbear-2025",
-                  "dropbear-2020")
+                  "dropbear-2020", "putty-0.83")
 # Local tag prefix for the peer matrix images ("pqlitmus/peer:go-tls", ...).
 PEER_IMAGE_PREFIX = "pqlitmus/peer:"
 

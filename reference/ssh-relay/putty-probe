@@ -1,0 +1,24 @@
+#!/bin/sh
+# pqlitmus reference peer: PuTTY's plink behind ssh-relay.
+#
+# PuTTY cannot log the negotiated method under its SSH name and selects key
+# exchange methods only through saved sessions, so it runs behind ssh-relay
+# (see dropbear-probe), which records both KEXINIT proposals.
+#
+#   putty-probe client HOST PORT
+#       plink connects once to HOST:PORT through the relay. It answers "n"
+#       to the host key question (accept once, store nothing) and has no
+#       key or password, so it stops at user authentication.
+#
+# Prints ssh-relay's JSON report on stdout.
+set -eu
+case "${1:-}" in
+client)
+    printf 'n\n' | exec /usr/local/bin/ssh-relay client "$2:$3" -- \
+        plink -v -ssh -no-antispoof -P '{port}' -l pqlitmus 127.0.0.1 true
+    ;;
+*)
+    echo "usage: putty-probe client HOST PORT" >&2
+    exit 2
+    ;;
+esac

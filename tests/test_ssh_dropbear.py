@@ -135,3 +135,42 @@ class DropbearServerTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PuttyClientTest(unittest.TestCase):
+    """PuTTY's plink as the client, the application as the SSH server."""
+
+    def test_default_negotiates_sntrup_first(self):
+        p = client_probe("relay-plink-0.83-ok", "putty-0.83")
+        self.assertTrue(p.handshake_ok)
+        self.assertEqual(p.peer_version, "PuTTY 0.83")
+        self.assertTrue(p.group.startswith("sntrup761x25519-sha512"))
+        check = ssh_kex.check_ssh_peer(SERVER_PEERS["putty-0.83"], p)
+        self.assertEqual((check.id, check.status), ("ssh-server.peer.putty-0.83", "pass"))
+
+    def test_classical_server_fails(self):
+        p = client_probe("relay-plink-0.83-classical", "putty-0.83")
+        self.assertTrue(p.handshake_ok)
+        check = ssh_kex.check_ssh_peer(SERVER_PEERS["putty-0.83"], p)
+        self.assertEqual(check.status, "fail")
+        self.assertIn("Fell back to curve25519-sha256", check.summary)
+
+    def test_bad_signature_is_explained(self):
+        p = client_probe("relay-plink-0.83-bad-signature", "putty-0.83")
+        self.assertFalse(p.handshake_ok)
+        self.assertEqual(p.errors, ["Signature from server's host key is invalid"])
+        check = ssh_kex.check_ssh_peer(SERVER_PEERS["putty-0.83"], p)
+        self.assertEqual(check.status, "fail")
+        self.assertIn("different shared secret", check.details)
+
+    def test_publickey_only_server_counts_as_completed(self):
+        report = ('{"client_version": "SSH-2.0-PuTTY_Release_0.83", '
+                  '"server_version": "SSH-2.0-Go", "client_kex": ["mlkem768x25519-sha256"], '
+                  '"server_kex": ["mlkem768x25519-sha256"], "client_newkeys": true, '
+                  '"server_newkeys": true, "command_exit": 1, "command_output": '
+                  '"FATAL ERROR: No supported authentication methods available '
+                  '(server sent: publickey)"}')
+        p = ssh_kex.SshProbe(peer="putty-0.83", peer_args=[])
+        ssh_kex.fill_relay_client_probe(p, report)
+        self.assertTrue(p.handshake_ok)
+        self.assertEqual(p.group, "mlkem768x25519-sha256")
