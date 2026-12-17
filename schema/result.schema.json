@@ -292,6 +292,20 @@
                   "unchanged",
                   "new-check"
                 ]
+              },
+              "group_change": {
+                "description": "Present when the peer's handshake completed on both sides but agreed on a different group or SSH key exchange method.",
+                "enum": [
+                  "now-classical",
+                  "now-post-quantum",
+                  "group-changed"
+                ]
+              },
+              "base_group": {
+                "type": "string"
+              },
+              "head_group": {
+                "type": "string"
               }
             }
           }

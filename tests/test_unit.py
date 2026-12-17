@@ -533,6 +533,47 @@ class CompareBaseTest(unittest.TestCase):
         head["comparison"] = pqlitmus.compare_results(head, self.result(interop="pass"))
         self.assertIn("no check changed its result", pqlitmus.render_markdown(head))
 
+    def with_group(self, result, check_id, group, ok=True):
+        for c in result["checks"]:
+            if c["id"] == check_id:
+                c["probe"] = dict(c["probe"], group=group, handshake_ok=ok)
+        return result
+
+    def test_group_change_kinds(self):
+        cases = [("X25519MLKEM768", "X25519", "now-classical"),
+                 ("secp256r1", "X25519MLKEM768", "now-post-quantum"),
+                 ("secp256r1", "secp384r1", "group-changed"),
+                 ("mlkem768x25519-sha256", "curve25519-sha256", "now-classical"),
+                 ("curve25519-sha256", "sntrup761x25519-sha512", "now-post-quantum")]
+        for was, now, kind in cases:
+            head = self.with_group(self.result(go_classical="pass"), "server.go-classical", now)
+            base = self.with_group(self.result(go_classical="pass"), "server.go-classical", was)
+            entry = pqlitmus.compare_results(head, base)["changes"]["server.go-classical"]
+            self.assertEqual((entry["change"], entry["group_change"], entry["base_group"],
+                              entry["head_group"]), ("unchanged", kind, was, now))
+
+    def test_failed_handshake_is_no_group_change(self):
+        head = self.with_group(self.result(interop="fail"), "server.interop", "X25519", ok=False)
+        base = self.result(interop="pass")
+        entry = pqlitmus.compare_results(head, base)["changes"]["server.interop"]
+        self.assertEqual(entry["change"], "new-failure")
+        self.assertNotIn("group_change", entry)
+
+    def test_report_shows_newly_classical_peer(self):
+        head = self.with_group(self.result(go_classical="pass"), "server.go-classical", "X25519")
+        base = self.with_group(self.result(go_classical="pass"), "server.go-classical",
+                               "X25519MLKEM768")
+        head["comparison"] = pqlitmus.compare_results(head, base)
+        self.assertEqual(head["comparison"]["counts"]["now-classical"], 1)
+        report = pqlitmus.render_markdown(head)
+        self.assertIn("moves 1 peer(s) from a post-quantum to a classical key exchange", report)
+        self.assertIn("(now classical: `X25519`)", report)
+        self.assertIn("✅ Pass, `X25519MLKEM768`", report)
+
+    def test_group_names_cannot_inject_markdown(self):
+        self.assertEqual(pqlitmus._md_text("X25519 | [x](http://e)"), "`X25519xhttpe`")
+        self.assertEqual(pqlitmus._md_text("|||"), "?")
+
 
 class ReportEscapingTest(unittest.TestCase):
     HOSTILE = ("normal line\n```\n## Injected heading\n</details><img src=x onerror=alert(1)>\n"
