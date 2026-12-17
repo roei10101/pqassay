@@ -1,0 +1,516 @@
+{
+  "_comment": "Fixes pqassay proposes (checks/autofix.py). 'changes': the exact change proposed for every failing example that has one (checked without Docker by tests/test_autofix.py). 'verify': examples that tests/run_examples.py runs with --suggest-fixes, and the fix status they must get. Every fix template must have a verified example here.",
+  "verify": {
+    "nginx-broken-old-curves": "verified",
+    "nginx-broken-conf-command": "verified",
+    "openssl-cnf-broken-groups": "verified",
+    "php-apache-broken-curves": "verified",
+    "haproxy-broken-curves": "verified",
+    "caddy-broken-curves": "verified",
+    "envoy-broken-ecdh-curves": "verified",
+    "go-net-http-broken-curve-preferences": "verified",
+    "traefik-broken-curve-preferences": "verified",
+    "java-https-broken-named-groups": "verified",
+    "elixir-ssl-broken-supported-groups": "verified",
+    "python-ssl-broken-ecdh-curve": "verified",
+    "node-https-broken-ecdh-curve": "verified",
+    "broken-no-fallback": "verified",
+    "policy-broken-tuple-order": "verified",
+    "broken-tls12-only": "none",
+    "envoy-broken-1.39": "none",
+    "client-broken-no-fallback": "verified",
+    "node-tls-client-broken-ecdh-curve": "verified",
+    "client-policy-broken-not-preferred": "verified",
+    "ssh-broken-no-fallback": "verified",
+    "ssh-weak-no-ntru/pqassay.strict.yml": "verified",
+    "ssh-client-broken-downgrade": "verified",
+    "kat-broken-seed-order": "none",
+    "bun-broken-ecdh-curve": "verified"
+  },
+  "changes": {
+    "baseline": [
+      {
+        "path": "examples/baseline/server.c",
+        "line": 24,
+        "template": "openssl-source-group-list",
+        "new": [
+          "#define TLS_GROUPS \"X25519MLKEM768 / X25519:P-256\""
+        ]
+      }
+    ],
+    "cpp-asio-broken-groups": [
+      {
+        "path": "examples/cpp-asio-broken-groups/tls_groups.hpp",
+        "line": 9,
+        "template": "openssl-source-group-list",
+        "new": [
+          "inline void configure_groups(SSL_CTX *ctx) { SSL_CTX_set1_groups_list(ctx, \"X25519MLKEM768 / X25519:P-256:P-384\"); }"
+        ]
+      }
+    ],
+    "broken-no-fallback": [
+      {
+        "path": "examples/broken-no-fallback/server.c",
+        "line": 24,
+        "template": "openssl-source-group-list",
+        "new": [
+          "#define TLS_GROUPS \"X25519MLKEM768 / X25519:P-256\""
+        ]
+      }
+    ],
+    "broken-downgrade": [
+      {
+        "path": "examples/broken-downgrade/server.c",
+        "line": 24,
+        "template": "openssl-source-group-list",
+        "new": [
+          "#define TLS_GROUPS \"X25519MLKEM768 / X25519:P-256\""
+        ]
+      }
+    ],
+    "broken-interop": [
+      {
+        "path": "examples/broken-interop/server.c",
+        "line": 24,
+        "template": "openssl-source-group-list",
+        "new": [
+          "#define TLS_GROUPS \"X25519MLKEM768:MLKEM768 / X25519:P-256\""
+        ]
+      }
+    ],
+    "weak-flat-list/pqassay.strict.yml": [
+      {
+        "path": "examples/weak-flat-list/server.c",
+        "line": 24,
+        "template": "openssl-source-group-list",
+        "new": [
+          "#define TLS_GROUPS \"X25519MLKEM768 / X25519:P-256\""
+        ]
+      }
+    ],
+    "broken-openssl-only-fallback": [
+      {
+        "path": "examples/broken-openssl-only-fallback/server.c",
+        "line": 26,
+        "template": "openssl-source-group-list",
+        "new": [
+          "#define TLS_GROUPS \"X25519MLKEM768 / X25519:X448:P-256\""
+        ]
+      }
+    ],
+    "broken-nist-hybrid-only": [
+      {
+        "path": "examples/broken-nist-hybrid-only/server.c",
+        "line": 28,
+        "template": "openssl-source-group-list",
+        "new": [
+          "#define TLS_GROUPS \"X25519MLKEM768:SecP256r1MLKEM768 / X25519:P-256\""
+        ]
+      }
+    ],
+    "client-baseline": [
+      {
+        "path": "examples/client-baseline/client.c",
+        "line": 25,
+        "template": "openssl-source-group-list",
+        "new": [
+          "#define TLS_GROUPS \"X25519MLKEM768 / X25519:P-256\""
+        ]
+      }
+    ],
+    "client-broken-downgrade": [
+      {
+        "path": "examples/client-broken-downgrade/client.c",
+        "line": 25,
+        "template": "openssl-source-group-list",
+        "new": [
+          "#define TLS_GROUPS \"X25519MLKEM768 / X25519:P-256\""
+        ]
+      }
+    ],
+    "client-broken-ignores-errors": [
+      {
+        "path": "examples/client-broken-ignores-errors/client.c",
+        "line": 25,
+        "template": "openssl-source-group-list",
+        "new": [
+          "#define TLS_GROUPS \"X25519MLKEM768 / X25519:P-256\""
+        ]
+      }
+    ],
+    "client-broken-interop": [
+      {
+        "path": "examples/client-broken-interop/client.c",
+        "line": 25,
+        "template": "openssl-source-group-list",
+        "new": [
+          "#define TLS_GROUPS \"X25519MLKEM768:MLKEM768 / X25519:P-256\""
+        ]
+      }
+    ],
+    "client-broken-no-fallback": [
+      {
+        "path": "examples/client-broken-no-fallback/client.c",
+        "line": 25,
+        "template": "openssl-source-group-list",
+        "new": [
+          "#define TLS_GROUPS \"X25519MLKEM768 / X25519:P-256\""
+        ]
+      }
+    ],
+    "client-broken-openssl-only-fallback": [
+      {
+        "path": "examples/client-broken-openssl-only-fallback/client.c",
+        "line": 27,
+        "template": "openssl-source-group-list",
+        "new": [
+          "#define TLS_GROUPS \"X25519MLKEM768 / X25519:X448:P-256\""
+        ]
+      }
+    ],
+    "client-broken-nist-hybrid-only": [
+      {
+        "path": "examples/client-broken-nist-hybrid-only/client.c",
+        "line": 29,
+        "template": "openssl-source-group-list",
+        "new": [
+          "#define TLS_GROUPS \"X25519MLKEM768:SecP256r1MLKEM768 / X25519:P-256\""
+        ]
+      }
+    ],
+    "client-hostile-output": [
+      {
+        "path": "examples/client-hostile-output/client.c",
+        "line": 25,
+        "template": "openssl-source-group-list",
+        "new": [
+          "#define TLS_GROUPS \"X25519MLKEM768 / X25519:P-256\""
+        ]
+      }
+    ],
+    "ssh-broken-no-fallback": [
+      {
+        "path": "examples/ssh-broken-no-fallback/sshd_config",
+        "line": 6,
+        "template": "openssh-kexalgorithms",
+        "new": [
+          "KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org"
+        ]
+      }
+    ],
+    "ssh-broken-interop": [
+      {
+        "path": "examples/ssh-broken-interop/sshd_config",
+        "line": 6,
+        "template": "openssh-kexalgorithms",
+        "new": [
+          "KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org"
+        ]
+      }
+    ],
+    "ssh-broken-downgrade": [
+      {
+        "path": "examples/ssh-broken-downgrade/sshd_config",
+        "line": 6,
+        "template": "openssh-kexalgorithms",
+        "new": [
+          "KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group-exchange-sha256"
+        ]
+      }
+    ],
+    "ssh-weak-no-ntru/pqassay.strict.yml": [
+      {
+        "path": "examples/ssh-weak-no-ntru/sshd_config",
+        "line": 6,
+        "template": "openssh-kexalgorithms",
+        "new": [
+          "KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256"
+        ]
+      }
+    ],
+    "ssh-client-broken-no-fallback": [
+      {
+        "path": "examples/ssh-client-broken-no-fallback/connect.sh",
+        "line": 10,
+        "template": "openssh-kexalgorithms",
+        "new": [
+          "  -o KexAlgorithms=mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org \\"
+        ]
+      }
+    ],
+    "ssh-client-broken-downgrade": [
+      {
+        "path": "examples/ssh-client-broken-downgrade/connect.sh",
+        "line": 10,
+        "template": "openssh-kexalgorithms",
+        "new": [
+          "  -o KexAlgorithms=mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,curve25519-sha256 \\"
+        ]
+      }
+    ],
+    "ssh-client-broken-dh-only-fallback": [
+      {
+        "path": "examples/ssh-client-broken-dh-only-fallback/connect.sh",
+        "line": 10,
+        "template": "openssh-kexalgorithms",
+        "new": [
+          "  -o KexAlgorithms=mlkem768x25519-sha256,sntrup761x25519-sha512,curve25519-sha256,curve25519-sha256@libssh.org,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512 \\"
+        ]
+      }
+    ],
+    "ssh-client-broken-interop": [
+      {
+        "path": "examples/ssh-client-broken-interop/connect.sh",
+        "line": 10,
+        "template": "openssh-kexalgorithms",
+        "new": [
+          "  -o KexAlgorithms=mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,curve25519-sha256 \\"
+        ]
+      }
+    ],
+    "ssh-client-broken-ignores-errors": [
+      {
+        "path": "examples/ssh-client-broken-ignores-errors/connect.sh",
+        "line": 10,
+        "template": "openssh-kexalgorithms",
+        "new": [
+          "  -o KexAlgorithms=mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org \\"
+        ]
+      }
+    ],
+    "ssh-broken-dh-only-fallback": [
+      {
+        "path": "examples/ssh-broken-dh-only-fallback/sshd_config",
+        "line": 6,
+        "template": "openssh-kexalgorithms",
+        "new": [
+          "KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group-exchange-sha256"
+        ]
+      }
+    ],
+    "nginx-broken-old-curves": [
+      {
+        "path": "examples/nginx-broken-old-curves/nginx.conf",
+        "line": 27,
+        "template": "nginx-ssl-ecdh-curve",
+        "new": [
+          "        ssl_ecdh_curve \"X25519MLKEM768 / X25519:secp384r1:P-256\";"
+        ]
+      }
+    ],
+    "nginx-broken-conf-command": [
+      {
+        "path": "examples/nginx-broken-conf-command/nginx.conf",
+        "line": 27,
+        "template": "nginx-ssl-conf-command",
+        "new": [
+          "        ssl_conf_command Groups \"X25519MLKEM768 / X25519:prime256v1\";"
+        ]
+      }
+    ],
+    "openssl-cnf-broken-groups": [
+      {
+        "path": "examples/openssl-cnf-broken-groups/openssl.cnf",
+        "line": 15,
+        "template": "openssl-cnf-groups",
+        "new": [
+          "Groups = X25519MLKEM768 / X25519:prime256v1:secp384r1"
+        ]
+      }
+    ],
+    "go-net-http-broken-curve-preferences": [
+      {
+        "path": "examples/go-net-http-broken-curve-preferences/main.go",
+        "line": 52,
+        "template": "go-curve-preferences",
+        "new": [
+          "\t\t\tCurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.CurveP256, tls.X25519},"
+        ]
+      }
+    ],
+    "python-ssl-broken-ecdh-curve": [
+      {
+        "path": "examples/python-ssl-broken-ecdh-curve/server.py",
+        "line": 24,
+        "template": "python-set-ecdh-curve",
+        "new": [
+          "    ctx.set_groups(\"X25519MLKEM768 / X25519:prime256v1\")"
+        ]
+      }
+    ],
+    "php-apache-broken-curves": [
+      {
+        "path": "examples/php-apache-broken-curves/httpd.conf",
+        "line": 37,
+        "template": "apache-sslopensslconfcmd",
+        "new": [
+          "    SSLOpenSSLConfCmd Curves \"X25519MLKEM768 / X25519:prime256v1:secp384r1\""
+        ]
+      }
+    ],
+    "elixir-ssl-broken-supported-groups": [
+      {
+        "path": "examples/elixir-ssl-broken-supported-groups/tls_groups.exs",
+        "line": 6,
+        "template": "erlang-supported-groups",
+        "new": [
+          "[supported_groups: [:x25519mlkem768, :x25519, :secp256r1, :secp384r1]]"
+        ]
+      }
+    ],
+    "haproxy-broken-curves": [
+      {
+        "path": "examples/haproxy-broken-curves/haproxy.cfg",
+        "line": 10,
+        "template": "haproxy-curves",
+        "new": [
+          "    ssl-default-bind-curves X25519MLKEM768/X25519:prime256v1:secp384r1"
+        ]
+      }
+    ],
+    "envoy-broken-ecdh-curves": [
+      {
+        "path": "examples/envoy-broken-ecdh-curves/envoy.yaml",
+        "line": 20,
+        "template": "envoy-ecdh-curves",
+        "new": [
+          "              ecdh_curves: [X25519MLKEM768, X25519, P-256]"
+        ]
+      }
+    ],
+    "caddy-broken-curves": [
+      {
+        "path": "examples/caddy-broken-curves/Caddyfile",
+        "line": 12,
+        "template": "caddy-curves",
+        "new": [
+          "\t\tcurves x25519mlkem768 x25519 secp256r1 secp384r1"
+        ]
+      }
+    ],
+    "traefik-broken-curve-preferences": [
+      {
+        "path": "examples/traefik-broken-curve-preferences/dynamic.yml",
+        "line": 28,
+        "template": "traefik-curve-preferences",
+        "new": [
+          "      curvePreferences:",
+          "        - X25519MLKEM768",
+          "        - CurveP256",
+          "        - X25519"
+        ]
+      }
+    ],
+    "traefik-broken-pq-only": [
+      {
+        "path": "examples/traefik-broken-pq-only/dynamic.yml",
+        "line": 31,
+        "template": "traefik-curve-preferences",
+        "new": [
+          "      curvePreferences:",
+          "        - X25519MLKEM768",
+          "        - X25519",
+          "        - CurveP256"
+        ]
+      }
+    ],
+    "java-https-broken-named-groups": [
+      {
+        "path": "examples/java-https-broken-named-groups/Dockerfile",
+        "line": 15,
+        "template": "java-named-groups",
+        "new": [
+          "ENTRYPOINT [\"java\", \"-XX:TieredStopAtLevel=1\", \"-Djdk.tls.namedGroups=X25519MLKEM768,x25519,secp256r1,secp384r1\", \"-cp\", \"/app\", \"Server\"]"
+        ]
+      }
+    ],
+    "broken-drops-p256": [
+      {
+        "path": "examples/broken-drops-p256/server.c",
+        "line": 28,
+        "template": "openssl-source-group-list",
+        "new": [
+          "#define TLS_GROUPS \"X25519MLKEM768 / X25519:P-256\""
+        ]
+      }
+    ],
+    "node-https-broken-ecdh-curve": [
+      {
+        "path": "examples/node-https-broken-ecdh-curve/server.js",
+        "line": 16,
+        "template": "openssl-source-group-list",
+        "new": [
+          "  ecdhCurve: \"X25519MLKEM768 / X25519:prime256v1:secp384r1\","
+        ]
+      }
+    ],
+    "bun-broken-ecdh-curve": [
+      {
+        "path": "examples/bun-broken-ecdh-curve/server.mjs",
+        "line": 13,
+        "template": "openssl-source-group-list",
+        "new": [
+          "      ecdhCurve: \"X25519MLKEM768 / X25519:prime256v1:secp384r1\","
+        ]
+      }
+    ],
+    "node-tls-client-broken-ecdh-curve": [
+      {
+        "path": "examples/node-tls-client-broken-ecdh-curve/client.js",
+        "line": 18,
+        "template": "openssl-source-group-list",
+        "new": [
+          "  ecdhCurve: \"X25519MLKEM768 / X25519:prime256v1:secp384r1\","
+        ]
+      }
+    ],
+    "policy-broken-missing-group": [
+      {
+        "path": "examples/policy-broken-missing-group/server.c",
+        "line": 27,
+        "template": "openssl-source-group-list",
+        "new": [
+          "#define TLS_GROUPS \"SecP384r1MLKEM1024:X25519MLKEM768 / X25519:P-256\""
+        ]
+      }
+    ],
+    "policy-broken-tuple-order": [
+      {
+        "path": "examples/policy-broken-tuple-order/server.c",
+        "line": 29,
+        "template": "openssl-source-group-list",
+        "new": [
+          "#define TLS_GROUPS \"SecP384r1MLKEM1024:X25519MLKEM768 / X25519:P-256\""
+        ]
+      }
+    ],
+    "client-policy-broken-not-preferred": [
+      {
+        "path": "examples/client-policy-broken-not-preferred/client.c",
+        "line": 28,
+        "template": "openssl-source-group-list",
+        "new": [
+          "#define TLS_GROUPS \"SecP384r1MLKEM1024:X25519MLKEM768 / X25519:P-256\""
+        ]
+      }
+    ],
+    "client-broken-classical-retry/pqassay.strict.yml": [
+      {
+        "path": "examples/client-broken-classical-retry/client.c",
+        "line": 29,
+        "template": "openssl-source-group-list",
+        "new": [
+          "#define TLS_GROUPS \"X25519MLKEM768 / X25519:P-256\""
+        ]
+      },
+      {
+        "path": "examples/client-broken-classical-retry/client.c",
+        "line": 31,
+        "template": "openssl-source-group-list",
+        "new": [
+          "#define RETRY_GROUPS \"X25519MLKEM768 / X25519:P-256\""
+        ]
+      }
+    ]
+  }
+}
