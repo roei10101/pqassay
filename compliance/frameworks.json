@@ -1,0 +1,615 @@
+{
+  "$schema": "../schema/compliance-mapping.schema.json",
+  "mapping_version": 1,
+  "verified": "2026-12-17",
+  "note": "Maps pqassay check ids to requirements in published PQC guidance. Every citation was checked against the primary document on the 'verified' date. Requirement texts are short paraphrases, not quotations; the cited section is authoritative. 'interpretation' marks a mapping where the document does not speak to the exact behaviour pqassay observes, and the note says why the mapping was made.",
+  "frameworks": [
+    {
+      "id": "cnsa2",
+      "aliases": ["cnsa", "cnsa-2.0"],
+      "title": "NSA Commercial National Security Algorithm Suite 2.0 (CNSA 2.0)",
+      "applies_to": "National security systems (NSS) and the vendors that supply them. Not binding on other systems; often used as a high-assurance benchmark.",
+      "documents": [
+        {
+          "id": "cnsa2-faq",
+          "short": "CNSA 2.0 FAQ",
+          "title": "The Commercial National Security Algorithm Suite 2.0 and Quantum Computing FAQ",
+          "publisher": "National Security Agency",
+          "version": "Version 2.0 (U/OO/194427-22, PP-24-1178)",
+          "date": "2024-04",
+          "url": "https://media.defense.gov/2022/Sep/07/2003071836/-1/-1/1/CSI_CNSA_2.0_FAQ_.PDF",
+          "status": "Cybersecurity Information Sheet. Secondary sources describe a version 2.1 (December 2024) that keeps the same algorithms; pqassay cites the version it could read."
+        },
+        {
+          "id": "cnsa2-tls",
+          "short": "CNSA 2.0 TLS profile (draft-06)",
+          "title": "Commercial National Security Algorithm (CNSA) Suite Profile for TLS 1.3 (draft-becker-cnsa2-tls-profile-06)",
+          "publisher": "NSA authors, IETF Internet-Draft",
+          "version": "-06",
+          "date": "2026-10-30",
+          "url": "https://datatracker.ietf.org/doc/draft-becker-cnsa2-tls-profile/",
+          "status": "Internet-Draft, intended Informational; states it has no IETF consensus. The only published TLS 1.3 profile for CNSA 2.0, so the TLS requirements below cite it."
+        }
+      ]
+    },
+    {
+      "id": "omb",
+      "aliases": ["omb-m-26-15", "m-26-15"],
+      "title": "OMB M-26-15, Execution of the Migration to Post-Quantum Cryptography",
+      "applies_to": "US federal agencies (not national security systems, section 1), and through procurement (section 3.C.4) the vendors whose products agencies buy.",
+      "documents": [
+        {
+          "id": "omb-m-26-15",
+          "short": "OMB M-26-15",
+          "title": "M-26-15, Execution of the Migration to Post-Quantum Cryptography",
+          "publisher": "Office of Management and Budget, Executive Office of the President",
+          "version": "M-26-15",
+          "date": "2026-06-24",
+          "url": "https://www.whitehouse.gov/wp-content/uploads/2026/06/M-26-15-Execution-of-the-Migration-to-Post-Quantum-Cryptography.pdf",
+          "status": "Memorandum in force."
+        }
+      ]
+    },
+    {
+      "id": "nist",
+      "aliases": ["fips203", "nist-ir-8547", "sp800-227"],
+      "title": "NIST: FIPS 203, SP 800-227 and NIST IR 8547",
+      "applies_to": "US federal systems and FIPS 140-3 validated modules; widely used as the reference for ML-KEM everywhere.",
+      "documents": [
+        {
+          "id": "fips203",
+          "short": "FIPS 203",
+          "title": "FIPS 203, Module-Lattice-Based Key-Encapsulation Mechanism Standard",
+          "publisher": "NIST",
+          "version": "FIPS 203",
+          "date": "2024-08-13",
+          "url": "https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.203.pdf",
+          "status": "Final standard."
+        },
+        {
+          "id": "sp800-227",
+          "short": "SP 800-227",
+          "title": "SP 800-227, Recommendations for Key-Encapsulation Mechanisms",
+          "publisher": "NIST",
+          "version": "SP 800-227",
+          "date": "2025-09",
+          "url": "https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-227.pdf",
+          "status": "Final."
+        },
+        {
+          "id": "ir8547",
+          "short": "NIST IR 8547",
+          "title": "NIST IR 8547, Transition to Post-Quantum Cryptography Standards",
+          "publisher": "NIST",
+          "version": "NIST IR 8547",
+          "date": "2026-10",
+          "url": "https://nvlpubs.nist.gov/nistpubs/ir/2026/NIST.IR.8547.pdf",
+          "status": "Published October 2026."
+        }
+      ]
+    },
+    {
+      "id": "ietf",
+      "aliases": ["rfc", "rfc10024", "rfc10042"],
+      "title": "IETF protocol specifications: RFC 10024 (TLS 1.3) and RFC 10042 (SSH)",
+      "applies_to": "Anyone who claims to implement these hybrid key exchanges; the base for interoperability.",
+      "documents": [
+        {
+          "id": "rfc10024",
+          "short": "RFC 10024",
+          "title": "RFC 10024, Post-Quantum Traditional (PQ/T) Hybrid Key Agreement Mechanisms for TLS 1.3",
+          "publisher": "IETF",
+          "version": "RFC 10024",
+          "date": "2026-08",
+          "url": "https://www.rfc-editor.org/rfc/rfc10024.html",
+          "status": "Standards Track (formerly draft-ietf-tls-ecdhe-mlkem)."
+        },
+        {
+          "id": "rfc10042",
+          "short": "RFC 10042",
+          "title": "RFC 10042, Post-Quantum/Traditional Hybrid Key Exchange with ML-KEM for Use in SSH",
+          "publisher": "IETF",
+          "version": "RFC 10042",
+          "date": "2026-08",
+          "url": "https://www.rfc-editor.org/rfc/rfc10042.html",
+          "status": "Informational."
+        }
+      ]
+    },
+    {
+      "id": "eu",
+      "aliases": ["eu-roadmap", "nis"],
+      "title": "EU Coordinated Implementation Roadmap for the Transition to PQC",
+      "applies_to": "EU Member States and, through them, operators of high- and medium-risk use cases (critical infrastructure). Recommendations, not law.",
+      "documents": [
+        {
+          "id": "eu-roadmap",
+          "short": "EU PQC roadmap v1.1",
+          "title": "A Coordinated Implementation Roadmap for the Transition to Post-Quantum Cryptography, Part 1",
+          "publisher": "NIS Cooperation Group, EU PQC Workstream",
+          "version": "Version 1.1 (11.06.2025)",
+          "date": "2025-06-23",
+          "url": "https://digital-strategy.ec.europa.eu/en/library/coordinated-implementation-roadmap-transition-post-quantum-cryptography",
+          "status": "Published recommendation."
+        }
+      ]
+    },
+    {
+      "id": "uk",
+      "aliases": ["ncsc", "uk-ncsc"],
+      "title": "UK NCSC: Timelines for migration to post-quantum cryptography",
+      "applies_to": "UK organisations, in particular operators of critical national infrastructure. Guidance, not law.",
+      "documents": [
+        {
+          "id": "ncsc-timelines",
+          "short": "NCSC PQC timelines",
+          "title": "Timelines for migration to post-quantum cryptography",
+          "publisher": "National Cyber Security Centre (UK)",
+          "version": "1.0",
+          "date": "2025-03-20",
+          "url": "https://www.ncsc.gov.uk/guidance/pqc-migration-timelines",
+          "status": "Guidance."
+        }
+      ]
+    }
+  ],
+  "requirements": [
+    {
+      "id": "cnsa2.kem-mlkem1024",
+      "framework": "cnsa2",
+      "document": "cnsa2-faq",
+      "citation": "CNSA 2.0 algorithm table (p. 3)",
+      "requirement": "Key establishment uses ML-KEM-1024 (FIPS 203, category 5) at all classification levels.",
+      "evidence": [
+        {"type": "check", "checks": ["server.policy-group", "client.policy-group"], "policy_group": ["MLKEM1024"], "strength": "direct",
+         "note": "pqassay.yml requires MLKEM1024 (require-group); the check shows the application accepts it and uses it whenever the peer prefers it."},
+        {"type": "check", "checks": ["server.policy-group", "client.policy-group"], "policy_group": ["SecP384r1MLKEM1024"], "strength": "partial",
+         "note": "SecP384r1MLKEM1024 contains ML-KEM-1024 combined with ECDH P-384. The CNSA 2.0 FAQ does not require hybrids and the CNSA TLS profile names only ML-KEM-1024, so whether this hybrid satisfies an NSS authorizing official is their decision."},
+        {"type": "check", "checks": ["kat.mlkem1024-keygen", "kat.mlkem1024-encaps", "kat.mlkem1024-decaps"], "strength": "partial",
+         "note": "Known-answer tests show the ML-KEM-1024 implementation computes FIPS 203 results; they do not show that it is used."}
+      ],
+      "how_to_test": "Set require-group: MLKEM1024 in the server or client section of pqassay.yml, and add a kat: harness that implements ML-KEM-1024. X25519MLKEM768 (ML-KEM-768, category 3) does not meet this requirement."
+    },
+    {
+      "id": "cnsa2.web-prefer-2025",
+      "framework": "cnsa2",
+      "document": "cnsa2-faq",
+      "citation": "Timeframe for web browsers/servers and cloud services (p. 10)",
+      "requirement": "Web browsers, web servers and cloud services support and prefer CNSA 2.0 algorithms by 2025.",
+      "deadline": "2025",
+      "evidence": [
+        {"type": "check", "checks": ["server.policy-group", "client.policy-group"], "policy_group": ["MLKEM1024"], "strength": "direct",
+         "note": "Support: a peer offering only ML-KEM-1024 connects. Prefer: a peer that prefers ML-KEM-1024 and also offers X25519MLKEM768 and X25519 gets ML-KEM-1024."},
+        {"type": "check", "checks": ["server.policy-group", "client.policy-group"], "policy_group": ["SecP384r1MLKEM1024"], "strength": "partial",
+         "note": "Shown for the SecP384r1MLKEM1024 hybrid; see cnsa2.kem-mlkem1024 on hybrids."}
+      ],
+      "how_to_test": "Set require-group: MLKEM1024 in pqassay.yml."
+    },
+    {
+      "id": "cnsa2.web-exclusive-2033",
+      "framework": "cnsa2",
+      "document": "cnsa2-faq",
+      "citation": "Timeframe for web browsers/servers and cloud services (p. 10); CNSA TLS profile section 7.2.1",
+      "requirement": "Exclusively use CNSA 2.0 algorithms by 2033: a CNSA server accepts no key establishment other than ML-KEM-1024.",
+      "deadline": "2033",
+      "evidence": [],
+      "not_covered": "pqassay tests transition deployments: its classic fallback checks require that clients without post-quantum support still connect, which an exclusive CNSA 2.0 endpoint must refuse. An exclusive-mode profile is not implemented yet."
+    },
+    {
+      "id": "cnsa2.tls13",
+      "framework": "cnsa2",
+      "document": "cnsa2-tls",
+      "citation": "Section 6",
+      "requirement": "CNSA TLS clients and servers negotiate TLS 1.3 and never an earlier version in CNSA-compliant mode.",
+      "evidence": [
+        {"type": "observation", "checks": ["server.policy-group", "client.policy-group"], "field": "protocol", "values": ["TLSv1.3"], "strength": "partial",
+         "note": "The policy-group handshakes used TLS 1.3. pqassay does not check that TLS 1.2 is refused."}
+      ],
+      "how_to_test": "Set require-group: MLKEM1024 in pqassay.yml. Refusal of TLS 1.2 is not checked."
+    },
+    {
+      "id": "cnsa2.tls-aes256",
+      "framework": "cnsa2",
+      "document": "cnsa2-tls",
+      "citation": "Section 7.1",
+      "requirement": "The cipher suite is TLS_AES_256_GCM_SHA384, and a CNSA server selects it when the client offers it.",
+      "evidence": [
+        {"type": "observation", "checks": ["server.policy-group"], "field": "cipher", "values": ["TLS_AES_256_GCM_SHA384"], "strength": "partial",
+         "note": "The server selected TLS_AES_256_GCM_SHA384 for an OpenSSL 3.5 client offering its default cipher suites, which include it."}
+      ],
+      "how_to_test": "Set require-group: MLKEM1024 in the server section of pqassay.yml. The cipher suite is observed in the server role only."
+    },
+    {
+      "id": "cnsa2.mldsa87",
+      "framework": "cnsa2",
+      "document": "cnsa2-faq",
+      "citation": "CNSA 2.0 algorithm table (p. 3); CNSA TLS profile section 8",
+      "requirement": "Digital signatures use ML-DSA-87 (FIPS 204, category 5).",
+      "evidence": [
+        {"type": "observation", "checks": ["server.downgrade"], "field": "signature", "values": ["mldsa87"], "strength": "partial",
+         "note": "The server signed the handshake with ML-DSA-87 for a default OpenSSL 3.5 client. The certificate chain is not validated."}
+      ],
+      "how_to_test": "Serve an ML-DSA-87 certificate; pqassay observes the handshake signature in the server role. Client certificates are not checked."
+    },
+    {
+      "id": "cnsa2.no-psk-ke",
+      "framework": "cnsa2",
+      "document": "cnsa2-tls",
+      "citation": "Sections 9 and 10",
+      "requirement": "Session resumption keeps a key exchange: psk_ke mode is not used, clients request psk_dhe_ke.",
+      "evidence": [
+        {"type": "check", "checks": ["server.session-keys"], "strength": "partial",
+         "note": "A resuming OpenSSL 3.5 client offered both psk_ke and psk_dhe_ke; the check fails or warns if the server resumes without a key exchange. Client behaviour is not checked."}
+      ],
+      "how_to_test": "Configure the server role; the check runs when interoperability passes."
+    },
+    {
+      "id": "cnsa2.niap-validation",
+      "framework": "cnsa2",
+      "document": "cnsa2-faq",
+      "citation": "Validation questions (pp. 4, 15-16)",
+      "requirement": "Products in national security systems are NIAP-validated (CNSSP 11), which generally requires CNSA 2.0 compliance and NIST CMVP module validation.",
+      "evidence": [],
+      "not_covered": "Product certification (NIAP, CMVP/FIPS 140-3) is done by accredited labs. pqassay produces engineering evidence, not certification."
+    },
+
+    {
+      "id": "omb.tls13",
+      "framework": "omb",
+      "document": "omb-m-26-15",
+      "citation": "Appendix A, section 4",
+      "requirement": "Support TLS 1.3 (or a successor) as soon as practicable, and not later than January 2, 2030.",
+      "deadline": "2030-01-02",
+      "evidence": [
+        {"type": "observation", "checks": ["server.interop", "server.fallback", "server.downgrade", "client.interop", "client.fallback", "client.downgrade"], "field": "protocol", "values": ["TLSv1.3"], "strength": "direct",
+         "note": "The application completed TLS 1.3 handshakes."}
+      ],
+      "how_to_test": "Configure the server or client role in pqassay.yml."
+    },
+    {
+      "id": "omb.pqc-key-establishment",
+      "framework": "omb",
+      "document": "omb-m-26-15",
+      "citation": "Section 3.D (Phase 3, 2028-2030); Appendix A, sections 4 and 7",
+      "requirement": "Migrate high value assets and high impact systems to PQC key establishment by 2030; network terminators support PQC-capable key exchange using NIST PQC algorithms.",
+      "deadline": "2030-12-31",
+      "evidence": [
+        {"type": "check", "checks": ["server.interop", "server.downgrade", "client.interop", "client.downgrade"], "strength": "direct",
+         "note": "TLS: the application negotiates a hybrid with ML-KEM (FIPS 203) with independent implementations, and honest default peers end up with it."},
+        {"type": "check", "checks": ["ssh-server.interop", "ssh-client.interop"], "strength": "direct",
+         "note": "SSH: mlkem768x25519-sha256 (ML-KEM-768 with X25519)."},
+        {"type": "check", "checks": ["ssh-server.downgrade", "ssh-client.downgrade"], "match": {"field": "group", "regex": "mlkem"}, "strength": "direct",
+         "note": "SSH default peers negotiated an ML-KEM method. sntrup761x25519 is post-quantum but not a NIST algorithm, so it is not counted here."}
+      ],
+      "how_to_test": "Configure the server, client, ssh-server or ssh-client role in pqassay.yml."
+    },
+    {
+      "id": "omb.nist-algorithms",
+      "framework": "omb",
+      "document": "omb-m-26-15",
+      "citation": "Appendix A, section 1",
+      "requirement": "Use the NIST PQC standards (FIPS 203 ML-KEM, FIPS 204 ML-DSA, FIPS 205 SLH-DSA) and align with NIST IR 8547.",
+      "evidence": [
+        {"type": "check", "checks": ["kat.mlkem768-*", "kat.mlkem1024-*", "kat.mlkem512-*"], "strength": "direct",
+         "note": "The implementation under test reproduces FIPS 203 results, including rejection of invalid inputs (Wycheproof vectors)."},
+        {"type": "check", "checks": ["server.interop", "client.interop", "ssh-server.interop", "ssh-client.interop"], "strength": "partial",
+         "note": "Interoperability with independent ML-KEM implementations shows the algorithm in use is ML-KEM; it is not a conformance test."}
+      ],
+      "how_to_test": "Add a kat: harness to pqassay.yml for direct known-answer evidence."
+    },
+    {
+      "id": "omb.downgrade-resistance",
+      "framework": "omb",
+      "document": "omb-m-26-15",
+      "citation": "Appendix A, section 5",
+      "requirement": "Protocol negotiation resists downgrade attacks, and devices can be configured to use only acceptable algorithms.",
+      "evidence": [
+        {"type": "check", "checks": ["server.downgrade", "server.keyshare-preference", "client.downgrade", "client.no-classical-retry", "ssh-server.downgrade", "ssh-client.downgrade", "ssh-server.ntru-clients"], "strength": "partial",
+         "note": "Honest peers that support post-quantum key exchange end up with it, and a client does not retry classically after a broken handshake. These are configuration checks, not an active man-in-the-middle test; TLS 1.3 transcript binding is what stops an active downgrade."},
+        {"type": "check", "checks": ["server.peer.*-default", "client.peer.*-default", "ssh-server.peer.*", "ssh-client.peer.*"], "strength": "partial",
+         "note": "The same with the peer matrix (Go, rustls, Java, BoringSSL, OpenSSL; OpenSSH, Dropbear, PuTTY, libssh)."}
+      ],
+      "how_to_test": "Configure the server or client role in pqassay.yml."
+    },
+    {
+      "id": "omb.cbom",
+      "framework": "omb",
+      "document": "omb-m-26-15",
+      "citation": "Appendix A, section 6",
+      "requirement": "A continuously updated cryptographic inventory feeds a central Cryptographic Bill of Materials (CBOM).",
+      "evidence": [
+        {"type": "artifact", "artifact": "cbom", "strength": "partial",
+         "note": "cbom.json (CycloneDX 1.7) lists the algorithms observed in this run. It covers only what the handshakes and known-answer tests exercised, not the whole application."}
+      ],
+      "how_to_test": "Run with the evidence pack (evidence: true) or --cbom-out."
+    },
+    {
+      "id": "omb.signatures-2031",
+      "framework": "omb",
+      "document": "omb-m-26-15",
+      "citation": "Section 3.D (Phase 4, 2031)",
+      "requirement": "Migrate the same systems to PQC digital signatures in 2031.",
+      "deadline": "2031",
+      "evidence": [
+        {"type": "observation", "checks": ["server.downgrade"], "field": "signature", "regex": "^mldsa", "strength": "partial",
+         "note": "The server signed the TLS handshake with ML-DSA (FIPS 204) for a default OpenSSL 3.5 client. Certificate chains, code signing and tokens are not checked."},
+        {"type": "check", "checks": ["server.cert-fallback"], "strength": "partial",
+         "note": "Clients without ML-DSA still get a classical signature, so the migration does not lock them out."}
+      ],
+      "how_to_test": "Serve an ML-DSA certificate in the server role."
+    },
+    {
+      "id": "omb.crypto-agility",
+      "framework": "omb",
+      "document": "omb-m-26-15",
+      "citation": "Section 3.D (Phases 3 and 4); Appendix A, section 5",
+      "requirement": "All systems are cryptographically agile: algorithms can be replaced with minimal disruption.",
+      "evidence": [],
+      "not_covered": "Agility is a property of the design and the operations process. pqassay shows one configuration at one commit; running it on every pull request shows that later changes keep the migration working, which supports an agility programme but does not prove it."
+    },
+    {
+      "id": "omb.legacy-identification",
+      "framework": "omb",
+      "document": "omb-m-26-15",
+      "citation": "Section 3.C.3",
+      "requirement": "Legacy systems that cannot support PQC or hybrid cryptography are identified and prioritised for replacement.",
+      "evidence": [
+        {"type": "context", "checks": ["server.fallback", "client.fallback", "server.peer.*-classical", "client.peer.*-classical", "server.peer.java21-default", "client.peer.java21-default", "ssh-server.fallback", "ssh-client.fallback", "ssh-server.peer.*-2020", "ssh-server.peer.libssh-0.11", "ssh-server.peer.go-classical", "ssh-client.peer.*-2020", "ssh-client.peer.libssh-0.11", "ssh-client.peer.go-classical"],
+         "note": "The classical peers stand for counterparts that cannot do post-quantum key exchange yet. These results show which of them the application still serves; finding them in an estate is outside pqassay."}
+      ]
+    },
+
+    {
+      "id": "nist.encaps-key-check",
+      "framework": "nist",
+      "document": "fips203",
+      "citation": "FIPS 203 section 7.2 (encapsulation key check); SP 800-227 section 3.2",
+      "requirement": "Before encapsulating, check the encapsulation key: correct length (type check) and every coefficient below q (modulus check).",
+      "evidence": [
+        {"type": "check", "checks": ["server.hybrid-share-validation"], "strength": "direct",
+         "note": "The server got an ML-KEM key with a coefficient of 4095 (modulus check) and a share one byte short (type check), and must abort both."},
+        {"type": "check", "checks": ["kat.mlkem768-encaps", "kat.mlkem1024-encaps", "kat.mlkem512-encaps"], "strength": "direct",
+         "note": "Wycheproof encapsulation vectors include keys that fail the modulus check or have the wrong length."}
+      ],
+      "how_to_test": "Configure the server role (the check runs when interoperability passes), or add a kat: harness."
+    },
+    {
+      "id": "nist.decaps-input-check",
+      "framework": "nist",
+      "document": "fips203",
+      "citation": "FIPS 203 section 7.3 (decapsulation input check) and section 6.3 (implicit rejection)",
+      "requirement": "Before decapsulating, check the ciphertext and decapsulation key; a modified ciphertext gives an implicit-rejection key, not an error that leaks information.",
+      "evidence": [
+        {"type": "check", "checks": ["client.hybrid-share-validation"], "strength": "partial",
+         "note": "The client got an ML-KEM ciphertext one byte short (ciphertext type check) and must abort."},
+        {"type": "check", "checks": ["kat.mlkem768-decaps", "kat.mlkem1024-decaps", "kat.mlkem512-decaps"], "strength": "direct",
+         "note": "Wycheproof decapsulation vectors, including modified ciphertexts that must yield the implicit-rejection key and malformed inputs that must be rejected."}
+      ],
+      "how_to_test": "Add a kat: harness for direct evidence; the client role adds the ciphertext length probe."
+    },
+    {
+      "id": "nist.keygen",
+      "framework": "nist",
+      "document": "fips203",
+      "citation": "FIPS 203 sections 6.1 and 7.1 (ML-KEM.KeyGen)",
+      "requirement": "Key generation from a seed produces the FIPS 203 encapsulation key.",
+      "evidence": [
+        {"type": "check", "checks": ["kat.mlkem768-keygen", "kat.mlkem1024-keygen", "kat.mlkem512-keygen"], "strength": "direct",
+         "note": "100 seeds per parameter set."}
+      ],
+      "how_to_test": "Add a kat: harness to pqassay.yml."
+    },
+    {
+      "id": "nist.parameter-strength",
+      "framework": "nist",
+      "document": "ir8547",
+      "citation": "NIST IR 8547 section 4.1.2, Table 5; SP 800-227 section 3.1",
+      "requirement": "Use an ML-KEM parameter set whose security strength meets the application's; NIST recommends ML-KEM-768 (category 3) as the default.",
+      "evidence": [
+        {"type": "observation", "checks": ["server.interop", "server.downgrade", "client.interop", "client.downgrade", "server.policy-group", "client.policy-group"], "field": "group", "values": ["X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024", "MLKEM768", "MLKEM1024"], "strength": "direct",
+         "note": "The negotiated TLS group uses ML-KEM-768 (category 3) or ML-KEM-1024 (category 5)."},
+        {"type": "observation", "checks": ["ssh-server.interop", "ssh-client.interop", "ssh-server.downgrade", "ssh-client.downgrade"], "field": "group", "regex": "^mlkem(768|1024)", "strength": "direct",
+         "note": "The negotiated SSH method uses ML-KEM-768 or ML-KEM-1024."}
+      ],
+      "how_to_test": "Configure any TLS or SSH role in pqassay.yml."
+    },
+    {
+      "id": "nist.hybrid-combiner",
+      "framework": "nist",
+      "document": "ir8547",
+      "citation": "NIST IR 8547 section 3.2.1; SP 800-227 section 4.6.2",
+      "requirement": "A hybrid combines an approved KEM's shared secret with the classical one through an approved key combiner (SP 800-56C), in the order the protocol specifies.",
+      "evidence": [
+        {"type": "check", "checks": ["server.interop", "client.interop", "ssh-server.interop", "ssh-client.interop"], "strength": "partial",
+         "note": "Independent implementations derive the same keys, so the combiner and its order match the protocol (RFC 10024 section 4.3, RFC 10042 section 2.4); a wrong combiner fails these checks. Whether the module's KDF is FIPS-approved is not shown."}
+      ],
+      "how_to_test": "Configure any TLS or SSH role in pqassay.yml."
+    },
+    {
+      "id": "nist.ephemeral-keys",
+      "framework": "nist",
+      "document": "sp800-227",
+      "citation": "SP 800-227 section 4.2",
+      "requirement": "An ephemeral key pair is used for only one key establishment and destroyed as soon as possible after use.",
+      "evidence": [
+        {"type": "check", "checks": ["server.session-keys"], "strength": "partial",
+         "note": "The server's ephemeral X25519 share differs between two connections and resumption keeps a key exchange. The ML-KEM side of the server is an encapsulation, fresh by construction; reuse of the client's ML-KEM key pair is not checked."}
+      ],
+      "how_to_test": "Configure the server role; the check runs when interoperability passes."
+    },
+    {
+      "id": "nist.classical-sunset",
+      "framework": "nist",
+      "document": "ir8547",
+      "citation": "NIST IR 8547 section 4.1.2, Table 4",
+      "requirement": "Quantum-vulnerable key establishment (ECDH, finite-field DH, RSA) is deprecated after 2030 and disallowed after 2035.",
+      "deadline": "2035",
+      "evidence": [
+        {"type": "context", "checks": ["server.fallback", "client.fallback", "ssh-server.fallback", "ssh-client.fallback"],
+         "note": "A passing fallback check means the application still completes a classical-only key exchange with legacy peers. That is allowed until the end of 2035 (deprecated after 2030); plan its removal."}
+      ]
+    },
+    {
+      "id": "nist.fips140-validation",
+      "framework": "nist",
+      "document": "ir8547",
+      "citation": "NIST IR 8547 section 4.1.2",
+      "requirement": "Federal use requires a FIPS 140-3 validated module; a hybrid can be validated when at least one input comes from an approved scheme.",
+      "evidence": [],
+      "not_covered": "Module validation is done by accredited labs under CMVP. pqassay neither performs nor checks it."
+    },
+
+    {
+      "id": "ietf.tls-hybrid-interop",
+      "framework": "ietf",
+      "document": "rfc10024",
+      "citation": "RFC 10024 sections 4 and 7.1",
+      "requirement": "X25519MLKEM768 (codepoint 0x11EC) works as specified with other implementations: share format, ordering and shared secret.",
+      "evidence": [
+        {"type": "check", "checks": ["server.interop", "client.interop", "server.peer.*-default", "client.peer.*-default", "server.peer.go-split-clienthello"], "strength": "direct",
+         "note": "Handshakes with OpenSSL 3.5 and the peer matrix complete with X25519MLKEM768."}
+      ],
+      "how_to_test": "Configure the server or client role in pqassay.yml."
+    },
+    {
+      "id": "ietf.tls-server-share-check",
+      "framework": "ietf",
+      "document": "rfc10024",
+      "citation": "RFC 10024 section 4.2",
+      "requirement": "The server MUST perform the FIPS 203 encapsulation key check on the client's share and abort with illegal_parameter if it fails.",
+      "evidence": [
+        {"type": "check", "checks": ["server.hybrid-share-validation"], "strength": "direct",
+         "note": "Bad-coefficient and short shares; the server must answer both with an alert. pqassay accepts any alert, not only illegal_parameter."}
+      ],
+      "how_to_test": "Configure the server role; the check runs when interoperability passes."
+    },
+    {
+      "id": "ietf.tls-client-share-check",
+      "framework": "ietf",
+      "document": "rfc10024",
+      "citation": "RFC 10024 sections 4.2 and 4.3",
+      "requirement": "The client MUST check the ciphertext length, and both sides validate the ECDHE share and reject an all-zero X25519 secret.",
+      "evidence": [
+        {"type": "check", "checks": ["client.hybrid-share-validation"], "strength": "direct",
+         "note": "A ciphertext one byte short and an all-zero X25519 key; the client must abort both."},
+        {"type": "check", "checks": ["client.no-classical-retry"], "strength": "partial",
+         "note": "After rejecting the invalid share, the client does not reconnect classically (RFC 10024 does not address retries; this guards against a forced downgrade)."}
+      ],
+      "how_to_test": "Configure the client role; the checks run when the client's first ClientHello carries an X25519MLKEM768 key share."
+    },
+    {
+      "id": "ietf.ssh-mlkem-interop",
+      "framework": "ietf",
+      "document": "rfc10042",
+      "citation": "RFC 10042 sections 2.3.3 and 2.4",
+      "requirement": "mlkem768x25519-sha256 works as specified, including the shared secret K = HASH(K_PQ || K_CL).",
+      "evidence": [
+        {"type": "check", "checks": ["ssh-server.interop", "ssh-client.interop"], "strength": "direct",
+         "note": "Key exchange with OpenSSH 10.2 completes with mlkem768x25519-sha256; a wrong combiner fails with a host key signature error."},
+        {"type": "check", "checks": ["ssh-server.peer.*-default", "ssh-server.peer.dropbear-2025", "ssh-server.peer.putty-0.83", "ssh-server.peer.libssh-0.12", "ssh-client.peer.*-default", "ssh-client.peer.dropbear-2025", "ssh-client.peer.libssh-0.12"], "strength": "direct",
+         "note": "The same with independent SSH implementations."}
+      ],
+      "how_to_test": "Configure the ssh-server or ssh-client role in pqassay.yml."
+    },
+    {
+      "id": "ietf.ssh-input-checks",
+      "framework": "ietf",
+      "document": "rfc10042",
+      "citation": "RFC 10042 section 2.1",
+      "requirement": "The server checks the client's ML-KEM key (FIPS 203 section 7.2) and the client checks the ciphertext; on failure the connection is aborted with SSH_DISCONNECT_KEY_EXCHANGE_FAILED.",
+      "evidence": [],
+      "not_covered": "pqassay sends no malformed SSH key exchange messages yet; it checks this only for TLS."
+    },
+
+    {
+      "id": "eu.high-risk-2030",
+      "framework": "eu",
+      "document": "eu-roadmap",
+      "citation": "Section 4.1, milestone 2",
+      "requirement": "The PQC transition of high-risk use cases is completed by 31 December 2030 (medium-risk by 31 December 2035).",
+      "deadline": "2030-12-31",
+      "evidence": [
+        {"type": "check", "checks": ["server.interop", "server.downgrade", "client.interop", "client.downgrade", "ssh-server.interop", "ssh-client.interop"], "strength": "partial",
+         "note": "The application uses post-quantum key exchange in the tested roles. Whether a use case is high-risk, and whether the rest of it has migrated, is outside pqassay."}
+      ],
+      "how_to_test": "Configure any TLS or SSH role in pqassay.yml."
+    },
+    {
+      "id": "eu.hybrid",
+      "framework": "eu",
+      "document": "eu-roadmap",
+      "citation": "Section 4.1",
+      "requirement": "Use standardised and tested hybrid solutions whenever feasible and suitable.",
+      "evidence": [
+        {"type": "observation", "checks": ["server.interop", "server.downgrade", "client.interop", "client.downgrade", "server.policy-group", "client.policy-group"], "field": "group", "values": ["X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024"], "strength": "direct",
+         "note": "The negotiated TLS group is a standardised hybrid (RFC 10024)."},
+        {"type": "observation", "checks": ["ssh-server.interop", "ssh-client.interop", "ssh-server.downgrade", "ssh-client.downgrade"], "field": "group", "regex": "^mlkem", "strength": "direct",
+         "note": "The negotiated SSH method is an RFC 10042 hybrid."}
+      ],
+      "how_to_test": "Configure any TLS or SSH role in pqassay.yml."
+    },
+    {
+      "id": "eu.testing",
+      "framework": "eu",
+      "document": "eu-roadmap",
+      "citation": "Section 4.2 (milestone 1)",
+      "requirement": "Run pilots and testing to ensure business continuity during the transition.",
+      "evidence": [
+        {"type": "check", "checks": ["server.fallback", "client.fallback", "server.peer.*", "client.peer.*", "ssh-server.fallback", "ssh-client.fallback", "ssh-server.peer.*", "ssh-client.peer.*"], "strength": "partial",
+         "note": "Clients and servers without post-quantum support, and independent implementations, still connect after the change."}
+      ],
+      "how_to_test": "Configure any TLS or SSH role in pqassay.yml."
+    },
+    {
+      "id": "eu.inventory",
+      "framework": "eu",
+      "document": "eu-roadmap",
+      "citation": "Section 6.2",
+      "requirement": "Create and maintain current inventories of cryptographic assets, preferably in a standardised format such as a CBOM.",
+      "evidence": [
+        {"type": "artifact", "artifact": "cbom", "strength": "partial",
+         "note": "cbom.json lists the algorithms observed in this run only."}
+      ],
+      "how_to_test": "Run with the evidence pack (evidence: true) or --cbom-out."
+    },
+
+    {
+      "id": "uk.no-fallback-in-use",
+      "framework": "uk",
+      "document": "ncsc-timelines",
+      "citation": "Planning your PQC migration: Executing your migration plan",
+      "requirement": "Check that systems actually use PQC and do not fall back to traditional cryptography.",
+      "evidence": [
+        {"type": "check", "checks": ["server.downgrade", "client.downgrade", "server.keyshare-preference", "ssh-server.downgrade", "ssh-client.downgrade", "ssh-server.ntru-clients"], "strength": "direct",
+         "note": "Default peers that support post-quantum key exchange get it."},
+        {"type": "check", "checks": ["server.peer.*-default", "client.peer.*-default"], "strength": "direct",
+         "note": "The same with the TLS peer matrix."}
+      ],
+      "how_to_test": "Configure any TLS or SSH role in pqassay.yml."
+    },
+    {
+      "id": "uk.interop-testing",
+      "framework": "uk",
+      "document": "ncsc-timelines",
+      "citation": "Planning your PQC migration: Executing your migration plan",
+      "requirement": "Testing covers integration and interoperability with the other services the system depends on.",
+      "evidence": [
+        {"type": "check", "checks": ["server.peer.*", "client.peer.*", "ssh-server.peer.*", "ssh-client.peer.*", "server.fallback", "client.fallback", "ssh-server.fallback", "ssh-client.fallback"], "strength": "partial",
+         "note": "Interoperability with a fixed set of reference implementations; the services this system actually talks to were not tested."}
+      ],
+      "how_to_test": "Configure any TLS or SSH role in pqassay.yml."
+    },
+    {
+      "id": "uk.migration-2035",
+      "framework": "uk",
+      "document": "ncsc-timelines",
+      "citation": "Executive summary: key milestones; Timelines for PQC migration",
+      "requirement": "Discovery and a plan by 2028, highest-priority migration by 2031, migration of all systems, services and products by 2035.",
+      "deadline": "2035",
+      "evidence": [
+        {"type": "context", "checks": ["server.interop", "client.interop", "ssh-server.interop", "ssh-client.interop"],
+         "note": "Shows the migration state of this application only; organisation-wide discovery and planning are outside pqassay."}
+      ]
+    }
+  ]
+}

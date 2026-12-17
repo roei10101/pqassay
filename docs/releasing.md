@@ -7,23 +7,26 @@ anything is off.
 ## Steps
 
 1. On `main`, move the `## [Unreleased]` section of `CHANGELOG.md` under a new
-   heading `## [0.1.0] - YYYY-MM-DD` (keep an empty `## [Unreleased]` above
-   it), update the version in the README's and docs/quickstart.md's
-   `git clone --branch vX.Y.Z` commands, `TOOL_VERSION` in checks/pqassay.py
-   and the README status line, and merge
-   that change.
+   heading `## [X.Y.Z] - YYYY-MM-DD` (keep an empty `## [Unreleased]` above
+   it) and set the version everywhere users copy it from:
+   `TOOL_VERSION` in checks/pqassay.py, the README's status line and
+   `git clone --branch vX.Y.Z` command, the same command in
+   docs/quickstart.md, and the pinning example in docs/usage.md.
+   `python3 tools/check_version.py X.Y.Z` lists any place still on the old
+   version; the unit tests fail while they disagree. Merge that change.
 2. Wait for the `publish reference images` workflow on that commit to finish.
 3. Tag the merge commit and push the tag:
 
    ```sh
-   git tag -a v0.1.0 -m "pqassay 0.1.0"
-   git push origin v0.1.0
+   git tag -a vX.Y.Z -m "pqassay X.Y.Z"
+   git push origin vX.Y.Z
    ```
 
 The workflow then:
 
 - checks that the tag is `vMAJOR.MINOR.PATCH`, that the tagged commit is on
-  `main`, and that `CHANGELOG.md` has a section for the version;
+  `main`, that `CHANGELOG.md` has a section for the version, and that
+  `tools/check_version.py` finds that version in every place it looks;
 - runs the full self-test (unit tests, every example, the action itself);
 - checks that every reference image of that commit is published on GHCR, so
   users pull them instead of building them;
@@ -32,28 +35,22 @@ The workflow then:
 - moves the major tag (`v0`) to the release, so `uses: ...@v0` gets it.
 
 If any step fails, nothing is released and the major tag is not moved. Fix
-the problem, delete the tag (`git push origin :v0.1.0`) and tag again.
+the problem, delete the tag (`git push origin :vX.Y.Z`) and tag again.
 
-## Before the first release (v0.1.0)
+## Before each release
 
-Open items, each Roei's decision; none is done by a workflow:
+- Every pull request meant for the release is merged and the self-test on
+  `main` is green.
+- The README and docs/usage.md describe only inputs and options that the
+  release contains: users read them on `main` but run `@v0`.
+- The `Unreleased` section of `CHANGELOG.md` lists every user-visible
+  change, including new action inputs and configuration keys.
 
-- [x] Rename the GitHub repository from `pqproof` to `pqlitmus` (done
-      2026-12-17; GitHub redirects the old URLs).
-- [ ] Rename the GitHub repository from `pqlitmus` to `pqassay` (the
-      name `pqlitmus` clashes with an existing post-quantum TLS scanner at
-      pqlitmus.com). `TOOL_REPOSITORY`, the
-      schema `$id`s and the documented URLs point to the new name.
-- [ ] Make every GHCR package under `pqassay/` public. The release workflow
-      refuses to release while one is missing or private.
-- [x] Turn on immutable releases (below).
-- [x] Replace the README's "pre-release" status with the release
-      status (beta, 2026-12-17).
-- [ ] For a Marketplace listing: check that the name `pqassay` is free there,
-      on PyPI and for the domains you want; the action's description already
-      fits the Marketplace's 125 characters.
-- [x] Move the `Unreleased` section of `CHANGELOG.md` to `0.1.0` (step 1
-      above). Tagging follows the merge.
+Still open, each Roei's decision:
+
+- [ ] Marketplace listing: check that the name `pqassay` is free there, on
+      PyPI and for the domains wanted; the action's description already fits
+      the Marketplace's 125 characters.
 
 ## Repository settings (one time)
 
