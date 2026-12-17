@@ -16,6 +16,11 @@ permissions:
   contents: read
   pull-requests: write
 
+# A new push to a demo pull request cancels the run for its previous commit.
+concurrency:
+  group: demo-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   pqassay:
     # Only demo pull requests (branches named demo/...) are migrations of the
