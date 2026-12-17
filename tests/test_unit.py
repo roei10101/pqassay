@@ -105,7 +105,18 @@ class ParseServerTraceTest(unittest.TestCase):
     def test_hybrid_after_hello_retry_request_is_one_handshake(self):
         self.assertEqual(self.parse("s_server-3.5-hybrid-after-hrr.txt"),
                          [{"group": "X25519MLKEM768", "tls13": True, "completed": True,
-                           "offered": ["X25519", "X25519MLKEM768"]}])
+                           "offered": ["X25519", "X25519MLKEM768"],
+                           "hello_retry_request": True}])
+
+    def test_hello_retry_request_reaches_the_client_probe(self):
+        p = pqassay.Probe(peer="reference", peer_args=[], role="client")
+        pqassay.fill_client_probe(
+            p, (FIXTURES / "s_server-3.5-hybrid-after-hrr.txt").read_text(), 0, "")
+        self.assertTrue(p.hello_retry_request)
+        p = pqassay.Probe(peer="legacy", peer_args=[], role="client")
+        pqassay.fill_client_probe(
+            p, (FIXTURES / "s_server-3.0-classic-ok.txt").read_text(), 0, "")
+        self.assertFalse(p.hello_retry_request)
 
     def test_classical_on_3_0(self):
         self.assertEqual(self.parse("s_server-3.0-classic-ok.txt"),

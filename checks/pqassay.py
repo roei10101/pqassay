@@ -1022,8 +1022,10 @@ def parse_server_trace(trace: str) -> list[dict]:
 
     Returns one dict per ClientHello the server received, in order:
     {"group": key_share group the server chose, "tls13": bool, "completed":
-    True once the client's Finished message was received}. A ClientHello that
-    answers a HelloRetryRequest is counted as part of the same handshake.
+    True once the client's Finished message was received, "offered": the
+    client's supported_groups}, plus "hello_retry_request": True when the
+    server sent one. A ClientHello that answers a HelloRetryRequest is
+    counted as part of the same handshake.
     Works with the trace formats of OpenSSL 3.0 and 3.5.
     """
     handshakes: list[dict] = []
@@ -1083,7 +1085,8 @@ def parse_server_trace(trace: str) -> list[dict]:
         # A HelloRetryRequest is traced as a ServerHello whose key_share holds
         # only the 2-byte group id, without a key.
         if re.search(r"extension_type=key_share\(51\), length=2\s*$", line):
-            handshakes[-1]["hrr"] = True
+            handshakes[-1]["hrr"] = True  # consumed by the next ClientHello
+            handshakes[-1]["hello_retry_request"] = True
         m = re.search(r"NamedGroup: (.+?) \(\d+\)\s*$", line)
         if m:
             name = m.group(1).strip()
@@ -1113,6 +1116,7 @@ def fill_client_probe(probe: Probe, trace: str, app_exit: int, app_output: str) 
         probe.handshake_ok = True
         probe.protocol = "TLSv1.3" if first["tls13"] else first.get("version", "TLSv1.2 or older")
         probe.group = first["group"]
+        probe.hello_retry_request = bool(first.get("hello_retry_request"))
         probe.other_groups = [h["group"] or "unknown" for h in completed[1:]]
     elif handshakes:
         probe.errors.append(f"the server received {len(handshakes)} ClientHello(s) but no "
