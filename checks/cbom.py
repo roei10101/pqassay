@@ -6,7 +6,8 @@ methods it negotiated with each reference peer, the groups it offered or
 accepted where pqlitmus saw them, and the server's handshake signature. It
 is evidence from a test run, not a static inventory of the source tree:
 an algorithm the application supports but that no peer ended up using is
-only listed if it was seen in an offer.
+only listed if it was seen in an offer. Algorithms the known-answer tests
+exercised are listed with the result of each suite.
 
 Each component's properties say which checks and peers the observation
 comes from, and metadata.properties records every check's status and the
@@ -130,6 +131,36 @@ GENERIC_SIGNATURES = {
     "Ed448": _alg("signature", "EdDSA", curve="other/Ed448", pq=0, classical=224),
 }
 
+# Known-answer test suites (checks/kat.py) -> the algorithm they verify and
+# the CycloneDX crypto function the suite exercises.
+KAT_FUNCTIONS = {"keygen": "keygen", "encaps": "encapsulate", "decaps": "decapsulate"}
+KAT_LEVELS = {"512": 1, "768": 3, "1024": 5}
+
+
+def _kat_component(suite: str) -> tuple[str, dict, str | None] | None:
+    """(bom-ref, component, crypto function) for a KAT suite id such as
+    "mlkem768-encaps" or "x25519"; None for suites this table does not know."""
+    m = re.fullmatch(r"mlkem(512|768|1024)-(keygen|encaps|decaps)", suite)
+    if m:
+        size, op = m.groups()
+        props = {"primitive": "kem", "algorithmFamily": "ML-KEM",
+                 "parameterSetIdentifier": size, "nistQuantumSecurityLevel": KAT_LEVELS[size]}
+        name, description, function = f"ML-KEM-{size}", f"ML-KEM-{size} (FIPS 203)", \
+            KAT_FUNCTIONS[op]
+    elif suite == "x25519":
+        props = {"primitive": "key-agree", "algorithmFamily": "ECDH",
+                 "ellipticCurve": _X25519, "classicalSecurityLevel": 128,
+                 "nistQuantumSecurityLevel": 0}
+        name, description, function = "X25519 function", "X25519 (RFC 7748)", None
+    else:
+        return None
+    ref = f"crypto/implementation/{name.split()[0]}"
+    return ref, {"type": "cryptographic-asset", "bom-ref": ref, "name": name,
+                 "description": f"{description}, as implemented by the application",
+                 "cryptoProperties": {"assetType": "algorithm",
+                                      "algorithmProperties": props}}, function
+
+
 ROLE_LABELS = {"server": "application as TLS server", "client": "application as TLS client",
                "ssh-server": "application as SSH server",
                "ssh-client": "application as SSH client"}
@@ -221,6 +252,23 @@ def build_cbom(result: dict, application: str = "application under test",
         component = _algorithm_component(kind, name)
         algorithms.setdefault(component["bom-ref"], component)
         return component["bom-ref"]
+
+    kat_vectors = env.get("kat_vectors", "")
+    for check in result.get("checks", []):
+        if not check["id"].startswith("kat."):
+            continue
+        known = _kat_component(check["id"].removeprefix("kat."))
+        if known is None:
+            continue
+        ref, component, function = known
+        component = algorithms.setdefault(ref, component)
+        if function and check["status"] == "pass":
+            functions = component["cryptoProperties"]["algorithmProperties"].setdefault(
+                "cryptoFunctions", [])
+            if function not in functions:
+                functions.append(function)
+        note(ref, "pqlitmus:known-answer-test",
+             f"{check['id']}: {check['status']}" + (f" ({kat_vectors})" if kat_vectors else ""))
 
     for check in result.get("checks", []):
         probe = check.get("probe")

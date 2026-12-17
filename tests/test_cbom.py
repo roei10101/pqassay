@@ -153,6 +153,27 @@ class CbomContentTest(unittest.TestCase):
         self.assertNotIn("nistQuantumSecurityLevel",
                          ntru["cryptoProperties"]["algorithmProperties"])
 
+    def test_known_answer_tests(self):
+        def kat(cid, status):
+            return {"id": cid, "title": cid, "status": status, "summary": "", "details": ""}
+        result = {"schema_version": 1, "overall": "fail",
+                  "checks": [kat("kat.mlkem768-keygen", "pass"),
+                             kat("kat.mlkem768-decaps", "fail"),
+                             kat("kat.x25519", "pass"), kat("kat.harness", "pass")],
+                  "environment": {"kat_vectors": "Wycheproof cb2308fa39a7"}}
+        bom = build(result)
+        comps = by_name(bom)
+        mlkem = comps["ML-KEM-768"]
+        # Only suites that passed count as verified functions.
+        self.assertEqual(mlkem["cryptoProperties"]["algorithmProperties"]["cryptoFunctions"],
+                         ["keygen"])
+        self.assertEqual(props(mlkem, "pqlitmus:known-answer-test"),
+                         ["kat.mlkem768-keygen: pass (Wycheproof cb2308fa39a7)",
+                          "kat.mlkem768-decaps: fail (Wycheproof cb2308fa39a7)"])
+        self.assertIn("X25519 function", comps)
+        self.assertEqual(len(bom["components"]), 2)  # kat.harness is not an algorithm
+        self.assertEqual(cbom_check.validate(bom), [])
+
     def test_error_result(self):
         bom = build({"schema_version": 1, "overall": "error", "error": "x", "checks": []})
         self.assertEqual(bom["components"], [])
