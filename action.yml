@@ -13,6 +13,20 @@ inputs:
     description: Path to pqassay.yml, relative to the repository root.
     required: false
     default: pqassay.yml
+  endpoint:
+    description: >-
+      Monitor mode: check a live TLS server, HOST or HOST:PORT (port 443 by
+      default), instead of building an application. config is not read. For
+      scheduled workflows; see docs/monitoring.md.
+    required: false
+    default: ""
+  monitor-issue:
+    description: >-
+      Monitor mode: "true" opens an issue when the endpoint fails (or cannot
+      be checked), keeps it up to date, and closes it when the checks pass
+      again. Needs `issues: write`.
+    required: false
+    default: "false"
   source:
     description: >-
       Secure mode. Directory with a separate checkout of the pull request's
@@ -77,8 +91,9 @@ inputs:
     default: "false"
   github-token:
     description: >-
-      Token used only to write the PR comment. Needs pull-requests write
-      permission. It is never passed to the application under test.
+      Token used only to write the PR comment (pull-requests: write) and, in
+      monitor mode, the monitoring issue (issues: write). It is never passed
+      to the application under test.
     required: false
     default: ${{ github.token }}
 
@@ -116,6 +131,7 @@ runs:
       shell: bash
       env:
         PQASSAY_CONFIG: ${{ inputs.config }}
+        PQASSAY_ENDPOINT: ${{ inputs.endpoint }}
         PQASSAY_SOURCE: ${{ inputs.source }}
         PQASSAY_COMPARE_BASE: ${{ inputs.compare-base }}
         PQASSAY_TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}
@@ -137,6 +153,10 @@ runs:
         elif [ "$PQASSAY_COMPARE_BASE" = "true" ]; then
           echo "::warning::compare-base needs the source input (secure mode); skipping the comparison"
         fi
+        target_args=(--config "$PQASSAY_CONFIG")
+        if [ -n "$PQASSAY_ENDPOINT" ]; then
+          target_args=(--endpoint "$PQASSAY_ENDPOINT")
+        fi
         # The log below contains text from the pull request (build output,
         # application output). Turn off workflow commands while it is printed,
         # so a line such as "::set-output" or "::add-mask" from the PR is
@@ -145,7 +165,7 @@ runs:
         stop_marker="pqassay-$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
         echo "::stop-commands::${stop_marker}"
         python3 "${GITHUB_ACTION_PATH}/checks/pqassay.py" \
-          --config "$PQASSAY_CONFIG" "${source_args[@]}" \
+          "${target_args[@]}" "${source_args[@]}" \
           --timeout-minutes "$PQASSAY_TIMEOUT_MINUTES" \
           --json-out "$out_dir/result.json" \
           --markdown-out "$out_dir/report.md" \
@@ -186,6 +206,15 @@ runs:
         PR_NUMBER: ${{ github.event.pull_request.number }}
         REPORT: ${{ steps.run.outputs.report }}
       run: python3 "${GITHUB_ACTION_PATH}/checks/comment.py" "$REPORT"
+
+    - name: Update the monitoring issue
+      if: ${{ always() && inputs.monitor-issue == 'true' && steps.run.outputs.json != '' }}
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        RESULT_JSON: ${{ steps.run.outputs.json }}
+        REPORT: ${{ steps.run.outputs.report }}
+      run: python3 "${GITHUB_ACTION_PATH}/checks/monitor_issue.py" "$RESULT_JSON" "$REPORT"
 
     - name: Prepare the result for the fork comment workflow
       id: artifact
