@@ -42,7 +42,7 @@ production, because the bugs are between two TLS stacks, not inside one:
 
 Scanners that inspect a deployed host see one handshake with one client.
 pqassay runs the whole matrix before the change is merged, whether a person
-or an AI migration agent wrote it.
+or an AI migration agent wrote it ([how to gate agent pull requests](docs/ai-agents.md)).
 
 ## What it checks
 
@@ -125,7 +125,9 @@ request. pqassay never commits. See
    Problems can also show up as GitHub code scanning alerts on the
    configuration lines (`code-scanning: "true"`), and every run writes a
    CBOM, a SARIF log and an evidence pack for auditors; see
-   [docs/usage.md](docs/usage.md#outputs).
+   [docs/usage.md](docs/usage.md#outputs). After deployment, the same checks
+   can watch the live endpoint on a schedule
+   ([docs/monitoring.md](docs/monitoring.md)).
 
 ## How it treats your code
 
@@ -156,7 +158,16 @@ The full list is in [docs/checks.md](docs/checks.md#known-limitations).
   forks), pinning, outputs, reference images
 - [docs/examples.md](docs/examples.md): every example and its expected result
 - [docs/support-matrix.md](docs/support-matrix.md): which languages, runtimes and servers offer the hybrid by default, from which version, and what breaks it
+- [docs/compliance.md](docs/compliance.md): the checks mapped to CNSA 2.0,
+  OMB M-26-15, NIST, RFC 10024/10042, the EU roadmap and the UK NCSC
+  timelines, as a report for auditors (Markdown, HTML, PDF)
 - [docs/quickstart.md](docs/quickstart.md): nginx in five minutes
+- [docs/monitoring.md](docs/monitoring.md): scheduled checks of a live endpoint,
+  with an issue while it fails
+- [docs/ai-agents.md](docs/ai-agents.md): gating migrations written by AI coding
+  agents
+- [docs/mcp.md](docs/mcp.md): MCP server, so a coding agent runs the checks
+  before it opens the pull request
 - [CHANGELOG.md](CHANGELOG.md)
 
 ## License
