@@ -1951,8 +1951,12 @@ def check_peer(profile: PeerProfile, p: Probe, policy_group: str | None = None) 
             summary = f"Negotiated {p.group or 'an unknown group'}{retry}, not {HYBRID_GROUP}."
             details = (f"This {peer_kind} supports {HYBRID_GROUP} by default, yet the "
                        "connection used a classical group. Either the application does not "
-                       "offer the hybrid group, or it prefers a classical group. "
-                       f"{profile.why}")
+                       "offer the hybrid group, or it prefers a classical group"
+                       + (", or its first ClientHello carried a key share only for a classical "
+                          "group, which this server accepts rather than asking for a hybrid "
+                          "share with a HelloRetryRequest (see the downgrade check). "
+                          if role == "client" else ". ")
+                       + profile.why)
         elif p.hello_retry_request:
             status = "pass"
             summary = f"TLS 1.3 with {HYBRID_GROUP}{retry} (one extra round trip)."
@@ -2107,10 +2111,22 @@ def check_client_downgrade(p: Probe) -> CheckResult:
         groups = ", ".join([p.group or "unknown", *p.other_groups])
         status = "fail"
         summary = f"Negotiated {groups} although both sides support {HYBRID_GROUP}."
-        details = ("The server was configured to follow the client's preference, and the "
-                   f"client ended up with a classical group although it supports {HYBRID_GROUP}. "
-                   "The client lists a classical group before the hybrid one (or retried with a "
-                   f"classical group). List {HYBRID_GROUP} first.")
+        if (p.offered_groups and p.offered_groups[0] == HYBRID_GROUP
+                and not p.hello_retry_request and not p.other_groups):
+            # The group list is in the right order and the server picked a
+            # classical group without a HelloRetryRequest, so it chose a group
+            # the client had already sent a key share for.
+            details = ("The server was configured to follow the client's preference. The "
+                       f"application lists {HYBRID_GROUP} first, but its first ClientHello "
+                       "carried a key share only for a classical group, so the server accepted "
+                       "that share instead of asking for a hybrid one with a HelloRetryRequest. "
+                       f"Send a key share for {HYBRID_GROUP} in the first ClientHello "
+                       "(in OpenSSL group syntax, do not mark only a classical group with '*').")
+        else:
+            details = ("The server was configured to follow the client's preference, and the "
+                       f"client ended up with a classical group although it supports "
+                       f"{HYBRID_GROUP}. The client lists a classical group before the hybrid one "
+                       f"(or retried with a classical group). List {HYBRID_GROUP} first.")
     else:
         suffix, details = _hrr_client_suffix(p)
         status, summary = "pass", f"Negotiated {HYBRID_GROUP}{suffix}."

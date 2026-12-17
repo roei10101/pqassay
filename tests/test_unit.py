@@ -176,6 +176,19 @@ class ParseServerTraceTest(unittest.TestCase):
         self.assertIn("does not offer X25519MLKEM768", check.summary)
         p.offered_groups = ["X25519", "X25519MLKEM768"]
         self.assertIn("both sides support", pqassay.check_client_downgrade(p).summary)
+        self.assertIn("lists a classical group before",
+                      pqassay.check_client_downgrade(p).details)
+
+    def test_client_downgrade_names_a_classical_key_share(self):
+        # Hybrid first in supported_groups, classical result without a
+        # HelloRetryRequest: the first ClientHello had only a classical share.
+        p = pqassay.Probe(peer="reference", peer_args=[], role="client", handshake_ok=True,
+                           protocol="TLSv1.3", group="X25519", app_exit=0,
+                           offered_groups=["X25519MLKEM768", "X25519", "secp256r1"])
+        check = pqassay.check_client_downgrade(p)
+        self.assertEqual(check.status, "fail")
+        self.assertIn("key share only for a classical group", check.details)
+        self.assertNotIn("lists a classical group before", check.details)
 
     def test_exit_code_alone_is_not_trusted(self):
         p = pqassay.Probe(peer="legacy", peer_args=[], role="client")
