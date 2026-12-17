@@ -641,6 +641,16 @@
         ]
       }
     ],
+    "dotnet-client-broken-default-tag": [
+      {
+        "path": "examples/dotnet-client-broken-default-tag/Dockerfile",
+        "line": 9,
+        "template": "image-dotnet-resolute",
+        "new": [
+          "FROM mcr.microsoft.com/dotnet/runtime:10.0-resolute@sha256:<new digest>"
+        ]
+      }
+    ],
     "dotnet-kestrel-broken-default-tag": [
       {
         "path": "examples/dotnet-kestrel-broken-default-tag/Dockerfile",
