@@ -44,11 +44,39 @@ def parallel(func, items):
         return list(pool.map(func, items))
 
 
+# In CI, example images are built with a BuildKit builder whose layer cache
+# is kept in the GitHub Actions cache (see the examples-group job of
+# .github/workflows/self-test.yml). Without it every run downloaded every
+# example's dependencies again (Maven, npm, cargo, ...), which is slow and
+# got the runs rate-limited by public registries.
+BUILDER = os.environ.get("PQASSAY_TEST_BUILDER", "")
+CACHE = os.environ.get("PQASSAY_TEST_CACHE", "gha")
+
+
+def cache_args(tag):
+    """docker build arguments for the example build cache, [] without one.
+    Each example has its own cache scope, so examples do not evict each
+    other's layers within a run. Writing the cache must never fail a build
+    (ignore-error): the cache only saves time."""
+    if not BUILDER:
+        return []
+    scope = "example-" + tag.rsplit("/", 1)[-1]
+    if CACHE == "gha":
+        cache_from = f"type=gha,scope={scope}"
+        cache_to = f"type=gha,scope={scope},mode=max,ignore-error=true"
+    else:  # a local directory, for trying the cache outside GitHub Actions
+        cache_from = f"type=local,src={CACHE}/{scope}"
+        cache_to = f"type=local,dest={CACHE}/{scope},mode=max,ignore-error=true"
+    # --load: a docker-container builder keeps its result to itself unless
+    # told to load it into the Docker daemon, where pqassay runs it.
+    return ["--builder", BUILDER, "--load", "--cache-from", cache_from, "--cache-to", cache_to]
+
+
 def build(tag, context):
     # Same build path as the runner: retries other base-image registries on
     # registry errors and prints the build log on failure.
     try:
-        pqassay.build_image(tag, context)
+        pqassay.build_image(tag, context, extra_args=cache_args(tag))
         return None
     except pqassay.InfraError as exc:
         return f"docker build failed for {tag}:\n{exc}"
