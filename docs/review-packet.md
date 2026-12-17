@@ -65,7 +65,9 @@ errors fails.
 
 | Check | Claim when it passes | Method | Main blind spots |
 | --- | --- | --- | --- |
-| Interoperability | the server completes TLS 1.3 with `X25519MLKEM768` when it is the only group offered | OpenSSL 3.5 `s_client -groups X25519MLKEM768` | one handshake; no malformed or mismatched shares |
+| Interoperability | the server completes TLS 1.3 with `X25519MLKEM768` when it is the only group offered | OpenSSL 3.5 `s_client -groups X25519MLKEM768` | one handshake; malformed shares are a separate check |
+| Rejects invalid hybrid key shares (warning) | an ML-KEM key with a coefficient of 4095 and a share one byte short both end the handshake | hand-built Go ClientHellos, with a valid share as control | two malformations only; see blind spot 1 |
+| Fresh key exchange per connection (warning) | a resumed connection runs a key exchange (no `psk_ke`) and the server's X25519 share changes between connections | two OpenSSL 3.5 connections, the second resuming the first's ticket with `-allow_no_dhe_kex` | two connections; no 0-RTT, ticket lifetime or rotation |
 | Classic fallback | a client without PQC still connects over TLS 1.3 | OpenSSL 3.0 client, default settings | OpenSSL implements more classical groups than most stacks; covered by the peer matrix |
 | No downgrade | a default OpenSSL 3.5 client gets the hybrid group | default `s_client` | honest peers only, no active attacker |
 | Key-share preference (warning) | a client that supports the hybrid but sends an X25519 key share first is asked for the hybrid | `s_client -groups X25519:X25519MLKEM768` | a policy choice (HelloRetryRequest cost), hence a warning |
@@ -104,21 +106,26 @@ errors fails.
 Ordered by how much we think they matter; the reviewer's view on the order
 is question 3.
 
-1. **No active or malformed inputs in live handshakes.** pqassay never
-   sends a hybrid key share with a malformed, missing or mismatched
-   component, so it does not show that an implementation fails closed
-   rather than continuing with the X25519 half alone. The IETF analysis of
-   hybrid ML-KEM in TLS (draft-usama-tls-risks-of-mlkem) lists this among
-   the implementation risks. Encapsulation key validation is covered only
-   by the optional known-answer tests.
-2. **Large and fragmented ClientHellos.** A hybrid ClientHello is about
-   1.5 KB and often spans two TCP segments; servers or proxies that read it
-   with one `recv` fail for real clients. pqassay's peers run on one Docker
-   network and do not force the split, so this class is not tested yet.
-   (`s_client -max_send_frag 512` splits the ClientHello into three
-   records; a probe built on it is on the backlog.)
-3. **One connection per probe.** Key reuse across connections, session
-   resumption with PSK and 0-RTT are not looked at.
+1. **Malformed inputs in live handshakes: partly covered.** Servers get an
+   ML-KEM encapsulation key with an out-of-range coefficient and a short
+   share; clients get a short ciphertext and an all-zero X25519 key
+   (`*.hybrid-share-validation`), and a client that retries with classical
+   groups only after such an error fails (`client.no-classical-retry`).
+   Not covered: shares whose ML-KEM and X25519 parts are each well formed
+   but inconsistent with the rest of the handshake, and malformed shares in
+   a HelloRetryRequest flow. The IETF analysis of hybrid ML-KEM in TLS
+   (draft-usama-tls-risks-of-mlkem) lists fail-open handling among the
+   implementation risks.
+2. **Large and fragmented ClientHellos: partly covered.** The Go peer
+   `go-split-clienthello` sends the ClientHello in two TCP segments, which
+   catches servers that read it with one `recv`
+   (`broken-clienthello-one-read`). Not covered: middleboxes and proxies
+   between real clients and the server, which pqassay never sees, and a
+   ClientHello split across several TLS records.
+3. **Few connections per probe.** In the server role, session resumption
+   (`psk_ke` versus `psk_dhe_ke`) and reuse of the server's ephemeral X25519
+   share across two connections are checked (`server.session-keys`). Not
+   looked at: 0-RTT, ticket lifetime and rotation, and key reuse by clients.
 4. **TLS 1.2** is reported but not judged.
 5. **Certificates:** ML-DSA is checked for the handshake signature only;
    chains, composite certificates and client certificates are not.
