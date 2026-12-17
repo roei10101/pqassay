@@ -98,6 +98,19 @@ pull request. They do not control the base branch.
   from, and otherwise builds it locally.
 - Base images are pinned by digest.
 
+### Third-party actions
+
+- Every third-party action, in `action.yml` and in this repository's
+  workflows, is pinned to a full commit SHA with the version in a comment, so
+  a moved tag cannot change code that runs in users' workflows.
+  `tests/test_workflows.py` fails on any unpinned `uses:`, and Dependabot
+  proposes updates weekly.
+- Every workflow sets a top-level `permissions:` block; jobs ask only for
+  what they need.
+- The OpenSSF Scorecard workflow (`.github/workflows/scorecard.yml`) checks
+  these practices weekly and on every push to `main`, and publishes the
+  result.
+
 ## Limits
 
 - **Active network attackers are not simulated.** The downgrade checks look

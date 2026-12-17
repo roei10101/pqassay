@@ -57,6 +57,30 @@ library picks the one each client supports. When this check fails, the
 failed fallback and peer matrix handshakes say that the certificate alone
 explains them. Servers without an ML-DSA certificate get no extra probe.
 
+### Policy: a required post-quantum group (optional)
+
+A team whose policy needs a specific group (for example ML-KEM-1024 under a
+CNSA 2.0-style policy, or a NIST-curve hybrid in a FIPS stack) names it with
+`require-group` in the `server:` or `client:` section. Allowed values:
+`X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`, `MLKEM768`,
+`MLKEM1024`. pqlitmus then adds one check per role, and the failure names the
+required and the negotiated group:
+
+| Check | Reference peer | Passes when |
+| --- | --- | --- |
+| Server: policy group | OpenSSL 3.5 client offering only the required group, then one offering the required group first (with its key share), `X25519MLKEM768` and `X25519` | both handshakes use the required group |
+| Client: policy group | OpenSSL 3.5 server accepting only the required group, then one accepting it, `X25519MLKEM768`, `X25519` and `P-256` and following the client's preference | the application connects and uses the required group both times |
+
+The second probe catches a server that accepts the policy group but lists it
+in a later tuple than `X25519MLKEM768`: OpenSSL then moves a client that
+prefers the policy group to `X25519MLKEM768` with a HelloRetryRequest. Put
+both hybrids in the first tuple, e.g. `SecP384r1MLKEM1024:X25519MLKEM768 /
+X25519:P-256`: policy clients get ML-KEM-1024, and browsers and other default
+clients keep `X25519MLKEM768`. The other checks are unchanged, so a server
+with only the policy group still fails interoperability with the clients
+that offer `X25519MLKEM768` only. A peer matrix row that negotiates the
+required group passes instead of warning.
+
 ### Peer matrix (application as a server)
 
 A server that works with OpenSSL can still fail real clients: TLS stacks
@@ -265,6 +289,7 @@ server:
   dockerfile: Dockerfile   # builds an image that starts your TLS server
   context: .
   port: 4433               # port the server listens on inside the container
+  # require-group: SecP384r1MLKEM1024   # optional policy group (see above)
 client:                    # optional; the client role
   dockerfile: Dockerfile.client
   context: .
@@ -554,6 +579,9 @@ workflow fails if any example's result differs from
 | `good-mldsa-dual-cert` | `X25519MLKEM768 / X25519:P-256`, ML-DSA-65 and ECDSA P-256 certificates | all pass; ML-DSA for clients that support it, ECDSA for the rest |
 | `broken-mldsa-only` | `X25519MLKEM768 / X25519:P-256`, only an ML-DSA-65 certificate | certificate fallback and OpenSSL 3.0 fallback fail; the Go and Java clients fail, rustls and BoringSSL connect |
 | `broken-nist-hybrid-only` | `SecP256r1MLKEM768 / X25519:P-256` | interop and downgrade fail, naming the accepted `SecP256r1MLKEM768`; the Go client gets it (warning), the rustls, Java 27 and BoringSSL clients fall back to `X25519` |
+| `policy-cnsa-good` | `SecP384r1MLKEM1024:X25519MLKEM768 / X25519:P-256`, `require-group: SecP384r1MLKEM1024` | all pass |
+| `policy-broken-missing-group` | `X25519MLKEM768 / X25519:P-256`, `require-group: SecP384r1MLKEM1024` | only the policy check fails |
+| `policy-broken-tuple-order` | `X25519MLKEM768 / SecP384r1MLKEM1024 / X25519:P-256`, `require-group: SecP384r1MLKEM1024` | only the policy check fails: a client preferring ML-KEM-1024 gets `X25519MLKEM768` |
 
 nginx (Ubuntu 26.04 package, system OpenSSL 3.5), configured with
 `ssl_ecdh_curve`:
@@ -576,6 +604,8 @@ Client role:
 | `client-broken-ignores-errors` | `X25519MLKEM768`, always exits 0 | fallback fails despite exit code 0 |
 | `client-broken-openssl-only-fallback` | `X25519MLKEM768:X448` | all OpenSSL checks pass; the Go and rustls servers without PQC are unreachable (only the peer matrix catches it) |
 | `client-broken-nist-hybrid-only` | `SecP256r1MLKEM768:X25519:P-256` | interop and downgrade fail, listing the groups the client offered; the Go server agrees on `SecP256r1MLKEM768` (warning), the rustls, Java 27 and BoringSSL servers fall back to `X25519` |
+| `client-policy-cnsa-good` | `SecP384r1MLKEM1024:X25519MLKEM768:X25519:P-256`, `require-group: SecP384r1MLKEM1024` | all pass; the Go server agrees on `SecP384r1MLKEM1024` (the policy group, so no warning) |
+| `client-policy-broken-not-preferred` | `X25519MLKEM768:SecP384r1MLKEM1024:X25519:P-256`, `require-group: SecP384r1MLKEM1024` | only the policy check fails: the client takes `X25519MLKEM768` when the server lets it choose |
 | `client-hostile-output` | `X25519MLKEM768`, prints text that tries to break out of the report and issue workflow commands | fallback fails; the text shows up only inside a code block |
 
 SSH server role (OpenSSH servers unless noted):
@@ -652,7 +682,8 @@ each):
 
 ## Known limitations
 
-- Only TLS 1.3 and only `X25519MLKEM768`; for SSH, only key exchange, with
+- Only TLS 1.3, and `X25519MLKEM768` unless `require-group` names another
+  group; for SSH, only key exchange, with
   OpenSSH, Go `x/crypto/ssh`, Dropbear, PuTTY (client only) and libssh as
   reference implementations.
 - For TLS 1.2 handshakes in the client role, the group is not reported.
@@ -669,8 +700,8 @@ each):
   OpenSSL 3.5 offers only `mldsa44`, `mldsa65` and `mldsa87` in TLS. Client
   certificates (mutual TLS) are not checked.
 - Not covered yet: liboqs as a peer, and ACVP vectors. Known-answer tests
-  cover ML-KEM-768 and X25519 only, and only for repositories that provide a
-  `kat:` harness.
+  cover ML-KEM-512, ML-KEM-768, ML-KEM-1024 and X25519, and only for
+  repositories that provide a `kat:` harness.
 
 ## License
 
