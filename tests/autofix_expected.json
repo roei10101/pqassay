@@ -320,6 +320,16 @@
         ]
       }
     ],
+    "openresty-broken-ecdh-curve": [
+      {
+        "path": "examples/openresty-broken-ecdh-curve/nginx.conf",
+        "line": 22,
+        "template": "nginx-ssl-ecdh-curve",
+        "new": [
+          "        ssl_ecdh_curve \"X25519MLKEM768 / X25519:prime256v1:secp384r1\";"
+        ]
+      }
+    ],
     "go-net-http-broken-curve-preferences": [
       {
         "path": "examples/go-net-http-broken-curve-preferences/main.go",
