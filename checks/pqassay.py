@@ -2078,6 +2078,11 @@ def check_client_downgrade(p: Probe) -> CheckResult:
 # Source hints
 # --------------------------------------------------------------------------
 
+# Where the reusable workflow (.github/workflows/pqassay.yml) checks out
+# pqassay itself, next to the calling repository's files.
+TOOL_CHECKOUT_DIR = ".pqassay-tool"
+
+
 def find_config_hints(root: Path, source_root: Path, limit: int = 15) -> list[str]:
     pattern = re.compile("|".join(CONFIG_HINT_PATTERNS))
     hints: list[str] = []
@@ -2087,6 +2092,9 @@ def find_config_hints(root: Path, source_root: Path, limit: int = 15) -> list[st
         # Never follow symlinks: in secure mode the tree comes from the pull
         # request and a link could point at files of the runner.
         if path.is_symlink() or not path.is_file() or ".git" in path.parts:
+            continue
+        # pqassay's own checkout when run from the reusable workflow.
+        if TOOL_CHECKOUT_DIR in path.relative_to(root).parts:
             continue
         if any(parent.is_symlink() for parent in path.parents if _inside(parent, root)):
             continue

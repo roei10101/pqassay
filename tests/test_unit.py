@@ -323,6 +323,16 @@ class SecureModeConfigTest(unittest.TestCase):
         hints = pqassay.find_config_hints(self.pr / "app", self.pr.resolve())
         self.assertEqual(hints, ["app/real.conf:1: Groups = X25519MLKEM768"])
 
+    def test_hints_skip_pqassays_own_checkout(self):
+        # The reusable workflow checks pqassay out next to the caller's files;
+        # its examples must not show up as the caller's configuration.
+        tool = self.pr / pqassay.TOOL_CHECKOUT_DIR / "examples"
+        tool.mkdir(parents=True)
+        (tool / "nginx.conf").write_text("ssl_ecdh_curve X25519;\n")
+        (self.pr / "nginx.conf").write_text("ssl_ecdh_curve X25519MLKEM768;\n")
+        hints = pqassay.find_config_hints(self.pr, self.pr.resolve())
+        self.assertEqual(hints, ["nginx.conf:1: ssl_ecdh_curve X25519MLKEM768;"])
+
 
 def probe_outputs():
     """Real tls-probe output lines captured from the Go, rustls and Java peers."""
