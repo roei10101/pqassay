@@ -158,9 +158,11 @@ each):
 
 | Example | Bug | Expected |
 | --- | --- | --- |
-| `kat-good` | none (Go standard library; ML-KEM-512 unsupported) | all 1655 vectors pass |
+| `kat-good` | none (Go standard library; ML-KEM-512 unsupported) | all 1749 vectors pass, the hybrid combiners included |
 | `kat-good-openssl` | none (C on OpenSSL 3.5.5, all three ML-KEM sizes) | all 2216 vectors pass |
 | `kat-broken-openssl-fixed-param-set` | the C wrapper always uses ML-KEM-768, whatever size is asked for | every ML-KEM-512 and ML-KEM-1024 check fails; ML-KEM-768 passes |
 | `kat-broken-seed-order` | ML-KEM seed read as z ‖ d instead of d ‖ z | key generation and decapsulation fail |
 | `kat-broken-no-modulus-check` | encapsulation keys reduced mod q instead of rejected | encapsulation fails (112 invalid keys accepted) |
 | `kat-broken-x25519-byte-order` | X25519 public keys read big-endian | X25519 fails |
+| `kat-broken-combiner-order` | TLS hybrid secret as X25519 ‖ ML-KEM instead of ML-KEM ‖ X25519 | both `X25519MLKEM768` combiner checks fail |
+| `kat-broken-ssh-sha3` | SSH hybrid secret hashed with SHA3-256 instead of SHA-256 | both `mlkem768x25519-sha256` combiner checks fail |

@@ -2672,8 +2672,9 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                      + " and ".join(ssh_roles))
     if cfg.kat is not None:
         import kat  # imported here: it imports this module
-        checks += kat.run_kat(app_images["kat"])
-        environment["kat_vectors"] = f"Wycheproof {kat.WYCHEPROOF_COMMIT[:12]}"
+        kat_checks = kat.run_kat(app_images["kat"])
+        checks += kat_checks
+        environment["kat_vectors"] = kat.vectors_label(kat_checks)
         scope.append("known-answer tests of ML-KEM-768 and X25519")
     if used_images:
         environment["reference_images"] = used_images
