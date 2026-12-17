@@ -38,8 +38,9 @@ First public version. Everything below is tested by an example in
 - Application as an SSH client: interoperability, classic fallback and
   preference for post-quantum against OpenSSH 10.2 and 8.9 servers, read from
   sshd's own log; the client's exit code must agree with it.
-- Peer matrix in both roles: Go `x/crypto/ssh` with and without ML-KEM, and
-  Dropbear 2025.89 and 2020.81.
+- Peer matrix in both roles: Go `x/crypto/ssh` with and without ML-KEM,
+  Dropbear 2025.89 and 2020.81, and libssh 0.12.2 and 0.11.3; PuTTY 0.83
+  `plink` as a client.
 
 ### Known-answer tests
 
