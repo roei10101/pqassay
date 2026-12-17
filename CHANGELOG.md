@@ -33,6 +33,11 @@ First public version. Everything below is tested by an example in
 - Invalid hybrid key shares: hand-built ClientHellos with an ML-KEM
   encapsulation key that fails the FIPS 203 check, and with a share one
   byte short, must end the handshake (warning; failure with `strict: true`).
+- The same in the client role: hand-built ServerHellos with a share one
+  byte short and with an all-zero X25519 key must end the handshake, and a
+  client that rejects them must not then connect again without the hybrid
+  group (a classical retry on error is an active downgrade). Both are
+  warnings, failures with `strict: true`.
 - Split ClientHello: a Go client sends its hybrid ClientHello in two TCP
   segments, catching servers and proxies that expect it from one read
   (the tldr.fail class of bugs, which hybrid ClientHellos of 1.5 KB and

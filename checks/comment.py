@@ -81,7 +81,7 @@ def main():
         print(f"::warning::pqlitmus could not write the PR comment (HTTP {exc.code}). "
               "Pull requests from forks get a read-only token; the report is in the "
               "job summary instead. To comment on them, see the fork comment "
-              "workflow in the README.")
+              "workflow in docs/usage.md.")
     except urllib.error.URLError as exc:
         print(f"::warning::pqlitmus could not reach the GitHub API: {exc.reason}")
     return 0
