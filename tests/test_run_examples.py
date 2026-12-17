@@ -65,6 +65,22 @@ class ShardTest(unittest.TestCase):
         self.assertNotIn("client.interop", text)
         self.assertLess(len(text), run_examples.MISMATCH_DETAIL_CHARS + 200)
 
+    def test_no_cache_without_a_builder(self):
+        from unittest import mock
+        with mock.patch.object(run_examples, "BUILDER", ""):
+            self.assertEqual(run_examples.cache_args("pqassay-example/x"), [])
+
+    def test_cache_is_scoped_per_example_and_never_fails_a_build(self):
+        from unittest import mock
+        with mock.patch.object(run_examples, "BUILDER", "builder-1"), \
+                mock.patch.object(run_examples, "CACHE", "gha"):
+            args = run_examples.cache_args("pqassay-example/kotlin-spring-boot-good")
+        self.assertEqual(args[:3], ["--builder", "builder-1", "--load"])
+        self.assertIn("type=gha,scope=example-kotlin-spring-boot-good", args)
+        cache_to = args[args.index("--cache-to") + 1]
+        self.assertIn("mode=max", cache_to)
+        self.assertIn("ignore-error=true", cache_to)
+
     def test_parse_shard(self):
         self.assertEqual(run_examples.parse_shard("2/4"), (2, 4))
         for bad in ("0/4", "5/4", "x", "1/0", "1"):
