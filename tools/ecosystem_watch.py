@@ -31,7 +31,7 @@ from typing import Callable
 
 ROOT = Path(__file__).resolve().parent.parent
 REF = ROOT / "reference"
-USER_AGENT = "pqlitmus-ecosystem-watch (https://github.com/roei10101/pqproof)"
+USER_AGENT = "pqlitmus-ecosystem-watch (https://github.com/roei10101/pqlitmus)"
 TIMEOUT_S = 30
 
 
