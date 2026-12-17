@@ -13,6 +13,7 @@ server:
   context: .
   port: 4433               # port the server listens on inside the container
   # require-group: SecP384r1MLKEM1024   # optional policy group (docs/checks.md)
+  # startup-timeout: 120   # optional; seconds to wait for the port (default 30)
 client:                    # optional; the client role
   dockerfile: Dockerfile.client
   context: .
@@ -32,6 +33,12 @@ At least one of `server`, `client`, `ssh-server`, `ssh-client` and `kat` is
 required. `dockerfile` and `context` default to `Dockerfile` and the directory
 of `pqlitmus.yml`; paths are relative to that directory and must stay inside
 the repository.
+`startup-timeout` (server roles only, 1 to 600 seconds, default 30) is how
+long pqlitmus waits for the application to accept TCP connections on `port`
+after its container starts; raise it for servers that take long to start,
+such as a JVM or one that loads data first. The checks themselves start only
+once the port accepts connections, so a higher value costs nothing when the
+server is quick.
 Unknown or repeated keys are errors, with a suggestion for likely typos, so a
 misspelled option never goes unnoticed.
 

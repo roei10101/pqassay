@@ -266,6 +266,10 @@ CLIENT_PEER_PROFILES = [
 ]
 PROBE_TIMEOUT_S = 30
 READY_TIMEOUT_S = 30
+# Upper bound for pqlitmus.yml "startup-timeout": long enough for a JVM or a
+# server that loads data on start, short enough that a server that never
+# listens still fails within the job's time.
+MAX_STARTUP_TIMEOUT_S = 600
 
 # Source patterns that usually configure TLS key exchange groups or SSH key
 # exchange methods. Used only to point the reader at likely relevant lines;
@@ -311,6 +315,9 @@ class RoleConfig:
     # TLS roles only: a post-quantum group the team's policy requires
     # (pqlitmus.yml "require-group"), e.g. SecP384r1MLKEM1024 for CNSA 2.0.
     require_group: str | None = None
+    # Server roles only: seconds to wait for the application to accept TCP
+    # connections after its container starts (pqlitmus.yml "startup-timeout").
+    startup_timeout: int = READY_TIMEOUT_S
 
 
 @dataclass
@@ -428,15 +435,26 @@ def _load_role(base: Path, root: Path, name: str, section: object,
         raise ConfigError(f"'{name}.require-group' must be one of {', '.join(POLICY_GROUPS)}, "
                           f"got {require_group!r}"
                           + (f" (did you mean '{close[0]}'?)" if close else ""))
+    startup_timeout = READY_TIMEOUT_S
+    if "startup-timeout" in section:
+        raw = section["startup-timeout"]
+        try:
+            startup_timeout = int(raw)
+        except ValueError:
+            raise ConfigError(f"'{name}.startup-timeout' must be a whole number of seconds, "
+                              f"got {raw!r}") from None
+        if not 1 <= startup_timeout <= MAX_STARTUP_TIMEOUT_S:
+            raise ConfigError(f"'{name}.startup-timeout' must be between 1 and "
+                              f"{MAX_STARTUP_TIMEOUT_S} seconds, got {startup_timeout}")
     return RoleConfig(dockerfile=dockerfile, context=context, port=port,
-                      require_group=require_group)
+                      require_group=require_group, startup_timeout=startup_timeout)
 
 
 TOP_LEVEL_KEYS = {"version", "server", "client", "ssh-server", "ssh-client", "kat", "strict"}
 # Keys of each section; schema/pqlitmus.schema.json must list the same.
-ROLE_KEYS = {"server": {"dockerfile", "context", "port", "require-group"},
+ROLE_KEYS = {"server": {"dockerfile", "context", "port", "require-group", "startup-timeout"},
              "client": {"dockerfile", "context", "require-group"},
-             "ssh-server": {"dockerfile", "context", "port"},
+             "ssh-server": {"dockerfile", "context", "port", "startup-timeout"},
              "ssh-client": {"dockerfile", "context"},
              "kat": {"dockerfile", "context"}}
 
@@ -1709,8 +1727,9 @@ def find_config_hints(root: Path, source_root: Path, limit: int = 15) -> list[st
 # Orchestration
 # --------------------------------------------------------------------------
 
-def wait_until_ready(network: str, probe_image: str, app: str, host: str, port: int) -> None:
-    deadline = time.monotonic() + READY_TIMEOUT_S
+def wait_until_ready(network: str, probe_image: str, app: str, host: str, port: int,
+                     timeout_s: int = READY_TIMEOUT_S) -> None:
+    deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         state = docker("inspect", "--format", "{{.State.Running}}", app, check=False)
         if state.stdout.strip() != "true":
@@ -1723,8 +1742,10 @@ def wait_until_ready(network: str, probe_image: str, app: str, host: str, port: 
         if proc.returncode == 0:
             return
         time.sleep(1)
+    hint = ("" if timeout_s >= MAX_STARTUP_TIMEOUT_S else
+            "; if it needs longer to start, raise 'startup-timeout' in pqlitmus.yml")
     raise InfraError(f"the application did not accept TCP connections on port {port} "
-                     f"within {READY_TIMEOUT_S} seconds")
+                     f"within {timeout_s} seconds{hint}")
 
 
 def _hardened_run_args() -> list[str]:
@@ -1757,7 +1778,7 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
         docker("run", "--detach", "--name", app, "--network", network,
                "--network-alias", host, *_hardened_run_args(), app_image, timeout=120)
         started = time.monotonic()
-        wait_until_ready(network, ref_image, app, host, role.port)
+        wait_until_ready(network, ref_image, app, host, role.port, role.startup_timeout)
         log(f"server role: application ready after {time.monotonic() - started:.1f}s")
         started = time.monotonic()
         interop = run_probe(network, ref_image, "reference", host, role.port,

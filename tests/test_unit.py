@@ -923,7 +923,10 @@ class ConfigSchemaTest(unittest.TestCase):
                {"version": 0, "server": {"dockerfile": "Dockerfile"}},
                {"version": 0, "client": {"port": 4433}},
                {"version": 0, "strict": "yes", "client": {}},
-               {"version": 0, "sever": {"port": 1}}]
+               {"version": 0, "sever": {"port": 1}},
+               {"version": 0, "server": {"port": 1, "startup-timeout": 0}},
+               {"version": 0, "server": {"port": 1, "startup-timeout": 601}},
+               {"version": 0, "client": {"startup-timeout": 60}}]
         for data in bad:
             self.assertNotEqual(self.validate(data, self.schema), [], data)
 
@@ -1022,6 +1025,58 @@ class ConfigTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StartupTimeoutTest(unittest.TestCase):
+    """pqlitmus.yml "startup-timeout" for slow-starting servers."""
+
+    def config(self, text):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "Dockerfile").write_text("FROM scratch\n")
+            path = Path(d) / "pqlitmus.yml"
+            path.write_text(text)
+            return pqlitmus.load_config(path)
+
+    def error(self, text):
+        with self.assertRaises(pqlitmus.ConfigError) as ctx:
+            self.config(text)
+        return str(ctx.exception)
+
+    def test_default_and_explicit_values(self):
+        cfg = self.config("version: 0\nserver:\n  port: 1\nssh-server:\n  port: 2\n"
+                          "  startup-timeout: 120\n")
+        self.assertEqual(cfg.server.startup_timeout, pqlitmus.READY_TIMEOUT_S)
+        self.assertEqual(cfg.ssh_server.startup_timeout, 120)
+        cfg = self.config("version: 0\nserver:\n  port: 1\n  startup-timeout: 600\n")
+        self.assertEqual(cfg.server.startup_timeout, 600)
+
+    def test_invalid_values_name_the_field(self):
+        self.assertEqual(self.error("version: 0\nserver:\n  port: 1\n  startup-timeout: 2m\n"),
+                         "'server.startup-timeout' must be a whole number of seconds, got '2m'")
+        self.assertEqual(self.error("version: 0\nssh-server:\n  port: 1\n  startup-timeout: 0\n"),
+                         "'ssh-server.startup-timeout' must be between 1 and 600 seconds, got 0")
+        self.assertIn("between 1 and 600",
+                      self.error("version: 0\nserver:\n  port: 1\n  startup-timeout: 601\n"))
+
+    def test_only_server_roles_accept_it(self):
+        for role in ("client", "ssh-client", "kat"):
+            self.assertIn(f"unknown keys in '{role}': 'startup-timeout'",
+                          self.error(f"version: 0\n{role}:\n  startup-timeout: 60\n"))
+
+    def test_timeout_message_points_to_the_setting(self):
+        import subprocess
+        from unittest import mock
+
+        def fake_docker(*args, **kwargs):
+            return subprocess.CompletedProcess(args, 0, "true\n", "")
+        with mock.patch.object(pqlitmus, "docker", fake_docker):
+            with self.assertRaises(pqlitmus.InfraError) as ctx:
+                pqlitmus.wait_until_ready("net", "img", "app", "host", 8443, timeout_s=0)
+        self.assertEqual(str(ctx.exception),
+                         "the application did not accept TCP connections on port 8443 within "
+                         "0 seconds; if it needs longer to start, raise 'startup-timeout' in "
+                         "pqlitmus.yml")
 
 
 class PolicyGroupTest(unittest.TestCase):
