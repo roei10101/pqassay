@@ -9,6 +9,10 @@ section of a version as its release notes, so every release needs one.
 
 ### Added
 
+- MCP server (`mcp-server/pqassay_mcp.py`): AI coding agents run the full
+  check matrix from their editor before opening a pull request. Tools
+  `pqassay_check`, `pqassay_explain` and `pqassay_check_endpoint`; paths are
+  confined to the workspace. See docs/mcp.md.
 - docs/ai-agents.md: gating post-quantum migrations written by AI coding
   agents (required check in secure mode, CODEOWNERS on the gate, an
   instruction-file snippet) and the mistakes that pass local tests, each
