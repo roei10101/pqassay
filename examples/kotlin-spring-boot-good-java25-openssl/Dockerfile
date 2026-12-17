@@ -6,6 +6,10 @@
 ARG PQASSAY_BASE_REGISTRY=mirror.gcr.io/library
 FROM ${PQASSAY_BASE_REGISTRY}/maven:3.10.3-eclipse-temurin-27@sha256:d83a21e811015316979636601b39ad091a98b3dd544268e4ebb3521401daa6b4 AS build
 WORKDIR /src
+# Maven Central answers 429 when many builds share an address (CI runners).
+# Maven retries 429 and 503 after the delay the server asks for; three
+# retries (the default) were not enough there, so allow ten.
+ENV MAVEN_ARGS="-Daether.transport.http.retryHandler.count=10"
 COPY pom.xml ./
 RUN mvn -q -B dependency:go-offline
 COPY src ./src
