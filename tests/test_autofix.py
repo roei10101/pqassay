@@ -328,6 +328,8 @@ class ImageBumpTest(unittest.TestCase):
         self.assertEqual(f("node", "24-bookworm-slim"), "24-trixie-slim")
         self.assertIsNone(f("php", "8.5-apache"))
         self.assertIsNone(f("x", "notbookwormish"))
+        # OpenResty bundles its own OpenSSL; trixie would change nothing.
+        self.assertIsNone(f("openresty", "1.31.9.1-2-bookworm"))
 
     def test_temurin_25(self):
         f = image_bump.temurin_25
