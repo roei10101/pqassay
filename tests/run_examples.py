@@ -44,39 +44,11 @@ def parallel(func, items):
         return list(pool.map(func, items))
 
 
-# In CI, example images are built with a BuildKit builder whose layer cache
-# is kept in the GitHub Actions cache (see the examples-group job of
-# .github/workflows/self-test.yml). Without it every run downloaded every
-# example's dependencies again (Maven, npm, cargo, ...), which is slow and
-# got the runs rate-limited by public registries.
-BUILDER = os.environ.get("PQASSAY_TEST_BUILDER", "")
-CACHE = os.environ.get("PQASSAY_TEST_CACHE", "gha")
-
-
-def cache_args(tag):
-    """docker build arguments for the example build cache, [] without one.
-    Each example has its own cache scope, so examples do not evict each
-    other's layers within a run. Writing the cache must never fail a build
-    (ignore-error): the cache only saves time."""
-    if not BUILDER:
-        return []
-    scope = "example-" + tag.rsplit("/", 1)[-1]
-    if CACHE == "gha":
-        cache_from = f"type=gha,scope={scope}"
-        cache_to = f"type=gha,scope={scope},mode=max,ignore-error=true"
-    else:  # a local directory, for trying the cache outside GitHub Actions
-        cache_from = f"type=local,src={CACHE}/{scope}"
-        cache_to = f"type=local,dest={CACHE}/{scope},mode=max,ignore-error=true"
-    # --load: a docker-container builder keeps its result to itself unless
-    # told to load it into the Docker daemon, where pqassay runs it.
-    return ["--builder", BUILDER, "--load", "--cache-from", cache_from, "--cache-to", cache_to]
-
-
 def build(tag, context):
     # Same build path as the runner: retries other base-image registries on
     # registry errors and prints the build log on failure.
     try:
-        pqassay.build_image(tag, context, extra_args=cache_args(tag))
+        pqassay.build_image(tag, context)
         return None
     except pqassay.InfraError as exc:
         return f"docker build failed for {tag}:\n{exc}"
@@ -149,7 +121,11 @@ def main(argv=None):
     ap.add_argument("--shard", default="1/1", metavar="I/N",
                     help="run only the I-th of N equal parts of the selected examples, "
                          "so a large group can be split across CI jobs (default: 1/1)")
+    ap.add_argument("--only", default="", metavar="NAME[,NAME...]",
+                    help="run only these examples (directory names under examples/); "
+                         "the self-test uses it on pull requests that change only examples")
     args = ap.parse_args(argv)
+    only = {name for name in args.only.split(",") if name}
     try:
         shard, shards = parse_shard(args.shard)
     except ValueError as exc:
@@ -171,9 +147,16 @@ def main(argv=None):
         return 1
     if args.group != "all":
         configs = [c for c in configs if GROUPS[args.group] in config_sections(c)]
+    if only:
+        unknown = only - {c.parent.name for c in configs}
+        if unknown:
+            print(f"--only names examples with no config in group {args.group}: {sorted(unknown)}")
+            return 1
+        configs = [c for c in configs if c.parent.name in only]
     configs = select_shard(configs, shard, shards)
     examples = sorted({c.parent.name for c in configs})
-    say(f"group {args.group}, shard {shard}/{shards}: {len(configs)} configs, "
+    say(f"group {args.group}, shard {shard}/{shards}"
+        f"{', only ' + ','.join(sorted(only)) if only else ''}: {len(configs)} configs, "
         f"{len(examples)} example images")
 
     started = time.monotonic()

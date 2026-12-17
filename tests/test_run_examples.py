@@ -1,6 +1,5 @@
 """Sharding of the end-to-end examples (tests/run_examples.py --shard)."""
 
-import re
 import sys
 import unittest
 from pathlib import Path
@@ -8,6 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tests"))
 import run_examples  # noqa: E402
+import select_examples  # noqa: E402
 
 
 class ShardTest(unittest.TestCase):
@@ -37,12 +37,12 @@ class ShardTest(unittest.TestCase):
                   for i in range(1, 5)]
         self.assertLessEqual(max(counts) - min(counts), 1, counts)
 
-    def test_the_workflow_runs_every_shard_of_every_group(self):
-        text = (ROOT / ".github" / "workflows" / "self-test.yml").read_text()
-        entries = re.findall(r"\{group: ([a-z-]+), shard: (\d+)/(\d+)\}", text)
+    def test_the_full_run_has_every_shard_of_every_group(self):
         by_group = {}
-        for group, index, count in entries:
-            by_group.setdefault(group, set()).add((int(index), int(count)))
+        for entry in select_examples.FULL_MATRIX:
+            index, count = entry["shard"].split("/")
+            by_group.setdefault(entry["group"], set()).add((int(index), int(count)))
+            self.assertEqual(entry["only"], "")
         self.assertEqual(set(by_group), set(run_examples.GROUPS))
         for group, shards in by_group.items():
             counts = {count for _, count in shards}
@@ -64,22 +64,6 @@ class ShardTest(unittest.TestCase):
         self.assertIn("TLS connection failed: timed out", text)
         self.assertNotIn("client.interop", text)
         self.assertLess(len(text), run_examples.MISMATCH_DETAIL_CHARS + 200)
-
-    def test_no_cache_without_a_builder(self):
-        from unittest import mock
-        with mock.patch.object(run_examples, "BUILDER", ""):
-            self.assertEqual(run_examples.cache_args("pqassay-example/x"), [])
-
-    def test_cache_is_scoped_per_example_and_never_fails_a_build(self):
-        from unittest import mock
-        with mock.patch.object(run_examples, "BUILDER", "builder-1"), \
-                mock.patch.object(run_examples, "CACHE", "gha"):
-            args = run_examples.cache_args("pqassay-example/kotlin-spring-boot-good")
-        self.assertEqual(args[:3], ["--builder", "builder-1", "--load"])
-        self.assertIn("type=gha,scope=example-kotlin-spring-boot-good", args)
-        cache_to = args[args.index("--cache-to") + 1]
-        self.assertIn("mode=max", cache_to)
-        self.assertIn("ignore-error=true", cache_to)
 
     def test_parse_shard(self):
         self.assertEqual(run_examples.parse_shard("2/4"), (2, 4))
