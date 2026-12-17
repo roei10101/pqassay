@@ -166,6 +166,21 @@ class TemplateTest(unittest.TestCase):
         [c] = self.changes("server.c", '#define TLS_GROUPS "X25519:P-256"\n')
         self.assertEqual(c.new, ['#define TLS_GROUPS "X25519MLKEM768 / X25519:P-256"'])
 
+    def test_perl_ssl_ecdh_curve(self):
+        [c] = self.changes("server.pl", "my %o = (SSL_ecdh_curve => 'X25519:prime256v1');\n")
+        self.assertEqual(c.template, "perl-ssl-ecdh-curve")
+        self.assertEqual(c.new, ["my %o = (SSL_ecdh_curve => 'X25519MLKEM768 / X25519:prime256v1');"])
+        self.assertEqual(c.alternative, ["my %o = (SSL_ecdh_curve => 'X25519MLKEM768:X25519:prime256v1');"])
+        # A single curve becomes a list (it has a ":", so IO::Socket::SSL
+        # passes it to SSL_CTX_set1_groups_list); quoted keys work too.
+        [c] = self.changes("Server.pm", '    "SSL_ecdh_curve" => "prime256v1",\n')
+        self.assertEqual(c.new, ['    "SSL_ecdh_curve" => "X25519MLKEM768 / X25519:prime256v1",'])
+        # Already hybrid, a variable, or "auto": left alone.
+        for line in ("SSL_ecdh_curve => 'X25519MLKEM768:X25519',", "SSL_ecdh_curve => $c,",
+                     "SSL_ecdh_curve => 'auto',"):
+            with self.subTest(line=line):
+                self.assertEqual(self.changes("server.pl", line + "\n"), [])
+
     def test_haproxy_bind_line(self):
         [c] = self.changes("haproxy.cfg", "    bind :443 ssl crt /x.pem curves X25519:P-256 alpn h2\n")
         self.assertEqual(c.new, ["    bind :443 ssl crt /x.pem curves X25519MLKEM768/X25519:P-256 alpn h2"])

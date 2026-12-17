@@ -143,7 +143,7 @@ on the command line). It knows the key exchange settings of nginx
 `curves` on a `bind` line), `openssl.cnf` (`Groups =`), Caddy (`curves`),
 Envoy (`ecdh_curves`), Traefik and Go (`curvePreferences`,
 `CurvePreferences`), Node (`ecdhCurve`), Python (`set_ecdh_curve`,
-`set_groups`), Java (`jdk.tls.namedGroups`), Erlang/Elixir
+`set_groups`), Perl (`SSL_ecdh_curve`), Java (`jdk.tls.namedGroups`), Erlang/Elixir
 (`supported_groups`), OpenSSL group lists in C (`#define ...GROUPS`,
 `SSL_CTX_set1_groups_list`) and OpenSSH (`KexAlgorithms`, `-o
 KexAlgorithms=`).

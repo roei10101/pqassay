@@ -69,6 +69,8 @@ section of a version as its release notes, so every release needs one.
   `suggest-fixes` (default `"true"`), `--suggest-fixes` on the command line,
   `fixes` in the JSON result. Nothing is ever committed.
 - Examples `nginx-broken-conf-command` and `openssl-cnf-broken-groups`.
+- Verified fixes for Perl IO::Socket::SSL `SSL_ecdh_curve` (verified end to
+  end on `perl-io-socket-ssl-broken-ecdh-curve`).
 
 ### Fixed
 

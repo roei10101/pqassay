@@ -3,6 +3,7 @@
   "verify": {
     "nginx-broken-old-curves": "verified",
     "nginx-broken-conf-command": "verified",
+    "perl-io-socket-ssl-broken-ecdh-curve": "verified",
     "openssl-cnf-broken-groups": "verified",
     "php-apache-broken-curves": "verified",
     "haproxy-broken-curves": "verified",
@@ -345,6 +346,16 @@
         "template": "python-set-ecdh-curve",
         "new": [
           "    ctx.set_groups(\"X25519MLKEM768 / X25519:prime256v1\")"
+        ]
+      }
+    ],
+    "perl-io-socket-ssl-broken-ecdh-curve": [
+      {
+        "path": "examples/perl-io-socket-ssl-broken-ecdh-curve/server.pl",
+        "line": 13,
+        "template": "perl-ssl-ecdh-curve",
+        "new": [
+          "my %tls_groups = (SSL_ecdh_curve => 'X25519MLKEM768 / X25519:prime256v1:secp384r1');"
         ]
       }
     ],
