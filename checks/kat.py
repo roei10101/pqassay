@@ -5,7 +5,10 @@ secret than the reference peers. They cannot catch bugs that honest peers
 never trigger: an encapsulation key that should have been rejected, a
 modified ciphertext that must be answered by implicit rejection, a low-order
 X25519 public key. Those need known-answer tests: fixed inputs with known
-outputs, here from Project Wycheproof (kat/vectors/wycheproof).
+outputs, here from Project Wycheproof (kat/vectors/wycheproof). The way the
+hybrids join the two secrets (X25519MLKEM768 in TLS, mlkem768x25519-sha256 in
+SSH) has its own vectors in kat/vectors/combiner, with every expected value
+computed by OpenSSL 3.5 (tools/gen_combiner_vectors.py).
 
 pqassay never computes any of these values itself. The application exposes
 the code under test through a small harness program (the `kat:` section of
@@ -23,6 +26,7 @@ from pathlib import Path
 import pqassay as core
 
 VECTOR_DIR = Path(__file__).resolve().parent.parent / "kat" / "vectors" / "wycheproof"
+COMBINER_DIR = VECTOR_DIR.parent / "combiner"
 WYCHEPROOF_COMMIT = "cb2308fa39a7451e03405ef4796d62dc9924d82d"
 HARNESS_TIMEOUT_S = 120
 # Mismatches listed per check in the report.
@@ -40,6 +44,8 @@ class KatSuite:
     inputs: dict[str, str]      # request field -> Wycheproof test field
     outputs: dict[str, str]     # response field -> Wycheproof test field
     why: str
+    source: str = "wycheproof"  # wycheproof | combiner (the vector directory)
+    group: str = ""             # only this testGroups type, if set
 
 
 def mlkem_suites(size: int) -> list[KatSuite]:
@@ -87,21 +93,68 @@ SUITES = [
 ]
 
 
+def combiner_suites(op: str, file: str, name: str, secret: str) -> list[KatSuite]:
+    """The two checks of one hybrid combiner: the client side (decapsulation)
+    and the server side (encapsulation)."""
+    refuse = ("It must also refuse low-order X25519 public keys (the X25519 secret is all "
+              "zero; RFC 8446 section 7.4.2, RFC 8731 section 3) and shares of the wrong "
+              "length.")
+    return [
+        KatSuite(
+            id=f"{op}-decaps", file=file, op=f"{op}.decaps", source="combiner",
+            group="HybridDecaps", title=f"{name} combiner, client side (OpenSSL 3.5 vectors)",
+            inputs={"seed": "seed", "x25519_private": "x25519_private", "share": "share"},
+            outputs={"k": "k"},
+            why=f"The client splits the server's share into the ML-KEM-768 ciphertext and the "
+                f"X25519 public key, in that order, and the shared secret is {secret}. A "
+                f"swapped order or a different hash gives a secret no other implementation "
+                f"derives. A modified ML-KEM ciphertext must give the implicit-rejection "
+                f"secret, not an error. {refuse}"),
+        KatSuite(
+            id=f"{op}-encaps", file=file, op=f"{op}.encaps", source="combiner",
+            group="HybridEncaps", title=f"{name} combiner, server side (OpenSSL 3.5 vectors)",
+            inputs={"client_share": "client_share", "m": "m",
+                    "x25519_private": "x25519_private"},
+            outputs={"server_share": "server_share", "k": "k"},
+            why=f"The server splits the client's share into the ML-KEM-768 encapsulation key "
+                f"and the X25519 public key, answers with the ML-KEM ciphertext followed by its "
+                f"X25519 public key, and the shared secret is {secret}. {refuse} Encapsulation "
+                f"keys that fail the FIPS 203 modulus check must be refused."),
+    ]
+
+
+SUITES += [
+    *combiner_suites("x25519mlkem768", "x25519mlkem768_test.json", "TLS X25519MLKEM768",
+                     "the ML-KEM-768 secret followed by the X25519 secret"),
+    *combiner_suites("mlkem768x25519-sha256", "mlkem768x25519_sha256_test.json",
+                     "SSH mlkem768x25519-sha256",
+                     "SHA-256 of the ML-KEM-768 secret followed by the X25519 secret "
+                     "(RFC 10042)"),
+]
+
+
 class VectorError(core.InfraError):
     """A vendored vector file is missing or does not match SHA256SUMS."""
 
 
-def load_vectors(directory: Path = VECTOR_DIR) -> dict[str, dict]:
+def load_vectors(directory: Path = VECTOR_DIR,
+                 combiner_directory: Path = COMBINER_DIR) -> dict[str, dict]:
     """Load the vector files, refusing any that do not match SHA256SUMS."""
-    sums = {}
-    for line in (directory / "SHA256SUMS").read_text().splitlines():
-        digest, name = line.split(maxsplit=1)
-        sums[name.lstrip("*")] = digest
+    directories = {"wycheproof": directory, "combiner": combiner_directory}
+    sums: dict[str, dict[str, str]] = {}
+    for source, path in directories.items():
+        sums[source] = {}
+        for line in (path / "SHA256SUMS").read_text().splitlines():
+            digest, name = line.split(maxsplit=1)
+            sums[source][name.lstrip("*")] = digest
     vectors = {}
     for suite in SUITES:
-        data = (directory / suite.file).read_bytes()
-        if hashlib.sha256(data).hexdigest() != sums.get(suite.file):
-            raise VectorError(f"{suite.file} does not match kat/vectors/wycheproof/SHA256SUMS")
+        if suite.file in vectors:
+            continue
+        data = (directories[suite.source] / suite.file).read_bytes()
+        if hashlib.sha256(data).hexdigest() != sums[suite.source].get(suite.file):
+            raise VectorError(
+                f"{suite.file} does not match kat/vectors/{suite.source}/SHA256SUMS")
         vectors[suite.file] = json.loads(data)
     return vectors
 
@@ -121,6 +174,8 @@ def build_cases(vectors: dict[str, dict]) -> list[KatCase]:
     cases = []
     for suite in SUITES:
         for group in vectors[suite.file]["testGroups"]:
+            if suite.group and group.get("type") != suite.group:
+                continue
             for test in group["tests"]:
                 rid = f"{suite.id}/{test['tcId']}"
                 request = {"id": rid, "op": suite.op}
@@ -198,8 +253,13 @@ def evaluate(suite: KatSuite, cases: list[KatCase], responses: dict[str, dict],
     verdicts = [(c, judge(c, responses.get(c.request["id"]))) for c in own]
     if all(v == "unsupported" for _, v in verdicts):
         return None
-    probe = KatProbe(peer="wycheproof", peer_version=f"Wycheproof {WYCHEPROOF_COMMIT[:12]}",
-                     peer_desc=f"Wycheproof `{suite.file}`", tested=len(own),
+    if suite.source == "combiner":
+        peer, version = "combiner", "OpenSSL 3.5 combiner vectors"
+        desc = f"pqassay combiner vectors `{suite.file}` (expected values from OpenSSL 3.5)"
+    else:
+        peer, version = "wycheproof", f"Wycheproof {WYCHEPROOF_COMMIT[:12]}"
+        desc = f"Wycheproof `{suite.file}`"
+    probe = KatProbe(peer=peer, peer_version=version, peer_desc=desc, tested=len(own),
                      app_exit=app_exit, app_output=app_output)
     bad = [(c, v) for c, v in verdicts if v is not None]
     probe.handshake_ok = any(responses.get(c.request["id"]) for c in own)
@@ -231,6 +291,14 @@ def evaluate(suite: KatSuite, cases: list[KatCase], responses: dict[str, dict],
 def _asdict(probe: KatProbe) -> dict:
     from dataclasses import asdict
     return asdict(probe)
+
+
+def vectors_label(checks: list[core.CheckResult]) -> str:
+    """The vector sets a run used, for the report's environment section."""
+    label = f"Wycheproof {WYCHEPROOF_COMMIT[:12]}"
+    if any(c.probe.get("peer") == "combiner" for c in checks):
+        label += " and OpenSSL 3.5 combiner vectors"
+    return label
 
 
 def run_kat(app_image: str) -> list[core.CheckResult]:

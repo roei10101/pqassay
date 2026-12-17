@@ -71,6 +71,49 @@ def upstream_tag(config):
     return f"pqassay-example/{config_key(config).replace('/', '-').lower()}-upstream"
 
 
+def parse_shard(text):
+    """'I/N' -> (I, N), with 1 <= I <= N."""
+    try:
+        index, count = (int(part) for part in text.split("/"))
+    except ValueError:
+        raise ValueError(f"--shard must look like 2/3, not {text!r}") from None
+    if not 1 <= index <= count:
+        raise ValueError(f"--shard {text}: need 1 <= I <= N")
+    return index, count
+
+
+def select_shard(configs, index, count):
+    """The configs of the index-th of count shards. Shards split by example
+    directory, so an example's image is built in one job only, and go round
+    robin over the sorted names, which spreads examples of one stack (and
+    their slow builds, such as rust-* or swift-*) over different jobs.
+    Every config is in exactly one shard."""
+    examples = sorted({c.parent.name for c in configs})
+    mine = set(examples[index - 1::count])
+    return [c for c in configs if c.parent.name in mine]
+
+
+MISMATCH_DETAIL_CHARS = 2000
+
+
+def mismatch_details(result, want):
+    """What pqassay said about each check whose status differs from the
+    expected one, so a red CI log shows why (a peer's error, the
+    application's output) without rerunning the example."""
+    lines = []
+    for check in result.get("checks", []):
+        if want.get(check["id"]) == check["status"]:
+            continue
+        text = "\n".join(part for part in (check.get("summary", ""), check.get("details", ""))
+                         if part).strip()
+        if len(text) > MISMATCH_DETAIL_CHARS:
+            text = text[:MISMATCH_DETAIL_CHARS] + " ..."
+        lines.append(f"     {check['id']} is {check['status']}, expected "
+                     f"{want.get(check['id'], 'absent')}:")
+        lines += [f"       {line}" for line in text.splitlines()]
+    return lines
+
+
 def config_sections(config):
     return set(pqassay.parse_config_text(config.read_text()))
 
@@ -79,7 +122,14 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--group", choices=["all", *GROUPS], default="all",
                     help="run only the examples of one role (default: all)")
+    ap.add_argument("--shard", default="1/1", metavar="I/N",
+                    help="run only the I-th of N equal parts of the selected examples, "
+                         "so a large group can be split across CI jobs (default: 1/1)")
     args = ap.parse_args(argv)
+    try:
+        shard, shards = parse_shard(args.shard)
+    except ValueError as exc:
+        ap.error(str(exc))
     expected = {k: v for k, v in json.loads((ROOT / "tests" / "expected.json").read_text()).items()
                 if not k.startswith("_")}
     configs = sorted((ROOT / "examples").glob("*/pqassay*.yml"))
@@ -95,8 +145,10 @@ def main(argv=None):
         return 1
     if args.group != "all":
         configs = [c for c in configs if GROUPS[args.group] in config_sections(c)]
+    configs = select_shard(configs, shard, shards)
     examples = sorted({c.parent.name for c in configs})
-    say(f"group {args.group}: {len(configs)} configs, {len(examples)} example images")
+    say(f"group {args.group}, shard {shard}/{shards}: {len(configs)} configs, "
+        f"{len(examples)} example images")
 
     started = time.monotonic()
     # Reference peers: pulled from GHCR when an image built from exactly
@@ -174,6 +226,7 @@ def main(argv=None):
             if not ok:
                 lines += [f"     expected exit={want['exit']} {want['checks']}",
                           result.get("error", "")]
+                lines += mismatch_details(result, want["checks"])
             say("\n".join(lines))
             return ok
 

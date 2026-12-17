@@ -293,6 +293,7 @@ HINT_FILE_NAMES = {"Dockerfile", "sshd_config", "ssh_config", "Caddyfile"}
 HINT_FILE_SUFFIXES = {
     ".c", ".h", ".cc", ".cpp", ".hpp", ".go", ".rs", ".py", ".java", ".kt",
     ".js", ".mjs", ".cjs", ".ts", ".rb", ".php", ".cs", ".ex", ".exs", ".erl",
+    ".pl", ".pm",
     ".conf", ".cnf", ".cfg", ".ini",
     ".yml", ".yaml", ".toml", ".json", ".sh", ".env",
 }
@@ -2631,12 +2632,18 @@ def make_server_certificate(ref_image: str, server_dir: Path, ca_dir: Path) -> N
                   "--volume", f"{tmp}:/ca", "--volume", f"{server_dir}:/out", ref_image]
         docker(*run_as, "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
                "-nodes", "-keyout", "/ca/ca-key.pem", "-out", "/ca/ca.pem", "-days", "2",
-               "-subj", "/CN=pqassay throwaway test CA", timeout=60)
+               "-subj", "/CN=pqassay throwaway test CA",
+               # Python 3.13+ verifies with VERIFY_X509_STRICT by default,
+               # which rejects a CA certificate without a key usage
+               # extension ("CA cert does not include key usage extension").
+               "-addext", "basicConstraints=critical,CA:TRUE",
+               "-addext", "keyUsage=critical,keyCertSign,cRLSign", timeout=60)
         docker(*run_as, "req", "-x509", "-CA", "/ca/ca.pem", "-CAkey", "/ca/ca-key.pem",
                "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
                "-keyout", "/out/key.pem", "-out", "/out/cert.pem", "-days", "2",
                "-subj", f"/CN={SERVER_HOST}", "-addext", f"subjectAltName=DNS:{SERVER_HOST}",
                "-addext", "basicConstraints=critical,CA:FALSE",
+               "-addext", "keyUsage=critical,digitalSignature",
                "-addext", "extendedKeyUsage=serverAuth", timeout=60)
         (ca_dir / "ca.pem").write_bytes((Path(tmp) / "ca.pem").read_bytes())
     (server_dir / "key.pem").chmod(0o644)  # read by the peer containers' own users
@@ -2816,8 +2823,9 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                      + " and ".join(ssh_roles))
     if cfg.kat is not None:
         import kat  # imported here: it imports this module
-        checks += kat.run_kat(app_images["kat"])
-        environment["kat_vectors"] = f"Wycheproof {kat.WYCHEPROOF_COMMIT[:12]}"
+        kat_checks = kat.run_kat(app_images["kat"])
+        checks += kat_checks
+        environment["kat_vectors"] = kat.vectors_label(kat_checks)
         scope.append("known-answer tests of ML-KEM-768 and X25519")
     if used_images:
         environment["reference_images"] = used_images

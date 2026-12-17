@@ -18,6 +18,15 @@ section of a version as its release notes, so every release needs one.
   `proxy-broken-upstream-groups` (nginx with
   `proxy_ssl_conf_command Groups X25519:P-256` in front of an application
   that accepts only `X25519MLKEM768`).
+- Known-answer tests of the hybrid combiners (`kat:` harness, issue #38):
+  TLS `X25519MLKEM768` and SSH `mlkem768x25519-sha256`, client and server
+  side. 47 vectors each, with every expected value from OpenSSL 3.5's own
+  hybrid KEM (`tools/gen_combiner_vectors.py`). The broken examples
+  `kat-broken-combiner-order` and `kat-broken-ssh-sha3` fail them.
+- MCP server (`mcp-server/pqassay_mcp.py`): AI coding agents run the full
+  check matrix from their editor before opening a pull request. Tools
+  `pqassay_check`, `pqassay_explain` and `pqassay_check_endpoint`; paths are
+  confined to the workspace. See docs/mcp.md.
 - docs/ai-agents.md: gating post-quantum migrations written by AI coding
   agents (required check in secure mode, CODEOWNERS on the gate, an
   instruction-file snippet) and the mistakes that pass local tests, each
@@ -67,6 +76,13 @@ section of a version as its release notes, so every release needs one.
 - A build step that crashes with SIGSEGV (exit code 139) is retried once.
   The Swift toolchain occasionally crashed this way on loaded CI runners,
   which turned a correct migration into an error report.
+- The pull request comment is shortened (at a line break, with open code
+  blocks and `<details>` closed) when the report exceeds GitHub's 65,536
+  character limit, instead of failing to post. The monitoring issue uses the
+  same shortening.
+- A comment that someone else started with pqassay's marker can no longer
+  keep the report off a pull request: comments written by a bot are updated
+  first, and one the token cannot edit is skipped.
 
 ## [0.1.1] - 2026-12-17
 
