@@ -745,13 +745,16 @@ BUILD_CRASH_RETRIES = 1
 
 
 def build_image(tag: str, context: Path, dockerfile: Path | None = None,
-                target: str | None = None, build_args: dict[str, str] | None = None) -> None:
+                target: str | None = None, build_args: dict[str, str] | None = None,
+                build_contexts: dict[str, Path] | None = None) -> None:
     """docker build, retrying on registry errors, package mirror syncs and a
-    crashed build step."""
+    crashed build step. build_contexts are named contexts (docker build
+    --build-context NAME=DIR); one with a stage's name replaces that stage."""
     sync_retries = crash_retries = 0
     while True:
         try:
-            return _build_image_once(tag, context, dockerfile, target, build_args)
+            return _build_image_once(tag, context, dockerfile, target, build_args,
+                                     build_contexts)
         except InfraError as exc:
             if MIRROR_SYNC_RE.search(str(exc)) and sync_retries < MIRROR_SYNC_RETRIES:
                 sync_retries += 1
@@ -766,7 +769,8 @@ def build_image(tag: str, context: Path, dockerfile: Path | None = None,
 
 
 def _build_image_once(tag: str, context: Path, dockerfile: Path | None,
-                      target: str | None, build_args: dict[str, str] | None = None) -> None:
+                      target: str | None, build_args: dict[str, str] | None = None,
+                      build_contexts: dict[str, Path] | None = None) -> None:
     """docker build, retrying with another base registry on registry errors."""
     started = time.monotonic()
     log(f"building {tag} from {context}")
@@ -780,6 +784,8 @@ def _build_image_once(tag: str, context: Path, dockerfile: Path | None,
             args += ["--target", target]
         for key, value in (build_args or {}).items():
             args += ["--build-arg", f"{key}={value}"]
+        for name, path in (build_contexts or {}).items():
+            args += ["--build-context", f"{name}={path}"]
         args.append(str(context))
         try:
             docker(*args, timeout=900)
@@ -3140,6 +3146,32 @@ def run_base_checks(args: argparse.Namespace, run_tag: str) -> dict:
         return {"overall": "error", "error": str(exc)}
 
 
+def image_digest(ref: str) -> str | None:
+    """The registry digest (sha256:...) of an image tag, without pulling it.
+    For multi-platform images this is the digest of the index, the value a
+    Dockerfile pins. None if the registry cannot be asked.
+
+    The digest is computed from the manifest's exact bytes, as the registry
+    does (a digest is the SHA-256 of the manifest), so nothing depends on
+    the wording of a CLI's output. `imagetools inspect --raw` fetches only
+    the top manifest, which keeps within registry rate limits.
+    """
+    try:
+        proc = subprocess.run(["docker", "buildx", "imagetools", "inspect", "--raw", ref],
+                              capture_output=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0 or not proc.stdout:
+        return None
+    try:
+        manifest = json.loads(proc.stdout)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return None
+    if not isinstance(manifest, dict) or manifest.get("schemaVersion") != 2:
+        return None
+    return "sha256:" + hashlib.sha256(proc.stdout).hexdigest()
+
+
 def suggest_fixes(args: argparse.Namespace, cfg: Config, result: dict, run_tag: str,
                   started: float, head_run_s: float) -> dict:
     """Propose and verify a configuration fix (autofix.py). Never raises
@@ -3164,7 +3196,8 @@ def suggest_fixes(args: argparse.Namespace, cfg: Config, result: dict, run_tag: 
             return None
         return args.timeout_minutes * 60 - (time.monotonic() - started)
 
-    fixes = autofix.propose(cfg, result, run_fixed, time_left, head_run_s)
+    fixes = autofix.propose(cfg, result, run_fixed, time_left, head_run_s,
+                            resolve_digest=image_digest)
     log(f"fix: {fixes['status']}")
     return fixes
 
