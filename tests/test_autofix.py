@@ -328,6 +328,8 @@ class ImageBumpTest(unittest.TestCase):
         self.assertEqual(f("node", "24-bookworm-slim"), "24-trixie-slim")
         self.assertIsNone(f("php", "8.5-apache"))
         self.assertIsNone(f("x", "notbookwormish"))
+        # OpenResty bundles its own OpenSSL; trixie would change nothing.
+        self.assertIsNone(f("openresty", "1.31.9.1-2-bookworm"))
 
     def test_image_digest_is_the_hash_of_the_manifest_bytes(self):
         raw = b'{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json"}'

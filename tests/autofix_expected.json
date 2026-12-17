@@ -340,6 +340,16 @@
         ]
       }
     ],
+    "python-client-broken-bookworm": [
+      {
+        "path": "examples/python-client-broken-bookworm/Dockerfile",
+        "line": 7,
+        "template": "image-debian-trixie",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/python:3.15-slim-trixie@sha256:<new digest>"
+        ]
+      }
+    ],
     "python-ssl-broken-ecdh-curve": [
       {
         "path": "examples/python-ssl-broken-ecdh-curve/server.py",
@@ -370,6 +380,16 @@
         ]
       }
     ],
+    "php-client-broken-bookworm": [
+      {
+        "path": "examples/php-client-broken-bookworm/Dockerfile",
+        "line": 6,
+        "template": "image-debian-trixie",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/php:8.5-cli-trixie@sha256:<new digest>"
+        ]
+      }
+    ],
     "ruby-puma-broken-bookworm": [
       {
         "path": "examples/ruby-puma-broken-bookworm/Dockerfile",
@@ -382,6 +402,16 @@
       {
         "path": "examples/ruby-puma-broken-bookworm/Dockerfile",
         "line": 20,
+        "template": "image-debian-trixie",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/ruby:4.0-slim-trixie@sha256:<new digest>"
+        ]
+      }
+    ],
+    "ruby-client-broken-bookworm": [
+      {
+        "path": "examples/ruby-client-broken-bookworm/Dockerfile",
+        "line": 5,
         "template": "image-debian-trixie",
         "new": [
           "FROM ${PQASSAY_BASE_REGISTRY}/ruby:4.0-slim-trixie@sha256:<new digest>"
