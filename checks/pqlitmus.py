@@ -99,6 +99,7 @@ REFERENCE_IMAGES = {
     "java27": ReferenceImage("java", "java27"),
     "java21": ReferenceImage("java", "java21"),
     "boringssl": ReferenceImage("boringssl"),
+    "openssl-4.1": ReferenceImage("openssl-4.1"),
     # SSH: OpenSSH clients (and, for the SSH client role, servers).
     "openssh-10": ReferenceImage("openssh-10"),
     "openssh-9.6": ReferenceImage("openssh-9.6"),
@@ -200,6 +201,12 @@ SERVER_PEER_PROFILES = [
         args=("-groups", "X25519:P-256:P-384"),
         why="BoringSSL's groups before post-quantum key exchange, as used by browsers that "
             "have not enabled it. BoringSSL implements no X448 or ffdhe groups."),
+    PeerProfile(
+        id="openssl41-default", image="openssl-4.1", expects="hybrid",
+        label="OpenSSL 4.1 client, default settings",
+        why="The newest OpenSSL series, built from the upstream release. The main reference "
+            "stays on the 3.5 LTS; this client checks the application against defaults that "
+            "will reach distributions and runtimes next."),
 ]
 
 # The client-role peer matrix: the same TLS stacks as servers. They differ in
@@ -249,6 +256,12 @@ CLIENT_PEER_PROFILES = [
         args=("-groups", "X25519:P-256:P-384"),
         why="A BoringSSL server that has not migrated. BoringSSL implements no X448 or "
             "ffdhe groups."),
+    PeerProfile(
+        id="openssl41-default", image="openssl-4.1", expects="hybrid",
+        label="OpenSSL 4.1 server, default settings",
+        why="The newest OpenSSL series, built from the upstream release. Like OpenSSL 3.5 it "
+            "puts X25519MLKEM768 in its own preference tuple and asks for it with a "
+            "HelloRetryRequest if the client sent no hybrid key share."),
 ]
 PROBE_TIMEOUT_S = 30
 READY_TIMEOUT_S = 30
