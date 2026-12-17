@@ -9,7 +9,8 @@ anything is off.
 1. On `main`, move the `## [Unreleased]` section of `CHANGELOG.md` under a new
    heading `## [0.1.0] - YYYY-MM-DD` (keep an empty `## [Unreleased]` above
    it), update the version in the README's and docs/quickstart.md's
-   `git clone --branch vX.Y.Z` commands and the README status line, and merge
+   `git clone --branch vX.Y.Z` commands, `TOOL_VERSION` in checks/pqassay.py
+   and the README status line, and merge
    that change.
 2. Wait for the `publish reference images` workflow on that commit to finish.
 3. Tag the merge commit and push the tag:

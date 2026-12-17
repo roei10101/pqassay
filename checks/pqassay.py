@@ -2406,32 +2406,50 @@ def _kex_list(names: list) -> str:
 
 
 TOOL_REPOSITORY = "roei10101/pqassay"
+# Newest release; a test keeps it equal to the newest CHANGELOG version.
+TOOL_VERSION = "0.1.0"
 # Version of the JSON result format (schema/result.schema.json). Bump only
 # when a field is removed or changes meaning.
 RESULT_SCHEMA_VERSION = 1
 
 
+def action_identity() -> tuple[str, str]:
+    """The repository and ref of the running action, as in the workflow's
+    uses: line, or ("", "") outside of an action.
+
+    GITHUB_ACTION_REPOSITORY and GITHUB_ACTION_REF are empty inside the
+    steps of a composite action (actions/runner#2473), so fall back to
+    GITHUB_ACTION_PATH, which the runner lays out as
+    <runner>/_actions/<owner>/<repo>/<ref>."""
+    repo = os.environ.get("GITHUB_ACTION_REPOSITORY", "")
+    ref = os.environ.get("GITHUB_ACTION_REF", "")
+    if not (repo and ref):
+        parts = Path(os.environ.get("GITHUB_ACTION_PATH", "")).parts
+        if "_actions" in parts:
+            i = len(parts) - 1 - parts[::-1].index("_actions")
+            rest = parts[i + 1:]
+            if len(rest) >= 3:
+                repo, ref = f"{rest[0]}/{rest[1]}", "/".join(rest[2:])
+    if re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo) and \
+            re.fullmatch(r"[A-Za-z0-9_./-]+", ref) and not ref.startswith("-"):
+        return repo, ref
+    return "", ""
+
+
 def tool_version() -> str:
     """Which pqassay ran: the action's repository and ref (as in the
     workflow's uses: line), or "local checkout" outside of an action."""
-    repo = os.environ.get("GITHUB_ACTION_REPOSITORY", "")
-    ref = os.environ.get("GITHUB_ACTION_REF", "")
-    if re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo) and \
-            re.fullmatch(r"[A-Za-z0-9_./-]+", ref):
-        return f"{repo}@{ref}"
-    return "local checkout"
+    repo, ref = action_identity()
+    return f"{repo}@{ref}" if repo else "local checkout"
 
 
 def reproduce_command(config: Path) -> str:
     """Shell commands that run the same checks on a developer machine."""
-    # The runner sets these for the action being run; they are empty when the
-    # action is used from the same repository (uses: ./).
-    repo = os.environ.get("GITHUB_ACTION_REPOSITORY", "")
-    ref = os.environ.get("GITHUB_ACTION_REF", "")
-    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
-        repo = TOOL_REPOSITORY
-    if not re.fullmatch(r"[A-Za-z0-9_./-]+", ref) or ref.startswith("-"):
-        ref = "main"
+    # Empty when the action is used from the same repository (uses: ./) or
+    # outside of an action: then point at the newest release.
+    repo, ref = action_identity()
+    if not repo:
+        repo, ref = TOOL_REPOSITORY, f"v{TOOL_VERSION}"
     config_arg = config.as_posix()
     if not re.fullmatch(r"[A-Za-z0-9_./-]+", config_arg):
         config_arg = "'" + config_arg.replace("'", "'\\''") + "'"

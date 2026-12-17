@@ -7,6 +7,14 @@ section of a version as its release notes, so every release needs one.
 
 ## [Unreleased]
 
+### Fixed
+
+- The report's "Run these checks on your machine" commands cloned `main`
+  and the report said "local checkout" even when the action ran from a
+  release, because the runner leaves the action ref empty inside composite
+  actions. Both now read the repository and ref from the action path, and
+  fall back to the newest release instead of `main`.
+
 ## [0.1.0] - 2026-12-17
 
 First public version, released as a beta: the configuration format and
