@@ -528,11 +528,11 @@ MIRROR_SYNC_WAIT_S = 30
 
 
 def build_image(tag: str, context: Path, dockerfile: Path | None = None,
-                target: str | None = None) -> None:
+                target: str | None = None, build_args: dict[str, str] | None = None) -> None:
     """docker build, retrying on registry errors and package mirror syncs."""
     for sync_attempt in range(MIRROR_SYNC_RETRIES + 1):
         try:
-            return _build_image_once(tag, context, dockerfile, target)
+            return _build_image_once(tag, context, dockerfile, target, build_args)
         except InfraError as exc:
             if sync_attempt == MIRROR_SYNC_RETRIES or not MIRROR_SYNC_RE.search(str(exc)):
                 raise
@@ -542,7 +542,7 @@ def build_image(tag: str, context: Path, dockerfile: Path | None = None,
 
 
 def _build_image_once(tag: str, context: Path, dockerfile: Path | None,
-                      target: str | None) -> None:
+                      target: str | None, build_args: dict[str, str] | None = None) -> None:
     """docker build, retrying with another base registry on registry errors."""
     started = time.monotonic()
     log(f"building {tag} from {context}")
@@ -554,6 +554,8 @@ def _build_image_once(tag: str, context: Path, dockerfile: Path | None,
             args += ["--file", str(dockerfile)]
         if target is not None:
             args += ["--target", target]
+        for key, value in (build_args or {}).items():
+            args += ["--build-arg", f"{key}={value}"]
         args.append(str(context))
         try:
             docker(*args, timeout=900)
