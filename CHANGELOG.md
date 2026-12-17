@@ -74,6 +74,8 @@ section of a version as its release notes, so every release needs one.
   digest. Configuration changes are tried first.
 - Verified fixes upgrade Eclipse Temurin images before 25.0.5 (no
   X25519MLKEM768 by default) to the Temurin 25 line of the same variant.
+- Verified fixes upgrade Erlang/OTP before 29 (OTP 28 lists
+  x25519mlkem768 last) to OTP 29 in the `elixir` and `erlang` images.
 
 ### Fixed
 

@@ -174,7 +174,8 @@ reviewer can apply it with one click. pqassay never commits anything.
   `FROM` line of the role's Dockerfile: Debian bookworm tags (OpenSSL 3.0)
   become trixie (OpenSSL 3.5); Eclipse Temurin before 25.0.5 becomes the
   Temurin 25 line of the same variant (and the JDK in a final-stage `maven`
-  or `gradle` tag). A line pinned by digest stays pinned: pqassay
+  or `gradle` tag); Erlang/OTP before 29 in the `elixir` and `erlang`
+  images becomes OTP 29. A line pinned by digest stays pinned: pqassay
   looks up the digest of the new tag in the registry (`docker buildx
   imagetools inspect`) and drops the upgrade if it cannot. Configuration
   changes are always tried first; the image is upgraded only if they are
