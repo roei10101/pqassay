@@ -78,6 +78,37 @@ with only the policy group still fails interoperability with the clients
 that offer `X25519MLKEM768` only. A peer matrix row that negotiates the
 required group passes instead of warning.
 
+### Profile: CNSA 2.0 (optional)
+
+`profile: cnsa2` at the top of `pqassay.yml` applies the key establishment
+requirement of NSA's CNSA 2.0 (ML-KEM-1024) to every TLS section (`server:`,
+`client:`, `endpoint:`) in one word:
+
+```yaml
+version: 0
+profile: cnsa2
+server:
+  dockerfile: Dockerfile
+  context: .
+  port: 8443
+```
+
+Each TLS role then requires `MLKEM1024`, the pure ML-KEM-1024 group of NSA's
+TLS profile (draft-becker-cnsa2-tls-profile, section 7.2.1), and gets the
+policy group check above. A team that deploys the hybrid instead sets
+`require-group: SecP384r1MLKEM1024` next to the profile; any other group is
+a configuration error. The report states the profile, and every result
+names the parameter level of its handshake (for example
+`ML-KEM-1024 (NIST category 5)`).
+
+The profile checks that CNSA 2.0 clients and servers get ML-KEM-1024 while
+the others keep working (CNSA 2.0 asks web servers to "support and prefer"
+it now and to use it exclusively by 2033). It does not check exclusive use:
+the fallback checks still expect classical clients to connect. ML-DSA-87
+certificates are not part of the profile yet. Examples: `nginx-cnsa2-good`
+and `nginx-good-migration/pqassay.cnsa2.yml` (a server without ML-KEM-1024,
+which fails).
+
 ### Peer matrix (application as a server)
 
 A server that works with OpenSSL can still fail real clients: TLS stacks
