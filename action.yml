@@ -31,7 +31,11 @@ inputs:
     required: false
     default: "false"
   comment:
-    description: Post or update a report comment on the pull request ("true" or "false").
+    description: >-
+      "true": post or update a report comment on the pull request. "false": no
+      comment. "artifact": upload the result as the artifact pqlitmus-result
+      instead, for the fork comment workflow (fork-comment/action.yml) to post;
+      use this with pull_request when pull requests come from forks.
     required: false
     default: "true"
   github-token:
@@ -110,6 +114,29 @@ runs:
         PR_NUMBER: ${{ github.event.pull_request.number }}
         REPORT: ${{ steps.run.outputs.report }}
       run: python3 "${GITHUB_ACTION_PATH}/checks/comment.py" "$REPORT"
+
+    - name: Prepare the result for the fork comment workflow
+      id: artifact
+      if: ${{ inputs.comment == 'artifact' && github.event.pull_request.number != '' }}
+      shell: bash
+      env:
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        RESULT_JSON: ${{ steps.run.outputs.json }}
+      run: |
+        dir="${RUNNER_TEMP}/pqlitmus-artifact"
+        mkdir -p "$dir"
+        cp "$RESULT_JSON" "$dir/result.json"
+        printf '{"number": %d}\n' "$PR_NUMBER" > "$dir/pr.json"
+        echo "dir=$dir" >> "$GITHUB_OUTPUT"
+
+    - name: Upload the result for the fork comment workflow
+      if: ${{ steps.artifact.outputs.dir != '' }}
+      uses: actions/upload-artifact@v7
+      with:
+        name: pqlitmus-result
+        path: ${{ steps.artifact.outputs.dir }}
+        retention-days: 3
+        if-no-files-found: error
 
     - name: Set job result
       shell: bash
