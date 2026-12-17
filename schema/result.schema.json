@@ -269,6 +269,37 @@
     "app_log_tail": {
       "type": "string"
     },
+    "policy": {
+      "type": "object",
+      "description": "The require-group policy of each TLS role that has one (pqassay.yml require-group).",
+      "additionalProperties": false,
+      "properties": {
+        "server": {
+          "type": "object",
+          "required": [
+            "require_group"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "require_group": {
+              "type": "string"
+            }
+          }
+        },
+        "client": {
+          "type": "object",
+          "required": [
+            "require_group"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "require_group": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
     "reproduce": {
       "type": "string",
       "description": "Shell commands that rerun the same checks locally."
