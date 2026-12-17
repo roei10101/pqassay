@@ -176,8 +176,16 @@ func main() {
 	groups := flag.String("groups", "", "colon-separated groups to offer, in order (default: Go's defaults)")
 	timeout := flag.Duration("timeout", 10*time.Second, "connect and handshake timeout")
 	splitAt := flag.Int("split-first-write", 0, "client mode: send the ClientHello as two TCP segments, the first this many bytes")
-	share := flag.String("hybrid-share", "", "client mode: send one hand-built ClientHello with a valid, bad-coefficient or short X25519MLKEM768 share and report the answer (see hybridshare.go)")
+	share := flag.String("hybrid-share", "", "client mode: send one hand-built ClientHello with a valid, bad-coefficient or short X25519MLKEM768 share and report the answer (see hybridshare.go); server mode (with -accept): answer each ClientHello with a hand-built ServerHello carrying a valid, short or zero-x25519 share (see servershare.go)")
 	flag.Parse()
+
+	if *share != "" && *accept != 0 {
+		if err := serveServerShare(*accept, *share, *timeout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		return
+	}
 
 	if *share != "" {
 		name := *serverName
