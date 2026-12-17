@@ -482,6 +482,48 @@ class ReferenceTagTest(unittest.TestCase):
         self.assertEqual(java21.rsplit(":", 1)[1], java27.rsplit(":", 1)[1])
 
 
+class ProbeRetryTest(unittest.TestCase):
+    """docker_run_probe retries a timed-out probe once and removes it."""
+
+    def run_with(self, outcomes):
+        import subprocess
+        from unittest import mock
+        calls = []
+
+        def fake_docker(*args, **kwargs):
+            calls.append(args)
+            if args[0] == "rm":
+                return subprocess.CompletedProcess(args, 0, "", "")
+            outcome = outcomes.pop(0)
+            if outcome == "timeout":
+                raise pqlitmus.DockerTimeout("docker command timed out: docker run --rm ...")
+            return subprocess.CompletedProcess(args, 0, outcome, "")
+        with mock.patch.object(pqlitmus, "docker", fake_docker), \
+                mock.patch.object(pqlitmus, "log", lambda m: None):
+            try:
+                return pqlitmus.docker_run_probe("img", "-connect", "h:1", timeout=5), calls
+            except pqlitmus.DockerTimeout as exc:
+                return exc, calls
+
+    def test_first_attempt_succeeds(self):
+        proc, calls = self.run_with(["ok"])
+        self.assertEqual(proc.stdout, "ok")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][:3], ("run", "--rm", "--name"))
+
+    def test_stall_is_retried_and_removed(self):
+        proc, calls = self.run_with(["timeout", "ok"])
+        self.assertEqual(proc.stdout, "ok")
+        name = calls[0][3]
+        self.assertEqual(calls[1], ("rm", "--force", name))
+        self.assertNotEqual(calls[2][3], name)
+
+    def test_application_that_always_hangs_is_still_an_error(self):
+        exc, calls = self.run_with(["timeout", "timeout"])
+        self.assertIsInstance(exc, pqlitmus.InfraError)
+        self.assertEqual([c[0] for c in calls], ["run", "rm", "run", "rm"])
+
+
 class OpensslVersionTest(unittest.TestCase):
     """openssl_version adds the upstream tag label of source-built images."""
 

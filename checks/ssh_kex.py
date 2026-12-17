@@ -143,11 +143,11 @@ def parse_ssh_client_log(output: str, probe: SshProbe) -> None:
 def run_ssh_probe(network: str, image: str, peer: str, host: str, port: int,
                   peer_args: list[str]) -> SshProbe:
     probe = SshProbe(peer=peer, peer_args=peer_args)
-    proc = core.docker(
-        "run", "--rm", "--network", network, "--cap-drop", "ALL",
+    proc = core.docker_run_probe(
+        "--network", network, "--cap-drop", "ALL",
         "--security-opt", "no-new-privileges", image,
         *CLIENT_OPTIONS, "-p", str(port), *peer_args, f"pqlitmus@{host}", "true",
-        timeout=core.PROBE_TIMEOUT_S, check=False, stdin="",
+        timeout=core.PROBE_TIMEOUT_S, stdin="",
     )
     parse_ssh_client_log(proc.stdout + "\n" + proc.stderr, probe)
     return probe
@@ -375,10 +375,10 @@ def run_ssh_peer_probe(network: str, image: str, profile: SshPeerProfile, host: 
         args = ["client", host, str(port)]
     else:
         args = [*profile.args, "-port", str(port), host]
-    proc = core.docker(
-        "run", "--rm", "--network", network, "--cap-drop", "ALL",
+    proc = core.docker_run_probe(
+        "--network", network, "--cap-drop", "ALL",
         "--security-opt", "no-new-privileges", "--read-only", image, *args,
-        timeout=core.PROBE_TIMEOUT_S, check=False)
+        timeout=core.PROBE_TIMEOUT_S)
     if profile.kind == "relay":
         fill_relay_client_probe(probe, proc.stdout, proc.stderr)
     else:

@@ -505,6 +505,10 @@ def load_config(path: Path, source_root: Path | None = None) -> Config:
 DOCKER_DEFAULT_TIMEOUT_S = 300
 
 
+class DockerTimeout(InfraError):
+    """A docker command ran past its timeout."""
+
+
 def docker(*args: str, timeout: float | None = None, check: bool = True,
            stdin: str | None = None) -> subprocess.CompletedProcess:
     cmd = ["docker", *args]
@@ -516,12 +520,36 @@ def docker(*args: str, timeout: float | None = None, check: bool = True,
     except FileNotFoundError:
         raise InfraError("the docker CLI is not installed") from None
     except subprocess.TimeoutExpired as exc:
-        raise InfraError(f"docker command timed out: {' '.join(cmd[:4])} ...") from exc
+        raise DockerTimeout(f"docker command timed out: {' '.join(cmd[:4])} ...") from exc
     if check and proc.returncode != 0:
         tail = (proc.stderr + proc.stdout).strip().splitlines()[-60:]
         raise InfraError(f"docker {args[0]} failed:\n" + "\n".join(tail))
     return proc
 
+
+
+PROBE_ATTEMPTS = 2
+
+
+def docker_run_probe(*args: str, timeout: float, stdin: str | None = None
+                     ) -> subprocess.CompletedProcess:
+    """`docker run --rm ARGS` for one probe container, retried once if it
+    times out. On shared CI runners a single handshake occasionally stalls
+    for the whole timeout (seen with a cold JVM under load); a second
+    attempt tells such a stall from an application that always hangs, which
+    still ends in DockerTimeout. The container gets a name so that a
+    timed-out one is removed instead of left running."""
+    for attempt in range(1, PROBE_ATTEMPTS + 1):
+        name = f"pqlitmus-probe-{uuid.uuid4().hex[:12]}"
+        try:
+            return docker("run", "--rm", "--name", name, *args, timeout=timeout,
+                          check=False, stdin=stdin)
+        except DockerTimeout:
+            docker("rm", "--force", name, timeout=30, check=False)
+            if attempt == PROBE_ATTEMPTS:
+                raise
+            log(f"a probe did not finish within {timeout:.0f}s; retrying it once")
+    raise AssertionError("unreachable")
 
 def log(message: str) -> None:
     """Progress output for CI logs; the report itself goes to stdout."""
@@ -726,12 +754,12 @@ def parse_s_client(output: str, probe: Probe) -> None:
 def run_probe(network: str, image: str, peer: str, host: str, port: int,
               client_args: list[str]) -> Probe:
     probe = Probe(peer=peer, peer_args=client_args)
-    proc = docker(
-        "run", "--rm", "-i", "--network", network, "--cap-drop", "ALL",
+    proc = docker_run_probe(
+        "-i", "--network", network, "--cap-drop", "ALL",
         "--security-opt", "no-new-privileges", image,
         "s_client", "-connect", f"{host}:{port}", "-servername", host,
         *client_args,
-        timeout=PROBE_TIMEOUT_S, check=False, stdin="",
+        timeout=PROBE_TIMEOUT_S, stdin="",
     )
     parse_s_client(proc.stdout + "\n" + proc.stderr, probe)
     return probe
@@ -775,12 +803,12 @@ def run_peer_probe(network: str, profile: PeerProfile, host: str, port: int) -> 
     settings = " ".join([*profile.env, *profile.args]) or "default settings"
     probe.peer_desc = f"{profile.label} (`{settings}`)"
     env_args = [arg for pair in profile.env for arg in ("--env", pair)]
-    proc = docker(
-        "run", "--rm", "--network", network, "--cap-drop", "ALL",
+    proc = docker_run_probe(
+        "--network", network, "--cap-drop", "ALL",
         "--security-opt", "no-new-privileges", "--read-only", "--tmpfs", "/tmp",
         *env_args, peer_image_tag(profile.image),
         "-connect", f"{host}:{port}", "-servername", host, *profile.args,
-        timeout=PROBE_TIMEOUT_S, check=False,
+        timeout=PROBE_TIMEOUT_S,
     )
     parse_probe_json(proc.stdout + "\n" + proc.stderr, probe)
     return probe
@@ -1231,11 +1259,11 @@ def run_hybrid_share_probes(network: str, host: str, port: int) -> tuple[Probe, 
     shares (reference/go-tls/hybridshare.go). Returns the probe for the
     report and the parsed answer per mode."""
     def one(mode: str) -> tuple[str, dict, str]:
-        proc = docker("run", "--rm", "--network", network, "--cap-drop", "ALL",
-                      "--security-opt", "no-new-privileges", "--read-only",
-                      peer_image_tag("go-tls"), "-connect", f"{host}:{port}",
-                      "-servername", host, "-hybrid-share", mode,
-                      timeout=PROBE_TIMEOUT_S, check=False)
+        proc = docker_run_probe("--network", network, "--cap-drop", "ALL",
+                                "--security-opt", "no-new-privileges", "--read-only",
+                                peer_image_tag("go-tls"), "-connect", f"{host}:{port}",
+                                "-servername", host, "-hybrid-share", mode,
+                                timeout=PROBE_TIMEOUT_S)
         out = proc.stdout + proc.stderr
         line = next((ln for ln in reversed(out.splitlines()) if ln.startswith("{")), "")
         try:
