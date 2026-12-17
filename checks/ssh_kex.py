@@ -316,6 +316,16 @@ PUTTY_WHY = (
     "mlkem1024nistp384-sha384 and mlkem768nistp256-sha256. Its key exchange list is set in "
     "saved sessions, so most users run the default.")
 
+LIBSSH_012_WHY = (
+    "libssh is the C library behind many SSH programs that are not OpenSSH (curl's SFTP "
+    "and SCP, KDE, GNOME, libvirt, Ansible's pylibssh, many appliances). 0.12.2 prefers "
+    "mlkem768x25519-sha256 and also has sntrup761x25519 and the NIST ML-KEM hybrids, an "
+    "independent implementation on top of OpenSSL's ML-KEM.")
+LIBSSH_011_WHY = (
+    "libssh 0.11.3 is what Ubuntu 26.04 LTS ships, so libssh-based software on current "
+    "distributions has no post-quantum key exchange at all: curve25519, ECDH, "
+    "diffie-hellman-group14/16/18 and group exchange only.")
+
 SSH_SERVER_PEER_PROFILES = [
     SshPeerProfile(
         id="go-default", image="go-ssh", expects="pq",
@@ -344,6 +354,14 @@ SSH_SERVER_PEER_PROFILES = [
         id="putty-0.83", image="putty-0.83", expects="pq", kind="relay",
         label="PuTTY 0.83 plink, default settings",
         why=PUTTY_WHY),
+    SshPeerProfile(
+        id="libssh-0.12", image="libssh-0.12", expects="pq",
+        label="libssh 0.12.2 client, default settings",
+        why=LIBSSH_012_WHY),
+    SshPeerProfile(
+        id="libssh-0.11", image="libssh-0.11", expects="classical",
+        label="libssh 0.11.3 client (Ubuntu 26.04, no PQC)",
+        why=LIBSSH_011_WHY),
 ]
 
 
@@ -447,6 +465,18 @@ def fill_ssh_peer_probe(probe: SshProbe, stdout: str, stderr: str = "") -> None:
         if m:
             probe.server_kex = [k for k in re.findall(r'"([^"]+)"', m.group(1))
                                 if not PSEUDO_KEX_RE.match(k)]
+        # libssh: "no match for method kex algos: server [a,b], client [c]"
+        m = re.search(r"kex algos: server \[([^\]]*)\]", str(data["error"]))
+        if m:
+            probe.server_kex = [k for k in m.group(1).split(",")
+                                if k and not PSEUDO_KEX_RE.match(k)]
+
+
+# How each client reports a server signature over the exchange hash that does
+# not verify: Go, Dropbear, PuTTY, libssh.
+BAD_SIGNATURE_RE = re.compile(
+    r"signature did not verify|Bad hostkey signature|"
+    r"Signature from server's host key is invalid|Failed to verify server hostkey signature")
 
 
 def check_ssh_peer(profile: SshPeerProfile, p: SshProbe) -> core.CheckResult:
@@ -457,8 +487,7 @@ def check_ssh_peer(profile: SshPeerProfile, p: SshProbe) -> core.CheckResult:
             summary = "Key exchange failed."
             details = (f"This client supports {MLKEM_KEX} and classical methods, yet it could "
                        "not complete a key exchange with the application. ")
-            if any(re.search(r"signature did not verify|Bad hostkey signature|Signature from server.s host key is invalid", e)
-                   for e in p.errors):
+            if any(BAD_SIGNATURE_RE.search(e) for e in p.errors):
                 details += ("The server's signature over the exchange hash did not verify: "
                             "the server derives a different shared secret than this "
                             "implementation. ")
@@ -826,6 +855,14 @@ SSH_CLIENT_PEER_PROFILES = [
     SshPeerProfile(
         id="dropbear-2020", image="dropbear-2020", expects="classical", kind="relay",
         label="Dropbear 2020.81 server (no PQC)", why=DROPBEAR_2020_WHY),
+    SshPeerProfile(
+        id="libssh-0.12", image="libssh-0.12", expects="pq",
+        label="libssh 0.12.2 server, default settings",
+        why=LIBSSH_012_WHY),
+    SshPeerProfile(
+        id="libssh-0.11", image="libssh-0.11", expects="classical",
+        label="libssh 0.11.3 server (Ubuntu 26.04, no PQC)",
+        why=LIBSSH_011_WHY),
 ]
 GO_SERVER_READY = "ssh-probe: listening on port"
 RELAY_READY = "ssh-relay: listening on"
@@ -936,6 +973,11 @@ def fill_ssh_client_peer_probe(probe: SshProbe, stdout: str, stderr: str, app_ex
         if m:
             probe.client_kex = [k for k in re.findall(r'"([^"]+)"', m.group(1))
                                 if not PSEUDO_KEX_RE.match(k)]
+        # libssh: "no match for method kex algos: client [a,b], server [c]"
+        m = re.search(r"kex algos: client \[([^\]]*)\]", str(data["error"]))
+        if m:
+            probe.client_kex = [k for k in m.group(1).split(",")
+                                if k and not PSEUDO_KEX_RE.match(k)]
 
 
 def check_ssh_client_peer(profile: SshPeerProfile, p: SshProbe) -> core.CheckResult:

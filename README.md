@@ -137,7 +137,7 @@ the server's order of `KexAlgorithms` cannot downgrade a client; what can is a
 server list without any post-quantum method, which the downgrade check catches.
 
 The SSH server is also tested against Go `golang.org/x/crypto/ssh`
-(v0.62.0, built with Go 1.27.5), Dropbear and PuTTY, one report row each:
+(v0.62.0, built with Go 1.27.5), Dropbear, PuTTY and libssh, one report row each:
 
 | Client | Must get | Why it is in the matrix |
 | --- | --- | --- |
@@ -146,10 +146,13 @@ The SSH server is also tested against Go `golang.org/x/crypto/ssh`
 | Dropbear 2025.89 (Ubuntu 26.04), default settings | a post-quantum method | the SSH implementation of most embedded Linux systems; offers `sntrup761x25519-sha512` first, then `mlkem768x25519-sha256`, an independent implementation of both |
 | Dropbear 2020.81 (Ubuntu 22.04) | a classical method | embedded devices that will not be updated: `curve25519`, ECDH and `diffie-hellman-group14` only |
 | PuTTY 0.83 `plink` (Ubuntu 26.04), default settings | a post-quantum method | the most widely used SSH client on Windows, with its own implementation of every hybrid; offers `sntrup761x25519-sha512` first, then `mlkem768x25519-sha256`, `mlkem1024nistp384-sha384` and `mlkem768nistp256-sha256` |
+| libssh 0.12.2 (built from the upstream tag), default settings | a post-quantum method | the C library behind many non-OpenSSH programs (curl's SFTP/SCP, KDE, GNOME, libvirt, Ansible's pylibssh); prefers `mlkem768x25519-sha256`, an independent implementation on OpenSSL's ML-KEM |
+| libssh 0.11.3 (Ubuntu 26.04 LTS package) | a classical method | libssh-based software on the current LTS release has no post-quantum key exchange at all |
 
-The Go probe stops right after the key exchange (when the server asks for
-authentication), so it never logs in, and prints one line of JSON with the
-negotiated method.
+The Go and libssh probes stop right after the key exchange (when the server
+answers the "none" authentication request, the first message under the new
+keys), so they never log in, and print one line of JSON with the negotiated
+method.
 
 Dropbear and PuTTY can neither log the key exchange method under its SSH
 name nor configure it on the command line, so they run
@@ -177,8 +180,8 @@ For the SSH client role, the method, the completion of the key exchange and
 the login are read from sshd's own debug log. As for TLS, the client's exit
 code must agree with it.
 
-The SSH client also connects to Go `golang.org/x/crypto/ssh` and Dropbear
-servers, one report row each:
+The SSH client also connects to Go `golang.org/x/crypto/ssh`, Dropbear and
+libssh servers, one report row each:
 
 | Server | Must get | Why it is in the matrix |
 | --- | --- | --- |
@@ -186,10 +189,12 @@ servers, one report row each:
 | Go `x/crypto/ssh` without ML-KEM | a classical method | a Go server that has not migrated; no group16/18 or group exchange |
 | Dropbear 2025.89, default settings | a post-quantum method | embedded Linux servers; supports both `sntrup761x25519` and `mlkem768x25519` |
 | Dropbear 2020.81 | a classical method | embedded devices that will not be updated; no group16/18 |
+| libssh 0.12.2 (built from the upstream tag), default settings | a post-quantum method | the C library behind many non-OpenSSH servers and appliances; prefers `mlkem768x25519-sha256`, an independent implementation on OpenSSL's ML-KEM |
+| libssh 0.11.3 (Ubuntu 26.04 LTS package) | a classical method | libssh-based servers on the current LTS release has no post-quantum key exchange at all |
 
-The Go server lets the application log in with its key and answers every
-command with exit status 0 without running anything; it reports the method
-and whether the login succeeded as JSON. Dropbear runs unprivileged behind
+The Go and libssh servers let the application log in with its key and
+answer every command with exit status 0 without running anything; they
+report the method and whether the login succeeded as JSON. Dropbear runs unprivileged behind
 `ssh-relay`, and the login is read from its log.
 
 The downgrade checks look at which group or method honest peers end up with.
@@ -600,21 +605,21 @@ each):
   OpenSSH 10.2 and 8.9.
 - Parsing of real output of the Go, rustls and Java TLS peers and of the Go
   SSH peer (client and server), of real `ssh-relay` reports for Dropbear
-  2025.89 and 2020.81 (both roles) and PuTTY 0.83, and the peer matrix decision logic.
+  2025.89 and 2020.81 (both roles) and PuTTY 0.83, of the libssh peer, and the peer matrix decision logic.
 - Known-answer test logic (expected values, rejections, missing and
   unsupported answers) and the checksum pinning of the vector files.
 - End-to-end runs of every example against OpenSSL 3.5.5 (Ubuntu 26.04),
   OpenSSL 3.0.2 (Ubuntu 22.04), the peer matrix (Go 1.27.5, rustls 0.23.49,
   Java 27.0.1, Java 21.0.13, BoringSSL 7ed38a89a1a4), and OpenSSH 10.2p1,
   9.6p1 and 8.9p1 (Ubuntu 26.04, 24.04, 22.04), Go `x/crypto/ssh` v0.62.0
-  Dropbear 2025.89 and 2020.81, and PuTTY 0.83:
+  Dropbear 2025.89 and 2020.81, PuTTY 0.83, and libssh 0.12.2 and 0.11.3:
   `python3 tests/run_examples.py`.
 
 ## Known limitations
 
 - Only TLS 1.3 and only `X25519MLKEM768`; for SSH, only key exchange, with
-  OpenSSH, Go `x/crypto/ssh`, Dropbear and PuTTY (client only) as reference
-  implementations. libssh is not a peer yet.
+  OpenSSH, Go `x/crypto/ssh`, Dropbear, PuTTY (client only) and libssh as
+  reference implementations.
 - For TLS 1.2 handshakes in the client role, the group is not reported.
 - The reference peer is the Ubuntu 26.04 OpenSSL package, not a build from an
   upstream release.
