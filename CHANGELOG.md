@@ -59,6 +59,16 @@ section of a version as its release notes, so every release needs one.
   GitHub code scanning as alerts on the configuration lines. In secure mode
   the alerts are filed under the pull request, not the base branch. Every
   example run validates its SARIF log against the OASIS schema.
+- Verified fixes: when checks fail, pqassay rewrites the key exchange
+  setting that causes it (nginx, Apache, HAProxy, `openssl.cnf`, Caddy,
+  Envoy, Traefik, Go, Node, Python, Java, Erlang/Elixir, OpenSSL group lists
+  in C, OpenSSH `KexAlgorithms`), rebuilds the application with the change
+  and runs every check again. Only a change that makes the run pass, with no
+  check getting worse, is offered: as a patch in the report and as GitHub
+  suggested changes on the pull request (`checks/suggest.py`). Action input
+  `suggest-fixes` (default `"true"`), `--suggest-fixes` on the command line,
+  `fixes` in the JSON result. Nothing is ever committed.
+- Examples `nginx-broken-conf-command` and `openssl-cnf-broken-groups`.
 
 ### Fixed
 
