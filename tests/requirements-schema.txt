@@ -1,5 +1,6 @@
-# Only for validating CBOMs against the official CycloneDX schema in CI
-# (tests/test_cbom.py). pqassay itself needs nothing but the standard
+# Only for validating CBOMs against the official CycloneDX schema and the
+# compliance mapping against its schema in CI (tests/test_cbom.py,
+# tests/test_compliance.py). pqassay itself needs nothing but the standard
 # library. Installed with --require-hashes --only-binary :all: on the
 # ubuntu-24.04 runner (CPython 3.12, x86_64).
 jsonschema==4.26.0 \

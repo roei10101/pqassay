@@ -323,6 +323,26 @@ class RoleConfig:
     # Server roles only: seconds to wait for the application to accept TCP
     # connections after its container starts (pqassay.yml "startup-timeout").
     startup_timeout: int = READY_TIMEOUT_S
+    # Server role only: performance budget (pqassay.yml "max-handshake-bytes"
+    # and "max-handshake-ms"), see check_performance.
+    max_handshake_bytes: int | None = None
+    max_handshake_ms: float | None = None
+
+
+@dataclass
+class EndpointConfig:
+    """A live TLS server to check (pqassay.yml "endpoint:" or --endpoint),
+    for monitoring a deployment rather than testing a pull request."""
+
+    host: str
+    port: int = 443
+    require_group: str | None = None
+    max_handshake_bytes: int | None = None
+    max_handshake_ms: float | None = None
+
+    @property
+    def address(self) -> str:
+        return f"{self.host}:{self.port}"
 
 
 @dataclass
@@ -339,6 +359,8 @@ class Config:
     ssh_client: RoleConfig | None = None
     # Known-answer test harness (kat.py).
     kat: RoleConfig | None = None
+    # A live endpoint instead of an application built from source.
+    endpoint: EndpointConfig | None = None
 
 
 def _parse_scalar(raw: str) -> str:
@@ -435,11 +457,7 @@ def _load_role(base: Path, root: Path, name: str, section: object,
         if not 1 <= port <= 65535:
             raise ConfigError(f"'{name}.port' must be between 1 and 65535")
     require_group = section.get("require-group")
-    if require_group is not None and require_group not in POLICY_GROUPS:
-        close = difflib.get_close_matches(require_group, POLICY_GROUPS, n=1, cutoff=0.6)
-        raise ConfigError(f"'{name}.require-group' must be one of {', '.join(POLICY_GROUPS)}, "
-                          f"got {require_group!r}"
-                          + (f" (did you mean '{close[0]}'?)" if close else ""))
+    _check_require_group(name, require_group)
     startup_timeout = READY_TIMEOUT_S
     if "startup-timeout" in section:
         raw = section["startup-timeout"]
@@ -451,17 +469,90 @@ def _load_role(base: Path, root: Path, name: str, section: object,
         if not 1 <= startup_timeout <= MAX_STARTUP_TIMEOUT_S:
             raise ConfigError(f"'{name}.startup-timeout' must be between 1 and "
                               f"{MAX_STARTUP_TIMEOUT_S} seconds, got {startup_timeout}")
+    max_bytes = _budget(section, name, "max-handshake-bytes", int, 500, 1_000_000)
+    max_ms = _budget(section, name, "max-handshake-ms", float, 0.1, 60_000)
     return RoleConfig(dockerfile=dockerfile, context=context, port=port,
-                      require_group=require_group, startup_timeout=startup_timeout)
+                      require_group=require_group, startup_timeout=startup_timeout,
+                      max_handshake_bytes=max_bytes, max_handshake_ms=max_ms)
 
 
-TOP_LEVEL_KEYS = {"version", "server", "client", "ssh-server", "ssh-client", "kat", "strict"}
+def _budget(section: dict, role: str, key: str, kind: type, low: float, high: float):
+    if key not in section:
+        return None
+    raw = section[key]
+    try:
+        value = kind(raw)
+    except ValueError:
+        what = "a whole number" if kind is int else "a number"
+        raise ConfigError(f"'{role}.{key}' must be {what}, got {raw!r}") from None
+    if not low <= value <= high:
+        raise ConfigError(f"'{role}.{key}' must be between {low:g} and {high:g}, got {raw}")
+    return value
+
+
+TOP_LEVEL_KEYS = {"version", "server", "client", "ssh-server", "ssh-client", "kat", "strict",
+                  "endpoint"}
 # Keys of each section; schema/pqassay.schema.json must list the same.
-ROLE_KEYS = {"server": {"dockerfile", "context", "port", "require-group", "startup-timeout"},
+ROLE_KEYS = {"server": {"dockerfile", "context", "port", "require-group", "startup-timeout",
+                        "max-handshake-bytes", "max-handshake-ms"},
              "client": {"dockerfile", "context", "require-group"},
              "ssh-server": {"dockerfile", "context", "port", "startup-timeout"},
              "ssh-client": {"dockerfile", "context"},
-             "kat": {"dockerfile", "context"}}
+             "kat": {"dockerfile", "context"},
+             "endpoint": {"host", "port", "require-group", "max-handshake-bytes",
+                          "max-handshake-ms"}}
+
+# A DNS name or an IPv4 address; nothing a shell or docker could read as an
+# option or a second argument.
+HOST_RE = re.compile(r"(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+                     r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\.?")
+
+
+def _check_host(host: str, where: str) -> str:
+    if not HOST_RE.fullmatch(host):
+        raise ConfigError(f"{where} must be a host name or IPv4 address, got {host!r}")
+    return host.rstrip(".")
+
+
+def _check_require_group(name: str, value: str | None) -> None:
+    if value is not None and value not in POLICY_GROUPS:
+        close = difflib.get_close_matches(value, POLICY_GROUPS, n=1, cutoff=0.6)
+        raise ConfigError(f"'{name}.require-group' must be one of {', '.join(POLICY_GROUPS)}, "
+                          f"got {value!r}"
+                          + (f" (did you mean '{close[0]}'?)" if close else ""))
+
+
+def _load_endpoint(section: object) -> EndpointConfig:
+    if not isinstance(section, dict):
+        raise ConfigError("'endpoint' must be a section with indented keys")
+    allowed = ROLE_KEYS["endpoint"]
+    unknown = set(section) - allowed
+    if unknown:
+        raise ConfigError(_unknown_keys_message("in 'endpoint'", unknown, allowed))
+    if "host" not in section:
+        raise ConfigError("'endpoint.host' is required")
+    host = _check_host(str(section["host"]), "'endpoint.host'")
+    try:
+        port = int(section.get("port", 443))
+    except ValueError:
+        raise ConfigError("'endpoint.port' must be an integer") from None
+    if not 1 <= port <= 65535:
+        raise ConfigError("'endpoint.port' must be between 1 and 65535")
+    require_group = section.get("require-group")
+    _check_require_group("endpoint", require_group)
+    return EndpointConfig(
+        host=host, port=port, require_group=require_group,
+        max_handshake_bytes=_budget(section, "endpoint", "max-handshake-bytes", int, 500,
+                                    1_000_000),
+        max_handshake_ms=_budget(section, "endpoint", "max-handshake-ms", float, 0.1, 60_000))
+
+
+def parse_endpoint(text: str) -> EndpointConfig:
+    """--endpoint HOST[:PORT] (port 443 by default)."""
+    host, port = text.rsplit(":", 1) if ":" in text else (text, "443")
+    if not port.isdigit() or not 1 <= int(port) <= 65535:
+        raise ConfigError(f"--endpoint port must be between 1 and 65535, got {port!r}")
+    return EndpointConfig(host=_check_host(host, "--endpoint"), port=int(port))
 
 
 def load_config(path: Path, source_root: Path | None = None) -> Config:
@@ -487,9 +578,17 @@ def load_config(path: Path, source_root: Path | None = None) -> Config:
     strict_raw = str(data.get("strict", "false")).lower()
     if strict_raw not in ("true", "false"):
         raise ConfigError("'strict' must be true or false")
+    if "endpoint" in data:
+        others = {"server", "client", "ssh-server", "ssh-client", "kat"} & set(data)
+        if others:
+            raise ConfigError("'endpoint:' checks a live server and cannot be combined with "
+                              f"{', '.join(sorted(others))}; use a separate configuration "
+                              "file for monitoring")
+        return Config(server=None, client=None, strict=strict_raw == "true",
+                      endpoint=_load_endpoint(data["endpoint"]))
     if not {"server", "client", "ssh-server", "ssh-client", "kat"} & set(data):
         raise ConfigError("at least one of the 'server:', 'client:', 'ssh-server:', "
-                          "'ssh-client:' or 'kat:' sections is required")
+                          "'ssh-client:', 'kat:' or 'endpoint:' sections is required")
     if source_root is None:
         base = path.resolve().parent
         root = Path.cwd().resolve()
@@ -636,19 +735,33 @@ MIRROR_SYNC_RE = re.compile(
 MIRROR_SYNC_RETRIES = 2
 MIRROR_SYNC_WAIT_S = 30
 
+# A build step killed by SIGSEGV (exit code 139). Compilers and package
+# managers occasionally crash on a loaded CI runner (swift-package crashed in
+# libdispatch while two Swift images built side by side); a real build error
+# exits with its own code. One retry tells the two apart.
+BUILD_CRASH_RE = re.compile(r"did not complete successfully: exit code: 139\b")
+BUILD_CRASH_RETRIES = 1
+
 
 def build_image(tag: str, context: Path, dockerfile: Path | None = None,
                 target: str | None = None, build_args: dict[str, str] | None = None) -> None:
-    """docker build, retrying on registry errors and package mirror syncs."""
-    for sync_attempt in range(MIRROR_SYNC_RETRIES + 1):
+    """docker build, retrying on registry errors, package mirror syncs and a
+    crashed build step."""
+    sync_retries = crash_retries = 0
+    while True:
         try:
             return _build_image_once(tag, context, dockerfile, target, build_args)
         except InfraError as exc:
-            if sync_attempt == MIRROR_SYNC_RETRIES or not MIRROR_SYNC_RE.search(str(exc)):
+            if MIRROR_SYNC_RE.search(str(exc)) and sync_retries < MIRROR_SYNC_RETRIES:
+                sync_retries += 1
+                log(f"a package mirror was mid-sync while building {tag}; retrying in "
+                    f"{MIRROR_SYNC_WAIT_S}s ({sync_retries + 1}/{MIRROR_SYNC_RETRIES + 1})")
+                time.sleep(MIRROR_SYNC_WAIT_S)
+            elif BUILD_CRASH_RE.search(str(exc)) and crash_retries < BUILD_CRASH_RETRIES:
+                crash_retries += 1
+                log(f"a build step crashed (SIGSEGV) while building {tag}; retrying once")
+            else:
                 raise
-            log(f"a package mirror was mid-sync while building {tag}; retrying in "
-                f"{MIRROR_SYNC_WAIT_S}s ({sync_attempt + 2}/{MIRROR_SYNC_RETRIES + 1})")
-            time.sleep(MIRROR_SYNC_WAIT_S)
 
 
 def _build_image_once(tag: str, context: Path, dockerfile: Path | None,
@@ -790,6 +903,10 @@ class Probe:
     # "go1.27.5 crypto/tls", and whether a HelloRetryRequest was needed.
     peer_version: str = ""
     hello_retry_request: bool = False
+    # OpenSSL s_client only: bytes the client read and wrote up to the end of
+    # a successful handshake ("SSL handshake has read N bytes and written M").
+    handshake_bytes_read: int | None = None
+    handshake_bytes_written: int | None = None
 
     def __post_init__(self) -> None:
         if self.peer_desc or self.peer not in ("reference", "legacy"):
@@ -826,6 +943,10 @@ def parse_s_client(output: str, probe: Probe) -> None:
         if m:
             probe.group = m.group(2) if m.group(1) in ("ECDH", "DH") and m.group(2) \
                 else m.group(1)
+    m = re.search(r"^SSL handshake has read (\d+) bytes and written (\d+) bytes", output, re.M)
+    if m and probe.handshake_ok:
+        probe.handshake_bytes_read = int(m.group(1))
+        probe.handshake_bytes_written = int(m.group(2))
     for line in output.splitlines():
         if re.search(r":error:|alert|handshake failure|connect:errno", line):
             probe.errors.append(line.strip())
@@ -1380,6 +1501,129 @@ def run_hybrid_share_probes(network: str, host: str, port: int) -> tuple[Probe, 
     answers = {mode: data for mode, data, _ in results}
     probe.peer_version = answers.get("valid", {}).get("peer", "")
     return probe, answers
+
+
+# Full handshakes per timing run of the performance budget (bench.go).
+BENCH_HANDSHAKES = 50
+# TCP initial congestion window of most servers (RFC 6928: 10 segments of
+# about 1460 bytes). A server flight larger than this needs an extra round
+# trip before the client can finish the handshake.
+INITCWND_BYTES = 14600
+
+
+def run_bench_probe(network: str, host: str, port: int, groups: str | None = None) -> dict:
+    """BENCH_HANDSHAKES full handshakes from the Go peer (reference/go-tls/
+    bench.go): median and p95 time, group and byte counts, as a dict."""
+    extra = ["-groups", groups] if groups else []
+    proc = docker_run_probe("--network", network, "--cap-drop", "ALL",
+                            "--security-opt", "no-new-privileges", "--read-only",
+                            peer_image_tag("go-tls"), "-connect", f"{host}:{port}",
+                            "-servername", host, "-bench", str(BENCH_HANDSHAKES), *extra,
+                            timeout=PROBE_TIMEOUT_S + BENCH_HANDSHAKES)
+    out = proc.stdout + proc.stderr
+    line = next((ln for ln in reversed(out.splitlines()) if ln.startswith("{")), "")
+    try:
+        data = json.loads(line) if line else {}
+    except json.JSONDecodeError:
+        data = {}
+    if not isinstance(data, dict) or "ok" not in data:
+        data = {"ok": False, "error": _clean_line(out.strip().splitlines()[-1]) if out.strip()
+                else "the Go probe printed no result"}
+    return data
+
+
+def measure_handshake_time(network: str, host: str, port: int,
+                           budget_ms: float) -> tuple[dict, dict | None]:
+    """Timing for the performance budget: the default (hybrid) handshake,
+    measured a second time when the first run is over budget, so that one
+    noisy moment on a shared CI machine does not fail the check (the faster
+    run counts), and a classical X25519 run for comparison."""
+    timing = run_bench_probe(network, host, port)
+    if not timing.get("ok"):
+        return timing, None
+    if timing.get("median_ms", 0) > budget_ms:
+        again = run_bench_probe(network, host, port)
+        if again.get("ok") and again.get("median_ms", float("inf")) < timing["median_ms"]:
+            timing = again
+        timing = dict(timing, runs=2)
+    classical = run_bench_probe(network, host, port, "X25519")
+    return timing, classical if classical.get("ok") else None
+
+
+def _fmt_bytes(n: int) -> str:
+    return f"{n:,} bytes"
+
+
+def check_performance(downgrade: Probe, max_bytes: int | None, max_ms: float | None,
+                      timing: dict | None, classical: dict | None) -> CheckResult:
+    """The application's handshake against the budget in pqassay.yml.
+
+    Size: what an OpenSSL 3.5 client with default settings (hybrid key
+    exchange, ML-DSA accepted) reads during the handshake, i.e. the server's
+    whole flight: ServerHello with the 1,120-byte hybrid share, certificate
+    chain and CertificateVerify. Time: median of full handshakes from a Go
+    client, TCP connect included, on the test machine.
+    """
+    title = "Server: Handshake size and time within the budget"
+    facts, problems, unmeasured = [], [], []
+    perf: dict = {"max_handshake_bytes": max_bytes, "max_handshake_ms": max_ms,
+                  "handshake_bytes": downgrade.handshake_bytes_read}
+    if max_bytes is not None:
+        size = downgrade.handshake_bytes_read
+        if size is None:
+            unmeasured.append("the handshake size (the OpenSSL 3.5 client did not complete "
+                              "a handshake)")
+        else:
+            sig = f", signed with {downgrade.signature}" if downgrade.signature else ""
+            facts.append(f"The server sent {_fmt_bytes(size)} during the handshake "
+                         f"({downgrade.group or 'unknown group'}{sig}); budget "
+                         f"{_fmt_bytes(max_bytes)}.")
+            if size > max_bytes:
+                problems.append(f"handshake size {_fmt_bytes(size)} is over the budget of "
+                                f"{_fmt_bytes(max_bytes)}")
+            if size > INITCWND_BYTES:
+                facts.append(f"That is more than a typical TCP initial congestion window "
+                             f"(about {_fmt_bytes(INITCWND_BYTES)}), so clients wait an extra "
+                             "round trip before they can finish the handshake.")
+    if max_ms is not None:
+        if not timing or not timing.get("ok"):
+            reason = (timing or {}).get("error") or "no result"
+            unmeasured.append(f"the handshake time (the Go client could not connect: {reason})")
+        else:
+            perf.update({k: timing.get(k) for k in ("median_ms", "p95_ms", "handshakes", "group")})
+            line = (f"Median full handshake {timing['median_ms']:.1f} ms (95th percentile "
+                    f"{timing['p95_ms']:.1f} ms) over {timing['handshakes']} handshakes with "
+                    f"{timing.get('group') or 'the default group'}; budget {max_ms:g} ms.")
+            if classical:
+                perf["classical_median_ms"] = classical.get("median_ms")
+                line += (f" With classical X25519 only: {classical['median_ms']:.1f} ms.")
+            facts.append(line)
+            if timing["median_ms"] > max_ms:
+                problems.append(f"median handshake time {timing['median_ms']:.1f} ms is over "
+                                f"the budget of {max_ms:g} ms")
+    probe = asdict(downgrade)
+    probe["performance"] = perf
+    note = ("Times are measured on the machine that runs pqassay, over a local Docker "
+            "network, so compare them between runs, not with production latency.")
+    if problems:
+        summary = "Over budget: " + "; ".join(problems) + "."
+        details = " ".join(facts)
+        if any("size" in p for p in problems):
+            details += (" Large handshakes usually come from the certificate chain: ML-DSA "
+                        "public keys and signatures are kilobytes each. Consider an ML-DSA-44 "
+                        "or classical chain for the parts clients do not need to be "
+                        "post-quantum yet, or fewer intermediate certificates (certificate "
+                        "compression does not help much: ML-DSA keys and signatures look "
+                        "random).")
+        if any("time" in p for p in problems):
+            details += " " + note
+        return CheckResult("server.performance", title, "fail", summary, details.strip(), probe)
+    if unmeasured:
+        summary = "Could not measure " + _join(unmeasured) + "."
+        return CheckResult("server.performance", title, "warn", summary,
+                           " ".join(facts + [note if max_ms is not None else ""]).strip(), probe)
+    return CheckResult("server.performance", title, "pass", "Within the budget.",
+                       " ".join(facts + ([note] if max_ms is not None else [])), probe)
 
 
 def _share_answer(data: dict) -> str:
@@ -1939,44 +2183,61 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
         started = time.monotonic()
         wait_until_ready(network, ref_image, app, host, role.port, role.startup_timeout)
         log(f"server role: application ready after {time.monotonic() - started:.1f}s")
-        started = time.monotonic()
-        interop = run_probe(network, ref_image, "reference", host, role.port,
-                            ["-groups", HYBRID_GROUP])
-        fallback = run_probe(network, legacy_image, "legacy", host, role.port, [])
-        downgrade = run_probe(network, ref_image, "reference", host, role.port, [])
-        keyshare = run_probe(network, ref_image, "reference", host, role.port,
-                             ["-groups", f"X25519:{HYBRID_GROUP}"])
-        if not interop.handshake_ok:
-            interop.accepted_pq_groups = accepted_pq_groups(network, ref_image, host, role.port)
-        policy = None
-        if role.require_group:
-            policy = (run_probe(network, ref_image, "reference", host, role.port,
-                                ["-groups", role.require_group]),
-                      run_probe(network, ref_image, "reference", host, role.port,
-                                ["-groups", policy_offer(role.require_group)]))
-        # Only servers that sign with ML-DSA need a classical certificate too.
-        cert_fallback = None
-        if _is_mldsa(downgrade.signature):
-            cert_fallback = run_probe(network, ref_image, "reference", host, role.port,
-                                      ["-sigalgs", CLASSICAL_SIGALGS])
-        log(f"server role: OpenSSL probes finished in {time.monotonic() - started:.1f}s")
-        # Invalid hybrid shares only mean something for a server that
-        # accepts the hybrid group at all.
-        share_check = (run_hybrid_share_probes(network, host, role.port)
-                       if interop.handshake_ok else None)
-        session = (run_session_probe(network, ref_image, host, role.port)
-                   if interop.handshake_ok else None)
-        started = time.monotonic()
-        # The peers are independent of each other: run them concurrently.
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            peer_probes = list(pool.map(
-                lambda prof: run_peer_probe(network, prof, host, role.port),
-                SERVER_PEER_PROFILES))
-        log(f"server role: peer matrix finished in {time.monotonic() - started:.1f}s")
+        checks = probe_tls_server(network, host, role.port, role, ref_image, legacy_image,
+                                  strict)
         app_logs = docker("logs", "--tail", "50", app, check=False)
     finally:
         docker("rm", "--force", app, check=False)
         docker("network", "rm", network, check=False)
+    return checks, (app_logs.stdout + app_logs.stderr).strip()
+
+
+def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
+                     ref_image: str, legacy_image: str, strict: bool,
+                     invalid_shares: bool = True) -> list[CheckResult]:
+    """Every TLS server check against host:port, reachable on network: the
+    application in its container, or a live endpoint (monitor mode, where
+    invalid_shares is False so that no malformed ClientHello is sent)."""
+    started = time.monotonic()
+    interop = run_probe(network, ref_image, "reference", host, port,
+                        ["-groups", HYBRID_GROUP])
+    fallback = run_probe(network, legacy_image, "legacy", host, port, [])
+    downgrade = run_probe(network, ref_image, "reference", host, port, [])
+    keyshare = run_probe(network, ref_image, "reference", host, port,
+                         ["-groups", f"X25519:{HYBRID_GROUP}"])
+    if not interop.handshake_ok:
+        interop.accepted_pq_groups = accepted_pq_groups(network, ref_image, host, port)
+    policy = None
+    if role.require_group:
+        policy = (run_probe(network, ref_image, "reference", host, port,
+                            ["-groups", role.require_group]),
+                  run_probe(network, ref_image, "reference", host, port,
+                            ["-groups", policy_offer(role.require_group)]))
+    # Only servers that sign with ML-DSA need a classical certificate too.
+    cert_fallback = None
+    if _is_mldsa(downgrade.signature):
+        cert_fallback = run_probe(network, ref_image, "reference", host, port,
+                                  ["-sigalgs", CLASSICAL_SIGALGS])
+    log(f"server role: OpenSSL probes finished in {time.monotonic() - started:.1f}s")
+    # Invalid hybrid shares only mean something for a server that accepts
+    # the hybrid group at all.
+    share_check = (run_hybrid_share_probes(network, host, port)
+                   if interop.handshake_ok and invalid_shares else None)
+    session = (run_session_probe(network, ref_image, host, port)
+               if interop.handshake_ok else None)
+    started = time.monotonic()
+    # The peers are independent of each other: run them concurrently.
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        peer_probes = list(pool.map(
+            lambda prof: run_peer_probe(network, prof, host, port),
+            SERVER_PEER_PROFILES))
+    log(f"server role: peer matrix finished in {time.monotonic() - started:.1f}s")
+    # Timed after everything else, so no other probe competes for the CPU.
+    timing = (None, None)
+    if role.max_handshake_ms is not None:
+        started = time.monotonic()
+        timing = measure_handshake_time(network, host, port, role.max_handshake_ms)
+        log(f"server role: handshake timing finished in {time.monotonic() - started:.1f}s")
     has_hybrid = interop.handshake_ok
     checks = [check_interop(interop), check_fallback(fallback),
               check_downgrade(downgrade, has_hybrid),
@@ -1989,11 +2250,46 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
         checks.append(check_policy_group(role.require_group, *policy))
     if cert_fallback is not None:
         checks.append(check_cert_fallback(cert_fallback, downgrade.signature))
+    if role.max_handshake_bytes is not None or role.max_handshake_ms is not None:
+        checks.append(check_performance(downgrade, role.max_handshake_bytes,
+                                        role.max_handshake_ms, *timing))
     checks += [check_peer(prof, probe, role.require_group)
                for prof, probe in zip(SERVER_PEER_PROFILES, peer_probes)]
     if cert_fallback is not None and not cert_fallback.handshake_ok:
         _blame_mldsa_only_certificate(checks)
-    return checks, (app_logs.stdout + app_logs.stderr).strip()
+    return checks
+
+
+# s_client output when the endpoint itself cannot be reached, as opposed to
+# a TLS failure.
+UNREACHABLE_RE = re.compile(r"connect:errno|BIO_lookup|Name or service not known|"
+                            r"Temporary failure in name resolution|Connection refused|"
+                            r"Connection timed out|No route to host|Network is unreachable")
+
+
+def run_endpoint(endpoint: EndpointConfig, ref_image: str, legacy_image: str,
+                 strict: bool) -> list[CheckResult]:
+    """The TLS server checks against a live endpoint (monitor mode).
+
+    The probes run on a Docker network with outside access, since the
+    endpoint is on the internet; nothing from a pull request runs in this
+    mode. No malformed ClientHello is sent, so the run does not look like an
+    attack to the endpoint's firewall.
+    """
+    network = f"pqassay-endpoint-{uuid.uuid4().hex[:12]}"
+    docker("network", "create", network)
+    try:
+        first = run_probe(network, ref_image, "reference", endpoint.host, endpoint.port, [])
+        if not first.handshake_ok:
+            text = "\n".join([first.raw_tail, *first.errors])
+            m = UNREACHABLE_RE.search(text)
+            if m:
+                line = next((ln for ln in text.splitlines() if m.group(0) in ln), m.group(0))
+                raise InfraError(f"cannot reach {endpoint.address}: {_clean_line(line)}")
+        return probe_tls_server(network, endpoint.host, endpoint.port, endpoint, ref_image,
+                                legacy_image, strict, invalid_shares=False)
+    finally:
+        docker("network", "rm", network, check=False)
 
 
 SERVER_HOST = "pqassay-server"
@@ -2188,12 +2484,18 @@ def make_server_certificate(ref_image: str, server_dir: Path, ca_dir: Path) -> N
                   "--volume", f"{tmp}:/ca", "--volume", f"{server_dir}:/out", ref_image]
         docker(*run_as, "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
                "-nodes", "-keyout", "/ca/ca-key.pem", "-out", "/ca/ca.pem", "-days", "2",
-               "-subj", "/CN=pqassay throwaway test CA", timeout=60)
+               "-subj", "/CN=pqassay throwaway test CA",
+               # Python 3.13+ verifies with VERIFY_X509_STRICT by default,
+               # which rejects a CA certificate without a key usage
+               # extension ("CA cert does not include key usage extension").
+               "-addext", "basicConstraints=critical,CA:TRUE",
+               "-addext", "keyUsage=critical,keyCertSign,cRLSign", timeout=60)
         docker(*run_as, "req", "-x509", "-CA", "/ca/ca.pem", "-CAkey", "/ca/ca-key.pem",
                "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
                "-keyout", "/out/key.pem", "-out", "/out/cert.pem", "-days", "2",
                "-subj", f"/CN={SERVER_HOST}", "-addext", f"subjectAltName=DNS:{SERVER_HOST}",
                "-addext", "basicConstraints=critical,CA:FALSE",
+               "-addext", "keyUsage=critical,digitalSignature",
                "-addext", "extendedKeyUsage=serverAuth", timeout=60)
         (ca_dir / "ca.pem").write_bytes((Path(tmp) / "ca.pem").read_bytes())
     (server_dir / "key.pem").chmod(0o644)  # read by the peer containers' own users
@@ -2281,9 +2583,10 @@ def _run_side_by_side(tasks: list[tuple]) -> None:
 def required_reference_images(cfg: Config) -> list[str]:
     """Names (keys of REFERENCE_IMAGES) of the peers the configured roles use."""
     names = []
-    if cfg.server is not None or cfg.client is not None:
+    if cfg.server is not None or cfg.client is not None or cfg.endpoint is not None:
         names += ["reference", "legacy"]
-    profiles = (SERVER_PEER_PROFILES if cfg.server is not None else []) + \
+    serves = cfg.server is not None or cfg.endpoint is not None
+    profiles = (SERVER_PEER_PROFILES if serves else []) + \
         (CLIENT_PEER_PROFILES if cfg.client is not None else [])
     names += sorted({prof.image for prof in profiles})
     if cfg.ssh_server is not None or cfg.ssh_client is not None:
@@ -2297,7 +2600,7 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
     """Build the application images, run every configured check and return the
     result. ensure_peers=False builds only the application images and uses
     reference images already present (the verification run of autofix.py)."""
-    tls = cfg.server is not None or cfg.client is not None
+    tls = cfg.server is not None or cfg.client is not None or cfg.endpoint is not None
     ssh_images = ssh_images or ssh_peer_images("pqassay/ssh")
     if build:
         # Pulling the peers and building the application are independent and
@@ -2333,6 +2636,10 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
         checks += run_client_role(ref_image, legacy_image, app_images["client"],
                                   cfg.client.require_group, cfg.strict)
         roles.append("client")
+    scope = []
+    if cfg.endpoint is not None:
+        checks += run_endpoint(cfg.endpoint, ref_image, legacy_image, cfg.strict)
+        scope.append(f"TLS 1.3, X25519MLKEM768, live endpoint {cfg.endpoint.address}")
     environment: dict = {}
     if tls:
         environment["reference"] = openssl_version(ref_image)
@@ -2342,7 +2649,6 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
              if ".peer." in c.id and c.probe["peer_version"]}
     if peers:
         environment["peers"] = peers
-    scope = []
     if roles:
         scope.append(f"TLS 1.3, X25519MLKEM768, application as {' and '.join(roles)}")
     ssh_roles = []
@@ -2376,6 +2682,13 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
         environment["reference_images"] = used_images
     environment["pqassay"] = tool_version()
 
+    # The require-group policy of each TLS role, for reports that need to
+    # know what the policy checks asked for (compliance.py).
+    # A monitored endpoint runs the server checks (server.* ids).
+    policy = {name: {"require_group": role.require_group}
+              for name, role in (("server", cfg.server or cfg.endpoint),
+                                 ("client", cfg.client))
+              if role is not None and role.require_group}
     statuses = {c.status for c in checks}
     contexts = sorted({r.context for r in (cfg.server, cfg.client, cfg.ssh_server,
                                            cfg.ssh_client, cfg.kat) if r is not None})
@@ -2393,6 +2706,8 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
         "environment": environment,
         "config_hints": hints[:15],
         "app_log_tail": app_log[-4000:],
+        **({"endpoint": cfg.endpoint.address} if cfg.endpoint is not None else {}),
+        **({"policy": policy} if policy else {}),
     }
 
 
@@ -2439,7 +2754,25 @@ def compare_results(head: dict, base: dict) -> dict:
             counts[kind] = counts.get(kind, 0) + 1
         changes[check["id"]] = entry
         counts[change] = counts.get(change, 0) + 1
-    return {"base_overall": base.get("overall"), "changes": changes, "counts": counts}
+    comparison = {"base_overall": base.get("overall"), "changes": changes, "counts": counts}
+    size = _handshake_size_change(base_probe.get("server.downgrade"),
+                                  next((c.get("probe") for c in head.get("checks", [])
+                                        if c["id"] == "server.downgrade"), None))
+    if size:
+        comparison["handshake_bytes"] = size
+    return comparison
+
+
+def _handshake_size_change(before: dict | None, now: dict | None) -> dict | None:
+    """The server's handshake size (OpenSSL 3.5 default client) on the base
+    branch and now, when it changed by at least 10% and 500 bytes."""
+    b = (before or {}).get("handshake_bytes_read")
+    n = (now or {}).get("handshake_bytes_read")
+    if not isinstance(b, int) or not isinstance(n, int):
+        return None
+    if abs(n - b) < max(500, b // 10):
+        return None
+    return {"base": b, "now": n}
 
 
 def is_post_quantum_name(name: str | None) -> bool:
@@ -2510,9 +2843,20 @@ def _comparison_headline(comparison: dict) -> str:
     if not parts:
         if counts.get("group-changed"):
             return ("Compared with the base branch: no check changed its result; "
-                    f"{counts['group-changed']} peer(s) now agree on a different group.")
-        return "Compared with the base branch: no check changed its result."
-    return "Compared with the base branch, this PR " + ", ".join(parts) + "."
+                    f"{counts['group-changed']} peer(s) now agree on a different group."
+                    + _size_note(comparison))
+        return "Compared with the base branch: no check changed its result." + _size_note(comparison)
+    return ("Compared with the base branch, this PR " + ", ".join(parts) + "."
+            + _size_note(comparison))
+
+
+def _size_note(comparison: dict) -> str:
+    size = comparison.get("handshake_bytes")
+    if not size:
+        return ""
+    verb = "grows" if size["now"] > size["base"] else "shrinks"
+    return (f" It {verb} the server's handshake from {size['base']:,} to {size['now']:,} "
+            "bytes (OpenSSL 3.5 client, default settings).")
 
 
 # Text from the application under test (its output, build log and source
@@ -2591,7 +2935,7 @@ def tool_version() -> str:
     return f"{repo}@{ref}" if repo else "local checkout"
 
 
-def reproduce_command(config: Path) -> str:
+def reproduce_command(config: Path, endpoint: str | None = None) -> str:
     """Shell commands that run the same checks on a developer machine."""
     # Empty when the action is used from the same repository (uses: ./) or
     # outside of an action: then point at the newest release.
@@ -2606,16 +2950,25 @@ def reproduce_command(config: Path) -> str:
                  f"git -C /tmp/pqassay checkout {ref}")
     else:
         clone = f"git clone --depth 1 --branch {ref} https://github.com/{repo} /tmp/pqassay"
+    if endpoint:
+        try:
+            target = parse_endpoint(endpoint).address
+        except ConfigError:
+            target = None
+        if target:
+            return f"{clone}\npython3 /tmp/pqassay/checks/pqassay.py --endpoint {target}"
     return f"{clone}\npython3 /tmp/pqassay/checks/pqassay.py --config {config_arg}"
 
 
 def _reproduce_section(result: dict) -> list[str]:
     if not result.get("reproduce"):
         return []
+    where = ("From any machine with Docker and Python 3.10 or later that can reach the "
+             "endpoint:" if result.get("endpoint") else
+             "From the root of your checkout of this pull request (needs Docker and "
+             "Python 3.10 or later):")
     return ["<details><summary>Run these checks on your machine</summary>", "",
-            "From the root of your checkout of this pull request (needs Docker and "
-            "Python 3.10 or later):", "", *code_block(result["reproduce"]), "",
-            "</details>", ""]
+            where, "", *code_block(result["reproduce"]), "", "</details>", ""]
 
 
 def _render_kat_problem(c: dict) -> list[str]:
@@ -2635,10 +2988,15 @@ def _render_kat_problem(c: dict) -> list[str]:
 
 
 def render_markdown(result: dict) -> str:
-    out = [REPORT_MARKER, "## pqassay: post-quantum migration check", ""]
+    endpoint = result.get("endpoint")
+    heading = (f"## pqassay: post-quantum check of {endpoint}" if endpoint
+               else "## pqassay: post-quantum migration check")
+    out = [REPORT_MARKER, heading, ""]
     overall = result["overall"]
     if overall == "pass":
         out.append("**Result: ✅ all required checks passed.**")
+    elif overall == "fail" and endpoint:
+        out.append("**Result: ❌ the endpoint does not pass the post-quantum checks.**")
     elif overall == "fail":
         out.append("**Result: ❌ the migration does not work as required.**")
     else:
@@ -2742,8 +3100,11 @@ def render_markdown(result: dict) -> str:
         else:
             out.append(f"- {labels.get(key, key)}: {value}")
     out += [
-        "- The application ran in a container on an internal Docker network with no "
-        "outside network access and no secrets.",
+        (f"- The checks connected to the live endpoint {result['endpoint']} from the "
+         "machine running pqassay. No malformed handshakes were sent, so the "
+         "invalid-key-share check is left out." if result.get("endpoint") else
+         "- The application ran in a container on an internal Docker network with no "
+         "outside network access and no secrets."),
         "- The downgrade checks look at which key exchange honest peers end up with. "
         "They do not simulate an active attacker on the network.",
         "- ML-DSA: only the server's handshake signature is checked, not certificate "
@@ -2809,6 +3170,9 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--config", default="pqassay.yml", type=Path,
                     help="path to pqassay.yml (default: ./pqassay.yml)")
+    ap.add_argument("--endpoint", default=None, metavar="HOST[:PORT]",
+                    help="monitor mode: check a live TLS server (port 443 by default) "
+                         "instead of building an application; --config is not read")
     ap.add_argument("--source", type=Path, default=None,
                     help="secure mode: directory with a checkout of the code under test; "
                          "the config file is read from the current (trusted) checkout")
@@ -2825,6 +3189,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--evidence-out", type=Path,
                     help="write an evidence pack for auditors into this directory "
                          "(evidence.md, result, report, CBOM, run metadata, SHA256SUMS)")
+    ap.add_argument("--compliance", default="",
+                    help="with --evidence-out: add a compliance report mapping the checks to "
+                         "these frameworks (comma-separated: cnsa2, omb, nist, ietf, eu, uk, "
+                         "or all)")
+    ap.add_argument("--compliance-pdf", action="store_true",
+                    help="also print the compliance report to PDF (needs Chrome or Chromium)")
     ap.add_argument("--ref-image", default="pqassay/reference:openssl-3.5")
     ap.add_argument("--legacy-image", default="pqassay/legacy:openssl-3.0")
     ap.add_argument("--app-image", default=None,
@@ -2853,6 +3223,16 @@ def main(argv: list[str] | None = None) -> int:
                     help="stop with an error report if the whole run takes longer "
                          "(default: no limit; every single step is bounded anyway)")
     args = ap.parse_args(argv)
+    args.compliance_frameworks = []
+    if args.compliance.strip():
+        import compliance  # checks/ is on sys.path when run as a script
+        if not args.evidence_out:
+            ap.error("--compliance needs --evidence-out: the report is part of the evidence pack")
+        try:
+            args.compliance_frameworks = compliance.resolve_frameworks(
+                args.compliance, compliance.load_mapping())
+        except compliance.MappingError as exc:
+            args.compliance_error = str(exc)
 
     if args.print_reference_tags:
         # "<build directory> <registry tag> [<target>]", one image per line.
@@ -2877,7 +3257,14 @@ def main(argv: list[str] | None = None) -> int:
         deadline.daemon = True
         deadline.start()
     try:
-        cfg = load_config(args.config, args.source)
+        if getattr(args, "compliance_error", None):
+            raise ConfigError(args.compliance_error)
+        if args.endpoint:
+            if args.source or args.compare_base:
+                raise ConfigError("--endpoint cannot be combined with --source or --compare-base")
+            cfg = Config(server=None, client=None, endpoint=parse_endpoint(args.endpoint))
+        else:
+            cfg = load_config(args.config, args.source)
         server_image = args.app_image or f"pqassay/app-under-test:server-{run_tag}"
         client_image = (args.client_app_image
                         or (args.app_image if cfg.server is None else None)
@@ -2915,7 +3302,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.compare_base:
             result["comparison"] = compare_results(
                 result, run_base_checks(args, run_tag))
-        if args.suggest_fixes and code == 1:
+        # A live endpoint (monitor mode) has no source to change.
+        if args.suggest_fixes and code == 1 and cfg.endpoint is None:
             result["fixes"] = suggest_fixes(args, cfg, result, run_tag, started, head_run_s)
     except (ConfigError, InfraError) as exc:
         kind = "configuration error" if isinstance(exc, ConfigError) else "error"
@@ -2924,6 +3312,11 @@ def main(argv: list[str] | None = None) -> int:
                   "scope": "MVP 0",
                   "error": f"{kind}: {exc}", "checks": []}
         code = 2
+        if args.endpoint:
+            try:
+                result["endpoint"] = parse_endpoint(args.endpoint).address
+            except ConfigError:
+                pass
 
     with _OUTPUT_LOCK:
         if deadline is not None:
@@ -2938,7 +3331,7 @@ _OUTPUT_LOCK = threading.Lock()
 
 
 def write_outputs(args: argparse.Namespace, result: dict) -> None:
-    result["reproduce"] = reproduce_command(args.config)
+    result["reproduce"] = reproduce_command(args.config, getattr(args, "endpoint", None))
     markdown = render_markdown(result)
     if args.json_out:
         args.json_out.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
@@ -2964,7 +3357,9 @@ def write_outputs(args: argparse.Namespace, result: dict) -> None:
         repo, ref = action_identity()
         if repo and not (env.get("PQASSAY_TOOL_REPOSITORY") and env.get("PQASSAY_TOOL_REF")):
             env["PQASSAY_TOOL_REPOSITORY"], env["PQASSAY_TOOL_REF"] = repo, ref
-        evidence.write_pack(args.evidence_out, result, markdown, cbom_doc, env)
+        evidence.write_pack(args.evidence_out, result, markdown, cbom_doc, env,
+                            compliance_frameworks=getattr(args, "compliance_frameworks", None),
+                            compliance_pdf=getattr(args, "compliance_pdf", False))
     sys.stdout.write(markdown)
     sys.stdout.flush()
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY")

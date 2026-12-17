@@ -36,26 +36,72 @@ def api(method, url, token, body=None):
         return json.loads(resp.read() or b"null")
 
 
-def find_comment(base, repo, pr, token):
-    """The earlier pqassay comment on the pull request, or None."""
+# GitHub rejects comment and issue bodies over 65,536 characters. A report
+# with many peers, a base comparison and long application output can get
+# there; it is shortened with room to spare.
+MAX_BODY = 60000
+SHORTENED_NOTE = ("_The report was too long for a comment and was shortened. The full "
+                  "report is in the run's job summary._")
+
+
+def shorten(body, limit=MAX_BODY, note=SHORTENED_NOTE):
+    """body cut at a line break to fit limit, with note appended. Code fences
+    and <details> blocks left open by the cut are closed, so the rest of the
+    comment does not render as code or stay folded."""
+    if len(body) <= limit:
+        return body
+    cut = body[:max(0, limit - len(note) - 200)]
+    if "\n" in cut:
+        cut = cut[:cut.rindex("\n")]
+    lines = cut.split("\n")
+    closing = []
+    if sum(1 for line in lines if line.lstrip().startswith("```")) % 2:
+        closing.append("```")
+    open_details = sum(line.count("<details") for line in lines) - sum(
+        line.count("</details>") for line in lines)
+    closing += ["</details>"] * max(0, open_details)
+    return "\n".join(lines + closing + ["", note, ""])
+
+
+def find_comments(base, repo, pr, token):
+    """Earlier pqassay comments on the pull request, oldest first, those
+    written by a bot (github-actions[bot] for the default token) before
+    those written by people. Anyone can start a comment with the marker; a
+    person's comment is only used if no bot comment can be edited."""
+    found = []
     page = 1
     while True:
         comments = api("GET", f"{base}/repos/{repo}/issues/{pr}/comments"
                               f"?per_page=100&page={page}", token)
         if not comments:
-            return None
-        for c in comments:
-            if c.get("body", "").startswith((MARKER, *LEGACY_MARKERS)):
-                return c
+            break
+        found += [c for c in comments
+                  if c.get("body", "").startswith((MARKER, *LEGACY_MARKERS))]
         page += 1
+    return sorted(found, key=lambda c: (c.get("user") or {}).get("type") != "Bot")
+
+
+def find_comment(base, repo, pr, token):
+    """The earlier pqassay comment to update, or None."""
+    comments = find_comments(base, repo, pr, token)
+    return comments[0] if comments else None
 
 
 def upsert_comment(base, repo, pr, token, body):
-    """Edit the pull request's pqassay comment, or create it. Returns its URL."""
-    existing = find_comment(base, repo, pr, token)
-    if existing:
-        api("PATCH", f"{base}/repos/{repo}/issues/comments/{existing['id']}",
-            token, {"body": body})
+    """Edit the pull request's pqassay comment, or create it. Returns its URL.
+
+    A marked comment this token may not edit (another user's, with a token
+    that cannot edit it) is skipped, so it cannot keep the report off the
+    pull request."""
+    body = shorten(body)
+    for existing in find_comments(base, repo, pr, token):
+        try:
+            api("PATCH", f"{base}/repos/{repo}/issues/comments/{existing['id']}",
+                token, {"body": body})
+        except urllib.error.HTTPError as exc:
+            if exc.code in (403, 404):
+                continue
+            raise
         print(f"pqassay: updated comment {existing['html_url']}")
         return existing["html_url"]
     created = api("POST", f"{base}/repos/{repo}/issues/{pr}/comments", token, {"body": body})
