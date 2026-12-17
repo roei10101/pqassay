@@ -277,7 +277,7 @@ MAX_STARTUP_TIMEOUT_S = 600
 CONFIG_HINT_PATTERNS = [
     r"set1_groups", r"set1_curves", r"set_groups", r"Groups\s*=",
     r"Curves\s*=", r"-groups\b", r"-curves\b", r"ssl_ecdh_curve",
-    r"ssl_conf_command\s+Groups", r"[Cc]urvePreferences", r"ecdh_curve",
+    r"ssl_conf_command\s+Groups", r"[Cc]urvePreferences", r"ecdh_curve", r"ecdhCurve",
     r"SSLOpenSSLConfCmd\s+(Groups|Curves)", r"SSL_OP_CIPHER_SERVER_PREFERENCE",
     r"ServerPreference", r"\bTLS_GROUPS\b",
     # Erlang/OTP ssl (Elixir, Erlang): TLS 1.3 groups and TLS 1.2 curves.
@@ -292,7 +292,8 @@ CONFIG_HINT_PATTERNS = [
 HINT_FILE_NAMES = {"Dockerfile", "sshd_config", "ssh_config", "Caddyfile"}
 HINT_FILE_SUFFIXES = {
     ".c", ".h", ".cc", ".cpp", ".hpp", ".go", ".rs", ".py", ".java", ".kt",
-    ".js", ".ts", ".rb", ".php", ".cs", ".ex", ".exs", ".erl", ".conf", ".cnf", ".cfg", ".ini",
+    ".js", ".mjs", ".cjs", ".ts", ".rb", ".php", ".cs", ".ex", ".exs", ".erl",
+    ".conf", ".cnf", ".cfg", ".ini",
     ".yml", ".yaml", ".toml", ".json", ".sh", ".env",
 }
 
