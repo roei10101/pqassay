@@ -97,6 +97,9 @@ First public version. Everything below is tested by an example in
 - Versioned JSON result (`schema/result.schema.json`) and a JSON Schema for
   `pqlitmus.yml` for editor completion; duplicate and misspelled keys are
   errors.
+- `startup-timeout` for the `server` and `ssh-server` roles (default 30
+  seconds, at most 600) for applications that take long to start; the
+  timeout error says which setting to raise.
 - Every report ends with the commands to rerun the same checks locally.
 - Working and broken examples for nginx, Go `net/http`, Java HTTPS, Python
   `ssl`, Node.js, .NET Kestrel, rustls (server and client; the broken pair
