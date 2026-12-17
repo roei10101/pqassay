@@ -305,8 +305,10 @@ jobs:
     # sign: "true" must attest the evidence pack, and the pack must verify
     # offline with checks/attestation.py against this repository and this
     # workflow; an edited copy must not. Forks get no OIDC token, so the
-    # job runs only for pushes and pull requests from this repository.
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    # job runs only for pushes, the merge queue and pull requests from this
+    # repository, and like the other action jobs only when the core changed.
+    needs: changes
+    if: ${{ needs.changes.outputs.core == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -523,7 +525,8 @@ jobs:
     # purpose: on a pull request, tests/select_examples.py (the changes job)
     # decides which end-to-end jobs run, and action-code-scanning runs on
     # pull requests from this repository only (merge queue runs and forks
-    # cannot upload to code scanning). Pushes to main and the merge queue
+    # cannot upload to code scanning), and action-signed-evidence skips fork
+    # pull requests (no OIDC token). Pushes to main and the merge queue
     # run everything. Adding a job to this workflow means adding it to needs
     # here; tests/test_workflows.py checks that.
     name: required checks
@@ -539,6 +542,7 @@ jobs:
       - action-artifact
       - action-compliance
       - action-monitor
+      - action-signed-evidence
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -546,17 +550,21 @@ jobs:
       - name: Check that every job passed
         env:
           NEEDS: ${{ toJSON(needs) }}
+          FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
         run: |
           python3 - <<'PY'
           import json, os, sys
           needs = json.loads(os.environ["NEEDS"])
           selected = needs["changes"].get("outputs", {})
           may_skip = {"action-code-scanning"}
+          if os.environ["FORK_PR"] == "true":
+              may_skip.add("action-signed-evidence")  # forks get no OIDC token
           if selected.get("scope") == "none":
               may_skip |= {"maven-repo", "examples-group"}
           if selected.get("core") == "false":
               may_skip |= {"mutants", "action-hostile-output", "action-code-scanning",
-                           "action-artifact", "action-compliance", "action-monitor"}
+                           "action-artifact", "action-compliance", "action-monitor",
+                           "action-signed-evidence"}
           bad = {job: r["result"] for job, r in needs.items()
                  if r["result"] != "success"
                  and not (r["result"] == "skipped" and job in may_skip)}
