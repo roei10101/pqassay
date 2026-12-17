@@ -100,7 +100,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           path: .pqassay-pr
           persist-credentials: false
-      - uses: roei10101/pqassay@main      # no release tag exists yet
+      - uses: roei10101/pqassay@v0
         with:
           source: .pqassay-pr
 ```
@@ -134,7 +134,7 @@ In secure mode the base revision is already checked out, so pqassay can run
 the same checks on it and compare:
 
 ```yaml
-      - uses: roei10101/pqassay@main
+      - uses: roei10101/pqassay@v0
         with:
           source: .pqassay-pr
           compare-base: "true"
@@ -169,7 +169,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false   # keeps the token out of the build context
-      - uses: roei10101/pqassay@main   # no release tag exists yet
+      - uses: roei10101/pqassay@v0
 ```
 
 This is the usual setup and needs no extra care, but the pull request controls
@@ -199,7 +199,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: roei10101/pqassay@main
+      - uses: roei10101/pqassay@v0
         with:
           comment: artifact
 ```
@@ -219,7 +219,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: roei10101/pqassay/fork-comment@main
+      - uses: roei10101/pqassay/fork-comment@v0
 ```
 
 The second workflow never checks out or runs code from the pull request, and
@@ -233,17 +233,17 @@ matters.
 
 ## Pinning the version
 
-No release has been published yet, so the examples above use `@main`. Once
-releases exist ([CHANGELOG.md](../CHANGELOG.md)), pin the action by its full
-commit SHA, with the version in a comment, so that the gate cannot change
-under you:
+The examples above use `@v0`, which follows the latest 0.x release
+([CHANGELOG.md](../CHANGELOG.md)). To make sure the gate cannot change under
+you, pin the action by its full commit SHA instead, with the version in a
+comment:
 
 ```yaml
       - uses: roei10101/pqassay@<full commit SHA>   # v0.1.0
 ```
 
-`@v0` follows the latest 0.x release, if you prefer to get fixes without
-updating the workflow. Releases are made only from `main` after the full
+Use `@v0` if you prefer to get fixes without updating the workflow.
+Releases are made only from `main` after the full
 self-test passes ([docs/releasing.md](releasing.md)).
 
 Run locally (requires Docker and Python 3.10+):
@@ -295,7 +295,7 @@ with the rest of the run:
 
 ```yaml
       - id: pqassay
-        uses: roei10101/pqassay@main   # no release tag exists yet
+        uses: roei10101/pqassay@v0
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

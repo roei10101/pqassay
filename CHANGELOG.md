@@ -7,8 +7,12 @@ section of a version as its release notes, so every release needs one.
 
 ## [Unreleased]
 
-First public version. Everything below is tested by an example in
-`examples/` that the check must pass or catch, run on every pull request.
+## [0.1.0] - 2026-12-17
+
+First public version, released as a beta: the configuration format and
+the report layout may still change before 1.0. Everything below is tested
+by an example in `examples/` that the check must pass or catch, run on
+every pull request.
 
 ### TLS 1.3 with X25519MLKEM768
 

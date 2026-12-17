@@ -24,7 +24,8 @@ The workflow then:
 - runs the full self-test (unit tests, every example, the action itself);
 - checks that every reference image of that commit is published on GHCR, so
   users pull them instead of building them;
-- creates the GitHub release with the changelog section as its notes;
+- creates the GitHub release with the changelog section as its notes
+  (0.x versions are marked as pre-releases, i.e. betas);
 - moves the major tag (`v0`) to the release, so `uses: ...@v0` gets it.
 
 If any step fails, nothing is released and the major tag is not moved. Fix
@@ -42,14 +43,14 @@ Open items, each Roei's decision; none is done by a workflow:
       schema `$id`s and the documented URLs point to the new name.
 - [ ] Make every GHCR package under `pqassay/` public. The release workflow
       refuses to release while one is missing or private.
-- [ ] Turn on immutable releases (below).
-- [ ] Replace the README's "pre-release" status with the release
-      status and decide the launch wording.
+- [x] Turn on immutable releases (below).
+- [x] Replace the README's "pre-release" status with the release
+      status (beta, 2026-12-17).
 - [ ] For a Marketplace listing: check that the name `pqassay` is free there,
       on PyPI and for the domains you want; the action's description already
       fits the Marketplace's 125 characters.
-- [ ] Move the `Unreleased` section of `CHANGELOG.md` to `0.1.0` (step 1
-      below) and tag.
+- [x] Move the `Unreleased` section of `CHANGELOG.md` to `0.1.0` (step 1
+      above). Tagging follows the merge.
 
 ## Repository settings (one time)
 
