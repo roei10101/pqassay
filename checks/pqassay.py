@@ -3146,6 +3146,32 @@ def run_base_checks(args: argparse.Namespace, run_tag: str) -> dict:
         return {"overall": "error", "error": str(exc)}
 
 
+def image_digest(ref: str) -> str | None:
+    """The registry digest (sha256:...) of an image tag, without pulling it.
+    For multi-platform images this is the digest of the index, the value a
+    Dockerfile pins. None if the registry cannot be asked.
+
+    The digest is computed from the manifest's exact bytes, as the registry
+    does (a digest is the SHA-256 of the manifest), so nothing depends on
+    the wording of a CLI's output. `imagetools inspect --raw` fetches only
+    the top manifest, which keeps within registry rate limits.
+    """
+    try:
+        proc = subprocess.run(["docker", "buildx", "imagetools", "inspect", "--raw", ref],
+                              capture_output=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0 or not proc.stdout:
+        return None
+    try:
+        manifest = json.loads(proc.stdout)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return None
+    if not isinstance(manifest, dict) or manifest.get("schemaVersion") != 2:
+        return None
+    return "sha256:" + hashlib.sha256(proc.stdout).hexdigest()
+
+
 def suggest_fixes(args: argparse.Namespace, cfg: Config, result: dict, run_tag: str,
                   started: float, head_run_s: float) -> dict:
     """Propose and verify a configuration fix (autofix.py). Never raises
@@ -3170,7 +3196,8 @@ def suggest_fixes(args: argparse.Namespace, cfg: Config, result: dict, run_tag: 
             return None
         return args.timeout_minutes * 60 - (time.monotonic() - started)
 
-    fixes = autofix.propose(cfg, result, run_fixed, time_left, head_run_s)
+    fixes = autofix.propose(cfg, result, run_fixed, time_left, head_run_s,
+                            resolve_digest=image_digest)
     log(f"fix: {fixes['status']}")
     return fixes
 

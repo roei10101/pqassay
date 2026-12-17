@@ -170,6 +170,13 @@ reviewer can apply it with one click. pqassay never commits anything.
   as one plain list. Lists
   with syntax pqassay does not fully understand (`DEFAULT`, `?`, `*`, `-`,
   OpenSSH `+`/`-`/`^`) are left alone.
+- When the TLS library in the base image is too old, pqassay upgrades the
+  `FROM` line of the role's Dockerfile: Debian bookworm tags (OpenSSL 3.0)
+  become trixie (OpenSSL 3.5). A line pinned by digest stays pinned: pqassay
+  looks up the digest of the new tag in the registry (`docker buildx
+  imagetools inspect`) and drops the upgrade if it cannot. Configuration
+  changes are always tried first; the image is upgraded only if they are
+  not enough.
 - Verifying adds one more run of the checks, only when they fail. It is
   skipped, and the report says so, when not enough of `timeout-minutes` is
   left.
