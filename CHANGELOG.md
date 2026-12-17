@@ -9,6 +9,10 @@ section of a version as its release notes, so every release needs one.
 
 ### Added
 
+- docs/ai-agents.md: gating post-quantum migrations written by AI coding
+  agents (required check in secure mode, CODEOWNERS on the gate, an
+  instruction-file snippet) and the mistakes that pass local tests, each
+  with the example that catches it.
 - Monitor mode: the TLS server checks against a live endpoint, from the
   command line (`--endpoint HOST[:PORT]`), the action input `endpoint`, or
   an `endpoint:` section in pqassay.yml (with `require-group`, budgets and
@@ -51,6 +55,9 @@ section of a version as its release notes, so every release needs one.
 - The evidence pack recorded no pqassay version when run from the action
   (the runner leaves the action ref empty in composite actions); it now
   uses the action path like the report does.
+- A build step that crashes with SIGSEGV (exit code 139) is retried once.
+  The Swift toolchain occasionally crashed this way on loaded CI runners,
+  which turned a correct migration into an error report.
 - The pull request comment is shortened (at a line break, with open code
   blocks and `<details>` closed) when the report exceeds GitHub's 65,536
   character limit, instead of failing to post. The monitoring issue uses the
