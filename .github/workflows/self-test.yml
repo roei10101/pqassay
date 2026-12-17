@@ -32,6 +32,15 @@ jobs:
         env:
           PQASSAY_REQUIRE_JSONSCHEMA: "1"
         run: '"$RUNNER_TEMP/venv/bin/python" -m unittest discover -s tests -p test_compliance.py -v'
+      - name: MCP server tests over the MCP protocol
+        # The server needs the MCP Python SDK; pqassay itself does not.
+        env:
+          PQASSAY_REQUIRE_MCP: "1"
+        run: |
+          python3 -m venv "$RUNNER_TEMP/mcp-venv"
+          "$RUNNER_TEMP/mcp-venv/bin/pip" install --quiet --require-hashes --only-binary :all: \
+            -r mcp-server/requirements-ci.txt
+          "$RUNNER_TEMP/mcp-venv/bin/python" -m unittest discover -s tests -p test_mcp.py -v
 
   examples-group:
     # Every example must produce exactly the result in tests/expected.json:
