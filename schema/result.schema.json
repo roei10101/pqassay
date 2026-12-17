@@ -27,7 +27,8 @@
       "description": "pass: every required check passed (warnings allowed). fail: at least one check failed. error: the checks could not run; nothing was verified."
     },
     "scope": {
-      "type": "string"
+      "type": "string",
+      "description": "What was tested, e.g. the protocols, key exchange and roles of the run. Empty when the checks could not run."
     },
     "endpoint": {
       "type": "string",
