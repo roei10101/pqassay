@@ -7,6 +7,14 @@ section of a version as its release notes, so every release needs one.
 
 ## [Unreleased]
 
+### Added
+
+- Session resumption and key freshness in the TLS server role
+  (`server.session-keys`, a warning by default, a failure with
+  `strict: true`): a resumed connection must still run a key exchange (no
+  `psk_ke`), and the server's ephemeral X25519 share must change between
+  connections. New example `nginx-weak-psk-resumption`.
+
 ### Fixed
 
 - The report's "Run these checks on your machine" commands cloned `main`
