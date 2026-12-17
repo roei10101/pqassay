@@ -8,8 +8,9 @@ BoringSSL (Chrome's TLS library), OpenSSH 10.2, 9.6 and 8.9, Dropbear, PuTTY
 and libssh. The verdict and the explanation land in the pull request as a
 comment.
 
-> **Status: pre-release.** No version has been published yet. Everything this
-> page claims is backed by an example in [`examples/`](examples) that the
+> **Status: beta (v0.1.0).** The checks work and are tested, but the
+> configuration format and the report layout may still change before 1.0.
+> Everything this page claims is backed by an example in [`examples/`](examples) that the
 > self-test runs on every change; anything not listed under
 > [What is tested](docs/checks.md#what-is-tested) has not been tested.
 

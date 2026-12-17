@@ -85,7 +85,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-        run: gh release create "$TAG" --verify-tag --title "pqassay $TAG" --notes-file "$RUNNER_TEMP/notes.md"
+        # 0.x releases are betas: marked as pre-releases on GitHub.
+        run: |
+          prerelease=()
+          if [[ "$TAG" == v0.* ]]; then prerelease=(--prerelease); fi
+          gh release create "$TAG" --verify-tag "${prerelease[@]}" --title "pqassay $TAG" \
+            --notes-file "$RUNNER_TEMP/notes.md"
       - name: Move the major tag
         env:
           MAJOR: ${{ needs.verify.outputs.major }}
