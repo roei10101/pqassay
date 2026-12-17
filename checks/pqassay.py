@@ -327,6 +327,9 @@ class RoleConfig:
     # TLS roles only: an ML-DSA signature scheme the policy requires
     # (pqassay.yml "require-signature"), e.g. mldsa87.
     require_signature: str | None = None
+    # TLS server role only: the server requires client certificates (mTLS),
+    # pqassay.yml "client-certificate: required".
+    client_certificate: bool = False
     # Server roles only: seconds to wait for the application to accept TCP
     # connections after its container starts (pqassay.yml "startup-timeout").
     startup_timeout: int = READY_TIMEOUT_S
@@ -447,6 +450,10 @@ def _load_role(base: Path, root: Path, name: str, section: object,
         raise ConfigError(f"'{name}.require-group' must be one of {', '.join(POLICY_GROUPS)}, "
                           f"got {require_group!r}"
                           + (f" (did you mean '{close[0]}'?)" if close else ""))
+    client_certificate = section.get("client-certificate")
+    if client_certificate not in (None, "required"):
+        raise ConfigError(f"'{name}.client-certificate' must be 'required' (the server asks "
+                          f"every client for a certificate), got {client_certificate!r}")
     require_signature = section.get("require-signature")
     if require_signature is not None and require_signature not in POLICY_SIGNATURES:
         close = difflib.get_close_matches(require_signature.lower().replace("-", ""),
@@ -467,13 +474,14 @@ def _load_role(base: Path, root: Path, name: str, section: object,
                               f"{MAX_STARTUP_TIMEOUT_S} seconds, got {startup_timeout}")
     return RoleConfig(dockerfile=dockerfile, context=context, port=port,
                       require_group=require_group, require_signature=require_signature,
+                      client_certificate=client_certificate == "required",
                       startup_timeout=startup_timeout)
 
 
 TOP_LEVEL_KEYS = {"version", "server", "client", "ssh-server", "ssh-client", "kat", "strict"}
 # Keys of each section; schema/pqassay.schema.json must list the same.
 ROLE_KEYS = {"server": {"dockerfile", "context", "port", "require-group", "require-signature",
-                        "startup-timeout"},
+                        "startup-timeout", "client-certificate"},
              "client": {"dockerfile", "context", "require-group", "require-signature"},
              "ssh-server": {"dockerfile", "context", "port", "startup-timeout"},
              "ssh-client": {"dockerfile", "context"},

@@ -983,7 +983,7 @@ class ConfigErrorMessageTest(unittest.TestCase):
     def test_suggests_the_closest_section_key(self):
         msg = self.load("version: 0\nserver:\n  prot: 4433\n")
         self.assertIn("unknown keys in 'server': 'prot' (did you mean 'port'?)", msg)
-        self.assertIn("Allowed: context, dockerfile, port", msg)
+        self.assertIn("Allowed: client-certificate, context, dockerfile, port", msg)
 
     def test_client_has_no_port(self):
         msg = self.load("version: 0\nclient:\n  port: 4433\n")

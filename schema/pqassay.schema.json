@@ -93,6 +93,10 @@
         "port": {"$ref": "#/$defs/serverRole/properties/port"},
         "require-group": {"$ref": "#/$defs/requireGroup"},
         "require-signature": {"$ref": "#/$defs/requireSignature"},
+        "client-certificate": {
+          "const": "required",
+          "description": "The server requires client certificates (mTLS). pqassay mounts a CA bundle at $PQASSAY_CLIENT_CA_FILE, which the server must trust for client certificates, and every reference client presents a certificate issued by it. Adds the checks server.client-certificate-required and server.mldsa-client-auth; the peer matrix is limited to the Go and OpenSSL 4.1 clients."
+        },
         "startup-timeout": {"$ref": "#/$defs/startupTimeout"}
       }
     },
