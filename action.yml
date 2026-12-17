@@ -37,6 +37,14 @@ inputs:
       use this with pull_request when pull requests come from forks.
     required: false
     default: "true"
+  timeout-minutes:
+    description: >-
+      Stop the checks with an error report if they take longer than this, and
+      remove the containers they started. "0" means no overall limit (every
+      single build and probe is bounded anyway). Composite actions cannot set
+      timeout-minutes on their own steps, so this is enforced by pqlitmus.
+    required: false
+    default: "12"
   github-token:
     description: >-
       Token used only to write the PR comment. Needs pull-requests write
@@ -70,6 +78,7 @@ runs:
         PQLITMUS_CONFIG: ${{ inputs.config }}
         PQLITMUS_SOURCE: ${{ inputs.source }}
         PQLITMUS_COMPARE_BASE: ${{ inputs.compare-base }}
+        PQLITMUS_TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}
       run: |
         set +e
         out_dir="${RUNNER_TEMP}/pqlitmus"
@@ -94,6 +103,7 @@ runs:
         echo "::stop-commands::${stop_marker}"
         python3 "${GITHUB_ACTION_PATH}/checks/pqlitmus.py" \
           --config "$PQLITMUS_CONFIG" "${source_args[@]}" \
+          --timeout-minutes "$PQLITMUS_TIMEOUT_MINUTES" \
           --json-out "$out_dir/result.json" \
           --markdown-out "$out_dir/report.md" \
           --cbom-out "$out_dir/cbom.json"
