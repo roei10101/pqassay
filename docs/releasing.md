@@ -30,6 +30,25 @@ The workflow then:
 If any step fails, nothing is released and the major tag is not moved. Fix
 the problem, delete the tag (`git push origin :v0.1.0`) and tag again.
 
+## Before the first release (v0.1.0)
+
+Open items, each Roei's decision; none is done by a workflow:
+
+- [ ] Rename the GitHub repository from `pqproof` to `pqlitmus` (GitHub
+      redirects the old URLs). Then update `TOOL_REPOSITORY` in
+      `checks/pqlitmus.py`, the `$id` of both schemas and the raw URLs in the
+      README and `docs/quickstart.md`.
+- [ ] Make every GHCR package under `pqlitmus/` public. The release workflow
+      refuses to release while one is missing or private.
+- [ ] Turn on immutable releases (below).
+- [ ] Replace the README's "MVP 0, work in progress" status with the release
+      status and decide the launch wording.
+- [ ] For a Marketplace listing: check that the name `pqlitmus` is free there,
+      on PyPI and for the domains you want; the action's description already
+      fits the Marketplace's 125 characters.
+- [ ] Move the `Unreleased` section of `CHANGELOG.md` to `0.1.0` (step 1
+      below) and tag.
+
 ## Repository settings (one time)
 
 - Settings > General > Releases: turn on immutable releases, so a published
