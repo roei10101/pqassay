@@ -76,6 +76,8 @@ section of a version as its release notes, so every release needs one.
   the listed versions). Example `nginx-broken-tls12-only`.
 - Verified fixes for Go `MaxVersion` below TLS 1.3. Example
   `go-net-http-broken-max-tls12`.
+- Verified fixes for Python `ssl` `maximum_version` below TLS 1.3. Example
+  `python-ssl-broken-max-tls12`.
 
 ### Fixed
 
