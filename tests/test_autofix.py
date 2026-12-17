@@ -345,6 +345,16 @@ class ImageBumpTest(unittest.TestCase):
         self.assertIsNone(f("maven", "3.10.3-eclipse-temurin-21", False))
         self.assertIsNone(f("maven", "3.10.3-eclipse-temurin-27"))
 
+    def test_otp_29(self):
+        f = image_bump.otp_29
+        self.assertEqual(f("elixir", "1.20-otp-28-slim"), "1.20-otp-29-slim")
+        self.assertEqual(f("elixir", "1.20-otp-28.5-alpine"), "1.20-otp-29-alpine")
+        self.assertEqual(f("erlang", "28.5-slim"), "29-slim")
+        self.assertEqual(f("erlang", "27"), "29")
+        self.assertIsNone(f("elixir", "1.20-otp-29-slim"))
+        self.assertIsNone(f("erlang", "29.1"))
+        self.assertIsNone(f("erlang", "latest"))
+
     def test_image_digest_is_the_hash_of_the_manifest_bytes(self):
         raw = b'{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json"}'
         done = mock.Mock(returncode=0, stdout=raw)

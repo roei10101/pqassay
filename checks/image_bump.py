@@ -107,6 +107,22 @@ def temurin_25(name: str, tag: str, final: bool = True) -> str | None:
     return None
 
 
+def otp_29(name: str, tag: str, final: bool = True) -> str | None:
+    """Erlang/OTP before 29 -> 29 in the official elixir
+    ("1.20-otp-28-slim") and erlang ("28", "28.5-slim") images. OTP 28
+    implements x25519mlkem768 but lists it last in its default groups;
+    earlier releases do not implement it."""
+    if name == "elixir":
+        m = re.search(r"(?<=-otp-)(?P<major>\d+)(?:\.[\d.]+)?(?=-|$)", tag)
+        if m and int(m.group("major")) < 29:
+            return tag[:m.start()] + "29" + tag[m.end():]
+    if name == "erlang":
+        m = re.match(r"^(?P<major>\d+)(?:\.[\d.]+)?(?P<rest>-.*)?$", tag)
+        if m and int(m.group("major")) < 29:
+            return "29" + (m.group("rest") or "")
+    return None
+
+
 @dataclass(frozen=True)
 class Upgrade:
     upgrade: Callable[[str, str, bool], "str | None"]
@@ -124,6 +140,11 @@ UPGRADES: dict[str, Upgrade] = {
         "Java's TLS stack (JSSE) enables X25519MLKEM768 by default from JDK 25.0.5; JDK 21 "
         "and earlier 25 releases do not offer it. This moves the image to the Temurin 25 "
         "line of the same variant."),
+    "image-otp-29": Upgrade(
+        otp_29,
+        "Erlang/OTP 28 implements x25519mlkem768 but lists it last among its default groups, "
+        "so a client that also offers X25519 gets X25519, and earlier releases lack it. OTP "
+        "29 prefers the hybrid group. This moves the image to OTP 29."),
 }
 
 
