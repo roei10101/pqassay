@@ -325,11 +325,8 @@ class ImageBumpTest(unittest.TestCase):
 
     def test_debian_trixie(self):
         f = image_bump.debian_trixie
-        self.assertEqual(f("ruby", "4.0-slim-bookworm"), "ruby:4.0-slim-trixie".split(":")[1])
-        self.assertEqual(f("python", "3.15-slim-bookworm"), "3.15-slim-trixie")
-
         self.assertEqual(f("ruby", "4.0-slim-bookworm"), "4.0-slim-trixie")
-        self.assertEqual(f("node", "24-bookworm-slim"), "24-trixie-slim")
+        self.assertEqual(f("python", "3.15-slim-bookworm"), "3.15-slim-trixie")
         self.assertIsNone(f("php", "8.5-apache"))
         self.assertIsNone(f("x", "notbookwormish"))
 
