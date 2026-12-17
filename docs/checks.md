@@ -1,0 +1,321 @@
+# What pqlitmus checks
+
+Every check below ships with an example it must pass or catch
+([docs/examples.md](examples.md)); the self-test runs all of them on every
+pull request.
+
+## Overview
+
+Two protocols:
+
+- **TLS 1.3 with the hybrid group `X25519MLKEM768`**. The application can be
+  tested as a TLS **server**, as a TLS **client**, or both.
+- **SSH key exchange with `mlkem768x25519-sha256`** (RFC 10042). The
+  application can be tested as an SSH **server**, as an SSH **client**, or
+  both.
+
+Application as a server:
+
+| Check | Reference peer | Passes when |
+| --- | --- | --- |
+| Interoperability | OpenSSL 3.5 client offering only `X25519MLKEM768` | TLS 1.3 handshake completes with `X25519MLKEM768` |
+| Classic fallback | OpenSSL 3.0 client (no PQC) | TLS 1.3 handshake completes with a classical group |
+| No downgrade | OpenSSL 3.5 client, default settings | the negotiated group is `X25519MLKEM768` |
+| Key-share preference (warning; failure with `strict: true`) | OpenSSL 3.5 client listing `X25519` first but supporting `X25519MLKEM768` | the server still selects `X25519MLKEM768` |
+
+When the interoperability check fails, pqlitmus also offers each other
+post-quantum group OpenSSL 3.5 implements (`SecP256r1MLKEM768`,
+`SecP384r1MLKEM1024`, `MLKEM768`, `MLKEM1024`) on its own and names the ones
+the server accepts. A server that only offers a NIST-curve hybrid, for
+example for a FIPS or CNSA 2.0 policy, gets post-quantum key exchange with
+Go 1.27 clients but not with BoringSSL (Chrome), rustls, Java 27 or default
+OpenSSL 3.5 clients, which offer `X25519MLKEM768` only. In the client role,
+the interoperability check lists the groups the application offered in its
+ClientHello and explains the same case from the other side: only Go servers
+accept the NIST-curve hybrids by default.
+
+### ML-DSA certificates (application as a server)
+
+If the server signs the handshake with ML-DSA for a default OpenSSL 3.5
+client, pqlitmus adds one check:
+
+| Check | Reference peer | Passes when |
+| --- | --- | --- |
+| Classical certificate for clients without ML-DSA | OpenSSL 3.5 client offering only classical signature algorithms | the handshake completes with a classical signature |
+
+Most clients cannot verify ML-DSA yet. Against a server with only an
+ML-DSA-65 certificate, the rustls 0.23 (aws-lc-rs) and BoringSSL clients
+connect, but the Go 1.27, Java 27 and 21, and OpenSSL 3.0 clients fail. Serve
+a classical certificate next to the ML-DSA one (OpenSSL keeps one per key
+type; nginx accepts several `ssl_certificate` directives), and the TLS
+library picks the one each client supports. When this check fails, the
+failed fallback and peer matrix handshakes say that the certificate alone
+explains them. Servers without an ML-DSA certificate get no extra probe.
+
+### Policy: a required post-quantum group (optional)
+
+A team whose policy needs a specific group (for example ML-KEM-1024 under a
+CNSA 2.0-style policy, or a NIST-curve hybrid in a FIPS stack) names it with
+`require-group` in the `server:` or `client:` section. Allowed values:
+`X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`, `MLKEM768`,
+`MLKEM1024`. pqlitmus then adds one check per role, and the failure names the
+required and the negotiated group:
+
+| Check | Reference peer | Passes when |
+| --- | --- | --- |
+| Server: policy group | OpenSSL 3.5 client offering only the required group, then one offering the required group first (with its key share), `X25519MLKEM768` and `X25519` | both handshakes use the required group |
+| Client: policy group | OpenSSL 3.5 server accepting only the required group, then one accepting it, `X25519MLKEM768`, `X25519` and `P-256` and following the client's preference | the application connects and uses the required group both times |
+
+The second probe catches a server that accepts the policy group but lists it
+in a later tuple than `X25519MLKEM768`: OpenSSL then moves a client that
+prefers the policy group to `X25519MLKEM768` with a HelloRetryRequest. Put
+both hybrids in the first tuple, e.g. `SecP384r1MLKEM1024:X25519MLKEM768 /
+X25519:P-256`: policy clients get ML-KEM-1024, and browsers and other default
+clients keep `X25519MLKEM768`. The other checks are unchanged, so a server
+with only the policy group still fails interoperability with the clients
+that offer `X25519MLKEM768` only. A peer matrix row that negotiates the
+required group passes instead of warning.
+
+### Peer matrix (application as a server)
+
+A server that works with OpenSSL can still fail real clients: TLS stacks
+differ in the groups they implement, the key shares they send first and how
+they handle a HelloRetryRequest. One reference client is not enough to gate a
+migration ([arXiv 2609.07849](https://arxiv.org/abs/2609.07849)), so the
+server is also tested against these clients, one report row each:
+
+| Client | Version | Must get | Why it is in the matrix |
+| --- | --- | --- | --- |
+| Go `crypto/tls`, default settings | Go 1.27.5 | `X25519MLKEM768` over TLS 1.3 | hybrid by default since Go 1.24; much API and service traffic is Go |
+| Go `crypto/tls`, `GODEBUG=tlsmlkem=0` | Go 1.27.5 | a classical group over TLS 1.3 | a Go program that has not migrated; Go implements only X25519 and P-256/384/521 and sends a P-384 key share first |
+| Go `crypto/tls`, `secp256r1:secp384r1` only | Go 1.27.5 | a classical group over TLS 1.3 | clients in FIPS mode and many embedded stacks offer only NIST curves (X25519 was not FIPS-approved before SP 800-186), so a server whose only classical group is X25519 locks them out |
+| rustls, default settings (aws-lc-rs) | rustls 0.23.49 | `X25519MLKEM768` over TLS 1.3 | sends a key share for the hybrid group only, so the server's HelloRetryRequest path is exercised |
+| rustls, `X25519:secp256r1:secp384r1` | rustls 0.23.49 | a classical group over TLS 1.3 | a rustls program that has not migrated; no X448 or ffdhe groups |
+| Java (SunJSSE), default settings | Java 27.0.1 | `X25519MLKEM768` over TLS 1.3 | hybrid first by default since Java 27 (JEP 527) |
+| Java (SunJSSE), default settings | Java 21.0.13 LTS | a classical group over TLS 1.3 | the most widely deployed JDK; no post-quantum groups |
+| BoringSSL, default settings | commit `7ed38a89a1a4` | `X25519MLKEM768` over TLS 1.3 | the TLS library of Chrome and Android; sends X25519MLKEM768 and X25519 key shares, like Chrome |
+| BoringSSL, `X25519:P-256:P-384` | commit `7ed38a89a1a4` | a classical group over TLS 1.3 | a browser or service that has not enabled post-quantum key exchange |
+
+A failed handshake, TLS 1.2 or a classical group for a hybrid-capable client
+is a failure. For a client without post-quantum support, a failed handshake
+is a failure and TLS 1.2 or an unrecognised group is a warning. Every peer is
+a small `tls-probe` program under `reference/` that acts as a client
+(`-connect`) or a server (`-accept`) and prints one line of JSON per handshake
+(`ok`, `version`, `group`, `hello_retry_request`, `error`); it runs in the same
+isolated container setup as the OpenSSL peers.
+The Java probe reads the negotiated group from the JDK's own handshake debug
+log, because JSSE has no API for it.
+
+### Peer matrix (application as a client)
+
+The same TLS stacks also run as servers, and the client application connects
+to each of them once, one report row each:
+
+| Server | Version | Must get | Why it is in the matrix |
+| --- | --- | --- | --- |
+| Go `crypto/tls`, default settings | Go 1.27.5 | `X25519MLKEM768` over TLS 1.3 | imposes its own preference for the hybrid group, with a HelloRetryRequest if needed |
+| Go `crypto/tls`, `GODEBUG=tlsmlkem=0` | Go 1.27.5 | a classical group over TLS 1.3 | a Go server that has not migrated; only X25519 and P-256/384/521 |
+| rustls, default settings (aws-lc-rs) | rustls 0.23.49 | `X25519MLKEM768` over TLS 1.3 | imposes its own order (X25519MLKEM768, P-384, X25519, P-256) |
+| rustls, `X25519:secp256r1:secp384r1` | rustls 0.23.49 | a classical group over TLS 1.3 | a rustls server that has not migrated; no X448 or ffdhe groups |
+| Java (SunJSSE), default settings | Java 27.0.1 | `X25519MLKEM768` over TLS 1.3 | follows the client's order of groups |
+| Java (SunJSSE), default settings | Java 21.0.13 LTS | a classical group over TLS 1.3 | the most widely deployed JDK; no post-quantum groups |
+| BoringSSL, default settings | commit `7ed38a89a1a4` | `X25519MLKEM768` over TLS 1.3 | prefers the hybrid group, with a HelloRetryRequest if needed |
+| BoringSSL, `X25519:P-256:P-384` | commit `7ed38a89a1a4` | a classical group over TLS 1.3 | a BoringSSL server that has not migrated |
+
+The rules are those of the server-role matrix, plus the rule shared by all
+client-role checks: the application's exit code must agree with what the
+server saw.
+
+Application as a client:
+
+| Check | Reference peer | Passes when |
+| --- | --- | --- |
+| Interoperability | OpenSSL 3.5 server accepting only `X25519MLKEM768` | the client completes a TLS 1.3 handshake with `X25519MLKEM768` |
+| Classic fallback | OpenSSL 3.0 server (no PQC) | the client completes a TLS 1.3 handshake with a classical group |
+| Prefers the hybrid group | OpenSSL 3.5 server supporting both, following the client's preference | the negotiated group is `X25519MLKEM768` |
+
+For the client role, the group and the completion of the handshake are read
+from the reference server's protocol trace (`openssl s_server -trace`). The
+client's exit code must agree with it: a client that exits 0 without a
+completed handshake fails, so swallowed errors are caught.
+
+Application as an SSH server:
+
+| Check | Reference peer | Passes when |
+| --- | --- | --- |
+| Interoperability | OpenSSH 10.2 client offering only `mlkem768x25519-sha256` | the key exchange completes with `mlkem768x25519-sha256` |
+| Classic fallback | OpenSSH 8.9 client without `sntrup761x25519` (classical methods only) | the key exchange completes with a classical method |
+| No downgrade | OpenSSH 10.2 client, default settings | the negotiated method is post-quantum |
+| OpenSSH 9.x clients (warning; failure with `strict: true`) | OpenSSH 9.6 client, default settings (`sntrup761x25519` hybrid, no ML-KEM) | the negotiated method is post-quantum |
+
+An SSH key exchange counts as completed only when the reference client logs
+`SSH2_MSG_SERVICE_ACCEPT`, the first message the server sends under the new
+keys. A server that negotiates `mlkem768x25519-sha256` but derives the wrong
+shared secret therefore fails, and the report says so. The clients never log
+in. In SSH the client's preference order decides (RFC 4253, section 7.1), so
+the server's order of `KexAlgorithms` cannot downgrade a client; what can is a
+server list without any post-quantum method, which the downgrade check catches.
+
+The SSH server is also tested against Go `golang.org/x/crypto/ssh`
+(v0.62.0, built with Go 1.27.5), Dropbear, PuTTY and libssh, one report row each:
+
+| Client | Must get | Why it is in the matrix |
+| --- | --- | --- |
+| Go `x/crypto/ssh`, default settings | `mlkem768x25519-sha256` | Go's default list puts ML-KEM first; no `sntrup761x25519`, so a server that only added sntrup leaves Go clients classical |
+| Go `x/crypto/ssh` without ML-KEM | a classical method | a Go program that has not migrated; it knows only ECDH (P-256/384/521), `curve25519-sha256` and `diffie-hellman-group14`, no group16/18 or group exchange |
+| Dropbear 2025.89 (Ubuntu 26.04), default settings | a post-quantum method | the SSH implementation of most embedded Linux systems; offers `sntrup761x25519-sha512` first, then `mlkem768x25519-sha256`, an independent implementation of both |
+| Dropbear 2020.81 (Ubuntu 22.04) | a classical method | embedded devices that will not be updated: `curve25519`, ECDH and `diffie-hellman-group14` only |
+| PuTTY 0.83 `plink` (Ubuntu 26.04), default settings | a post-quantum method | the most widely used SSH client on Windows, with its own implementation of every hybrid; offers `sntrup761x25519-sha512` first, then `mlkem768x25519-sha256`, `mlkem1024nistp384-sha384` and `mlkem768nistp256-sha256` |
+| libssh 0.12.2 (built from the upstream tag), default settings | a post-quantum method | the C library behind many non-OpenSSH programs (curl's SFTP/SCP, KDE, GNOME, libvirt, Ansible's pylibssh); prefers `mlkem768x25519-sha256`, an independent implementation on OpenSSL's ML-KEM |
+| libssh 0.11.3 (Ubuntu 26.04 LTS package) | a classical method | libssh-based software on the current LTS release has no post-quantum key exchange at all |
+
+The Go and libssh probes stop right after the key exchange (when the server
+answers the "none" authentication request, the first message under the new
+keys), so they never log in, and print one line of JSON with the negotiated
+method.
+
+Dropbear and PuTTY can neither log the key exchange method under its SSH
+name nor configure it on the command line, so they run
+behind `ssh-relay` (`reference/ssh-relay/relay`), a TCP relay that copies
+every byte unchanged and records the two KEXINIT proposals, which are sent in
+clear text. The method is the first one on the client's list that the server
+also offers (RFC 4253, section 7.1). The key exchange counts as completed
+only when the peer's own messages show that it got past it: Dropbear's
+"No auth methods could be used" or password prompt, or its server log of
+an authentication attempt; PuTTY's password prompt or "No supported
+authentication methods available". PuTTY accepts the host key once
+without storing it. Dropbear 2020.81 cannot turn off password
+authentication, so it tries a few empty passwords, which the server under
+test sees as failed logins.
+
+Application as an SSH client:
+
+| Check | Reference peer | Passes when |
+| --- | --- | --- |
+| Interoperability | OpenSSH 10.2 sshd accepting only `mlkem768x25519-sha256` | the client logs in after a key exchange with `mlkem768x25519-sha256` |
+| Classic fallback | OpenSSH 8.9 sshd without `sntrup761x25519` | the client logs in after a classical key exchange |
+| Prefers post-quantum | OpenSSH 10.2 sshd, default settings | the negotiated method is post-quantum |
+
+For the SSH client role, the method, the completion of the key exchange and
+the login are read from sshd's own debug log. As for TLS, the client's exit
+code must agree with it.
+
+The SSH client also connects to Go `golang.org/x/crypto/ssh`, Dropbear and
+libssh servers, one report row each:
+
+| Server | Must get | Why it is in the matrix |
+| --- | --- | --- |
+| Go `x/crypto/ssh`, default settings | `mlkem768x25519-sha256` | Go has no `sntrup761x25519`, so a client that offers only sntrup as its post-quantum method gets a classical key exchange from Go servers |
+| Go `x/crypto/ssh` without ML-KEM | a classical method | a Go server that has not migrated; no group16/18 or group exchange |
+| Dropbear 2025.89, default settings | a post-quantum method | embedded Linux servers; supports both `sntrup761x25519` and `mlkem768x25519` |
+| Dropbear 2020.81 | a classical method | embedded devices that will not be updated; no group16/18 |
+| libssh 0.12.2 (built from the upstream tag), default settings | a post-quantum method | the C library behind many non-OpenSSH servers and appliances; prefers `mlkem768x25519-sha256`, an independent implementation on OpenSSL's ML-KEM |
+| libssh 0.11.3 (Ubuntu 26.04 LTS package) | a classical method | libssh-based servers on the current LTS release has no post-quantum key exchange at all |
+
+The Go and libssh servers let the application log in with its key and
+answer every command with exit status 0 without running anything; they
+report the method and whether the login succeeded as JSON. Dropbear runs unprivileged behind
+`ssh-relay`, and the login is read from its log.
+
+The downgrade checks look at which group or method honest peers end up with.
+They do not simulate an active attacker on the network.
+
+### Known-answer tests (optional)
+
+A handshake with honest peers never sends an encapsulation key that fails
+the ML-KEM modulus check, a modified ciphertext that needs implicit
+rejection, or a low-order X25519 point. If your repository implements or
+wraps these primitives itself, add a `kat:` harness and pqlitmus feeds it
+the [Wycheproof](https://github.com/C2SP/wycheproof) test vectors
+(vendored and pinned by checksum in [`kat/vectors`](../kat/vectors/wycheproof)):
+
+| Check | Vectors | Passes when |
+| --- | --- | --- |
+| ML-KEM-768 key generation | 100 seeds | the encapsulation key from each 64-byte seed matches FIPS 203 |
+| ML-KEM-768 encapsulation | 265, 132 of them invalid | ciphertext and shared secret match for fixed randomness; keys that fail the modulus check or have the wrong length are rejected |
+| ML-KEM-768 decapsulation | 201, 40 of them invalid | the shared secret matches, including implicit rejection of modified ciphertexts; malformed keys and ciphertexts are rejected |
+| ML-KEM-1024 key generation, encapsulation, decapsulation | 100, 269 (136 invalid), 202 (40 invalid) | as for ML-KEM-768; the size of CNSA 2.0 and of the NIST-curve hybrids `SecP384r1MLKEM1024` and `mlkem1024nistp384-sha384` |
+| ML-KEM-512 key generation, encapsulation, decapsulation | 100, 261 (128 invalid), 200 (40 invalid) | as for ML-KEM-768; in FIPS 203, though no hybrid uses it |
+| X25519 | 518 | the shared secret matches RFC 7748, including twist and low-order points (rejecting those marked acceptable is allowed) |
+
+The harness is a container that reads one JSON request per line on stdin and
+writes one JSON response per line on stdout, in any order, matched by `id`.
+Byte strings are hex:
+
+| Request | Response |
+| --- | --- |
+| `{"id": "…", "op": "mlkem768.keygen", "seed": "…"}` | `{"id": "…", "ek": "…"}` |
+| `{"id": "…", "op": "mlkem768.encaps", "ek": "…", "m": "…"}` | `{"id": "…", "c": "…", "k": "…"}` |
+| `{"id": "…", "op": "mlkem768.decaps", "seed": "…", "c": "…"}` | `{"id": "…", "k": "…"}` |
+| `{"id": "…", "op": "x25519", "private": "…", "public": "…"}` | `{"id": "…", "shared": "…"}` |
+
+ML-KEM-1024 and ML-KEM-512 use the same three requests with `mlkem1024.` and
+`mlkem512.` instead of `mlkem768.`.
+
+Answer `{"id": "…", "error": "…"}` for a rejected input and
+`{"id": "…", "unsupported": true}` for an operation your code does not
+implement; a check whose operation is unsupported for every vector is left
+out of the report. The harness runs once, with no network, a read-only file
+system and no capabilities. [`examples/kat-good`](../examples/kat-good) is a
+complete harness on the Go standard library (no ML-KEM-512 there), and
+[`examples/kat-good-openssl`](../examples/kat-good-openssl) one in C on
+OpenSSL 3.5 with all three sizes. pqlitmus never computes these
+values itself: every expected value comes from the vector files.
+
+A wrong hybrid combiner (for example the wrong concatenation order or hash)
+needs no harness: it already fails the interoperability checks, because the
+reference peers derive a different shared secret.
+
+The result is a single comment on the pull request with pass/fail, an
+explanation for every failure, and the source lines that look like TLS group
+or SSH key exchange configuration.
+
+## What is tested
+
+- Unit tests for parsing real `openssl s_client` output and for each check's
+  decision logic: `python3 -m unittest discover -s tests`.
+- Parsing of real `openssl s_server -trace` output from OpenSSL 3.5 and 3.0,
+  including a HelloRetryRequest.
+- Parsing of real `ssh -vv` logs from OpenSSH 10.2, 9.6 and 8.9: completed,
+  refused, unreachable, and a wrong hybrid secret; and of real `sshd` logs from
+  OpenSSH 10.2 and 8.9.
+- Parsing of real output of the Go, rustls and Java TLS peers and of the Go
+  SSH peer (client and server), of real `ssh-relay` reports for Dropbear
+  2025.89 and 2020.81 (both roles) and PuTTY 0.83, of the libssh peer, and the peer matrix decision logic.
+- Known-answer test logic (expected values, rejections, missing and
+  unsupported answers) and the checksum pinning of the vector files.
+- End-to-end runs of every example against OpenSSL 3.5.10 (built from the
+  upstream release),
+  OpenSSL 3.0.2 (Ubuntu 22.04), the peer matrix (Go 1.27.5, rustls 0.23.49,
+  Java 27.0.1, Java 21.0.13, BoringSSL 7ed38a89a1a4), and OpenSSH 10.2p1,
+  9.6p1 and 8.9p1 (Ubuntu 26.04, 24.04, 22.04), Go `x/crypto/ssh` v0.62.0
+  Dropbear 2025.89 and 2020.81, PuTTY 0.83, and libssh 0.12.2 and 0.11.3:
+  `python3 tests/run_examples.py`.
+- A mutation corpus of 30 TLS servers, each the good migration with one key
+  exchange setting changed (group list, order, tuples, server preference,
+  protocol versions). For each one, [`tests/mutants/mutants.json`](../tests/mutants/mutants.json)
+  records which real clients it breaks, worked out from how those clients
+  behave. Every mutant that breaks a client must fail and every harmless one
+  must pass; the job summary shows the confusion matrix:
+  `python3 tests/run_mutants.py`.
+
+## Known limitations
+
+- Only TLS 1.3, and `X25519MLKEM768` unless `require-group` names another
+  group; for SSH, only key exchange, with
+  OpenSSH, Go `x/crypto/ssh`, Dropbear, PuTTY (client only) and libssh as
+  reference implementations.
+- For TLS 1.2 handshakes in the client role, the group is not reported.
+- In simple mode, pull requests from forks get a comment only through the
+  fork comment workflow, and that comment shows results without the
+  explanations. Neither secure mode nor the fork comment workflow has been
+  exercised on a real fork pull request yet.
+- BoringSSL has no releases; the peer is a pinned commit of its main branch.
+- ML-DSA certificates are checked in the server role only, and only for the
+  handshake signature: the reference clients do not validate certificate
+  chains. Composite (hybrid) ML-DSA certificates are not covered, because
+  OpenSSL 3.5 offers only `mldsa44`, `mldsa65` and `mldsa87` in TLS. Client
+  certificates (mutual TLS) are not checked.
+- Not covered yet: liboqs as a peer, and ACVP vectors. Known-answer tests
+  cover ML-KEM-512, ML-KEM-768, ML-KEM-1024 and X25519, and only for
+  repositories that provide a `kat:` harness.

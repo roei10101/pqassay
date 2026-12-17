@@ -37,11 +37,11 @@ Open items, each Roei's decision; none is done by a workflow:
 - [ ] Rename the GitHub repository from `pqproof` to `pqlitmus` (GitHub
       redirects the old URLs). Then update `TOOL_REPOSITORY` in
       `checks/pqlitmus.py`, the `$id` of both schemas and the raw URLs in the
-      README and `docs/quickstart.md`.
+      README, `docs/usage.md` and `docs/quickstart.md`.
 - [ ] Make every GHCR package under `pqlitmus/` public. The release workflow
       refuses to release while one is missing or private.
 - [ ] Turn on immutable releases (below).
-- [ ] Replace the README's "MVP 0, work in progress" status with the release
+- [ ] Replace the README's "pre-release" status with the release
       status and decide the launch wording.
 - [ ] For a Marketplace listing: check that the name `pqlitmus` is free there,
       on PyPI and for the domains you want; the action's description already

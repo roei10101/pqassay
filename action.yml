@@ -18,7 +18,7 @@ inputs:
       Secure mode. Directory with a separate checkout of the pull request's
       code. The config file is then read from the main checkout (the trusted
       base revision) and its paths are resolved inside this directory. Use with
-      pull_request_target; see the README.
+      pull_request_target; see docs/usage.md.
     required: false
     default: ""
   compare-base:
