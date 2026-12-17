@@ -920,6 +920,14 @@ class BuildRetryTest(unittest.TestCase):
             pqassay.build_image("t", Path("."))
         self.assertEqual(len(self.calls), 1)
 
+    def test_passes_named_build_contexts(self):
+        self.fake_docker([])
+        pqassay.build_image("t", Path("ctx"), build_contexts={"maven-repo": Path("/m2")})
+        args = self.calls[0]
+        self.assertIn("maven-repo=/m2", args)
+        self.assertEqual(args[args.index("maven-repo=/m2") - 1], "--build-context")
+        self.assertEqual(args[-1], "ctx")
+
     def test_does_not_retry_a_real_build_error(self):
         self.fake_docker(["error: server.c:3: expected ';'"])
         with self.assertRaises(pqassay.InfraError):
