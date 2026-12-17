@@ -58,6 +58,13 @@ section of a version as its release notes, so every release needs one.
 - A build step that crashes with SIGSEGV (exit code 139) is retried once.
   The Swift toolchain occasionally crashed this way on loaded CI runners,
   which turned a correct migration into an error report.
+- The pull request comment is shortened (at a line break, with open code
+  blocks and `<details>` closed) when the report exceeds GitHub's 65,536
+  character limit, instead of failing to post. The monitoring issue uses the
+  same shortening.
+- A comment that someone else started with pqassay's marker can no longer
+  keep the report off a pull request: comments written by a bot are updated
+  first, and one the token cannot edit is skipped.
 
 ## [0.1.1] - 2026-12-17
 
