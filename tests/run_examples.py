@@ -89,6 +89,27 @@ def select_shard(configs, index, count):
     return [c for c in configs if c.parent.name in mine]
 
 
+MISMATCH_DETAIL_CHARS = 2000
+
+
+def mismatch_details(result, want):
+    """What pqassay said about each check whose status differs from the
+    expected one, so a red CI log shows why (a peer's error, the
+    application's output) without rerunning the example."""
+    lines = []
+    for check in result.get("checks", []):
+        if want.get(check["id"]) == check["status"]:
+            continue
+        text = "\n".join(part for part in (check.get("summary", ""), check.get("details", ""))
+                         if part).strip()
+        if len(text) > MISMATCH_DETAIL_CHARS:
+            text = text[:MISMATCH_DETAIL_CHARS] + " ..."
+        lines.append(f"     {check['id']} is {check['status']}, expected "
+                     f"{want.get(check['id'], 'absent')}:")
+        lines += [f"       {line}" for line in text.splitlines()]
+    return lines
+
+
 def config_sections(config):
     return set(pqassay.parse_config_text(config.read_text()))
 
@@ -107,6 +128,8 @@ def main(argv=None):
         ap.error(str(exc))
     expected = {k: v for k, v in json.loads((ROOT / "tests" / "expected.json").read_text()).items()
                 if not k.startswith("_")}
+    # Examples whose fix (checks/autofix.py) is verified end to end here.
+    fix_expected = json.loads((ROOT / "tests" / "autofix_expected.json").read_text())["verify"]
     configs = sorted((ROOT / "examples").glob("*/pqassay*.yml"))
     # These checks cover the whole set in every group, so no job can miss
     # an example that no group would run.
@@ -161,6 +184,7 @@ def main(argv=None):
             cbom_out = out.with_suffix(".cbom.json")
             sarif_out = out.with_suffix(".sarif")
             run_started = time.monotonic()
+            fix_args = ["--suggest-fixes"] if name in fix_expected else []
             proc = subprocess.run(
                 [sys.executable, str(RUNNER), "--no-build",
                  "--config", str(config),
@@ -168,7 +192,7 @@ def main(argv=None):
                  "--ssh-image-prefix", SSH_PREFIX,
                  "--app-image", f"pqassay-example/{config.parent.name}",
                  "--json-out", str(out), "--cbom-out", str(cbom_out),
-                 "--sarif-out", str(sarif_out)],
+                 "--sarif-out", str(sarif_out), *fix_args],
                 capture_output=True, text=True)
             result = json.loads(out.read_text())
             got = {c["id"]: c["status"] for c in result["checks"]}
@@ -179,12 +203,20 @@ def main(argv=None):
             schema_errors += [f"SARIF {e}" for e in sarif_check.validate(
                 json.loads(sarif_out.read_text()))]
             ok = proc.returncode == want["exit"] and got == want["checks"] and not schema_errors
+            fix_note = ""
+            if name in fix_expected:
+                fix_status = (result.get("fixes") or {}).get("status")
+                fix_note = f" fix={fix_status}"
+                if fix_status != fix_expected[name]:
+                    ok = False
+                    fix_note += f" (expected {fix_expected[name]})"
             lines = [f"{'ok  ' if ok else 'FAIL'} {name} ({time.monotonic() - run_started:.0f}s): "
-                     f"exit={proc.returncode} {got}"]
+                     f"exit={proc.returncode}{fix_note} {got}"]
             lines += [f"     schema: {err}" for err in schema_errors]
             if not ok:
                 lines += [f"     expected exit={want['exit']} {want['checks']}",
                           result.get("error", "")]
+                lines += mismatch_details(result, want["checks"])
             say("\n".join(lines))
             return ok
 
