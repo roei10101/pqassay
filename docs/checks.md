@@ -366,6 +366,8 @@ the [Wycheproof](https://github.com/C2SP/wycheproof) test vectors
 | ML-KEM-1024 key generation, encapsulation, decapsulation | 100, 269 (136 invalid), 202 (40 invalid) | as for ML-KEM-768; the size of CNSA 2.0 and of the NIST-curve hybrids `SecP384r1MLKEM1024` and `mlkem1024nistp384-sha384` |
 | ML-KEM-512 key generation, encapsulation, decapsulation | 100, 261 (128 invalid), 200 (40 invalid) | as for ML-KEM-768; in FIPS 203, though no hybrid uses it |
 | X25519 | 518 | the shared secret matches RFC 7748, including twist and low-order points (rejecting those marked acceptable is allowed) |
+| TLS `X25519MLKEM768` combiner, client and server side | 24 and 23 ([combiner vectors](../kat/vectors/combiner)) | the shared secret is the ML-KEM-768 secret followed by the X25519 secret, shares are split in that order, a modified ML-KEM ciphertext gives the implicit-rejection secret, and low-order X25519 keys, wrongly sized shares and keys failing the modulus check are refused |
+| SSH `mlkem768x25519-sha256` combiner, client and server side | 24 and 23 | as for TLS, with the secret SHA-256 of the concatenation (RFC 10042) |
 
 The harness is a container that reads one JSON request per line on stdin and
 writes one JSON response per line on stdout, in any order, matched by `id`.
@@ -377,9 +379,17 @@ Byte strings are hex:
 | `{"id": "…", "op": "mlkem768.encaps", "ek": "…", "m": "…"}` | `{"id": "…", "c": "…", "k": "…"}` |
 | `{"id": "…", "op": "mlkem768.decaps", "seed": "…", "c": "…"}` | `{"id": "…", "k": "…"}` |
 | `{"id": "…", "op": "x25519", "private": "…", "public": "…"}` | `{"id": "…", "shared": "…"}` |
+| `{"id": "…", "op": "x25519mlkem768.decaps", "seed": "…", "x25519_private": "…", "share": "…"}` | `{"id": "…", "k": "…"}` |
+| `{"id": "…", "op": "x25519mlkem768.encaps", "client_share": "…", "m": "…", "x25519_private": "…"}` | `{"id": "…", "server_share": "…", "k": "…"}` |
 
 ML-KEM-1024 and ML-KEM-512 use the same three requests with `mlkem1024.` and
-`mlkem512.` instead of `mlkem768.`.
+`mlkem512.` instead of `mlkem768.`. The SSH combiner uses the two combiner
+requests with `mlkem768x25519-sha256.` instead of `x25519mlkem768.`. In the
+combiner requests, `seed` is the client's 64-byte ML-KEM-768 seed, `share`
+the server's share (ML-KEM ciphertext then X25519 public key),
+`client_share` the client's share (encapsulation key then X25519 public
+key), `m` the 32-byte ML-KEM encapsulation randomness and `x25519_private`
+the side's own X25519 private key.
 
 Answer `{"id": "…", "error": "…"}` for a rejected input and
 `{"id": "…", "unsupported": true}` for an operation your code does not
@@ -389,11 +399,17 @@ system and no capabilities. [`examples/kat-good`](../examples/kat-good) is a
 complete harness on the Go standard library (no ML-KEM-512 there), and
 [`examples/kat-good-openssl`](../examples/kat-good-openssl) one in C on
 OpenSSL 3.5 with all three sizes. pqassay never computes these
-values itself: every expected value comes from the vector files.
+values itself: every expected value comes from the vector files. The
+combiner vectors come from OpenSSL 3.5's own `X25519MLKEM768` KEM and its
+SHA-256 ([how](../kat/vectors/combiner/README.md)); the Go standard library
+harness in `kat-good` passes all of them.
 
-A wrong hybrid combiner (for example the wrong concatenation order or hash)
-needs no harness: it already fails the interoperability checks, because the
-reference peers derive a different shared secret.
+In an application, a wrong hybrid combiner (for example the wrong
+concatenation order or hash) also fails the interoperability checks,
+because the reference peers derive a different shared secret. The combiner
+checks are for code that has no handshake to test, such as a library that
+implements the hybrid itself: `kat-broken-combiner-order` and
+`kat-broken-ssh-sha3` fail them.
 
 The result is a single comment on the pull request with pass/fail, an
 explanation for every failure, and the source lines that look like TLS group
