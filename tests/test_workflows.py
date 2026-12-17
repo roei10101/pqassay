@@ -41,3 +41,40 @@ class PinnedActionsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RequiredCheckTest(unittest.TestCase):
+    """The "required checks" job of self-test.yml is the check that branch
+    protection and the merge queue require, so it must wait for every other
+    job; a job missing from its needs could fail without blocking a merge."""
+
+    def setUp(self):
+        self.text = (ROOT / ".github" / "workflows" / "self-test.yml").read_text()
+
+    def test_required_job_needs_every_other_job(self):
+        jobs_section = self.text[self.text.index("\njobs:\n"):]
+        jobs = re.findall(r"(?m)^  ([a-z][a-z0-9-]*):$", jobs_section)
+        required = jobs_section[jobs_section.index("\n  required:\n"):]
+        needs_block = re.search(r"(?ms)^    needs:\n((?:      - [a-z0-9-]+\n)+)", required)
+        self.assertIsNotNone(needs_block, "required job has no needs list")
+        needs = re.findall(r"- ([a-z0-9-]+)", needs_block.group(1))
+        self.assertEqual(sorted(needs), sorted(j for j in jobs if j != "required"))
+
+    def test_merge_queue_runs_the_self_test(self):
+        on_section = self.text[self.text.index("\non:\n"):self.text.index("\njobs:\n")]
+        self.assertRegex(on_section, r"(?m)^  merge_group:")
+
+
+class ConcurrencyTest(unittest.TestCase):
+    """Superseded pull request runs are cancelled; runs of main, the merge
+    queue and releases never are, not even while pending."""
+
+    def test_self_test_cancels_only_pull_request_runs(self):
+        text = (ROOT / ".github" / "workflows" / "self-test.yml").read_text()
+        block = re.search(r"(?ms)^concurrency:\n(.*?)\n(?=\S)", text)
+        self.assertIsNotNone(block, "no top-level concurrency block")
+        body = " ".join(block.group(1).split())
+        self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", body)
+        # Outside pull requests every run has a group of its own.
+        self.assertIn("format('pr-{0}', github.event.pull_request.number) || github.run_id",
+                      body)
