@@ -11,6 +11,17 @@
 //	{"id":"..","op":"x25519","private":"..","public":".."} -> {"id":"..","shared":".."}
 //
 // and the same three ML-KEM operations for ML-KEM-1024 ("mlkem1024.*").
+//
+// The hybrid combiners, as a TLS X25519MLKEM768 or SSH
+// mlkem768x25519-sha256 client (decaps) and server (encaps):
+//
+//	{"id":"..","op":"x25519mlkem768.decaps","seed":"..","x25519_private":"..","share":".."} -> {"id":"..","k":".."}
+//	{"id":"..","op":"x25519mlkem768.encaps","client_share":"..","m":"..","x25519_private":".."}
+//	    -> {"id":"..","server_share":"..","k":".."}
+//
+// and the same two for "mlkem768x25519-sha256.*". Shares are the ML-KEM part
+// followed by the X25519 public key; the secret is the ML-KEM secret
+// followed by the X25519 secret (TLS) or SHA-256 of that (SSH).
 // The Go standard library has no ML-KEM-512, so "mlkem512.*" requests are
 // answered as unsupported and pqassay leaves those checks out.
 //
@@ -26,6 +37,7 @@ import (
 	"crypto/ecdh"
 	"crypto/mlkem"
 	"crypto/mlkem/mlkemtest"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -41,6 +53,11 @@ type request struct {
 	C       string `json:"c"`
 	Private string `json:"private"`
 	Public  string `json:"public"`
+
+	// Hybrid combiner requests.
+	XPrivate    string `json:"x25519_private"`
+	Share       string `json:"share"`
+	ClientShare string `json:"client_share"`
 }
 
 type response map[string]any
@@ -143,6 +160,85 @@ func decaps(req request, p kem) response {
 	return response{"k": hex.EncodeToString(k)}
 }
 
+// combine joins the ML-KEM-768 and X25519 secrets of a hybrid: TLS
+// X25519MLKEM768 concatenates them, SSH mlkem768x25519-sha256 hashes the
+// concatenation with SHA-256 (RFC 10042).
+type combine func(kMLKEM, kX25519 []byte) []byte
+
+func tlsCombine(kMLKEM, kX25519 []byte) []byte {
+	return append(append([]byte{}, kMLKEM...), kX25519...)
+}
+
+func sshCombine(kMLKEM, kX25519 []byte) []byte {
+	sum := sha256.Sum256(tlsCombine(kMLKEM, kX25519))
+	return sum[:]
+}
+
+// x25519 is the X25519 half; crypto/ecdh refuses an all-zero result
+// (low-order public keys), as RFC 8446 and RFC 8731 require.
+func x25519(private, public []byte) ([]byte, *ecdh.PrivateKey, error) {
+	priv, err := ecdh.X25519().NewPrivateKey(private)
+	if err != nil {
+		return nil, nil, err
+	}
+	pub, err := ecdh.X25519().NewPublicKey(public)
+	if err != nil {
+		return nil, nil, err
+	}
+	shared, err := priv.ECDH(pub)
+	return shared, priv, err
+}
+
+func hybridDecaps(req request, join combine) response {
+	b, err := unhex(req.Seed, req.XPrivate, req.Share)
+	if err != nil {
+		return response{"error": err.Error()}
+	}
+	share := b[2]
+	if len(share) != mlkem.CiphertextSize768+32 {
+		return response{"error": fmt.Sprintf("share is %d bytes", len(share))}
+	}
+	dk, err := mlkem.NewDecapsulationKey768(b[0])
+	if err != nil {
+		return response{"error": err.Error()}
+	}
+	kMLKEM, err := dk.Decapsulate(share[:mlkem.CiphertextSize768])
+	if err != nil {
+		return response{"error": err.Error()}
+	}
+	kX25519, _, err := x25519(b[1], share[mlkem.CiphertextSize768:])
+	if err != nil {
+		return response{"error": err.Error()}
+	}
+	return response{"k": hex.EncodeToString(join(kMLKEM, kX25519))}
+}
+
+func hybridEncaps(req request, join combine) response {
+	b, err := unhex(req.ClientShare, req.M, req.XPrivate)
+	if err != nil {
+		return response{"error": err.Error()}
+	}
+	share := b[0]
+	if len(share) != mlkem.EncapsulationKeySize768+32 {
+		return response{"error": fmt.Sprintf("client share is %d bytes", len(share))}
+	}
+	ek, err := mlkem.NewEncapsulationKey768(share[:mlkem.EncapsulationKeySize768])
+	if err != nil {
+		return response{"error": err.Error()}
+	}
+	kMLKEM, c, err := mlkemtest.Encapsulate768(ek, b[1])
+	if err != nil {
+		return response{"error": err.Error()}
+	}
+	kX25519, priv, err := x25519(b[2], share[mlkem.EncapsulationKeySize768:])
+	if err != nil {
+		return response{"error": err.Error()}
+	}
+	serverShare := append(c, priv.PublicKey().Bytes()...)
+	return response{"server_share": hex.EncodeToString(serverShare),
+		"k": hex.EncodeToString(join(kMLKEM, kX25519))}
+}
+
 func handle(req request) response {
 	switch req.Op {
 	case "mlkem768.keygen":
@@ -157,6 +253,14 @@ func handle(req request) response {
 		return encaps(req, mlkem1024)
 	case "mlkem1024.decaps":
 		return decaps(req, mlkem1024)
+	case "x25519mlkem768.decaps":
+		return hybridDecaps(req, tlsCombine)
+	case "x25519mlkem768.encaps":
+		return hybridEncaps(req, tlsCombine)
+	case "mlkem768x25519-sha256.decaps":
+		return hybridDecaps(req, sshCombine)
+	case "mlkem768x25519-sha256.encaps":
+		return hybridEncaps(req, sshCombine)
 	case "x25519":
 		b, err := unhex(req.Private, req.Public)
 		if err != nil {
