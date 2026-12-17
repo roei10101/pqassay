@@ -352,6 +352,15 @@ class ImageBumpTest(unittest.TestCase):
         self.assertIsNone(f("erlang", "29.1"))
         self.assertIsNone(f("erlang", "latest"))
 
+    def test_envoy_1_40(self):
+        f = image_bump.envoy_1_40
+        self.assertEqual(f("envoy", "v1.39.6"), "v1.40-latest")
+        self.assertEqual(f("envoy", "distroless-v1.39-latest"), "distroless-v1.40-latest")
+        self.assertEqual(f("envoy", "contrib-v1.38.2"), "contrib-v1.40-latest")
+        self.assertIsNone(f("envoy", "v1.40.2"))
+        self.assertIsNone(f("envoy", "dev-0123abc"))
+        self.assertIsNone(f("nginx", "v1.39.6"))
+
     def test_from_lines(self):
         lines = ["ARG REG=mirror.gcr.io/library",
                  f"FROM --platform=linux/amd64 ${{REG}}/php:8.5-bookworm@{self.PINNED} AS base",

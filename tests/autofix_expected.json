@@ -17,7 +17,7 @@
     "broken-no-fallback": "verified",
     "policy-broken-tuple-order": "verified",
     "broken-tls12-only": "none",
-    "envoy-broken-1.39": "none",
+    "envoy-broken-1.39": "verified",
     "client-broken-no-fallback": "verified",
     "node-tls-client-broken-ecdh-curve": "verified",
     "client-policy-broken-not-preferred": "verified",
@@ -397,6 +397,16 @@
         "template": "haproxy-curves",
         "new": [
           "    ssl-default-bind-curves X25519MLKEM768/X25519:prime256v1:secp384r1"
+        ]
+      }
+    ],
+    "envoy-broken-1.39": [
+      {
+        "path": "examples/envoy-broken-1.39/Dockerfile",
+        "line": 6,
+        "template": "image-envoy-1.40",
+        "new": [
+          "FROM mirror.gcr.io/envoyproxy/envoy:v1.40-latest@sha256:<new digest>"
         ]
       }
     ],
