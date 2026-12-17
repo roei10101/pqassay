@@ -65,6 +65,14 @@ class ExampleChangesTest(InRepo):
                         "new": c.new} for c in changes]
                 self.assertEqual(got, EXPECTED["changes"].get(key, []))
 
+    def test_failures_no_key_exchange_setting_fixes_get_no_suggestion(self):
+        cfg = example_config("nginx-weak-flat-list")
+        self.assertTrue(autofix.find_changes(cfg, failed_result({"server.interop": "fail"})))
+        for check in sorted(autofix.NOT_KEY_EXCHANGE):
+            with self.subTest(check=check):
+                result = failed_result({f"server.{check}": "fail", "server.interop": "pass"})
+                self.assertEqual(autofix.find_changes(cfg, result), [])
+
     def test_every_template_has_a_verified_example(self):
         verified_templates = set()
         for key, status in EXPECTED["verify"].items():
