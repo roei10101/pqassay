@@ -358,6 +358,25 @@ def _python_set_ecdh_curve(lines: list[str], i: int, path: Path,
         + EXPLAIN_OPENSSL[1:])
 
 
+PYTHON_MAX_VERSION_RE = re.compile(
+    r"^(?P<pre>.*\.maximum_version\s*=\s*(?:ssl\.)?TLSVersion\.)"
+    r"(?:TLSv1_2|TLSv1_1|TLSv1)(?P<post>\b.*)$")
+
+
+def _python_max_version(lines: list[str], i: int, path: Path,
+                        prefer: str = HYBRID) -> Match | None:
+    """ssl.SSLContext.maximum_version below TLS 1.3 -> TLSv1_3."""
+    if path.suffix != ".py":
+        return None
+    m = PYTHON_MAX_VERSION_RE.match(lines[i])
+    if not m:
+        return None
+    return i, i, [f"{m.group('pre')}TLSv1_3{m.group('post')}"], (
+        "Python ssl: post-quantum key exchange exists only in TLS 1.3, and maximum_version "
+        "caps the connection below it. Allow TLS 1.3, or leave maximum_version unset; "
+        "minimum_version still lets older clients in.")
+
+
 def _caddy(lines: list[str], i: int, path: Path,
            prefer: str = HYBRID) -> Match | None:
     if path.name != "Caddyfile" and path.suffix != ".caddyfile":
@@ -554,6 +573,7 @@ TLS_TEMPLATES: dict[str, Template] = {
     "openssl-cnf-groups": _openssl_cnf,
     "openssl-source-group-list": _source_list,
     "python-set-ecdh-curve": _python_set_ecdh_curve,
+    "python-max-version": _python_max_version,
     "openssl-max-proto-version": _openssl_max_proto_version,
     "nginx-ssl-protocols": _nginx_ssl_protocols,
     "caddy-curves": _caddy,
