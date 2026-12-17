@@ -64,7 +64,7 @@ Run step 3 again: every check should pass.
 
 ## 5. Gate pull requests
 
-Add the workflow from the README's
-[secure mode](../README.md#recommended-secure-mode-pull_request_target)
+Add the workflow from the usage guide's
+[secure mode](usage.md#recommended-secure-mode-pull_request_target)
 section. From then on every pull request gets a comment that says whether the
 migration still works, and why not if it does not.

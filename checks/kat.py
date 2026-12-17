@@ -9,7 +9,7 @@ outputs, here from Project Wycheproof (kat/vectors/wycheproof).
 
 pqlitmus never computes any of these values itself. The application exposes
 the code under test through a small harness program (the `kat:` section of
-pqlitmus.yml) that answers JSON requests on stdin; see README.md. The harness
+pqlitmus.yml) that answers JSON requests on stdin; see docs/checks.md. The harness
 runs with no network, a read-only file system and no capabilities.
 """
 
@@ -245,6 +245,6 @@ def run_kat(app_image: str) -> list[core.CheckResult]:
             "kat.harness", "Known-answer test harness", "fail",
             "The harness implements none of the operations.",
             "Every request was answered as unsupported or not at all. The harness must "
-            "implement at least one operation; see the KAT section of the README.",
+            "implement at least one operation; see the known-answer test section of docs/checks.md.",
             _asdict(probe)))
     return checks

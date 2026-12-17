@@ -48,7 +48,7 @@ pull request. They do not control the base branch.
   daemon. **Build steps have network access**, because real Dockerfiles
   install packages. They run in build containers, not on the runner, and see
   only the build context, which is the pull request's own checkout. Check it
-  out with `persist-credentials: false`, as every workflow in the README
+  out with `persist-credentials: false`, as every workflow in docs/usage.md
   does: otherwise `actions/checkout` stores the token in `.git/config`
   inside that directory, where a Dockerfile could copy it. Paths in
   `pqlitmus.yml` must stay inside the repository, also after symlinks are
@@ -70,7 +70,7 @@ pull request. They do not control the base branch.
 - In **simple mode** (`pull_request`), the pull request controls its own
   workflow file and configuration. It can skip or change the gate. The token
   is read-only for forks. This mode is for repositories where every author is
-  trusted, and the README says so.
+  trusted, and docs/usage.md says so.
 - **Fork comments**: the `workflow_run` poster never checks out or runs the
   pull request's code and trusts nothing in the uploaded result. It posts
   only to the open pull request whose head is the commit that was tested,

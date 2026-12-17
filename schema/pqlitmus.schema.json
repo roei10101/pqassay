@@ -33,7 +33,7 @@
     },
     "kat": {
       "$ref": "#/$defs/clientRole",
-      "description": "A known-answer test harness for the code under test. The container reads one JSON request per line on stdin (ML-KEM-768 keygen, encaps and decaps, X25519) and writes one JSON response per line on stdout; it runs without network. See the README for the request format."
+      "description": "A known-answer test harness for the code under test. The container reads one JSON request per line on stdin (ML-KEM-768 keygen, encaps and decaps, X25519) and writes one JSON response per line on stdout; it runs without network. See docs/checks.md (Known-answer tests) for the request format."
     }
   },
   "$defs": {
