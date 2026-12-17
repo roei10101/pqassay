@@ -1,0 +1,46 @@
+name: Wrong result
+description: A check failed although the migration is correct, or passed although it is broken.
+labels: ["wrong-result"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you. A wrong result is the most useful report pqassay can get:
+        every confirmed one becomes an example in `examples/` that the self-test runs.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What went wrong
+      options:
+        - A check failed or warned, but the application works with that peer
+        - A check passed, but the application is broken
+        - The explanation in the report is wrong or unclear
+    validations:
+      required: true
+  - type: input
+    id: check
+    attributes:
+      label: Check id
+      description: From the report, for example server.downgrade or client.peer.go-default.
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: What you expected and why
+      description: For example the peer and version you tested by hand, and what it negotiated.
+    validations:
+      required: true
+  - type: textarea
+    id: tested
+    attributes:
+      label: "\"How this was tested\" from the report"
+      description: Paste that section; it names the pqassay version and every peer version.
+      render: markdown
+    validations:
+      required: true
+  - type: textarea
+    id: config
+    attributes:
+      label: TLS or SSH configuration
+      description: The key exchange settings of your application (group list, library and version). Remove anything secret.

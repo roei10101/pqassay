@@ -2226,6 +2226,7 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
         scope.append("known-answer tests of ML-KEM-768 and X25519")
     if used_images:
         environment["reference_images"] = used_images
+    environment["pqassay"] = tool_version()
 
     statuses = {c.status for c in checks}
     contexts = sorted({r.context for r in (cfg.server, cfg.client, cfg.ssh_server,
@@ -2410,6 +2411,17 @@ TOOL_REPOSITORY = "roei10101/pqassay"
 RESULT_SCHEMA_VERSION = 1
 
 
+def tool_version() -> str:
+    """Which pqassay ran: the action's repository and ref (as in the
+    workflow's uses: line), or "local checkout" outside of an action."""
+    repo = os.environ.get("GITHUB_ACTION_REPOSITORY", "")
+    ref = os.environ.get("GITHUB_ACTION_REF", "")
+    if re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo) and \
+            re.fullmatch(r"[A-Za-z0-9_./-]+", ref):
+        return f"{repo}@{ref}"
+    return "local checkout"
+
+
 def reproduce_command(config: Path) -> str:
     """Shell commands that run the same checks on a developer machine."""
     # The runner sets these for the action being run; they are empty when the
@@ -2547,7 +2559,8 @@ def render_markdown(result: dict) -> str:
     env = result["environment"]
     labels = {"reference": "Reference TLS peer", "legacy": "Legacy TLS peer",
               "openssh-10": "SSH client", "openssh-9.6": "SSH client",
-              "openssh-8.9": "SSH client", "kat_vectors": "Known-answer test vectors"}
+              "openssh-8.9": "SSH client", "kat_vectors": "Known-answer test vectors",
+              "pqassay": "pqassay version"}
     out += ["<details><summary>How this was tested</summary>", ""]
     for key, value in env.items():
         if key == "peers":
@@ -2638,9 +2651,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.print_reference_tags:
         # "<build directory> <registry tag> [<target>]", one image per line.
-        for name, image in REFERENCE_IMAGES.items():
-            print(" ".join(filter(None, [image.directory, reference_image_tag(name),
-                                         image.target])))
+        try:
+            for name, image in REFERENCE_IMAGES.items():
+                print(" ".join(filter(None, [image.directory, reference_image_tag(name),
+                                             image.target])))
+        except BrokenPipeError:  # e.g. piped into head
+            sys.stderr.close()
         return 0
     if args.no_build and not args.app_image:
         ap.error("--no-build requires --app-image")

@@ -48,8 +48,8 @@ or an AI migration agent wrote it.
 
 | Role of your application | Checks | Peers |
 | --- | --- | --- |
-| TLS 1.3 server | hybrid interoperability, classic fallback, no downgrade, key-share preference, ML-DSA certificate fallback, optional policy group | OpenSSL 3.5 and 3.0, Go, rustls, Java 27 and 21, BoringSSL |
-| TLS 1.3 client | interoperability, classic fallback, prefers the hybrid, optional policy group; exit code must match what the server saw | the same, as servers |
+| TLS 1.3 server | hybrid interoperability, classic fallback, no downgrade, key-share preference, rejects invalid hybrid key shares, ClientHello split across TCP segments, ML-DSA certificate fallback, optional policy group | OpenSSL 3.5, 4.1 and 3.0, Go, rustls, Java 27 and 21, BoringSSL |
+| TLS 1.3 client | interoperability, classic fallback, prefers the hybrid, rejects invalid hybrid key shares, no classical retry after a failed handshake, optional policy group; exit code must match what the server saw | the same, as servers |
 | SSH server | `mlkem768x25519-sha256` interoperability, classic fallback, no downgrade, OpenSSH 9.x clients | OpenSSH 10.2, 9.6, 8.9, Go `x/crypto/ssh`, Dropbear 2025/2020, PuTTY 0.83, libssh 0.12/0.11 |
 | SSH client | interoperability, classic fallback, prefers post-quantum | OpenSSH 10.2 and 8.9, Go, Dropbear, libssh |
 | Known-answer tests (optional) | ML-KEM-512/768/1024 and X25519 against Wycheproof vectors, through a small JSON harness | none |
@@ -78,13 +78,42 @@ locally.
 3. Try it locally (Docker and Python 3.10+):
 
    ```sh
-   git clone --depth 1 https://github.com/roei10101/pqassay /tmp/pqassay
+   git clone --depth 1 --branch v0.1.0 https://github.com/roei10101/pqassay /tmp/pqassay
    python3 /tmp/pqassay/checks/pqassay.py --config pqassay.yml
    ```
 
-4. Add the workflow. Secure mode (`pull_request_target`, configuration from
-   the base branch, pull request code used only as a `docker build` context)
-   is recommended: [docs/usage.md](docs/usage.md).
+4. Add `.github/workflows/pqassay.yml`. This is secure mode: the workflow and
+   `pqassay.yml` come from the base branch, and the pull request's code is
+   only used as a `docker build` context, so a pull request cannot switch the
+   gate off ([docs/usage.md](docs/usage.md) explains it and the simpler
+   `pull_request` mode):
+
+   ```yaml
+   name: pqassay
+   on: pull_request_target
+   permissions:
+     contents: read
+     pull-requests: write
+   jobs:
+     pqassay:
+       runs-on: ubuntu-24.04
+       timeout-minutes: 15
+       steps:
+         - uses: actions/checkout@v7          # base revision: trusted
+           with:
+             persist-credentials: false
+         - uses: actions/checkout@v7          # pull request: untrusted
+           with:
+             ref: ${{ github.event.pull_request.head.sha }}
+             path: .pqassay-pr
+             persist-credentials: false
+         - uses: roei10101/pqassay@v0
+           with:
+             source: .pqassay-pr
+   ```
+
+   Every pull request then gets one comment with the result, updated on each
+   push. A run takes 2 to 6 minutes, most of it building your image.
 
 ## How it treats your code
 

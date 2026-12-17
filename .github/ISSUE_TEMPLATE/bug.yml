@@ -1,0 +1,34 @@
+name: Bug or error
+description: pqassay crashed, reported an error, timed out, or the workflow did not work.
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: The error from the report or the job log.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: pqassay version
+      description: 'From "How this was tested" in the report, or the uses: line of your workflow.'
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: How you run it
+      options:
+        - Secure mode (pull_request_target)
+        - Simple mode (pull_request)
+        - Fork comment workflow
+        - Locally (python3 checks/pqassay.py)
+    validations:
+      required: true
+  - type: textarea
+    id: config
+    attributes:
+      label: pqassay.yml and workflow
+      render: yaml
