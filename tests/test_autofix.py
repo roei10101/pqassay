@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT / "checks"))
 
 import pqassay  # noqa: E402
 import autofix  # noqa: E402
+import dep_bump  # noqa: E402
 import image_bump  # noqa: E402
 import suggest  # noqa: E402
 import fork_comment  # noqa: E402
@@ -72,7 +73,7 @@ class ExampleChangesTest(InRepo):
                 self.assertIn(key, EXPECTED["changes"], key)
                 verified_templates |= {c["template"] for c in EXPECTED["changes"][key]}
         templates = (set(autofix.TLS_TEMPLATES) | set(autofix.SSH_TEMPLATES)
-                     | set(image_bump.UPGRADES))
+                     | set(image_bump.UPGRADES) | dep_bump.TEMPLATES)
         self.assertEqual(templates - verified_templates, set())
 
     def test_fixes_are_stable(self):
@@ -452,6 +453,20 @@ class ImageFixTest(InRepo):
         self.assertNotIn("lookup", fixes["changes"][0])
         self.assertIn(digest, fixes["patch"])
 
+    def test_library_upgrade_is_resolved_before_verifying(self):
+        key = "python-paramiko-client-broken-old-cryptography"
+        cfg = example_config(key)
+        new_hash = "e" * 64
+
+        def run(fixed_cfg, suffix):
+            text = (fixed_cfg.ssh_client.context / "requirements.txt").read_text()
+            self.assertIn(f"cryptography==51.0.1 --hash=sha256:{new_hash}\n", text)
+            return failed_result({cid: "pass" for cid in EXAMPLES[key]["checks"]})
+        fixes = autofix.propose(cfg, failed_result(EXAMPLES[key]["checks"]), run,
+                                resolve_pypi=lambda pending: ("51.0.1", [new_hash]))
+        self.assertEqual(fixes["status"], "verified")
+        self.assertNotIn("pending", fixes["changes"][0])
+
     def test_no_digest_no_fix(self):
         cfg = example_config(self.KEY)
         fixes = autofix.propose(cfg, failed_result(EXAMPLES[self.KEY]["checks"]),
@@ -473,6 +488,64 @@ class ImageFixTest(InRepo):
         self.assertEqual(len(runs), 1)
         self.assertNotIn("trixie", runs[0])
         self.assertEqual([c["template"] for c in fixes["changes"]], ["openssl-source-group-list"])
+
+
+class DepBumpTest(unittest.TestCase):
+    OLD = "a" * 64
+    SDIST = "b" * 64
+
+    def pypi(self, version="51.0.1"):
+        releases = {
+            "47.0.0": [("cryptography-47.0.0-cp311-abi3-manylinux_2_34_x86_64.whl", self.OLD),
+                       ("cryptography-47.0.0.tar.gz", self.SDIST),
+                       ("cryptography-47.0.0-cp311-abi3-win_amd64.whl", "c" * 64)],
+            version: [(f"cryptography-{version}-cp311-abi3-manylinux_2_34_x86_64.whl", "1" * 64),
+                      (f"cryptography-{version}.tar.gz", "2" * 64),
+                      (f"cryptography-{version}-cp311-abi3-macosx_11_0_arm64.whl", "3" * 64)]}
+
+        def get(url):
+            files = releases["47.0.0" if "/47.0.0/" in url else version]
+            return {"info": {"version": version},
+                    "urls": [{"filename": f, "digests": {"sha256": h}} for f, h in files]}
+        return get
+
+    def pin(self, line):
+        [(_, template, pending)] = dep_bump.find_pins([line])
+        self.assertEqual(template, "pip-cryptography")
+        return pending
+
+    def test_find_pins(self):
+        self.assertEqual(dep_bump.find_pins(["cryptography==48.0.0", "paramiko==5.1.0",
+                                             "cryptography>=40", "# cryptography==47.0.0",
+                                             "cryptography==47.0.0 \\", "  --hash=sha256:x"]),
+                         [])
+        pending = self.pin(f"Cryptography[ssh]==47.0.0 --hash=sha256:{self.OLD}  # pinned")
+        self.assertEqual((pending["version"], pending["hashes"]), ("47.0.0", [self.OLD]))
+        self.assertEqual(dep_bump.render_pin(pending, "51.0.1", ["1" * 64]),
+                         f"Cryptography[ssh]==51.0.1 --hash=sha256:{'1' * 64}  # pinned")
+        self.assertTrue(dep_bump.is_requirements_file("requirements-dev.txt"))
+        self.assertTrue(dep_bump.is_requirements_file("requirements.in"))
+        self.assertFalse(dep_bump.is_requirements_file("README.txt"))
+
+    def test_hashes_follow_the_platforms(self):
+        get = self.pypi()
+        line = f"cryptography==47.0.0 --hash=sha256:{self.OLD} --hash=sha256:{self.SDIST}"
+        self.assertEqual(dep_bump.newest_release(self.pin(line), get),
+                         ("51.0.1", ["1" * 64, "2" * 64]))
+        # An old hash with no counterpart (Windows wheel): list every file.
+        line = f"cryptography==47.0.0 --hash=sha256:{'c' * 64}"
+        self.assertEqual(dep_bump.newest_release(self.pin(line), get)[1],
+                         ["1" * 64, "2" * 64, "3" * 64])
+        self.assertEqual(dep_bump.newest_release(self.pin("cryptography==47.0.0"), get),
+                         ("51.0.1", []))
+
+    def test_no_release_new_enough_or_no_pypi(self):
+        self.assertIsNone(dep_bump.newest_release(self.pin("cryptography==46.0.0"),
+                                                  self.pypi("47.0.1")))
+
+        def offline(url):
+            raise urllib.error.URLError("no network")
+        self.assertIsNone(dep_bump.newest_release(self.pin("cryptography==47.0.0"), offline))
 
 
 class SuggestTest(unittest.TestCase):

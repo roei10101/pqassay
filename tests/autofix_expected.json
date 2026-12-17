@@ -32,7 +32,8 @@
     "elixir-ssl-broken-otp28": "verified",
     "dotnet-kestrel-broken-default-tag": "verified",
     "deno-broken-2.4.1": "verified",
-    "node-https-broken-node20": "verified"
+    "node-https-broken-node20": "verified",
+    "python-paramiko-client-broken-old-cryptography": "verified"
   },
   "changes": {
     "baseline": [
@@ -476,6 +477,16 @@
         "template": "image-temurin-25",
         "new": [
           "FROM ${PQASSAY_BASE_REGISTRY}/eclipse-temurin:25-jre@sha256:<new digest>"
+        ]
+      }
+    ],
+    "python-paramiko-client-broken-old-cryptography": [
+      {
+        "path": "examples/python-paramiko-client-broken-old-cryptography/requirements.txt",
+        "line": 10,
+        "template": "pip-cryptography",
+        "new": [
+          "cryptography==<newest>"
         ]
       }
     ],

@@ -40,6 +40,9 @@ section of a version as its release notes, so every release needs one.
   setting for it) to the current Deno image of the same flavour.
 - Verified fixes upgrade Node.js before 22 (bundled OpenSSL 3.0) to Node 24
   LTS. New example `node-https-broken-node20`.
+- Verified fixes upgrade `cryptography` pins before 48 in pip
+  requirements files to the newest release, keeping `--hash` pins for the
+  same platforms.
 
 ### Fixed
 
