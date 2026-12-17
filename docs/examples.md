@@ -147,6 +147,8 @@ the migration goes wrong in that stack (summary per stack in
 | `dotnet-client-broken-default-tag` | the same client on `runtime:10.0`, the default tag (Ubuntu 24.04, OpenSSL 3.0) | interop and downgrade fail |
 | `java-https-good` | Java 27 `HttpsServer`, default SunJSSE groups | passes with a key-share preference warning: SunJSSE accepts a client's first `X25519` key share instead of asking for the hybrid; also warns on invalid hybrid shares (SunJSSE answers a share one byte short with a ServerHello) |
 | `java-https-broken-named-groups` | Java, `-Djdk.tls.namedGroups=x25519,secp256r1,secp384r1` | interop and downgrade fail |
+| `java-client-good` | Java TLS client (SunJSSE defaults, as used by `java.net.http.HttpClient`, Apache HttpClient and OkHttp) on Java 25.0.5 LTS | all pass |
+| `java-client-broken-java21` | the same class on Java 21.0.13 LTS (no post-quantum groups) | interop and downgrade fail |
 | `kotlin-spring-boot-good` | Kotlin 2.5 + Spring Boot 4.2 (embedded Tomcat 11, SunJSSE) on Java 25.0.5 LTS: SunJSSE offers `X25519MLKEM768` by default from 25.0.5 (October 2026) and Java 27 | passes with the SunJSSE key-share preference and invalid-share warnings |
 | `kotlin-spring-boot-broken-java21` | the same jar on Java 21.0.13 LTS (no post-quantum groups in SunJSSE; 25.0.4 has none either) | interop and downgrade fail |
 | `kotlin-spring-boot-good-java25-openssl` | the same service with Tomcat terminating TLS through OpenSSL 3.5 (`tomcat-coyote-ffm`, Java 22+), independent of SunJSSE | all pass, without the SunJSSE warnings |
