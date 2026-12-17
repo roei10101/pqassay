@@ -1,0 +1,15 @@
+{
+	admin off
+	auto_https off
+}
+
+:8443 {
+	# A curves list from before post-quantum groups (Caddy 2.9 could not
+	# name the hybrid at all). It replaces Caddy's defaults, so
+	# x25519mlkem768 is never negotiated. Fix: delete the curves line, or
+	# put x25519mlkem768 first.
+	tls /etc/caddy/tls/cert.pem /etc/caddy/tls/key.pem {
+		curves x25519 secp256r1 secp384r1
+	}
+	respond "hello from Caddy" 200
+}
