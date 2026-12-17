@@ -214,6 +214,8 @@ the [Wycheproof](https://github.com/C2SP/wycheproof) test vectors
 | ML-KEM-768 key generation | 100 seeds | the encapsulation key from each 64-byte seed matches FIPS 203 |
 | ML-KEM-768 encapsulation | 265, 132 of them invalid | ciphertext and shared secret match for fixed randomness; keys that fail the modulus check or have the wrong length are rejected |
 | ML-KEM-768 decapsulation | 201, 40 of them invalid | the shared secret matches, including implicit rejection of modified ciphertexts; malformed keys and ciphertexts are rejected |
+| ML-KEM-1024 key generation, encapsulation, decapsulation | 100, 269 (136 invalid), 202 (40 invalid) | as for ML-KEM-768; the size of CNSA 2.0 and of the NIST-curve hybrids `SecP384r1MLKEM1024` and `mlkem1024nistp384-sha384` |
+| ML-KEM-512 key generation, encapsulation, decapsulation | 100, 261 (128 invalid), 200 (40 invalid) | as for ML-KEM-768; in FIPS 203, though no hybrid uses it |
 | X25519 | 518 | the shared secret matches RFC 7748, including twist and low-order points (rejecting those marked acceptable is allowed) |
 
 The harness is a container that reads one JSON request per line on stdin and
@@ -227,12 +229,17 @@ Byte strings are hex:
 | `{"id": "…", "op": "mlkem768.decaps", "seed": "…", "c": "…"}` | `{"id": "…", "k": "…"}` |
 | `{"id": "…", "op": "x25519", "private": "…", "public": "…"}` | `{"id": "…", "shared": "…"}` |
 
+ML-KEM-1024 and ML-KEM-512 use the same three requests with `mlkem1024.` and
+`mlkem512.` instead of `mlkem768.`.
+
 Answer `{"id": "…", "error": "…"}` for a rejected input and
 `{"id": "…", "unsupported": true}` for an operation your code does not
 implement; a check whose operation is unsupported for every vector is left
 out of the report. The harness runs once, with no network, a read-only file
 system and no capabilities. [`examples/kat-good`](examples/kat-good) is a
-complete harness on the Go standard library. pqlitmus never computes these
+complete harness on the Go standard library (no ML-KEM-512 there), and
+[`examples/kat-good-openssl`](examples/kat-good-openssl) one in C on
+OpenSSL 3.5 with all three sizes. pqlitmus never computes these
 values itself: every expected value comes from the vector files.
 
 A wrong hybrid combiner (for example the wrong concatenation order or hash)
@@ -603,7 +610,9 @@ each):
 
 | Example | Bug | Expected |
 | --- | --- | --- |
-| `kat-good` | none | all 1084 vectors pass |
+| `kat-good` | none (Go standard library; ML-KEM-512 unsupported) | all 1655 vectors pass |
+| `kat-good-openssl` | none (C on OpenSSL 3.5.5, all three ML-KEM sizes) | all 2216 vectors pass |
+| `kat-broken-openssl-fixed-param-set` | the C wrapper always uses ML-KEM-768, whatever size is asked for | every ML-KEM-512 and ML-KEM-1024 check fails; ML-KEM-768 passes |
 | `kat-broken-seed-order` | ML-KEM seed read as z ‖ d instead of d ‖ z | key generation and decapsulation fail |
 | `kat-broken-no-modulus-check` | encapsulation keys reduced mod q instead of rejected | encapsulation fails (112 invalid keys accepted) |
 | `kat-broken-x25519-byte-order` | X25519 public keys read big-endian | X25519 fails |
