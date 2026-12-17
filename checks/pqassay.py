@@ -52,6 +52,10 @@ PURE_MLKEM_GROUPS = ("MLKEM768", "MLKEM1024")
 # checked anyway; the others are what policies such as CNSA 2.0 (ML-KEM-1024)
 # or a FIPS-only stack (NIST curves) ask for.
 POLICY_GROUPS = (HYBRID_GROUP, *OTHER_HYBRID_GROUPS, *PURE_MLKEM_GROUPS)
+# Handshake signatures a policy may require (pqassay.yml "require-signature"),
+# by their TLS 1.3 SignatureScheme names (draft-ietf-tls-mldsa), which are
+# also OpenSSL's names. CNSA 2.0 asks for ML-DSA-87.
+POLICY_SIGNATURES = ("mldsa44", "mldsa65", "mldsa87")
 # TLS 1.3 signature algorithms without ML-DSA, for the certificate fallback
 # probe: an OpenSSL 3.5 client that cannot verify ML-DSA signatures.
 CLASSICAL_SIGALGS = ":".join((
@@ -320,6 +324,9 @@ class RoleConfig:
     # TLS roles only: a post-quantum group the team's policy requires
     # (pqassay.yml "require-group"), e.g. SecP384r1MLKEM1024 for CNSA 2.0.
     require_group: str | None = None
+    # TLS roles only: an ML-DSA signature scheme the policy requires
+    # (pqassay.yml "require-signature"), e.g. mldsa87.
+    require_signature: str | None = None
     # Server roles only: seconds to wait for the application to accept TCP
     # connections after its container starts (pqassay.yml "startup-timeout").
     startup_timeout: int = READY_TIMEOUT_S
@@ -440,6 +447,13 @@ def _load_role(base: Path, root: Path, name: str, section: object,
         raise ConfigError(f"'{name}.require-group' must be one of {', '.join(POLICY_GROUPS)}, "
                           f"got {require_group!r}"
                           + (f" (did you mean '{close[0]}'?)" if close else ""))
+    require_signature = section.get("require-signature")
+    if require_signature is not None and require_signature not in POLICY_SIGNATURES:
+        close = difflib.get_close_matches(require_signature.lower().replace("-", ""),
+                                          POLICY_SIGNATURES, n=1, cutoff=0.6)
+        raise ConfigError(f"'{name}.require-signature' must be one of "
+                          f"{', '.join(POLICY_SIGNATURES)}, got {require_signature!r}"
+                          + (f" (did you mean '{close[0]}'?)" if close else ""))
     startup_timeout = READY_TIMEOUT_S
     if "startup-timeout" in section:
         raw = section["startup-timeout"]
@@ -452,13 +466,15 @@ def _load_role(base: Path, root: Path, name: str, section: object,
             raise ConfigError(f"'{name}.startup-timeout' must be between 1 and "
                               f"{MAX_STARTUP_TIMEOUT_S} seconds, got {startup_timeout}")
     return RoleConfig(dockerfile=dockerfile, context=context, port=port,
-                      require_group=require_group, startup_timeout=startup_timeout)
+                      require_group=require_group, require_signature=require_signature,
+                      startup_timeout=startup_timeout)
 
 
 TOP_LEVEL_KEYS = {"version", "server", "client", "ssh-server", "ssh-client", "kat", "strict"}
 # Keys of each section; schema/pqassay.schema.json must list the same.
-ROLE_KEYS = {"server": {"dockerfile", "context", "port", "require-group", "startup-timeout"},
-             "client": {"dockerfile", "context", "require-group"},
+ROLE_KEYS = {"server": {"dockerfile", "context", "port", "require-group", "require-signature",
+                        "startup-timeout"},
+             "client": {"dockerfile", "context", "require-group", "require-signature"},
              "ssh-server": {"dockerfile", "context", "port", "startup-timeout"},
              "ssh-client": {"dockerfile", "context"},
              "kat": {"dockerfile", "context"}}
@@ -782,9 +798,14 @@ class Probe:
     # Client role, OpenSSL servers only: the groups in the application's first
     # ClientHello (supported_groups), in its order of preference.
     offered_groups: list[str] = field(default_factory=list)
-    # Server role, OpenSSL clients only: the server's handshake signature as
-    # s_client reports it, e.g. "mldsa65" or "ecdsa_secp256r1_sha256".
+    # OpenSSL peers only: the server's handshake signature, e.g. "mldsa65" or
+    # "ecdsa_secp256r1_sha256" (server role: as s_client reports it; client
+    # role: the reference server's CertificateVerify).
     signature: str | None = None
+    # Server role, OpenSSL clients only: the server certificate's key type
+    # and the algorithm its issuer signed it with, as s_client shows them,
+    # e.g. "ML-DSA-65 key, signed with ecdsa-with-SHA256".
+    certificate: str = ""
     peer_desc: str = ""
     # Peer matrix only: what the peer reported about itself, e.g.
     # "go1.27.5 crypto/tls", and whether a HelloRetryRequest was needed.
@@ -817,6 +838,11 @@ def parse_s_client(output: str, probe: Probe) -> None:
     m = re.search(r"^Peer signature type: (\S+)", output, re.M)
     if m:
         probe.signature = m.group(1)
+    # Certificate chain, first entry (the server's own certificate):
+    #    a:PKEY: ML-DSA-65, 15616 (bit); sigalg: ecdsa-with-SHA256
+    m = re.search(r"^\s+a:PKEY: ([^,;]+)[^;]*; sigalg: (\S+)", output, re.M)
+    if m:
+        probe.certificate = f"{m.group(1).strip()} key, signed with {m.group(2)}"
     if probe.group is None:
         # "Server Temp Key: X25519, 253 bits", but for NIST curves and
         # finite-field groups "ECDH, prime256v1, 256 bits" / "DH, ffdhe2048, ...":
@@ -967,6 +993,11 @@ def parse_server_trace(trace: str) -> list[dict]:
                 handshakes[-1]["group"] = TRACE_GROUP_NAMES.get(
                     name, re.sub(r" \(P-\d+\)$", "", name))
             continue
+        if handshakes and direction == "Sent" and message == "CertificateVerify":
+            m = re.search(r"^\s+Signature Algorithm: (\S+) \(0x[0-9a-fA-F]+\)\s*$", line)
+            if m:
+                handshakes[-1]["signature"] = m.group(1)
+            continue
         if not handshakes or direction != "Sent" or message != "ServerHello":
             continue
         m = re.search(r"^\s+server_version=0x30([0-3]) ", line)
@@ -1006,6 +1037,7 @@ def fill_client_probe(probe: Probe, trace: str, app_exit: int, app_output: str) 
         probe.handshake_ok = True
         probe.protocol = "TLSv1.3" if first["tls13"] else first.get("version", "TLSv1.2 or older")
         probe.group = first["group"]
+        probe.signature = first.get("signature")
         probe.other_groups = [h["group"] or "unknown" for h in completed[1:]]
     elif handshakes:
         probe.errors.append(f"the server received {len(handshakes)} ClientHello(s) but no "
@@ -1263,11 +1295,90 @@ def _is_mldsa(signature: str | None) -> bool:
     return bool(signature) and signature.lower().startswith("mldsa")
 
 
-# Verified with pinned peers against an OpenSSL 3.5.5 server that has only an
-# ML-DSA-65 certificate (handshake signature, not chain validation).
+# Verified with pinned peers against an OpenSSL 3.5.5 server that has only a
+# self-signed ML-DSA-65 certificate (handshake signature, not chain validation).
 MLDSA_PEER_SUPPORT = ("rustls 0.23 (aws-lc-rs) and BoringSSL clients accept ML-DSA "
                       "handshake signatures; Go 1.27, Java 27 and 21, and OpenSSL 3.0 "
                       "clients do not")
+# Go 1.27 offers ML-DSA in signature_algorithms but leaves it out of
+# signature_algorithms_cert (https://go.dev/issue/82536), so an OpenSSL server
+# does not send it a certificate that an ML-DSA key signed. Verified with the
+# pinned Go 1.27.5 peer: an ML-DSA-65 server certificate signed by a P-256 CA
+# works, a self-signed ML-DSA-65 one does not.
+GO_MLDSA_CHAIN_NOTE = ("Go 1.27 clients accept an ML-DSA handshake signature only when the "
+                       "certificate itself was signed with a classical algorithm: they do "
+                       "not list ML-DSA in signature_algorithms_cert (go.dev/issue/82536), so "
+                       "an OpenSSL server will not send them a certificate signed with ML-DSA")
+
+
+def _certificate_signed_with_mldsa(certificate: str) -> bool:
+    signer = certificate.rpartition("signed with ")[2].lower().replace("-", "")
+    return signer.startswith("mldsa")
+
+
+def check_policy_signature(required: str, p: Probe) -> CheckResult:
+    """Server role: an OpenSSL 3.5 client that lists the required ML-DSA
+    scheme first, then classical ones, must get that handshake signature
+    (pqassay.yml "require-signature")."""
+    title = f"Server: Policy signature {required}"
+    certificate = f" The server's certificate: {p.certificate}." if p.certificate else ""
+    if not p.handshake_ok:
+        status = "fail"
+        summary = f"Handshake failed for a client that offers {required} first."
+        details = ("An OpenSSL 3.5 client offering the required signature scheme and then the "
+                   "classical ones could not connect, so the signature policy cannot be judged "
+                   "(see the other checks).")
+    elif p.signature != required:
+        status = "fail"
+        summary = (f"The policy requires {required}, but the server signed with "
+                   f"{p.signature or 'an unknown algorithm'}.")
+        details = (f"pqassay.yml requires {required} (require-signature). An OpenSSL 3.5 "
+                   f"client offering {required} first and classical signature schemes after it "
+                   f"got {p.signature or 'an unknown signature'}."
+                   + certificate + f" Load an {required.upper().replace('MLDSA', 'ML-DSA-')} "
+                   "certificate and key next to the classical ones (OpenSSL: once more "
+                   "SSL_CTX_use_certificate_chain_file and SSL_CTX_use_PrivateKey_file; nginx: "
+                   "a second ssl_certificate and ssl_certificate_key pair); the TLS library "
+                   "then uses it for every client that supports it.")
+    else:
+        status = "pass"
+        summary = f"Signs with {required} for a client that supports it." + (
+            f" Certificate: {p.certificate}." if p.certificate else "")
+        details = ""
+        if _certificate_signed_with_mldsa(p.certificate):
+            details = (GO_MLDSA_CHAIN_NOTE + ". Such clients get the classical certificate, "
+                       "if the server has one (see the certificate check).")
+    return CheckResult("server.policy-signature", title, status, summary, details, asdict(p))
+
+
+def check_client_policy_signature(required: str, p: Probe) -> CheckResult:
+    """Client role: the application must complete a handshake with a server
+    whose CA and certificate both use the required ML-DSA parameter set."""
+    title = f"Client: Policy signature {required}"
+    common = _client_outcome(p)
+    if common:
+        status, summary, details = common
+    elif not p.handshake_ok:
+        status = "fail"
+        summary = (f"The policy requires {required}, but the client could not connect to a "
+                   f"server whose certificate chain uses {required}.")
+        details = (f"pqassay.yml requires {required} (require-signature). An OpenSSL 3.5 server "
+                   f"with a {required} certificate, issued by a {required} CA that the "
+                   "application was told to trust ($PQASSAY_CA_FILE), could not complete a "
+                   "handshake with it. The client must offer "
+                   f"{required} in signature_algorithms and in signature_algorithms_cert (if it "
+                   "sends that extension), and its certificate verifier must support ML-DSA. "
+                   "OpenSSL 3.5 and later, BoringSSL and rustls 0.23.44 or later (aws-lc-rs) do "
+                   "this by default. " + GO_MLDSA_CHAIN_NOTE + ".")
+    elif p.signature != required:
+        status = "fail"
+        summary = f"Connected, but the server's signature was {p.signature or 'not seen'}."
+        details = f"The reference server has only a {required} certificate; please report this."
+    else:
+        status = "pass"
+        summary = f"Verifies a {required} certificate chain and handshake signature."
+        details = ""
+    return CheckResult("client.policy-signature", title, status, summary, details, asdict(p))
 
 
 def check_cert_fallback(p: Probe, pq_signature: str | None) -> CheckResult:
@@ -1954,6 +2065,13 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
                                 ["-groups", role.require_group]),
                       run_probe(network, ref_image, "reference", host, role.port,
                                 ["-groups", policy_offer(role.require_group)]))
+        # A client that follows the signature policy: the required ML-DSA
+        # scheme first, then the classical ones it can also verify.
+        signature_policy = None
+        if role.require_signature:
+            signature_policy = run_probe(
+                network, ref_image, "reference", host, role.port,
+                ["-sigalgs", f"{role.require_signature}:{CLASSICAL_SIGALGS}"])
         # Only servers that sign with ML-DSA need a classical certificate too.
         cert_fallback = None
         if _is_mldsa(downgrade.signature):
@@ -1987,6 +2105,8 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
         checks.append(check_session_keys(*session, strict))
     if policy is not None:
         checks.append(check_policy_group(role.require_group, *policy))
+    if signature_policy is not None:
+        checks.append(check_policy_signature(role.require_signature, signature_policy))
     if cert_fallback is not None:
         checks.append(check_cert_fallback(cert_fallback, downgrade.signature))
     checks += [check_peer(prof, probe, role.require_group)
@@ -2173,8 +2293,13 @@ def run_client_share_probe(mode: str, app_image: str, ca_dir: Path) -> tuple[str
     return mode, data, app_exit, (output.stdout + output.stderr).strip()
 
 
-def make_server_certificate(ref_image: str, server_dir: Path, ca_dir: Path) -> None:
-    """Create a throwaway P-256 CA and a server certificate it signed.
+EC_P256_KEY = ("ec", "-pkeyopt", "ec_paramgen_curve:P-256")
+
+
+def make_server_certificate(ref_image: str, server_dir: Path, ca_dir: Path,
+                            key: tuple[str, ...] = EC_P256_KEY) -> None:
+    """Create a throwaway CA and a server certificate it signed, both with
+    the key type in key (`openssl req -newkey` arguments; P-256 by default).
 
     The client trusts the CA (ca_dir/ca.pem); the reference servers use the
     server certificate (server_dir/cert.pem, key.pem). A single self-signed
@@ -2186,11 +2311,11 @@ def make_server_certificate(ref_image: str, server_dir: Path, ca_dir: Path) -> N
         # The CA key stays out of every container but these two.
         run_as = ["run", "--rm", "--network", "none", "--user", f"{os.getuid()}:{os.getgid()}",
                   "--volume", f"{tmp}:/ca", "--volume", f"{server_dir}:/out", ref_image]
-        docker(*run_as, "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+        docker(*run_as, "req", "-x509", "-newkey", *key,
                "-nodes", "-keyout", "/ca/ca-key.pem", "-out", "/ca/ca.pem", "-days", "2",
                "-subj", "/CN=pqassay throwaway test CA", timeout=60)
         docker(*run_as, "req", "-x509", "-CA", "/ca/ca.pem", "-CAkey", "/ca/ca-key.pem",
-               "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+               "-newkey", *key, "-nodes",
                "-keyout", "/out/key.pem", "-out", "/out/cert.pem", "-days", "2",
                "-subj", f"/CN={SERVER_HOST}", "-addext", f"subjectAltName=DNS:{SERVER_HOST}",
                "-addext", "basicConstraints=critical,CA:FALSE",
@@ -2200,7 +2325,8 @@ def make_server_certificate(ref_image: str, server_dir: Path, ca_dir: Path) -> N
 
 
 def run_client_role(ref_image: str, legacy_image: str, app_image: str,
-                    require_group: str | None = None, strict: bool = False) -> list[CheckResult]:
+                    require_group: str | None = None, strict: bool = False,
+                    require_signature: str | None = None) -> list[CheckResult]:
     with tempfile.TemporaryDirectory(prefix="pqassay-") as tmp:
         server_dir, ca_dir = Path(tmp) / "server", Path(tmp) / "ca"
         server_dir.mkdir()
@@ -2241,6 +2367,18 @@ def run_client_role(ref_image: str, legacy_image: str, app_image: str,
             share_runs = list(pool.map(lambda m: run_client_share_probe(m, app_image, ca_dir),
                                        CLIENT_SHARE_MODES))
         log(f"client role: hybrid share probes finished in {time.monotonic() - started:.1f}s")
+        signature_probe = None
+        if require_signature:
+            # Its own CA, of the required ML-DSA parameter set: the
+            # application trusts only that CA in this probe.
+            ml_server, ml_ca = Path(tmp) / "mldsa-server", Path(tmp) / "mldsa-ca"
+            ml_server.mkdir()
+            ml_ca.mkdir()
+            make_server_certificate(ref_image, ml_server, ml_ca, (require_signature,))
+            signature_probe = run_client_probe(ref_image, "reference", [], app_image,
+                                               ml_server, ml_ca)
+            signature_probe.peer_desc = (f"OpenSSL 3.5 `s_server` with a {require_signature} "
+                                         f"certificate issued by a {require_signature} CA")
     share_probe = Probe(peer="go-hybrid-share", role="client",
                         peer_args=["-hybrid-share", "|".join(CLIENT_SHARE_MODES)])
     share_probe.peer_desc = ("hand-built TLS 1.3 ServerHello selecting "
@@ -2256,6 +2394,8 @@ def run_client_role(ref_image: str, legacy_image: str, app_image: str,
             checks.append(share_check)
     if policy is not None:
         checks.append(check_client_policy_group(require_group, *policy))
+    if signature_probe is not None:
+        checks.append(check_client_policy_signature(require_signature, signature_probe))
     checks += [check_peer(prof, probe, require_group)
                for prof, probe in zip(CLIENT_PEER_PROFILES, peer_probes)]
     return checks
@@ -2327,7 +2467,8 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
         roles.append("server")
     if cfg.client is not None:
         checks += run_client_role(ref_image, legacy_image, app_images["client"],
-                                  cfg.client.require_group, cfg.strict)
+                                  cfg.client.require_group, cfg.strict,
+                                  cfg.client.require_signature)
         roles.append("client")
     environment: dict = {}
     if tls:
