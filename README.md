@@ -122,6 +122,10 @@ request. pqassay never commits. See
 
    Every pull request then gets one comment with the result, updated on each
    push. A run takes 2 to 6 minutes, most of it building your image.
+   Problems can also show up as GitHub code scanning alerts on the
+   configuration lines (`code-scanning: "true"`), and every run writes a
+   CBOM, a SARIF log and an evidence pack for auditors; see
+   [docs/usage.md](docs/usage.md#outputs).
 
 ## How it treats your code
 
