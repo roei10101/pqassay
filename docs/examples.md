@@ -129,6 +129,8 @@ the migration goes wrong in that stack (summary per stack in
 | `node-https-broken-ecdh-curve` | Node.js, `ecdhCurve: "X25519:prime256v1:secp384r1"` (a pre-PQC hardening line) | interop and downgrade fail |
 | `node-tls-client-good` | Node.js 24 `tls.connect`, default `ecdhCurve` | all pass |
 | `node-tls-client-broken-ecdh-curve` | Node.js client, `ecdhCurve: "X25519:prime256v1:secp384r1"` | interop and downgrade fail |
+| `python-client-good` | Python 3.15 client on the `ssl` module (what requests, httpx, urllib3 and aiohttp use), `python:3.15-slim` (trixie, OpenSSL 3.5) | all pass |
+| `python-client-broken-bookworm` | the same client on `python:3.15-slim-bookworm` (OpenSSL 3.0) | interop and downgrade fail |
 | `curl-client-good` | curl 8.18 on Ubuntu 26.04 (OpenSSL 3.5), default groups | all pass |
 | `curl-client-broken-ubuntu24` | the same curl call on Ubuntu 24.04 (OpenSSL 3.0, no post-quantum groups) | interop and downgrade fail |
 | `deno-good` | Deno 2.9 `Deno.serve` (rustls); Deno has no group setting and offers `X25519MLKEM768` from 2.4.2 | passes with a key-share preference warning: Deno accepts a client's first `X25519` key share |
