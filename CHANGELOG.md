@@ -16,6 +16,11 @@ section of a version as its release notes, so every release needs one.
   (`server.peer.quic-go-default`, `server.peer.quic-go-classical`) joins the
   peer matrix for the QUIC port. New example configs
   `caddy-good/pqassay.quic.yml` and `caddy-broken-curves/pqassay.quic.yml`.
+- The application as a gRPC client (`grpc: true` in the client section):
+  it calls a grpc-go reference server (`reference/grpc-go`); checks
+  `client.grpc-interop`, `client.grpc-fallback` and `client.grpc-downgrade`.
+  New examples `python-grpc-client-good` and
+  `python-grpc-client-broken-1.82` (grpcio 1.82 offers only P-256).
 - The application as a QUIC (HTTP/3) client (`quic: true` in the client
   section): it connects to quic-go HTTP/3 servers; checks
   `client.quic-interop`, `client.quic-fallback` and `client.quic-downgrade`.

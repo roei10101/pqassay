@@ -124,7 +124,24 @@ must exit 0 only if the request succeeded:
 The quic-go server reports the group of each QUIC connection it accepts.
 `quic: true` cannot be combined with `require-group`, `require-signature`
 or `client-certificate` yet. Examples: `quic-go-client-good` and
-`quic-go-client-broken-curve-preferences`. `caddy-broken-curves/pqassay.quic.yml`
+`quic-go-client-broken-curve-preferences`.
+
+### gRPC (optional)
+
+A gRPC server needs no setting: gRPC checks ALPN only after the TLS
+handshake, so the TCP probes work as for any TLS server (examples
+`python-grpc-good` and `python-grpc-broken-1.82`). A gRPC client cannot
+talk to the OpenSSL test servers, which speak HTTP/1.0, so for one set
+`grpc: true` in the `client:` section. The application then calls a
+grpc-go server (`reference/grpc-go`, grpc-go 1.86 on Go 1.27.5) at
+`$PQASSAY_HOST:$PQASSAY_PORT`, trusting `$PQASSAY_CA_FILE`; every method of
+every service returns an empty message, so any unary call works. The
+three checks are those of `quic: true`, with grpc-go servers:
+`client.grpc-interop` (hybrid only), `client.grpc-fallback` (X25519 and
+P-256 only) and `client.grpc-downgrade` (Go's defaults; must get
+`X25519MLKEM768`). The server prints the group of every TLS handshake it
+completes. `python-grpc-client-broken-1.82` fails interop and downgrade:
+grpcio 1.82 and older offer only P-256. `caddy-broken-curves/pqassay.quic.yml`
 fails the QUIC checks as it fails the TCP ones.
 
 ### Mutual TLS: client certificates (optional)

@@ -22,6 +22,7 @@ client:                    # optional; the client role
   context: .
   # client-certificate: required         # optional; mutual TLS (see below)
   # quic: true             # optional; the application is an HTTP/3 (QUIC) client
+  # grpc: true             # optional; the application is a gRPC client
 ssh-server:                # optional; the application as an SSH server
   dockerfile: Dockerfile.ssh
   context: .
