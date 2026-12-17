@@ -364,6 +364,18 @@ class ImageBumpTest(unittest.TestCase):
         self.assertIsNone(f("envoy", "dev-0123abc"))
         self.assertIsNone(f("nginx", "v1.39.6"))
 
+    def test_dotnet_resolute(self):
+        f = image_bump.dotnet_resolute
+        self.assertEqual(f("aspnet", "10.0"), "10.0-resolute")
+        self.assertEqual(f("aspnet", "10.0.1-noble-chiseled"), "10.0-resolute-chiseled")
+        self.assertEqual(f("runtime-deps", "10.0-azurelinux3.0"), "10.0-resolute")
+        self.assertEqual(f("sdk", "10.0"), "10.0-resolute")
+        self.assertIsNone(f("sdk", "10.0", False))  # build stage
+        self.assertIsNone(f("aspnet", "10.0-alpine3.22"))
+        self.assertIsNone(f("aspnet", "10.0-resolute"))
+        self.assertIsNone(f("aspnet", "9.0"))
+        self.assertIsNone(f("runtime-deps", "10.0-azurelinux3.0-chiseled"))
+
     def test_image_digest_is_the_hash_of_the_manifest_bytes(self):
         raw = b'{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json"}'
         done = mock.Mock(returncode=0, stdout=raw)

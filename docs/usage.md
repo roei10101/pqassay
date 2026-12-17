@@ -175,7 +175,9 @@ reviewer can apply it with one click. pqassay never commits anything.
   become trixie (OpenSSL 3.5); Eclipse Temurin before 25.0.5 becomes the
   Temurin 25 line of the same variant (and the JDK in a final-stage `maven`
   or `gradle` tag); Erlang/OTP before 29 in the `elixir` and `erlang`
-  images becomes OTP 29; Envoy before 1.40 becomes the 1.40 line. A line pinned by digest stays pinned: pqassay
+  images becomes OTP 29; Envoy before 1.40 becomes the 1.40 line; .NET 10
+  runtime images on Ubuntu 24.04, Debian or Azure Linux (OpenSSL 3.0 or
+  3.3) become `10.0-resolute` (Ubuntu 26.04, OpenSSL 3.5). A line pinned by digest stays pinned: pqassay
   looks up the digest of the new tag in the registry (`docker buildx
   imagetools inspect`) and drops the upgrade if it cannot. Configuration
   changes are always tried first; the image is upgraded only if they are

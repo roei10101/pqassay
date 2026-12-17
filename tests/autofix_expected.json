@@ -29,7 +29,8 @@
     "php-apache-broken-bookworm": "verified",
     "ruby-puma-broken-bookworm": "verified",
     "kotlin-spring-boot-broken-java21": "verified",
-    "elixir-ssl-broken-otp28": "verified"
+    "elixir-ssl-broken-otp28": "verified",
+    "dotnet-kestrel-broken-default-tag": "verified"
   },
   "changes": {
     "baseline": [
@@ -637,6 +638,26 @@
         "template": "openssl-source-group-list",
         "new": [
           "#define RETRY_GROUPS \"X25519MLKEM768 / X25519:P-256\""
+        ]
+      }
+    ],
+    "dotnet-client-broken-default-tag": [
+      {
+        "path": "examples/dotnet-client-broken-default-tag/Dockerfile",
+        "line": 9,
+        "template": "image-dotnet-resolute",
+        "new": [
+          "FROM mcr.microsoft.com/dotnet/runtime:10.0-resolute@sha256:<new digest>"
+        ]
+      }
+    ],
+    "dotnet-kestrel-broken-default-tag": [
+      {
+        "path": "examples/dotnet-kestrel-broken-default-tag/Dockerfile",
+        "line": 14,
+        "template": "image-dotnet-resolute",
+        "new": [
+          "FROM mcr.microsoft.com/dotnet/aspnet:10.0-resolute@sha256:<new digest>"
         ]
       }
     ]

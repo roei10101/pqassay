@@ -78,6 +78,9 @@ section of a version as its release notes, so every release needs one.
   x25519mlkem768 last) to OTP 29 in the `elixir` and `erlang` images.
 - Verified fixes upgrade Envoy before 1.40 (X25519 and P-256 only by
   default) to the 1.40 release line of the same image flavour.
+- Verified fixes move .NET 10 runtime images (`aspnet`, `runtime`,
+  `runtime-deps`) to the `10.0-resolute` tags, whose system OpenSSL 3.5
+  offers X25519MLKEM768.
 
 ### Fixed
 
