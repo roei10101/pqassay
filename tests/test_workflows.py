@@ -63,3 +63,18 @@ class RequiredCheckTest(unittest.TestCase):
     def test_merge_queue_runs_the_self_test(self):
         on_section = self.text[self.text.index("\non:\n"):self.text.index("\njobs:\n")]
         self.assertRegex(on_section, r"(?m)^  merge_group:")
+
+
+class ConcurrencyTest(unittest.TestCase):
+    """Superseded pull request runs are cancelled; runs of main, the merge
+    queue and releases never are, not even while pending."""
+
+    def test_self_test_cancels_only_pull_request_runs(self):
+        text = (ROOT / ".github" / "workflows" / "self-test.yml").read_text()
+        block = re.search(r"(?ms)^concurrency:\n(.*?)\n(?=\S)", text)
+        self.assertIsNotNone(block, "no top-level concurrency block")
+        body = " ".join(block.group(1).split())
+        self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", body)
+        # Outside pull requests every run has a group of its own.
+        self.assertIn("format('pr-{0}', github.event.pull_request.number) || github.run_id",
+                      body)
