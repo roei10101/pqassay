@@ -32,7 +32,7 @@ import tempfile
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 # Check modules (ssh_kex) import this module as "pqlitmus". When it runs as a
@@ -1278,6 +1278,112 @@ def check_hybrid_share_validation(probe: Probe, answers: dict, strict: bool = Fa
                        asdict(probe))
 
 
+CLIENT_SHARE_MODES = ("valid", "short", "zero-x25519")
+CLIENT_SHARE_MODE_TEXT = {
+    "short": "a key share one byte too short (1119 instead of 1120 bytes)",
+    "zero-x25519": "an all-zero X25519 public key, which makes the X25519 shared secret "
+                   "all zeros (RFC 8446, section 7.4.2, requires the client to abort)",
+}
+# Answers of the hand-built server (reference/go-tls/servershare.go) that
+# mean the client went on with the handshake, and those that mean it stopped.
+SHARE_ACCEPTED = ("waiting", "closed_late")
+SHARE_REJECTED = ("alert", "closed")
+
+
+def _client_share_answer(data: dict) -> str:
+    response = data.get("response") or "no answer"
+    if response == "alert":
+        return f"alert {data.get('alert', '')}".strip()
+    return {"waiting": "kept waiting for the server's next message",
+            "closed_late": "closed the connection only after waiting "
+                           f"{data.get('elapsed_ms', '?')} ms",
+            "closed": "closed the connection without an alert"}.get(response, response)
+
+
+def check_client_hybrid_share_validation(probe: Probe, answers: dict,
+                                         strict: bool = False) -> CheckResult | None:
+    """Invalid hybrid key shares from the server must end the client's
+    handshake (RFC 8446 4.2.8 and 7.4.2). None when the application sent no
+    X25519MLKEM768 key share, so there was nothing to answer."""
+    title = "Client: Rejects invalid hybrid key shares"
+    control = answers.get("valid", {})
+    if control.get("response") in (None, "no_hybrid_share", "no_client_hello"):
+        return None
+    accepted = [m for m in CLIENT_SHARE_MODES[1:]
+                if answers.get(m, {}).get("response") in SHARE_ACCEPTED]
+    severity = ("This repository sets 'strict: true', so it is a failure." if strict else
+                "It is a warning; set 'strict: true' in pqlitmus.yml to fail on it.")
+    if control.get("response") not in SHARE_ACCEPTED:
+        status = "fail" if strict else "warn"
+        summary = ("Inconclusive: the application did not accept pqlitmus's hand-built "
+                   f"ServerHello with a valid share ({_client_share_answer(control)}).")
+        details = ("A correct ServerHello for the application's own key share should leave "
+                   "it waiting for the server's encrypted messages. The application ended "
+                   "the handshake instead, so its answers to the invalid shares cannot be "
+                   "judged. If it completes handshakes with real servers, please report this "
+                   "as a pqlitmus issue.")
+        probe.errors.append(f"valid share: {_client_share_answer(control)}")
+    elif accepted:
+        status = "fail" if strict else "warn"
+        what = "; ".join(f"{CLIENT_SHARE_MODE_TEXT[m]}: the application "
+                         f"{_client_share_answer(answers[m])}" for m in accepted)
+        summary = (f"The application went on after an invalid {HYBRID_GROUP} key share from "
+                   f"the server ({', '.join(accepted)}).")
+        details = (f"pqlitmus answered the application's ClientHello with ServerHellos that "
+                   f"select {HYBRID_GROUP} and carry an invalid share. For {what}. RFC 8446 "
+                   "(sections 4.2.8 and 7.4.2) and the hybrid ML-KEM specification require "
+                   "the client to abort with an alert; a client that goes on derives keys "
+                   "from input it should have rejected. OpenSSL 3.5, Go, Java 27, BoringSSL "
+                   "and wolfSSL all reject these shares, so this usually points to a custom "
+                   "or outdated TLS stack. " + severity)
+        for m in accepted:
+            probe.errors.append(f"{m} share: {_client_share_answer(answers[m])}")
+    else:
+        status = "pass"
+        summary = ("Invalid hybrid key shares from the server end the handshake ("
+                   + "; ".join(f"{m}: {_client_share_answer(answers.get(m, {}))}"
+                               for m in CLIENT_SHARE_MODES[1:]) + ").")
+        details = ""
+    probe.handshake_ok = False
+    return CheckResult("client.hybrid-share-validation", title, status, summary, details,
+                       asdict(probe))
+
+
+def check_client_classical_retry(probe: Probe, answers: dict,
+                                 strict: bool = False) -> CheckResult | None:
+    """After a hybrid handshake fails, the client must not try again without
+    the hybrid group: an active attacker could then force a classical key
+    exchange by breaking the first handshake. None when there was no
+    hybrid handshake to break."""
+    title = "Client: No classical retry after a failed hybrid handshake"
+    if answers.get("valid", {}).get("response") in (None, "no_hybrid_share", "no_client_hello"):
+        return None
+    retried = [m for m in CLIENT_SHARE_MODES[1:]
+               if answers.get(m, {}).get("response") in SHARE_REJECTED
+               and "no_hybrid_share" in answers.get(m, {}).get("retries", [])]
+    if retried:
+        status = "fail" if strict else "warn"
+        summary = (f"After rejecting an invalid {HYBRID_GROUP} share, the application "
+                   f"connected again without offering {HYBRID_GROUP} ({', '.join(retried)}).")
+        details = ("A client that falls back to classical groups when a hybrid handshake "
+                   "fails can be downgraded by anyone on the network path: breaking the "
+                   "first handshake (here with an invalid key share, but a reset connection "
+                   "works too) is enough to get a classical key exchange, which a future "
+                   "quantum computer can break. Report the failure instead of retrying, or "
+                   f"retry with {HYBRID_GROUP} still offered. "
+                   + ("This repository sets 'strict: true', so it is a failure." if strict else
+                      "It is a warning; set 'strict: true' in pqlitmus.yml to fail on it."))
+        probe.errors.append("retried without the hybrid group after: " + ", ".join(retried))
+    else:
+        status = "pass"
+        summary = ("The application did not retry without the hybrid group after a failed "
+                   "hybrid handshake.")
+        details = ""
+    probe.handshake_ok = False
+    return CheckResult("client.no-classical-retry", title, status, summary, details,
+                       asdict(probe))
+
+
 def check_peer(profile: PeerProfile, p: Probe, policy_group: str | None = None) -> CheckResult:
     """Judge one peer matrix handshake against what the profile expects.
 
@@ -1731,6 +1837,43 @@ def run_client_peer_probe(profile: PeerProfile, app_image: str,
     return probe
 
 
+def run_client_share_probe(mode: str, app_image: str, ca_dir: Path) -> tuple[str, dict, int, str]:
+    """Start the hand-built ServerHello server (reference/go-tls/servershare.go)
+    for one share mode, let the application run once, and return (mode, the
+    server's answer for the first connection with "retries" listing the
+    answers for any later ones, app exit, output)."""
+    run_id = uuid.uuid4().hex[:12]
+    network, name = f"pqlitmus-{run_id}", f"pqlitmus-server-{run_id}"
+    docker("network", "create", "--internal", network)
+    try:
+        docker("run", "--detach", "--name", name, "--network", network,
+               "--network-alias", SERVER_HOST, "--cap-drop", "ALL",
+               "--security-opt", "no-new-privileges", "--read-only",
+               peer_image_tag("go-tls"), "-accept", str(SERVER_PORT), "-hybrid-share", mode,
+               timeout=60)
+        wait_for_listening_server(name)
+        # The handshake never reaches the certificate, but the application
+        # gets the same CA file as in every other probe.
+        app_exit, app_output = run_client_app(network, app_image, ca_dir)
+        output = docker("logs", name, check=False)
+    finally:
+        docker("rm", "--force", name, check=False)
+        docker("network", "rm", network, check=False)
+    connections = []
+    for line in output.stdout.splitlines():
+        if line.startswith("{"):
+            try:
+                one = json.loads(line)
+            except json.JSONDecodeError:
+                one = None
+            connections.append(one if isinstance(one, dict) else {})
+    # The first connection answers the share; later ones are the
+    # application's retries, which check_client_classical_retry judges.
+    data = dict(connections[0]) if connections else {}
+    data["retries"] = [c.get("response", "") for c in connections[1:]]
+    return mode, data, app_exit, (output.stdout + output.stderr).strip()
+
+
 def make_server_certificate(ref_image: str, server_dir: Path, ca_dir: Path) -> None:
     """Create a throwaway self-signed P-256 certificate for the reference servers."""
     docker("run", "--rm", "--network", "none", "--user", f"{os.getuid()}:{os.getgid()}",
@@ -1745,7 +1888,7 @@ def make_server_certificate(ref_image: str, server_dir: Path, ca_dir: Path) -> N
 
 
 def run_client_role(ref_image: str, legacy_image: str, app_image: str,
-                    require_group: str | None = None) -> list[CheckResult]:
+                    require_group: str | None = None, strict: bool = False) -> list[CheckResult]:
     with tempfile.TemporaryDirectory(prefix="pqlitmus-") as tmp:
         server_dir, ca_dir = Path(tmp) / "server", Path(tmp) / "ca"
         server_dir.mkdir()
@@ -1781,8 +1924,24 @@ def run_client_role(ref_image: str, legacy_image: str, app_image: str,
                 lambda prof: run_client_peer_probe(prof, app_image, server_dir, ca_dir),
                 CLIENT_PEER_PROFILES))
         log(f"client role: peer matrix finished in {time.monotonic() - started:.1f}s")
+        started = time.monotonic()
+        with ThreadPoolExecutor(max_workers=len(CLIENT_SHARE_MODES)) as pool:
+            share_runs = list(pool.map(lambda m: run_client_share_probe(m, app_image, ca_dir),
+                                       CLIENT_SHARE_MODES))
+        log(f"client role: hybrid share probes finished in {time.monotonic() - started:.1f}s")
+    share_probe = Probe(peer="go-hybrid-share", role="client",
+                        peer_args=["-hybrid-share", "|".join(CLIENT_SHARE_MODES)])
+    share_probe.peer_desc = ("hand-built TLS 1.3 ServerHello selecting "
+                             f"{HYBRID_GROUP} (Go, reference/go-tls/servershare.go)")
+    share_probe.raw_tail = "\n".join(out for *_, out in share_runs)[-4000:]
+    share_answers = {mode: data for mode, data, _, _ in share_runs}
+    share_probe.peer_version = share_answers.get("valid", {}).get("peer", "")
     checks = [check_client_interop(interop), check_client_fallback(fallback),
               check_client_downgrade(downgrade)]
+    for judge in (check_client_hybrid_share_validation, check_client_classical_retry):
+        share_check = judge(replace(share_probe, errors=[]), share_answers, strict)
+        if share_check is not None:
+            checks.append(share_check)
     if policy is not None:
         checks.append(check_client_policy_group(require_group, *policy))
     checks += [check_peer(prof, probe, require_group)
@@ -1852,7 +2011,7 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
         roles.append("server")
     if cfg.client is not None:
         checks += run_client_role(ref_image, legacy_image, app_images["client"],
-                                  cfg.client.require_group)
+                                  cfg.client.require_group, cfg.strict)
         roles.append("client")
     environment: dict = {}
     if tls:

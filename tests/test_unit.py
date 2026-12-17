@@ -986,3 +986,62 @@ class HybridShareValidationTest(unittest.TestCase):
         c = self.check(self.answers(valid={"response": "alert", "alert": "decode_error"}))
         self.assertEqual(c.status, "warn")
         self.assertIn("Inconclusive", c.summary)
+
+
+class ClientHybridShareTest(unittest.TestCase):
+    def answers(self, short="alert", zero="alert", valid="waiting", retries=()):
+        def a(resp):
+            out = {"response": resp, "retries": list(retries), "elapsed_ms": 5}
+            if resp == "alert":
+                out["alert"] = "illegal_parameter"
+            return out
+        return {"valid": a(valid), "short": a(short), "zero-x25519": a(zero)}
+
+    def probe(self):
+        return pqlitmus.Probe(peer="go-hybrid-share", peer_args=[], role="client")
+
+    def validation(self, answers, strict=False):
+        return pqlitmus.check_client_hybrid_share_validation(self.probe(), answers, strict)
+
+    def retry(self, answers, strict=False):
+        return pqlitmus.check_client_classical_retry(self.probe(), answers, strict)
+
+    def test_rejected(self):
+        c = self.validation(self.answers())
+        self.assertEqual(c.id, "client.hybrid-share-validation")
+        self.assertEqual(c.status, "pass")
+        self.assertIn("short: alert illegal_parameter", c.summary)
+        self.assertEqual(self.validation(self.answers(zero="closed")).status, "pass")
+        self.assertEqual(self.retry(self.answers()).status, "pass")
+
+    def test_accepted_share_warns_or_fails_with_strict(self):
+        c = self.validation(self.answers(zero="waiting"))
+        self.assertEqual(c.status, "warn")
+        self.assertIn("(zero-x25519)", c.summary)
+        self.assertIn("all-zero X25519", c.details)
+        self.assertEqual(self.validation(self.answers(short="closed_late"), strict=True).status,
+                         "fail")
+
+    def test_inconclusive_when_the_control_is_rejected(self):
+        c = self.validation(self.answers(valid="alert"))
+        self.assertEqual(c.status, "warn")
+        self.assertIn("Inconclusive", c.summary)
+
+    def test_skipped_without_a_hybrid_key_share(self):
+        answers = self.answers(valid="no_hybrid_share")
+        self.assertIsNone(self.validation(answers))
+        self.assertIsNone(self.retry(answers))
+        self.assertIsNone(self.validation({}))
+
+    def test_classical_retry_warns_or_fails_with_strict(self):
+        answers = self.answers(retries=["no_hybrid_share"])
+        c = self.retry(answers)
+        self.assertEqual(c.id, "client.no-classical-retry")
+        self.assertEqual(c.status, "warn")
+        self.assertIn("(short, zero-x25519)", c.summary)
+        self.assertEqual(self.retry(answers, strict=True).status, "fail")
+        # Retrying with the hybrid group still offered is fine.
+        self.assertEqual(self.retry(self.answers(retries=["alert"])).status, "pass")
+        # A retry after the share was accepted is not a fallback from a rejection.
+        self.assertEqual(self.retry(self.answers(short="waiting", zero="waiting",
+                                                 retries=["no_hybrid_share"])).status, "pass")
