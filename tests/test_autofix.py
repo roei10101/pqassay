@@ -194,6 +194,21 @@ class TemplateTest(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertEqual(self.changes("nginx.conf", line + "\n"), [])
 
+    def test_go_max_version(self):
+        for old in ("VersionTLS12", "VersionTLS11", "VersionTLS10"):
+            with self.subTest(old=old):
+                [c] = self.changes("main.go", f"\t\tMaxVersion: tls.{old},\n")
+                self.assertEqual((c.template, c.new), ("go-max-version", ["\t\tMaxVersion: tls.VersionTLS13,"]))
+        [c] = self.changes("tls.go", "cfg.MaxVersion = tls.VersionTLS12 // legacy\n")
+        self.assertEqual(c.new, ["cfg.MaxVersion = tls.VersionTLS13 // legacy"])
+        # TLS 1.3, MinVersion, a variable, or not Go: left alone.
+        for name, line in (("main.go", "MaxVersion: tls.VersionTLS13,"),
+                           ("main.go", "MinVersion: tls.VersionTLS12,"),
+                           ("main.go", "MaxVersion: maxVersion,"),
+                           ("main.py", "MaxVersion: tls.VersionTLS12,")):
+            with self.subTest(line=line):
+                self.assertEqual(self.changes(name, line + "\n"), [])
+
     def test_haproxy_bind_line(self):
         [c] = self.changes("haproxy.cfg", "    bind :443 ssl crt /x.pem curves X25519:P-256 alpn h2\n")
         self.assertEqual(c.new, ["    bind :443 ssl crt /x.pem curves X25519MLKEM768/X25519:P-256 alpn h2"])
