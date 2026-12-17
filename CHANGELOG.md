@@ -28,6 +28,8 @@ First public version. Everything below is tested by an example in
   which real clients or servers would still work with them.
 - ML-DSA server certificates: a server that signs with ML-DSA must still
   serve a classical certificate to clients that cannot verify ML-DSA.
+- Failed runs annotate the configuration lines the report points to, so
+  they are marked in the pull request's "Files changed" view.
 
 ### SSH key exchange with mlkem768x25519-sha256
 
