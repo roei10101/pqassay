@@ -18,6 +18,9 @@ workflow fails if any example's result differs from
 | `good-mldsa-dual-cert` | `X25519MLKEM768 / X25519:P-256`, ML-DSA-65 and ECDSA P-256 certificates | all pass; ML-DSA for clients that support it, ECDSA for the rest |
 | `good-mldsa-dual-cert/pqassay.mldsa-policy.yml` | the same, with `require-signature: mldsa65` | all pass, including the signature policy |
 | `good-migration/pqassay.mldsa-policy.yml` | `good-migration` (ECDSA certificate only) with `require-signature: mldsa65` | only the signature policy check fails |
+| `perf-good-mldsa-leaf` | `good-mldsa-dual-cert` with a budget of 14,000 bytes and 50 ms | all pass; the handshake is about 10.2 KB |
+| `perf-broken-mldsa-chain` | as above, but the ML-DSA-65 certificate comes with an ML-DSA-65 intermediate | performance fails: about 15.8 KB, over the budget and a TCP initial window |
+| `perf-broken-slow-handshake` | `good-mldsa-dual-cert` doing 100 ms of blocking work per connection, budget 50 ms | performance fails: median handshake about 100 ms |
 | `broken-mldsa-only` | `X25519MLKEM768 / X25519:P-256`, only an ML-DSA-65 certificate | certificate fallback and OpenSSL 3.0 fallback fail; the Go and Java clients fail, rustls and BoringSSL connect |
 | `broken-nist-hybrid-only` | `SecP256r1MLKEM768 / X25519:P-256` | interop and downgrade fail, naming the accepted `SecP256r1MLKEM768`; the Go client gets it (warning), the rustls, Java 27 and BoringSSL clients fall back to `X25519` |
 | `policy-cnsa-good` | `SecP384r1MLKEM1024:X25519MLKEM768 / X25519:P-256`, `require-group: SecP384r1MLKEM1024` | all pass |
@@ -114,6 +117,8 @@ the migration goes wrong in that stack (summary per stack in
 | `go-net-http-broken-curve-preferences` | Go, `CurvePreferences: []tls.CurveID{tls.CurveP256, tls.X25519}` left over from older hardening | interop and downgrade fail |
 | `python-ssl-good` | Python 3.15 `ssl` server, default groups | all pass |
 | `python-ssl-broken-ecdh-curve` | Python, `ctx.set_ecdh_curve("prime256v1")` | interop and downgrade fail |
+| `python-grpc-good` | Python gRPC service on grpcio 1.86.1, default `grpc.ssl_server_credentials` | passes with a key-share warning: gRPC core puts all groups in one list, so a client that sends an X25519 key share gets X25519 |
+| `python-grpc-broken-1.82` | the same service on grpcio 1.82.0 | interop and downgrade fail: up to 1.82, gRPC core accepts only P-256 |
 | `php-apache-good` | PHP 8.5 with mod_php on Apache httpd 2.4 (`php:8.5-apache-trixie`, system OpenSSL 3.5), no `SSLOpenSSLConfCmd Curves` line | all pass |
 | `php-apache-broken-bookworm` | the same PHP service on the `php:8.5-apache-bookworm` tag (Debian 12, OpenSSL 3.0): code, PHP version and Apache configuration are unchanged | interop and downgrade fail |
 | `php-apache-broken-curves` | the trixie image with a pre-PQC hardening line, `SSLOpenSSLConfCmd Curves X25519:prime256v1:secp384r1` | interop and downgrade fail |
