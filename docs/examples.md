@@ -51,6 +51,8 @@ the setting that most often undoes the migration:
 | `traefik-good` | Traefik 3.8, no `curvePreferences`: Go's defaults apply | all pass |
 | `traefik-broken-curve-preferences` | `curvePreferences: [CurveP256, X25519]` | interop and downgrade fail |
 | `traefik-broken-pq-only` | `minVersion: VersionTLS13` and `curvePreferences: [X25519MLKEM768]`, which is what Traefik's own start-up warning recommends | fallback fails: clients without post-quantum support are locked out |
+| `openresty-good` | OpenResty 1.31 (`content_by_lua_block`), no `ssl_ecdh_curve`: OpenResty bundles its own OpenSSL (3.5.10 here; 3.5.4 in 1.27.1.2-9), whatever the distribution | all pass |
+| `openresty-broken-ecdh-curve` | `ssl_ecdh_curve X25519:prime256v1:secp384r1` | interop and downgrade fail |
 
 Client role:
 
