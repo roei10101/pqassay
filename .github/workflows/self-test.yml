@@ -28,6 +28,10 @@ jobs:
         env:
           PQASSAY_REQUIRE_JSONSCHEMA: "1"
         run: '"$RUNNER_TEMP/venv/bin/python" -m unittest discover -s tests -p test_cbom.py -v'
+      - name: Compliance mapping tests against its schema
+        env:
+          PQASSAY_REQUIRE_JSONSCHEMA: "1"
+        run: '"$RUNNER_TEMP/venv/bin/python" -m unittest discover -s tests -p test_compliance.py -v'
 
   examples-group:
     # Every example must produce exactly the result in tests/expected.json:
@@ -163,4 +167,51 @@ jobs:
           overall, pairs = fc.checked_values(result)
           assert overall == "pass" and pairs, (overall, pairs)
           print(fc.render(overall, pairs, "https://example.invalid/run"))
+          PY
+
+  action-compliance:
+    # The compliance report from a real run: examples/policy-cnsa-good
+    # (require-group SecP384r1MLKEM1024) with every framework. The report
+    # must be in the evidence pack and its checksums, the PDF must print on
+    # the runner, and the key statuses must be what the mapping promises.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: pqassay
+        uses: ./
+        with:
+          config: examples/policy-cnsa-good/pqassay.yml
+          comment: "false"
+          evidence: "true"
+          evidence-artifact-name: pqassay-compliance-sample
+          evidence-retention-days: "7"
+          compliance: all
+      - name: Check the compliance report
+        env:
+          EVIDENCE: ${{ steps.pqassay.outputs.evidence-path }}
+        run: |
+          cd "$EVIDENCE"
+          sha256sum -c SHA256SUMS
+          for f in compliance.json compliance.md compliance.html compliance.pdf; do
+            grep -q "  $f$" SHA256SUMS || { echo "$f missing from SHA256SUMS"; exit 1; }
+          done
+          head -c 5 compliance.pdf | grep -q '%PDF-'
+          python3 - <<'PY'
+          import json
+          report = json.load(open("compliance.json"))
+          status = {r["id"]: r["status"] for fw in report["frameworks"]
+                    for r in fw["requirements"]}
+          expect = {
+              "cnsa2.kem-mlkem1024": "partial",      # a hybrid, not pure ML-KEM-1024
+              "cnsa2.web-exclusive-2033": "not-covered",
+              "omb.tls13": "evidenced",
+              "omb.pqc-key-establishment": "evidenced",
+              "nist.encaps-key-check": "evidenced",
+              "ietf.tls-server-share-check": "evidenced",
+              "ietf.ssh-mlkem-interop": "not-shown",
+          }
+          wrong = {k: (status.get(k), v) for k, v in expect.items() if status.get(k) != v}
+          assert not wrong, wrong
+          print(f"compliance report ok: {len(status)} requirements")
           PY
