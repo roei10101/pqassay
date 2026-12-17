@@ -128,6 +128,13 @@ pull request. They do not control the base branch.
 - **Build steps have network access** (see above). If that is unacceptable
   for your repository, prebuild the application image in a trusted job and
   point pqassay at it.
+- **Monitor mode connects out.** With `endpoint`, the probes run on a Docker
+  network with outside access, because the endpoint is on the internet.
+  Nothing from a pull request runs then. In simple mode a pull request could
+  add an `endpoint:` section and make the runner probe a host of its
+  choice; it can already reach the network from its own build steps, so
+  this adds nothing an attacker did not have. In secure mode the
+  configuration comes from the base branch.
 - **Docker itself is the isolation boundary.** A container escape through a
   kernel or Docker vulnerability would reach the runner. GitHub-hosted
   runners are single-use virtual machines, which limits the impact; on
