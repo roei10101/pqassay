@@ -16,11 +16,11 @@
       "description": "Treat warnings (for example a server that accepts a classical key share from a client that also supports the hybrid group) as failures. Default false."
     },
     "server": {
-      "$ref": "#/$defs/serverRole",
+      "$ref": "#/$defs/tlsServerRole",
       "description": "The application as a TLS server. pqlitmus builds the image, starts it and connects to the port with reference TLS clients."
     },
     "client": {
-      "$ref": "#/$defs/clientRole",
+      "$ref": "#/$defs/tlsClientRole",
       "description": "The application as a TLS client. The container must connect once to $PQLITMUS_HOST:$PQLITMUS_PORT, trust the CA in $PQLITMUS_CA_FILE and exit 0 only if the handshake succeeded."
     },
     "ssh-server": {
@@ -45,6 +45,10 @@
       "type": "string",
       "description": "Docker build context directory. Default: the directory of this file."
     },
+    "requireGroup": {
+      "enum": ["X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024", "MLKEM768", "MLKEM1024"],
+      "description": "Optional policy: a post-quantum group the application must accept and use whenever the peer leaves the choice to it, for example SecP384r1MLKEM1024 for a CNSA 2.0-style policy. Adds the check <role>.policy-group."
+    },
     "serverRole": {
       "type": "object",
       "required": ["port"],
@@ -66,6 +70,26 @@
       "properties": {
         "dockerfile": {"$ref": "#/$defs/dockerfile"},
         "context": {"$ref": "#/$defs/context"}
+      }
+    },
+    "tlsServerRole": {
+      "type": "object",
+      "required": ["port"],
+      "additionalProperties": false,
+      "properties": {
+        "dockerfile": {"$ref": "#/$defs/dockerfile"},
+        "context": {"$ref": "#/$defs/context"},
+        "port": {"$ref": "#/$defs/serverRole/properties/port"},
+        "require-group": {"$ref": "#/$defs/requireGroup"}
+      }
+    },
+    "tlsClientRole": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "dockerfile": {"$ref": "#/$defs/dockerfile"},
+        "context": {"$ref": "#/$defs/context"},
+        "require-group": {"$ref": "#/$defs/requireGroup"}
       }
     }
   }
