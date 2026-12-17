@@ -48,6 +48,11 @@ OVERALL = {"pass": "✅ all required checks passed",
            "fail": "❌ the migration does not work as required",
            "error": "⛔ pqassay could not run the checks; nothing was verified"}
 STATUS = {"pass": "✅ Pass", "fail": "❌ Fail", "warn": "⚠️ Warning"}
+# Fix status (autofix.py) worth a line in the comment; the patch itself is
+# text from the pull request and stays in the job summary.
+FIX_NOTES = {"verified": "🔧 The run found a configuration fix and verified it by rebuilding "
+                         "the application and re-running every check. The patch is in the "
+                         "job summary."}
 
 
 class Rejected(Exception):
@@ -100,6 +105,15 @@ def pr_number(pr: dict) -> int:
     return number
 
 
+def fix_status(result: dict) -> str | None:
+    """The fix status if it is one the comment mentions, else None."""
+    fixes = result.get("fixes")
+    status = fixes.get("status") if isinstance(fixes, dict) else None
+    if result.get("overall") == "fail" and status in FIX_NOTES:
+        return status
+    return None
+
+
 def checked_values(result: dict) -> tuple[str, list[tuple[str, str]]]:
     """The overall result and (check id, status) pairs, all validated."""
     overall = result.get("overall")
@@ -125,13 +139,16 @@ def checked_values(result: dict) -> tuple[str, list[tuple[str, str]]]:
     return overall, pairs
 
 
-def render(overall: str, pairs: list[tuple[str, str]], run_url: str) -> str:
+def render(overall: str, pairs: list[tuple[str, str]], run_url: str,
+           fix: str | None = None) -> str:
     out = [comment.MARKER, "## pqassay: post-quantum migration check", "",
            f"**Result: {OVERALL[overall]}.**", ""]
     if pairs:
         out += ["| Check | Result |", "| --- | --- |"]
         out += [f"| `{cid}` | {STATUS[status]} |" for cid, status in pairs]
         out.append("")
+    if fix in FIX_NOTES:
+        out += [FIX_NOTES[fix], ""]
     out.append(f"This pull request comes from a fork, so this comment shows only the "
                f"results. The full report, with explanations, is in the "
                f"[job summary of the run]({run_url}).")
@@ -194,7 +211,8 @@ def main() -> int:
         if pull.get("state") != "open":
             raise Rejected(f"pull request #{number} is not open")
         overall, pairs = checked_values(result)
-        comment.upsert_comment(base, repo, number, token, render(overall, pairs, run_url))
+        comment.upsert_comment(base, repo, number, token,
+                               render(overall, pairs, run_url, fix_status(result)))
     except Rejected as exc:
         print(f"::warning::pqassay fork comment not posted: {exc}")
         return 0

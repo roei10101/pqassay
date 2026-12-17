@@ -2639,7 +2639,10 @@ def required_reference_images(cfg: Config) -> list[str]:
 
 def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                app_images: dict[str, str], build: bool, allow_pull: bool = True,
-               ssh_images: dict[str, str] | None = None) -> dict:
+               ssh_images: dict[str, str] | None = None, ensure_peers: bool = True) -> dict:
+    """Build the application images, run every configured check and return the
+    result. ensure_peers=False builds only the application images and uses
+    reference images already present (the verification run of autofix.py)."""
     tls = cfg.server is not None or cfg.client is not None or cfg.endpoint is not None
     ssh_images = ssh_images or ssh_peer_images("pqassay/ssh")
     if build:
@@ -2657,9 +2660,10 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                 tasks.append((build_image, app_images[role_name], role.context,
                               role.dockerfile))
         local_tags = {"reference": ref_image, "legacy": legacy_image, **ssh_images}
-        for name in required_reference_images(cfg):
-            tasks.append((ensure_reference_image, name,
-                          local_tags.get(name) or peer_image_tag(name), allow_pull))
+        if ensure_peers:
+            for name in required_reference_images(cfg):
+                tasks.append((ensure_reference_image, name,
+                              local_tags.get(name) or peer_image_tag(name), allow_pull))
         _run_side_by_side(tasks)
         used_images = {name: REFERENCE_SOURCES[name] for name in required_reference_images(cfg)
                        if name in REFERENCE_SOURCES}
@@ -3125,6 +3129,9 @@ def render_markdown(result: dict) -> str:
                 "this list may be incomplete or include unrelated lines):", ""]
         out += code_block(result["config_hints"])
         out += [""]
+    if problems:
+        import autofix  # imported here: it imports this module
+        out += autofix.render(result.get("fixes"))
 
     env = result["environment"]
     labels = {"reference": "Reference TLS peer", "legacy": "Legacy TLS peer",
@@ -3180,6 +3187,35 @@ def run_base_checks(args: argparse.Namespace, run_tag: str) -> dict:
         return {"overall": "error", "error": str(exc)}
 
 
+def suggest_fixes(args: argparse.Namespace, cfg: Config, result: dict, run_tag: str,
+                  started: float, head_run_s: float) -> dict:
+    """Propose and verify a configuration fix (autofix.py). Never raises
+    ConfigError or InfraError: a fix that cannot be verified is reported as such.
+
+    The changed application is always built, also with --no-build (which
+    only means the images of the unchanged application already exist); the
+    reference images are the ones this run already used."""
+    import autofix  # imported here: it imports this module
+    log("looking for a verified configuration fix")
+
+    def run_fixed(fixed_cfg: Config, suffix: str) -> dict:
+        tags = {role: f"pqassay/app-under-test:{suffix}-{role}-{run_tag}"
+                for role in ("server", "client", "ssh-server", "ssh-client", "kat")}
+        return run_checks(fixed_cfg, args.ref_image, args.legacy_image, tags, build=True,
+                          allow_pull=not args.no_pull,
+                          ssh_images=ssh_peer_images(args.ssh_image_prefix),
+                          ensure_peers=False)
+
+    def time_left() -> float | None:
+        if not args.timeout_minutes:
+            return None
+        return args.timeout_minutes * 60 - (time.monotonic() - started)
+
+    fixes = autofix.propose(cfg, result, run_fixed, time_left, head_run_s)
+    log(f"fix: {fixes['status']}")
+    return fixes
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--config", default="pqassay.yml", type=Path,
@@ -3229,6 +3265,10 @@ def main(argv: list[str] | None = None) -> int:
                     help="always build the reference images instead of pulling prebuilt ones")
     ap.add_argument("--print-reference-tags", action="store_true",
                     help="print the registry tags of the reference images and exit")
+    ap.add_argument("--suggest-fixes", action="store_true",
+                    help="when checks fail, look for a key exchange setting to change, verify "
+                         "the change by rebuilding and re-running every check, and put the "
+                         "verified patch in the report (see checks/autofix.py)")
     ap.add_argument("--timeout-minutes", type=float, default=0,
                     help="stop with an error report if the whole run takes longer "
                          "(default: no limit; every single step is bounded anyway)")
@@ -3260,6 +3300,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.timeout_minutes < 0:
         ap.error("--timeout-minutes must not be negative")
     run_tag = uuid.uuid4().hex[:12]
+    started = time.monotonic()
     deadline = None
     if args.timeout_minutes:
         deadline = threading.Timer(args.timeout_minutes * 60, _deadline_reached, (args,))
@@ -3312,10 +3353,14 @@ def main(argv: list[str] | None = None) -> int:
                              "kat": kat_image},
                             build=not args.no_build, allow_pull=not args.no_pull,
                             ssh_images=ssh_peer_images(args.ssh_image_prefix))
+        head_run_s = time.monotonic() - started
         code = 0 if result["overall"] == "pass" else 1
         if args.compare_base:
             result["comparison"] = compare_results(
                 result, run_base_checks(args, run_tag))
+        # A live endpoint (monitor mode) has no source to change.
+        if args.suggest_fixes and code == 1 and cfg.endpoint is None:
+            result["fixes"] = suggest_fixes(args, cfg, result, run_tag, started, head_run_s)
     except (ConfigError, InfraError) as exc:
         kind = "configuration error" if isinstance(exc, ConfigError) else "error"
         result = {"schema_version": RESULT_SCHEMA_VERSION, "tool": "pqassay",
