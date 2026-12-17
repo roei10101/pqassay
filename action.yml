@@ -37,6 +37,17 @@ inputs:
       use this with pull_request when pull requests come from forks.
     required: false
     default: "true"
+  suggest-fixes:
+    description: >-
+      "true": when checks fail, look for the key exchange setting that causes
+      it (nginx, Apache, HAProxy, Caddy, Envoy, Traefik, Go, Node, Python,
+      Java, Erlang/Elixir, OpenSSL group lists, OpenSSH KexAlgorithms), apply
+      a fix to a copy of the code, rebuild and re-run every check. Only a fix
+      that makes the run pass is offered: as a patch in the report and, with
+      comment "true", as suggested changes on the pull request's lines.
+      Nothing is committed. Adds one more run of the checks when they fail.
+    required: false
+    default: "true"
   timeout-minutes:
     description: >-
       Stop the checks with an error report if they take longer than this, and
@@ -104,6 +115,7 @@ runs:
         PQASSAY_SOURCE: ${{ inputs.source }}
         PQASSAY_COMPARE_BASE: ${{ inputs.compare-base }}
         PQASSAY_TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}
+        PQASSAY_SUGGEST_FIXES: ${{ inputs.suggest-fixes }}
         # Recorded in the evidence pack as the pqassay version that ran.
         PQASSAY_TOOL_REPOSITORY: ${{ github.action_repository }}
         PQASSAY_TOOL_REF: ${{ github.action_ref }}
@@ -122,6 +134,10 @@ runs:
         elif [ "$PQASSAY_COMPARE_BASE" = "true" ]; then
           echo "::warning::compare-base needs the source input (secure mode); skipping the comparison"
         fi
+        fix_args=()
+        if [ "$PQASSAY_SUGGEST_FIXES" = "true" ]; then
+          fix_args=(--suggest-fixes)
+        fi
         # The log below contains text from the pull request (build output,
         # application output). Turn off workflow commands while it is printed,
         # so a line such as "::set-output" or "::add-mask" from the PR is
@@ -130,7 +146,7 @@ runs:
         stop_marker="pqassay-$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
         echo "::stop-commands::${stop_marker}"
         python3 "${GITHUB_ACTION_PATH}/checks/pqassay.py" \
-          --config "$PQASSAY_CONFIG" "${source_args[@]}" \
+          --config "$PQASSAY_CONFIG" "${source_args[@]}" "${fix_args[@]}" \
           --timeout-minutes "$PQASSAY_TIMEOUT_MINUTES" \
           --json-out "$out_dir/result.json" \
           --markdown-out "$out_dir/report.md" \
@@ -169,6 +185,19 @@ runs:
         PR_NUMBER: ${{ github.event.pull_request.number }}
         REPORT: ${{ steps.run.outputs.report }}
       run: python3 "${GITHUB_ACTION_PATH}/checks/comment.py" "$REPORT"
+
+    - name: Suggest the verified fix on the pull request
+      # Runs only when pqassay verified a fix (suggest.py checks the result).
+      # File names and lines come from the pull request; suggest.py prints
+      # only sanitized paths, and the lines go only into the review comment.
+      if: ${{ inputs.comment == 'true' && steps.run.outputs.result == 'fail' && github.event.pull_request.number != '' }}
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        RESULT_JSON: ${{ steps.run.outputs.json }}
+      run: python3 "${GITHUB_ACTION_PATH}/checks/suggest.py" "$RESULT_JSON"
 
     - name: Prepare the result for the fork comment workflow
       id: artifact
