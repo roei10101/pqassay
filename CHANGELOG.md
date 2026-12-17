@@ -62,6 +62,9 @@ section of a version as its release notes, so every release needs one.
 
 ### Fixed
 
+- A missing or stopped Docker daemon is reported as such ("cannot reach the
+  Docker daemon ...") before anything is built, instead of as a failed
+  build of the application's Dockerfile.
 - The evidence pack recorded no pqassay version when run from the action
   (the runner leaves the action ref empty in composite actions); it now
   uses the action path like the report does.

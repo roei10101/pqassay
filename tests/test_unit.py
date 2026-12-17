@@ -1395,7 +1395,8 @@ class RunDeadlineTest(unittest.TestCase):
             # A docker CLI whose builds hang and whose clean-up calls are logged.
             fake = tmp / "docker"
             fake.write_text('#!/bin/sh\necho "$@" >> "$(dirname "$0")/calls"\n'
-                            'case "$1" in rm|network) exit 0 ;; esac\nexec sleep 30\n')
+                            'case "$1" in rm|network) exit 0 ;; version) echo 29.0; exit 0 ;; esac\n'
+                            'exec sleep 30\n')
             fake.chmod(0o755)
             env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}")
             env.pop("GITHUB_STEP_SUMMARY", None)
@@ -1411,6 +1412,38 @@ class RunDeadlineTest(unittest.TestCase):
             self.assertEqual(result["overall"], "error")
             self.assertIn("did not finish within 0.02 minutes", result["error"])
             self.assertIn("did not finish", proc.stdout)
+
+
+class DockerPreflightTest(unittest.TestCase):
+    def run_with(self, outcome):
+        import subprocess
+        from unittest import mock
+
+        def fake_run(cmd, **kwargs):
+            if isinstance(outcome, Exception):
+                raise outcome
+            return subprocess.CompletedProcess(cmd, outcome[0], outcome[1], outcome[2])
+        with mock.patch.object(pqassay.subprocess, "run", fake_run):
+            pqassay.check_docker()
+
+    def test_a_running_daemon_passes(self):
+        self.run_with((0, "29.0.1\n", ""))
+
+    def test_no_cli(self):
+        with self.assertRaisesRegex(pqassay.InfraError, "Docker is not installed"):
+            self.run_with(FileNotFoundError("docker"))
+
+    def test_daemon_not_running(self):
+        stderr = ("Client: Docker Engine\nCannot connect to the Docker daemon at "
+                  "unix:///var/run/docker.sock. Is the docker daemon running?\n")
+        with self.assertRaisesRegex(pqassay.InfraError,
+                                    "cannot reach the Docker daemon.*Is the docker daemon running"):
+            self.run_with((1, "", stderr))
+
+    def test_daemon_hangs(self):
+        import subprocess
+        with self.assertRaisesRegex(pqassay.InfraError, "did not answer"):
+            self.run_with(subprocess.TimeoutExpired("docker", 30))
 
 
 class ToolVersionTest(unittest.TestCase):
