@@ -671,8 +671,27 @@ def reference_image_tag(name: str) -> str:
     return f"{REFERENCE_REGISTRY}/{image.name}:{digest.hexdigest()[:16]}"
 
 
+# Where each reference image of this run came from, by REFERENCE_IMAGES key:
+# "<registry image>@sha256:..." when pulled, or the build directory when
+# built locally. Reported under "How this was tested".
+REFERENCE_SOURCES: dict[str, str] = {}
+
+
+def pulled_digest(remote: str) -> str | None:
+    """The registry digest reference (name@sha256:...) of a pulled image."""
+    proc = docker("image", "inspect", "--format", "{{json .RepoDigests}}", remote,
+                  timeout=60, check=False)
+    try:
+        digests = json.loads(proc.stdout) if proc.returncode == 0 else []
+    except json.JSONDecodeError:
+        return None
+    name = remote.rsplit(":", 1)[0]
+    return next((d for d in digests or [] if d.startswith(name + "@sha256:")), None)
+
+
 def ensure_reference_image(name: str, local_tag: str, allow_pull: bool) -> None:
     """Pull the prebuilt image for this exact Dockerfile, or build it locally."""
+    image = REFERENCE_IMAGES[name]
     if allow_pull:
         remote = reference_image_tag(name)
         started = time.monotonic()
@@ -680,10 +699,12 @@ def ensure_reference_image(name: str, local_tag: str, allow_pull: bool) -> None:
         if pulled.returncode == 0:
             docker("tag", remote, local_tag)
             log(f"pulled {remote} in {time.monotonic() - started:.1f}s")
+            REFERENCE_SOURCES[name] = pulled_digest(remote) or remote
             return
         log(f"no prebuilt image {remote}; building it")
-    image = REFERENCE_IMAGES[name]
     build_image(local_tag, REPO_ROOT / "reference" / image.directory, target=image.target)
+    REFERENCE_SOURCES[name] = "built locally from reference/" + image.directory + (
+        f" (target {image.target})" if image.target else "")
 
 
 # Image label naming the upstream release tag a reference image was built
@@ -2107,6 +2128,10 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
             tasks.append((ensure_reference_image, name,
                           local_tags.get(name) or peer_image_tag(name), allow_pull))
         _run_side_by_side(tasks)
+        used_images = {name: REFERENCE_SOURCES[name] for name in required_reference_images(cfg)
+                       if name in REFERENCE_SOURCES}
+    else:
+        used_images = {}
 
     checks: list[CheckResult] = []
     app_log = ""
@@ -2159,6 +2184,8 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
         checks += kat.run_kat(app_images["kat"])
         environment["kat_vectors"] = f"Wycheproof {kat.WYCHEPROOF_COMMIT[:12]}"
         scope.append("known-answer tests of ML-KEM-768 and X25519")
+    if used_images:
+        environment["reference_images"] = used_images
 
     statuses = {c.status for c in checks}
     contexts = sorted({r.context for r in (cfg.server, cfg.client, cfg.ssh_server,
@@ -2487,6 +2514,9 @@ def render_markdown(result: dict) -> str:
             out.append(f"- Peer matrix: {', '.join(sorted(set(value.values())))}")
         elif key == "ssh_peers":
             out.append(f"- SSH peer matrix: {', '.join(sorted(set(value.values())))}")
+        elif key == "reference_images":
+            out.append("- Reference images: " + ", ".join(
+                f"{name} `{source}`" for name, source in sorted(value.items())))
         else:
             out.append(f"- {labels.get(key, key)}: {value}")
     out += [
