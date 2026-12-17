@@ -1,0 +1,43 @@
+"""Supply-chain rules for this repository's workflows and actions.
+
+Every third-party action must be pinned to a full commit SHA: a tag can be
+moved to other code, and action.yml runs inside users' workflows.
+Dependabot (.github/dependabot.yml) keeps the pins current.
+"""
+
+import re
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+USES_RE = re.compile(r"^\s*(?:-\s+)?uses:\s*([^\s#]+)", re.M)
+PINNED_RE = re.compile(r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}$")
+
+
+def action_files():
+    files = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
+    files += sorted(ROOT.glob("**/action.yml"))
+    return [f for f in files if "examples" not in f.parts]
+
+
+class PinnedActionsTest(unittest.TestCase):
+    def test_every_third_party_action_is_pinned_by_sha(self):
+        files = action_files()
+        self.assertGreater(len(files), 4)
+        for path in files:
+            for ref in USES_RE.findall(path.read_text()):
+                if ref.startswith("./"):
+                    continue  # this repository's own code at the same commit
+                with self.subTest(file=str(path.relative_to(ROOT)), uses=ref):
+                    self.assertRegex(ref, PINNED_RE)
+
+    def test_workflows_default_to_read_only_tokens(self):
+        for path in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
+            text = path.read_text()
+            with self.subTest(file=path.name):
+                self.assertRegex(text, r"(?m)^permissions:", "no top-level permissions block")
+                self.assertNotRegex(text, r"(?m)^permissions:\s*write-all")
+
+
+if __name__ == "__main__":
+    unittest.main()
