@@ -95,7 +95,8 @@ SSH client role (OpenSSH clients):
 | `ssh-client-broken-ignores-errors` | `mlkem768x25519-sha256` only, always exits 0 | fallback fails despite exit code 0 |
 
 Real application stacks, each with a good migration and the most common way
-the migration goes wrong in that stack:
+the migration goes wrong in that stack (summary per stack in
+[support-matrix.md](support-matrix.md)):
 
 | Example | Stack and setting | Expected |
 | --- | --- | --- |
@@ -115,6 +116,10 @@ the migration goes wrong in that stack:
 | `node-https-broken-ecdh-curve` | Node.js, `ecdhCurve: "X25519:prime256v1:secp384r1"` (a pre-PQC hardening line) | interop and downgrade fail |
 | `node-tls-client-good` | Node.js 24 `tls.connect`, default `ecdhCurve` | all pass |
 | `node-tls-client-broken-ecdh-curve` | Node.js client, `ecdhCurve: "X25519:prime256v1:secp384r1"` | interop and downgrade fail |
+| `deno-good` | Deno 2.9 `Deno.serve` (rustls); Deno has no group setting and offers `X25519MLKEM768` from 2.4.2 | passes with a key-share preference warning: Deno accepts a client's first `X25519` key share |
+| `deno-broken-2.4.1` | the same server on Deno 2.4.1, the last release without the hybrid (2.0.6 to 2.4.1 checked) | interop and downgrade fail |
+| `bun-good` | Bun 1.4 `Bun.serve` (BoringSSL); hybrid by default from Bun 1.4.1 (1.4.0 and 1.3 have none) | all pass |
+| `bun-broken-ecdh-curve` | a Node.js `https` server with `ecdhCurve: "X25519:prime256v1:secp384r1"` run on Bun 1.4, which honours the option (Deno ignores it) | interop and downgrade fail |
 | `rust-rustls-server-good` | rustls 0.23.49 server with the default aws-lc-rs provider | all pass |
 | `rust-rustls-server-broken-ring` | the same server with the ring provider (`default-features = false, features = ["ring", ...]`); ring has no ML-KEM, and rustls only flags it with a deprecation warning | interop and downgrade fail |
 | `rust-rustls-client-good` | rustls 0.23.49 client with the default aws-lc-rs provider | all pass |
