@@ -1,0 +1,37 @@
+# OpenSSF Scorecard: checks this repository's supply-chain practices (pinned
+# dependencies, token permissions, branch protection, ...) and publishes the
+# result to the public Scorecard API and to the Security tab. Users of the
+# Action can look the score up before trusting it with their pull requests.
+name: scorecard
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  analysis:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # Upload the SARIF result to code scanning.
+      security-events: write
+      # Publish the result to the Scorecard API (signed with the run's OIDC token).
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0
+        with:
+          results_file: scorecard.sarif
+          results_format: sarif
+          publish_results: true
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: scorecard.sarif
