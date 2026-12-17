@@ -206,6 +206,9 @@ func command(args []string, port string, out *bytes.Buffer) *exec.Cmd {
 		expanded[i] = strings.ReplaceAll(a, "{port}", port)
 	}
 	cmd := exec.Command(expanded[0], expanded[1:]...)
+	// The command reads the relay's standard input, so that a wrapper can
+	// answer a client's prompt (PuTTY's host key question).
+	cmd.Stdin = os.Stdin
 	cmd.Stdout, cmd.Stderr = out, out
 	return cmd
 }
