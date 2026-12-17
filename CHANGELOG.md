@@ -18,6 +18,13 @@ section of a version as its release notes, so every release needs one.
   certificate should be accepted; warning, failure with `strict: true`).
   New examples `nginx-mtls-good`, `nginx-mtls-broken-optional` and
   `nginx-mtls-weak-no-mldsa`.
+- Mutual TLS in the client role (`client-certificate: required`): the
+  application gets a client certificate in `$PQASSAY_CLIENT_CERT_FILE` and
+  `$PQASSAY_CLIENT_KEY_FILE`, the OpenSSL reference servers require it, and
+  two checks are added: `client.client-certificate` and
+  `client.mldsa-client-auth` (authenticate with an ML-DSA-65 certificate;
+  warning, failure with `strict: true`). New examples `client-mtls-good`,
+  `client-mtls-weak-no-mldsa` and `client-good-migration/pqassay.mtls.yml`.
 - ML-DSA signature policy (`require-signature: mldsa44|mldsa65|mldsa87`) for
   the TLS server and client roles. Server: a client that offers the required
   scheme first must get it (`server.policy-signature`), and the report names

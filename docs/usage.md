@@ -19,6 +19,7 @@ server:
 client:                    # optional; the client role
   dockerfile: Dockerfile.client
   context: .
+  # client-certificate: required         # optional; mutual TLS (see below)
 ssh-server:                # optional; the application as an SSH server
   dockerfile: Dockerfile.ssh
   context: .
@@ -75,6 +76,14 @@ exit 0 only if the TLS handshake succeeded:
 | `PQASSAY_HOST` | host name of the reference server (matches its certificate) |
 | `PQASSAY_PORT` | its port |
 | `PQASSAY_CA_FILE` | PEM file with the certificate to trust |
+| `PQASSAY_CLIENT_CERT_FILE`, `PQASSAY_CLIENT_KEY_FILE` | only with `client-certificate: required`: PEM client certificate and key to authenticate with (mutual TLS) |
+
+With `client-certificate: required` in the `client:` section, every OpenSSL
+reference server requires a client certificate, the application gets a
+throwaway P-256 one, and one more run gives it an ML-DSA-65 one. In TLS 1.3
+the client's handshake ends before the server checks the certificate, so
+exit 0 only after the server has answered (the first read succeeded), not
+right after the handshake.
 
 The SSH client image is also run once per check. It must connect, verify the
 host key, log in with the given key, and exit 0 only if that succeeded:

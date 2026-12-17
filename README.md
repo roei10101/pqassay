@@ -133,7 +133,7 @@ request cannot add Markdown to the comment or run workflow commands. See
   simulate an active attacker.
 - ML-DSA is checked for the server's handshake signature, for full chains
   only with `require-signature`, and for client certificates only with
-  `client-certificate: required` (server role).
+  `client-certificate: required`.
 - Known-answer tests run only if the repository provides a harness.
 
 The full list is in [docs/checks.md](docs/checks.md#known-limitations).

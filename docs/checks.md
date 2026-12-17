@@ -111,7 +111,26 @@ certificates today; a server that cannot take one, though, blocks every
 client from moving to post-quantum authentication. rustls, Java and
 BoringSSL peers are left out of the peer matrix in this mode (the report
 lists them), since pqassay's builds of them cannot present a client
-certificate. Not covered yet: the application as an mTLS client.
+certificate.
+
+With `client-certificate: required` in the `client:` section, the
+application gets a throwaway client certificate in
+`$PQASSAY_CLIENT_CERT_FILE` and `$PQASSAY_CLIENT_KEY_FILE`, and every OpenSSL
+reference server requires it. The trace of the server shows whether the
+application sent a certificate and how it signed:
+
+| Check | Reference peer | Passes when |
+| --- | --- | --- |
+| Client: presents its client certificate | default OpenSSL 3.5 server that requires a certificate from the P-256 client CA | the application authenticates and completes the handshake |
+| Client: authenticates with an ML-DSA client certificate | OpenSSL 3.5 server that requires a certificate from an ML-DSA-65 CA; the application gets an ML-DSA-65 certificate | the application signs its CertificateVerify with ML-DSA-65; a warning otherwise, a failure with `strict: true` |
+
+When the application sends no certificate, the failed interoperability,
+fallback and downgrade checks say so too, so they are not read as key
+exchange problems. `client-good-migration/pqassay.mtls.yml` (a client that
+ignores the certificate) fails the first check; `client-mtls-weak-no-mldsa`
+(signature algorithms without ML-DSA: OpenSSL then silently sends no
+certificate) gets the warning. The peer matrix servers do not ask for a
+client certificate in this mode.
 
 ### Policy: a required post-quantum group (optional)
 
@@ -432,7 +451,7 @@ or SSH key exchange configuration.
   clients do not validate the server's chain). With `require-signature`, the
   client role is checked against a full ML-DSA chain. Composite (hybrid) ML-DSA certificates are not covered, because
   OpenSSL 3.5 offers only `mldsa44`, `mldsa65` and `mldsa87` in TLS. Client
-  certificates (mutual TLS) are checked in the server role only, with
+  certificates (mutual TLS) are checked in both roles with
   `client-certificate: required`.
 - Not covered yet: liboqs as a peer, and ACVP vectors. Known-answer tests
   cover ML-KEM-512, ML-KEM-768, ML-KEM-1024 and X25519, and only for

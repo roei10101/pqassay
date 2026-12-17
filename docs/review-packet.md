@@ -131,11 +131,11 @@ is question 3.
 4. **TLS 1.2** is reported but not judged.
 5. **Certificates:** ML-DSA is checked for the handshake signature in the
    server role, and, with `require-signature`, for a full ML-DSA chain in
-   the client role. Client certificates (mutual TLS) are checked in the
-   server role with `client-certificate: required`; refusals after the
-   handshake are recognised only for HTTP servers. Composite certificates
-   (no peer supports them in TLS) and the application as an mTLS client are
-   not.
+   the client role. Client certificates (mutual TLS) are checked in
+   both roles with `client-certificate: required`; in the server role,
+   refusals after the handshake are recognised only for HTTP servers. Composite certificates
+   (no peer supports them in TLS) are not. In the client role, mTLS is
+   checked against the OpenSSL servers only.
 6. **Peer drift:** verdicts are relative to pinned peer versions. The
    ecosystem watch reports new releases weekly, but defaults can change
    between a release and our update.
