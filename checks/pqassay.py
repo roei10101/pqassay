@@ -1953,6 +1953,23 @@ def check_peer(profile: PeerProfile, p: Probe, policy_group: str | None = None) 
                        "connection used a classical group. Either the application does not "
                        "offer the hybrid group, or it prefers a classical group. "
                        f"{profile.why}")
+        elif p.hello_retry_request:
+            status = "pass"
+            summary = f"TLS 1.3 with {HYBRID_GROUP}{retry} (one extra round trip)."
+            details = (
+                f"{HYBRID_GROUP} was reached only after a HelloRetryRequest: one extra network "
+                "round trip on every new connection (RFC 8446, section 4.1.4). "
+                + ("This client sent no key share for a group in the application's first "
+                   f"group tuple. If that tuple holds {HYBRID_GROUP} and the client sent only "
+                   "a classical key share, the extra round trip is the price of post-quantum "
+                   "protection for it (see the key-share preference check). Otherwise put "
+                   f"{HYBRID_GROUP} in the first tuple, e.g. the OpenSSL group list "
+                   f"\"{HYBRID_GROUP} / X25519:P-256\"."
+                   if role == "server" else
+                   "The application's first ClientHello carried no key share that this server "
+                   f"accepts first. Send a key share for {HYBRID_GROUP} in the first "
+                   "ClientHello (OpenSSL sends one for the first group of the list, unless the "
+                   "list marks other groups with '*')."))
         else:
             status, summary, details = "pass", f"TLS 1.3 with {HYBRID_GROUP}{retry}.", ""
     else:
@@ -1998,6 +2015,26 @@ def _client_outcome(p: Probe) -> tuple[str, str, str] | None:
     return None
 
 
+# A HelloRetryRequest costs every such connection one extra round trip
+# before any application data (RFC 8446, section 4.1.4).
+HRR_CLIENT_NOTE = (
+    "The application reached {group} only after a HelloRetryRequest: its first ClientHello "
+    "carried no {group} key share, so the server had to ask for one, which costs one extra "
+    "network round trip on every new connection to a post-quantum server (RFC 8446, "
+    "section 4.1.4). Send a key share for {group} in the first ClientHello. OpenSSL sends "
+    "one for the first group of the list, unless the list marks other groups with '*': "
+    "use \"{group}:X25519:P-256\".")
+
+
+def _hrr_client_suffix(p: Probe) -> tuple[str, str]:
+    """(summary suffix, details) naming a HelloRetryRequest that the
+    application, as a client, needed to reach the hybrid group."""
+    if not p.hello_retry_request:
+        return "", ""
+    return (", after a HelloRetryRequest (one extra round trip)",
+            HRR_CLIENT_NOTE.format(group=HYBRID_GROUP))
+
+
 def check_client_interop(p: Probe) -> CheckResult:
     title = "Client: interoperability with an OpenSSL 3.5 server (hybrid only)"
     common = _client_outcome(p)
@@ -2022,7 +2059,8 @@ def check_client_interop(p: Probe) -> CheckResult:
         summary = f"Connected with {p.protocol}, group {p.group or 'unknown'}."
         details = f"The server accepts only {HYBRID_GROUP} over TLS 1.3."
     else:
-        status, summary, details = "pass", f"TLS 1.3 handshake completed with {HYBRID_GROUP}.", ""
+        suffix, details = _hrr_client_suffix(p)
+        status, summary = "pass", f"TLS 1.3 handshake completed with {HYBRID_GROUP}{suffix}."
     return CheckResult("client.interop", title, status, summary, details, asdict(p))
 
 
@@ -2074,7 +2112,8 @@ def check_client_downgrade(p: Probe) -> CheckResult:
                    "The client lists a classical group before the hybrid one (or retried with a "
                    f"classical group). List {HYBRID_GROUP} first.")
     else:
-        status, summary, details = "pass", f"Negotiated {HYBRID_GROUP}.", ""
+        suffix, details = _hrr_client_suffix(p)
+        status, summary = "pass", f"Negotiated {HYBRID_GROUP}{suffix}."
     return CheckResult("client.downgrade", title, status, summary, details, asdict(p))
 
 

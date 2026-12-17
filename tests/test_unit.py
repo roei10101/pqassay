@@ -1182,6 +1182,38 @@ class PolicyGroupTest(unittest.TestCase):
         self.assertIn("the group the policy requires", check.summary)
 
 
+SERVER_PEER_PROFILES_BY_ID = {prof.id: prof for prof in pqassay.SERVER_PEER_PROFILES}
+
+
+class HelloRetryRequestNamingTest(unittest.TestCase):
+    """A result reached only after a HelloRetryRequest says so."""
+
+    def hrr_probe(self, role):
+        p = ok_probe("X25519MLKEM768", role=role, app_exit=0 if role == "client" else None)
+        p.hello_retry_request = True
+        return p
+
+    def test_client_interop_and_downgrade_name_the_extra_round_trip(self):
+        for check_fn in (pqassay.check_client_interop, pqassay.check_client_downgrade):
+            check = check_fn(self.hrr_probe("client"))
+            self.assertEqual(check.status, "pass")
+            self.assertIn("after a HelloRetryRequest (one extra round trip)", check.summary)
+            self.assertIn("RFC 8446, section 4.1.4", check.details)
+            plain = check_fn(ok_probe("X25519MLKEM768", role="client", app_exit=0))
+            self.assertNotIn("HelloRetryRequest", plain.summary)
+            self.assertEqual(plain.details, "")
+
+    def test_peer_matrix_names_the_extra_round_trip_per_role(self):
+        server = pqassay.check_peer(SERVER_PEER_PROFILES_BY_ID["go-default"],
+                                    self.hrr_probe("server"))
+        client = pqassay.check_peer(CLIENT_PROFILES["go-default"], self.hrr_probe("client"))
+        for check in (server, client):
+            self.assertEqual(check.status, "pass")
+            self.assertIn("after a HelloRetryRequest (one extra round trip)", check.summary)
+        self.assertIn("first group tuple", server.details)
+        self.assertIn("first ClientHello", client.details)
+
+
 class HybridShareValidationTest(unittest.TestCase):
     def answers(self, bad="alert", short="alert", valid=None):
         def a(resp):
