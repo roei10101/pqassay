@@ -151,7 +151,7 @@ authentication), so it never logs in, and prints one line of JSON with the
 negotiated method.
 
 Dropbear can neither log nor configure its key exchange method, so it runs
-behind `ssh-relay` (`reference/dropbear/relay`), a TCP relay that copies
+behind `ssh-relay` (`reference/ssh-relay/relay`), a TCP relay that copies
 every byte unchanged and records the two KEXINIT proposals, which are sent in
 clear text. The method is the first one on the client's list that the server
 also offers (RFC 4253, section 7.1). The key exchange counts as completed

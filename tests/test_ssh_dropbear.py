@@ -1,6 +1,6 @@
 """Unit tests for the Dropbear peers in checks/ssh_kex.py (no Docker needed).
 
-The fixtures are real ssh-relay reports (reference/dropbear) from runs
+The fixtures are real ssh-relay reports (reference/ssh-relay) from runs
 against the examples: relay-dbclient-* with the Dropbear client against an
 example SSH server, relay-dropbear-* with an example SSH client against the
 Dropbear server.
