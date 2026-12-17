@@ -9,6 +9,10 @@ section of a version as its release notes, so every release needs one.
 
 ### Added
 
+- The report names the system OpenSSL of each TLS application image (read
+  from its dpkg or apk database without running it), and a failed interop
+  check points at it when it is older than OpenSSL 3.5.
+
 - docs/ai-agents.md: gating post-quantum migrations written by AI coding
   agents (required check in secure mode, CODEOWNERS on the gate, an
   instruction-file snippet) and the mistakes that pass local tests, each
