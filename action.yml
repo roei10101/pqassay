@@ -96,6 +96,19 @@ inputs:
       "false": skip the PDF copy of the compliance report.
     required: false
     default: "true"
+  sign:
+    description: >-
+      "true": sign the evidence pack with a GitHub artifact attestation
+      (Sigstore, actions/attest): every file in SHA256SUMS plus a summary of
+      the result, bound to this repository, workflow run and commit. The
+      bundle is stored in the pack as attestation.sigstore.json; check a pack
+      with checks/attestation.py verify (works offline). Needs
+      `id-token: write` and `attestations: write` in the job's permissions.
+      Public repositories can always sign; private and internal ones need
+      GitHub Enterprise Cloud. A signing problem is a warning and never
+      changes the result. See docs/signed-evidence.md.
+    required: false
+    default: "false"
   code-scanning:
     description: >-
       "true": upload the failed and warned checks to GitHub code scanning
@@ -264,6 +277,50 @@ runs:
         path: ${{ steps.artifact.outputs.dir }}
         retention-days: 3
         if-no-files-found: error
+
+    - name: Prepare the evidence attestation
+      id: sign-prep
+      if: ${{ always() && inputs.sign == 'true' && steps.run.outputs.evidence != '' }}
+      shell: bash
+      env:
+        EVIDENCE: ${{ steps.run.outputs.evidence }}
+      run: |
+        predicate="${RUNNER_TEMP}/pqassay-attestation-predicate.json"
+        python3 "${GITHUB_ACTION_PATH}/checks/attestation.py" predicate "$EVIDENCE" > "$predicate"
+        type="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import attestation; print(attestation.PREDICATE_TYPE)' "${GITHUB_ACTION_PATH}/checks")"
+        {
+          echo "predicate=$predicate"
+          echo "type=$type"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Sign the evidence pack
+      id: attest
+      if: ${{ always() && steps.sign-prep.outputs.predicate != '' }}
+      # Missing permissions, a fork's token or a private repository without
+      # GitHub Enterprise Cloud must not turn the gate red; the next step
+      # says that the pack is unsigned.
+      continue-on-error: true
+      uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+      with:
+        subject-checksums: ${{ steps.run.outputs.evidence }}/SHA256SUMS
+        predicate-type: ${{ steps.sign-prep.outputs.type }}
+        predicate-path: ${{ steps.sign-prep.outputs.predicate }}
+        github-token: ${{ inputs.github-token }}
+
+    - name: Add the signature to the evidence pack
+      if: ${{ always() && steps.sign-prep.outputs.predicate != '' }}
+      shell: bash
+      env:
+        EVIDENCE: ${{ steps.run.outputs.evidence }}
+        BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        OUTCOME: ${{ steps.attest.outcome }}
+      run: |
+        if [ "$OUTCOME" = "success" ] && [ -f "$BUNDLE" ]; then
+          cp "$BUNDLE" "$EVIDENCE/attestation.sigstore.json"
+          echo "Evidence pack signed: attestation.sigstore.json"
+        else
+          echo "::warning::The evidence pack was not signed. Signing needs 'id-token: write' and 'attestations: write' in the job's permissions, and private repositories need GitHub Enterprise Cloud. The pack is still complete, with SHA256SUMS."
+        fi
 
     - name: Upload the evidence pack
       if: ${{ always() && inputs.evidence == 'true' && steps.run.outputs.evidence != '' }}
