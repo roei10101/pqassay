@@ -334,6 +334,26 @@ package is not public), the image is built locally. `--no-pull` always builds.
 The images are published by `.github/workflows/publish-reference.yml` on
 pushes to `main`.
 
+Under "How this was tested", the report names the source of every reference
+image the run used: the registry digest it was pulled at
+(`ghcr.io/roei10101/pqlitmus/<image>@sha256:...`) or "built locally from
+`reference/<dir>`". The JSON result has the same under
+`environment.reference_images`.
+
+The publish workflow also creates a signed
+[SLSA build provenance](https://slsa.dev/spec/v1.0/provenance) attestation
+for each image it pushes, so you can check that a pulled image was built by
+this repository's workflow from a given commit, and not pushed by hand:
+
+```sh
+gh attestation verify \
+  oci://ghcr.io/roei10101/pqlitmus/<image>@sha256:<digest> \
+  --owner roei10101
+```
+
+Use the digest from the report. Images published before attestations were
+added have none; each gets one the next time its build directory changes.
+
 Every Monday, `.github/workflows/ecosystem-watch.yml` compares the pinned
 peers (Go, `golang.org/x/crypto`, rustls, Java 27 and 21, libssh, BoringSSL)
 with the newest releases from each project's own feed, and lists upstream

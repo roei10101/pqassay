@@ -81,6 +81,9 @@ First public version. Everything below is tested by an example in
   secrets. Output from the pull request cannot inject Markdown into the
   report or issue workflow commands.
 - Prebuilt reference images on GHCR, tagged by a hash of their build files.
+- Each reference image published to GHCR gets a signed SLSA build
+  provenance attestation (`gh attestation verify`), and the report records
+  the digest every pulled image had, or that it was built locally.
 - The OpenSSL 3.5 reference is built from the upstream release tarball
   (3.5.10, SHA-256 verified) instead of the Ubuntu package, so it carries no
   distribution patches; the report names the upstream tag it was built from.
