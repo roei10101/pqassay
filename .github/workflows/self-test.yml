@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # The merge queue runs the self-test on the queued merge before it lands
+  # on main; the required check is the "required checks" job below.
+  merge_group:
   # The release workflow runs the full self-test before it releases.
   workflow_call:
 
@@ -372,4 +375,42 @@ jobs:
           # Monitor mode never sends invalid key shares to a live host.
           assert "server.hybrid-share-validation" not in checks, checks
           print(f"monitor mode ok: {len(checks)} checks, overall {result['overall']}")
+          PY
+
+  required:
+    # The one check that branch protection and the merge queue require. It
+    # passes only if every job of this workflow passed. The only job allowed
+    # to be skipped is action-code-scanning, which runs on pull requests from
+    # this repository only (merge queue runs and forks cannot upload to code
+    # scanning, and the merge queue never posts PR comments: there is no pull
+    # request in a merge_group event). Adding a job to this workflow means
+    # adding it to needs here; tests/test_workflows.py checks that.
+    name: required checks
+    needs:
+      - unit
+      - examples-group
+      - examples
+      - mutants
+      - action-hostile-output
+      - action-code-scanning
+      - action-artifact
+      - action-compliance
+      - action-monitor
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Check that every job passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+          may_skip = {"action-code-scanning"}
+          bad = {job: r["result"] for job, r in json.loads(os.environ["NEEDS"]).items()
+                 if r["result"] != "success"
+                 and not (r["result"] == "skipped" and job in may_skip)}
+          for job, result in sorted(bad.items()):
+              print(f"{job}: {result}")
+          sys.exit(1 if bad else 0)
           PY
