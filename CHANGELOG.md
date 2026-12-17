@@ -21,7 +21,6 @@ section of a version as its release notes, so every release needs one.
   open while it fails, comments only when the outcome changes, and closes it
   when the checks pass again. The invalid hybrid key share probes are left
   out in this mode. See docs/monitoring.md.
-
 - Performance budget for the TLS server role: `max-handshake-bytes` and
   `max-handshake-ms` in `server:` turn on the check `server.performance`.
   Size is what an OpenSSL 3.5 client reads during the handshake (the
