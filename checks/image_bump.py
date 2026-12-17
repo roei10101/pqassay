@@ -63,9 +63,17 @@ def _repository(name: str) -> str:
     return name.rsplit("/", 1)[-1]
 
 
+# Images whose runtime bundles its own TLS library, so the Debian release
+# under it does not matter for the key exchange. OpenResty links its own
+# openresty-openssl3 build, not the distribution's libssl.
+BUNDLES_OPENSSL = {"openresty"}
+
+
 def debian_trixie(name: str, tag: str, final: bool = True) -> str | None:
     """Debian 12 "bookworm" tags of the Docker official images (php, ruby,
     python, node, ...) -> Debian 13 "trixie": OpenSSL 3.0 -> 3.5."""
+    if name in BUNDLES_OPENSSL:
+        return None  # the system OpenSSL is not what the runtime uses
     parts = tag.split("-")
     if "bookworm" not in parts:
         return None
