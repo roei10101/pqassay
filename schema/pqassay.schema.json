@@ -107,7 +107,11 @@
         "dockerfile": {"$ref": "#/$defs/dockerfile"},
         "context": {"$ref": "#/$defs/context"},
         "require-group": {"$ref": "#/$defs/requireGroup"},
-        "require-signature": {"$ref": "#/$defs/requireSignature"}
+        "require-signature": {"$ref": "#/$defs/requireSignature"},
+        "client-certificate": {
+          "const": "required",
+          "description": "The application authenticates with a client certificate (mTLS). It gets one in $PQASSAY_CLIENT_CERT_FILE and $PQASSAY_CLIENT_KEY_FILE and must present it; the OpenSSL reference servers require it. Adds the checks client.client-certificate and client.mldsa-client-auth."
+        }
       }
     }
   }

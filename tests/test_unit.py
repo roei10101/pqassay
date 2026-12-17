@@ -1449,8 +1449,10 @@ class MutualTlsTest(unittest.TestCase):
         self.assertFalse(self.config("version: 0\nserver:\n  port: 1\n").server.client_certificate)
         with self.assertRaises(pqassay.ConfigError):
             self.config("version: 0\nserver:\n  port: 1\n  client-certificate: optional\n")
+        self.assertTrue(self.config("version: 0\nclient:\n  client-certificate: required\n")
+                        .client.client_certificate)
         with self.assertRaises(pqassay.ConfigError):
-            self.config("version: 0\nclient:\n  client-certificate: required\n")
+            self.config("version: 0\nssh-client:\n  client-certificate: required\n")
 
     def test_http_status_line_between_s_client_lines(self):
         # s_client's stderr can land in the middle of the answer.
@@ -1506,6 +1508,77 @@ class MutualTlsTest(unittest.TestCase):
         c = pqassay.check_mldsa_client_auth(self.probe(ok=False), self.probe(ok=False))
         self.assertEqual(c.status, "warn")
         self.assertIn("Not judged", c.summary)
+
+
+class ClientMutualTlsTest(unittest.TestCase):
+    """client-certificate: required in the client role."""
+
+    TRACE = """Received TLS Record
+Header:
+    ClientHello, Length=10
+Sent TLS Record
+    ServerHello, Length=10
+Received TLS Record
+    Certificate, Length=%d
+      context (len=0):
+      certificate_list, length=%d
+%sReceived TLS Record
+    Finished, Length=48
+"""
+    VERIFY = """Received TLS Record
+    CertificateVerify, Length=3313
+      Signature Algorithm: mldsa65 (0x0905)
+"""
+
+    def fill(self, trace, app_exit=0):
+        p = pqassay.Probe(peer="reference", peer_args=[], role="client")
+        pqassay.fill_client_probe(p, trace, app_exit, "")
+        return p
+
+    def test_trace(self):
+        p = self.fill(self.TRACE % (5524, 5520, self.VERIFY))
+        self.assertEqual(p.client_auth, "mldsa65")
+        p = self.fill(self.TRACE % (4, 0, ""))
+        self.assertEqual(p.client_auth, "no certificate")
+        self.assertEqual(self.fill("").client_auth, "")
+
+    def client_probe(self, auth, ok=True, app_exit=0):
+        p = ok_probe("X25519MLKEM768", role="client", app_exit=app_exit) if ok else \
+            failed_probe(role="client", app_exit=app_exit)
+        p.client_auth = auth
+        return p
+
+    def test_client_certificate(self):
+        c = pqassay.check_client_certificate(self.client_probe("ecdsa_secp256r1_sha256"))
+        self.assertEqual((c.id, c.status), ("client.client-certificate", "pass"))
+        c = pqassay.check_client_certificate(self.client_probe("no certificate", ok=False))
+        self.assertEqual(c.status, "fail")
+        self.assertIn("$PQASSAY_CLIENT_CERT_FILE", c.details)
+        self.assertIn("first read", c.details)  # exited 0 although refused
+        c = pqassay.check_client_certificate(self.client_probe("", ok=False, app_exit=1))
+        self.assertEqual(c.summary, "Could not connect to a server that requires a client "
+                                    "certificate.")
+
+    def test_mldsa(self):
+        base = self.client_probe("ecdsa_secp256r1_sha256")
+        c = pqassay.check_client_mldsa_auth(self.client_probe("mldsa65"), base)
+        self.assertEqual((c.id, c.status), ("client.mldsa-client-auth", "pass"))
+        refused = self.client_probe("no certificate", ok=False, app_exit=1)
+        c = pqassay.check_client_mldsa_auth(refused, base)
+        self.assertEqual(c.status, "warn")
+        self.assertIn("The server saw: no certificate.", c.details)
+        self.assertEqual(pqassay.check_client_mldsa_auth(refused, base, strict=True).status,
+                         "fail")
+        c = pqassay.check_client_mldsa_auth(refused, self.client_probe("", ok=False, app_exit=1))
+        self.assertIn("Not judged", c.summary)
+
+    def test_blame(self):
+        checks = [pqassay.check_client_interop(failed_probe(role="client", app_exit=1)),
+                  pqassay.check_client_downgrade(ok_probe("X25519MLKEM768", role="client",
+                                                          app_exit=0))]
+        pqassay._blame_missing_client_certificate(checks)
+        self.assertIn("sent no client certificate", checks[0].details)
+        self.assertNotIn("client certificate", checks[1].details)
 
 
 class RunDeadlineTest(unittest.TestCase):
