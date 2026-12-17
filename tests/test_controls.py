@@ -94,5 +94,25 @@ class ReportTest(unittest.TestCase):
         self.assertTrue(result["error"].startswith("inconclusive: 1 of 28"), result["error"])
 
 
+
+class LaneTest(unittest.TestCase):
+    """Each control server instance has one client at a time (s_server
+    serves connections one after another)."""
+
+    def test_every_handshake_runs_once_against_its_own_server(self):
+        plan = controls.expected_answers(pqassay.SERVER_PEER_PROFILES)
+        lanes = controls.lanes(plan)
+        self.assertEqual(sorted(i for items in lanes.values() for i in items),
+                         sorted(plan))
+        for (server, index), items in lanes.items():
+            self.assertLess(index, controls.LANES)
+            self.assertTrue(all(item[1] == server for item in items))
+        self.assertEqual(len(lanes), len(controls.CONTROL_SERVERS) * controls.LANES)
+
+    def test_lanes_are_balanced(self):
+        plan = controls.expected_answers(pqassay.SERVER_PEER_PROFILES)
+        sizes = [len(items) for items in controls.lanes(plan).values()]
+        self.assertLessEqual(max(sizes) - min(sizes), 1)
+
 if __name__ == "__main__":
     unittest.main()

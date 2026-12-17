@@ -39,6 +39,11 @@ CONTROL_SERVERS = {
     "classical": "X25519:secp256r1:secp384r1",
 }
 CONTROL_PORT = 4433
+# openssl s_server serves one connection at a time, so each control server
+# runs as LANES instances and every instance has a single client at a time:
+# clients that share a server queue behind each other and, on a loaded
+# runner, time out before it answers (Go's i/o timeout after 10 s).
+LANES = 2
 
 
 class ControlError(q.InfraError):
@@ -89,6 +94,19 @@ def expected_answers(profiles: list[q.PeerProfile]) -> list[tuple[str, str, list
     return plan
 
 
+def lanes(plan: list, count: int = LANES) -> dict[tuple[str, int], list]:
+    """Split the plan into (control server, instance) lanes. Each lane runs
+    its handshakes one after another against its own server instance."""
+    out: dict[tuple[str, int], list] = {}
+    seen: dict[str, int] = {}
+    for item in plan:
+        server = item[1]
+        index = seen.get(server, 0)
+        seen[server] = index + 1
+        out.setdefault((server, index % count), []).append(item)
+    return out
+
+
 def evaluate(controls: list[Control]) -> None:
     """Raise ControlError naming every control that gave the wrong answer."""
     wrong = [c for c in controls if not c.ok]
@@ -118,7 +136,8 @@ def run_controls(ref_image: str, legacy_image: str,
     started = time.monotonic()
     run_id = uuid.uuid4().hex[:12]
     network = f"pqassay-controls-{run_id}"
-    names = {server: f"pqassay-control-{server}-{run_id}" for server in CONTROL_SERVERS}
+    names = {(server, i): f"pqassay-control-{server}-{i}-{run_id}"
+             for server in CONTROL_SERVERS for i in range(LANES)}
     images = {"reference": ref_image, "legacy": legacy_image}
     with tempfile.TemporaryDirectory(prefix="pqassay-controls-") as tmp:
         server_dir, ca_dir = Path(tmp) / "server", Path(tmp) / "ca"
@@ -127,31 +146,35 @@ def run_controls(ref_image: str, legacy_image: str,
         q.make_server_certificate(ref_image, server_dir, ca_dir)
         q.docker("network", "create", "--internal", network)
         try:
-            for server, groups in CONTROL_SERVERS.items():
-                q.docker("run", "--detach", "--name", names[server], "--network", network,
-                         "--network-alias", f"control-{server}", "--cap-drop", "ALL",
+            for (server, i), name in names.items():
+                q.docker("run", "--detach", "--name", name, "--network", network,
+                         "--network-alias", f"control-{server}-{i}", "--cap-drop", "ALL",
                          "--security-opt", "no-new-privileges",
                          "--volume", f"{server_dir}:/pqassay:ro",
                          # Unbuffered, so that ACCEPT reaches the logs at once.
                          "--entrypoint", "stdbuf", ref_image, "-o0", "-e0", "openssl",
                          "s_server", "-accept", str(CONTROL_PORT), "-www",
                          "-cert", "/pqassay/cert.pem", "-key", "/pqassay/key.pem",
-                         "-groups", groups, timeout=60)
+                         "-groups", CONTROL_SERVERS[server], timeout=60)
             for name in names.values():
                 q.wait_for_listening_server(name)
 
-            def run(item):
-                label, server, how, expected = item
-                host = f"control-{server}"
-                if how[0] == "openssl":
-                    probe = q.run_probe(network, images[how[1]], how[1], host, CONTROL_PORT,
-                                        how[2])
-                else:
-                    probe = q.run_peer_probe(network, how[1], host, CONTROL_PORT)
-                return Control(label, server, expected, probe)
+            def run_lane(lane):
+                (server, i), items = lane
+                host = f"control-{server}-{i}"
+                done = []
+                for label, _, how, expected in items:
+                    if how[0] == "openssl":
+                        probe = q.run_probe(network, images[how[1]], how[1], host,
+                                            CONTROL_PORT, how[2])
+                    else:
+                        probe = q.run_peer_probe(network, how[1], host, CONTROL_PORT)
+                    done.append(Control(label, server, expected, probe))
+                return done
 
-            with ThreadPoolExecutor(max_workers=4) as pool:
-                controls = list(pool.map(run, expected_answers(profiles)))
+            plan = lanes(expected_answers(profiles))
+            with ThreadPoolExecutor(max_workers=len(plan)) as pool:
+                controls = [c for lane in pool.map(run_lane, plan.items()) for c in lane]
         finally:
             for name in names.values():
                 q.docker("rm", "--force", name, check=False)
