@@ -9,6 +9,11 @@ section of a version as its release notes, so every release needs one.
 
 ### Added
 
+- The weekly ecosystem watch opens a pull request that bumps the reference
+  peers it can update mechanically (Go, Temurin, OpenSSL within a series,
+  libssh, BoringSSL), with checksums, commits and image digests from each
+  project's own source, and runs the self-test on it (issue #31).
+
 - docs/ai-agents.md: gating post-quantum migrations written by AI coding
   agents (required check in secure mode, CODEOWNERS on the gate, an
   instruction-file snippet) and the mistakes that pass local tests, each
