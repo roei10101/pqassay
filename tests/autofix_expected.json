@@ -28,7 +28,8 @@
     "bun-broken-ecdh-curve": "verified",
     "php-apache-broken-bookworm": "verified",
     "ruby-puma-broken-bookworm": "verified",
-    "kotlin-spring-boot-broken-java21": "verified"
+    "kotlin-spring-boot-broken-java21": "verified",
+    "elixir-ssl-broken-otp28": "verified"
   },
   "changes": {
     "baseline": [
@@ -366,6 +367,16 @@
         "template": "image-debian-trixie",
         "new": [
           "FROM ${PQASSAY_BASE_REGISTRY}/ruby:4.0-slim-trixie@sha256:<new digest>"
+        ]
+      }
+    ],
+    "elixir-ssl-broken-otp28": [
+      {
+        "path": "examples/elixir-ssl-broken-otp28/Dockerfile",
+        "line": 10,
+        "template": "image-otp-29",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/elixir:1.20-otp-29-slim@sha256:<new digest>"
         ]
       }
     ],
