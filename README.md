@@ -69,6 +69,7 @@ server is also tested against these clients, one report row each:
 | --- | --- | --- | --- |
 | Go `crypto/tls`, default settings | Go 1.27.5 | `X25519MLKEM768` over TLS 1.3 | hybrid by default since Go 1.24; much API and service traffic is Go |
 | Go `crypto/tls`, `GODEBUG=tlsmlkem=0` | Go 1.27.5 | a classical group over TLS 1.3 | a Go program that has not migrated; Go implements only X25519 and P-256/384/521 and sends a P-384 key share first |
+| Go `crypto/tls`, `secp256r1:secp384r1` only | Go 1.27.5 | a classical group over TLS 1.3 | clients in FIPS mode and many embedded stacks offer only NIST curves (X25519 was not FIPS-approved before SP 800-186), so a server whose only classical group is X25519 locks them out |
 | rustls, default settings (aws-lc-rs) | rustls 0.23.49 | `X25519MLKEM768` over TLS 1.3 | sends a key share for the hybrid group only, so the server's HelloRetryRequest path is exercised |
 | rustls, `X25519:secp256r1:secp384r1` | rustls 0.23.49 | a classical group over TLS 1.3 | a rustls program that has not migrated; no X448 or ffdhe groups |
 | Java (SunJSSE), default settings | Java 27.0.1 | `X25519MLKEM768` over TLS 1.3 | hybrid first by default since Java 27 (JEP 527) |
@@ -538,6 +539,7 @@ workflow fails if any example's result differs from
 | `broken-interop` | `MLKEM768 / X25519:P-256` (pure ML-KEM, not the hybrid) | interop fails |
 | `broken-tls12-only` | `X25519MLKEM768 / X25519:P-256`, but capped at TLS 1.2 | interop and downgrade fail, fallback warns |
 | `weak-flat-list` | `X25519MLKEM768:X25519:P-256` | passes with a key-share preference warning; fails with `strict: true` |
+| `broken-drops-p256` | `X25519MLKEM768 / X25519` (classical fallback trimmed to X25519) | every OpenSSL check passes; only the NIST-curves-only client fails |
 | `broken-openssl-only-fallback` | `X25519MLKEM768 / X448` | all OpenSSL checks pass; the Go and rustls clients without PQC fail (only the peer matrix catches it) |
 | `good-mldsa-dual-cert` | `X25519MLKEM768 / X25519:P-256`, ML-DSA-65 and ECDSA P-256 certificates | all pass; ML-DSA for clients that support it, ECDSA for the rest |
 | `broken-mldsa-only` | `X25519MLKEM768 / X25519:P-256`, only an ML-DSA-65 certificate | certificate fallback and OpenSSL 3.0 fallback fail; the Go and Java clients fail, rustls and BoringSSL connect |

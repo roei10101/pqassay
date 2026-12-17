@@ -150,6 +150,14 @@ SERVER_PEER_PROFILES = [
         why="A Go program that has not migrated. Go implements only X25519, P-256, P-384 "
             "and P-521, and its first key share is P-384."),
     PeerProfile(
+        id="go-nist-only", image="go-tls", expects="classical",
+        label="Go crypto/tls client with NIST curves only (P-256, P-384)",
+        args=("-groups", "secp256r1:secp384r1"),
+        why="Clients in FIPS mode and many embedded and hardware TLS stacks offer only NIST "
+            "curves: X25519 was not approved for FIPS 140 before SP 800-186 (2023), and "
+            "many validated modules still lack it. A server whose only classical group is "
+            "X25519 locks them out."),
+    PeerProfile(
         id="rustls-default", image="rustls", expects="hybrid",
         label="rustls client, default settings (aws-lc-rs)",
         why="rustls sends a key share for X25519MLKEM768 only, so a server without the "
