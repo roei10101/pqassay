@@ -3,7 +3,8 @@
 The CBOM lists the cryptography the application under test was *observed*
 to use: the protocols it spoke in each role, the key exchange groups and
 methods it negotiated with each reference peer, the groups it offered or
-accepted where pqassay saw them, and the server's handshake signature. It
+accepted where pqassay saw them, and the handshake signature the application
+made (server role) or verified (client role). It
 is evidence from a test run, not a static inventory of the source tree:
 an algorithm the application supports but that no peer ended up using is
 only listed if it was seen in an offer. Algorithms the known-answer tests
@@ -305,8 +306,11 @@ def build_cbom(result: dict, application: str = "application under test",
             note(ref, "pqassay:negotiated-with", source)
             refs.append(ref)
         if probe.get("signature"):
+            # Server role: the application signed. Client role: the reference
+            # server signed and the application verified the signature.
             ref = algorithm("signature", probe["signature"])
-            note(ref, "pqassay:signed-for", source)
+            note(ref, "pqassay:signed-for" if role in ("server", "ssh-server")
+                 else "pqassay:verified-in", source)
             refs.append(ref)
         for ref in refs:
             if ref not in proto["refs"]:
