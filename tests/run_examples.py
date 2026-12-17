@@ -44,11 +44,22 @@ def parallel(func, items):
         return list(pool.map(func, items))
 
 
+# A local Maven repository for the examples with a maven-repo stage
+# (tests/maven_repo.py); the self-test keeps it in the Actions cache.
+MAVEN_REPO = os.environ.get("PQASSAY_TEST_MAVEN_REPO", "")
+
+
+def build_contexts():
+    """Named build contexts for the example builds. A context that a
+    Dockerfile does not use is ignored."""
+    return {"maven-repo": Path(MAVEN_REPO)} if MAVEN_REPO else {}
+
+
 def build(tag, context):
     # Same build path as the runner: retries other base-image registries on
     # registry errors and prints the build log on failure.
     try:
-        pqassay.build_image(tag, context)
+        pqassay.build_image(tag, context, build_contexts=build_contexts())
         return None
     except pqassay.InfraError as exc:
         return f"docker build failed for {tag}:\n{exc}"
@@ -121,7 +132,11 @@ def main(argv=None):
     ap.add_argument("--shard", default="1/1", metavar="I/N",
                     help="run only the I-th of N equal parts of the selected examples, "
                          "so a large group can be split across CI jobs (default: 1/1)")
+    ap.add_argument("--only", default="", metavar="NAME[,NAME...]",
+                    help="run only these examples (directory names under examples/); "
+                         "the self-test uses it on pull requests that change only examples")
     args = ap.parse_args(argv)
+    only = {name for name in args.only.split(",") if name}
     try:
         shard, shards = parse_shard(args.shard)
     except ValueError as exc:
@@ -143,9 +158,16 @@ def main(argv=None):
         return 1
     if args.group != "all":
         configs = [c for c in configs if GROUPS[args.group] in config_sections(c)]
+    if only:
+        unknown = only - {c.parent.name for c in configs}
+        if unknown:
+            print(f"--only names examples with no config in group {args.group}: {sorted(unknown)}")
+            return 1
+        configs = [c for c in configs if c.parent.name in only]
     configs = select_shard(configs, shard, shards)
     examples = sorted({c.parent.name for c in configs})
-    say(f"group {args.group}, shard {shard}/{shards}: {len(configs)} configs, "
+    say(f"group {args.group}, shard {shard}/{shards}"
+        f"{', only ' + ','.join(sorted(only)) if only else ''}: {len(configs)} configs, "
         f"{len(examples)} example images")
 
     started = time.monotonic()
