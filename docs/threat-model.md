@@ -79,6 +79,16 @@ pull request. They do not control the base branch.
   only to the open pull request whose head is the commit that was tested,
   and only the overall result and each check's validated id and status.
 
+- **Suggested fixes** (`suggest-fixes`): the verification run builds and
+  runs a changed copy of the pull request's code exactly like the first run
+  (same isolation, no token, no secrets). Suggestions are posted by a
+  separate step that gets the token and only the JSON result; it never runs
+  the pull request's code. It posts only review comments on the pull
+  request's own head commit, prints only sanitized file names (workflow
+  commands are on in that step), and puts the changed lines, which come from
+  the pull request's files, only inside a fenced suggestion block. The fork
+  comment workflow does not post suggestions.
+
 ### Output from the pull request
 
 - The application's output, build logs and source lines are shown only
