@@ -9,6 +9,11 @@ section of a version as its release notes, so every release needs one.
 
 ### Added
 
+- Parameter level in every result: each check's `level` names the
+  post-quantum parameter sets of its handshake with their NIST security
+  category (for example `ML-KEM-768 (NIST category 3)`), and the report
+  shows it in a new Parameters column.
+
 - docs/ai-agents.md: gating post-quantum migrations written by AI coding
   agents (required check in secure mode, CODEOWNERS on the gate, an
   instruction-file snippet) and the mistakes that pass local tests, each
