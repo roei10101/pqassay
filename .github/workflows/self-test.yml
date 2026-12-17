@@ -33,10 +33,43 @@ jobs:
           PQASSAY_REQUIRE_JSONSCHEMA: "1"
         run: '"$RUNNER_TEMP/venv/bin/python" -m unittest discover -s tests -p test_compliance.py -v'
 
+  changes:
+    # Pull requests that change only documentation (docs/, top-level *.md,
+    # LICENSE) skip the end-to-end jobs: nothing those jobs run reads these
+    # files. The unit tests still run, and they check what the docs must
+    # agree on (version strings, changelog). Pushes to main and the release
+    # workflow always run everything.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    outputs:
+      e2e: ${{ steps.diff.outputs.e2e }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The pull request's merge commit and its first parent, the base.
+          fetch-depth: 2
+          persist-credentials: false
+      - id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          e2e=true
+          if [ "$EVENT" = pull_request ]; then
+            changed="$(git diff --name-only HEAD^1 HEAD)"
+            echo "$changed"
+            if [ -n "$changed" ] && ! grep -qvE '^(docs/.+|[^/]+\.md|LICENSE)$' <<< "$changed"; then
+              e2e=false
+              echo "::notice::documentation-only change: skipping the end-to-end jobs"
+            fi
+          fi
+          echo "e2e=$e2e" >> "$GITHUB_OUTPUT"
+
   examples-group:
     # Every example must produce exactly the result in tests/expected.json:
     # each broken example must be caught by the check it exists for. One job
     # per role, in parallel; each pulls only the peers its examples use.
+    needs: changes
+    if: ${{ needs.changes.outputs.e2e == 'true' }}
     name: examples (${{ matrix.group }})
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -62,6 +95,8 @@ jobs:
     # client (22), each with one key exchange setting changed. Every variant
     # that breaks a real peer must fail, and every harmless one must pass
     # (tests/mutants/).
+    needs: changes
+    if: ${{ needs.changes.outputs.e2e == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
@@ -80,22 +115,33 @@ jobs:
 
   examples:
     # A single check that branch protection and the release workflow can
-    # rely on: it passes only if every group passed.
-    needs: examples-group
+    # rely on: it passes only if every group passed, or if the change is
+    # documentation only and the groups were skipped on purpose.
+    needs: [changes, examples-group]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
       - name: Check that every group passed
         env:
+          CHANGES: ${{ needs.changes.result }}
+          E2E: ${{ needs.changes.outputs.e2e }}
           RESULT: ${{ needs.examples-group.result }}
-        run: test "$RESULT" = success
+        run: |
+          test "$CHANGES" = success || { echo "the change detection failed"; exit 1; }
+          if [ "$E2E" = false ] && [ "$RESULT" = skipped ]; then
+            echo "documentation-only change: examples skipped"
+            exit 0
+          fi
+          test "$RESULT" = success
 
   action-hostile-output:
     # Runs the action itself on an application whose output tries to break
     # out of the report's code block and to issue workflow commands
     # (::set-output result=pass, ::error). The result must still be "fail"
     # and the injected text must stay inside a code block.
+    needs: changes
+    if: ${{ needs.changes.outputs.e2e == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -133,7 +179,8 @@ jobs:
     # example would show up as alerts of the repository itself. The example
     # only produces a warning, which does not fail the pull request's code
     # scanning check.
-    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+    needs: changes
+    if: ${{ needs.changes.outputs.e2e == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -186,6 +233,8 @@ jobs:
     # workflow (on pull requests; on pushes the upload is skipped), and the
     # fork comment poster must accept what it uploads. The same run uploads
     # the evidence pack, whose checksums and commit must be right.
+    needs: changes
+    if: ${{ needs.changes.outputs.e2e == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -229,6 +278,8 @@ jobs:
     # (require-group SecP384r1MLKEM1024) with every framework. The report
     # must be in the evidence pack and its checksums, the PDF must print on
     # the runner, and the key statuses must be what the mapping promises.
+    needs: changes
+    if: ${{ needs.changes.outputs.e2e == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -277,6 +328,8 @@ jobs:
     # through the Docker bridge gateway, the way they reach a host on the
     # internet. The good server must pass and the one without a classical
     # fallback must fail on exactly that.
+    needs: changes
+    if: ${{ needs.changes.outputs.e2e == 'true' }}
     strategy:
       fail-fast: false
       matrix:
