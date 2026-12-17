@@ -31,6 +31,7 @@ nginx (Ubuntu 26.04 package, system OpenSSL 3.5), configured with
 | `nginx-good-migration` | `"X25519MLKEM768 / X25519:P-256"` | all pass |
 | `nginx-broken-old-curves` | `X25519:secp384r1` (a pre-PQC hardening line) | interop and downgrade fail |
 | `nginx-weak-flat-list` | `X25519MLKEM768:X25519:P-256` | passes with a key-share preference warning |
+| `nginx-weak-psk-resumption` | `"X25519MLKEM768 / X25519:P-256"`, plus `ssl_conf_command Options AllowNoDHEKEX,PreferNoDHEKEX` | passes with a session-keys warning: resumed connections skip the key exchange (`psk_ke`) |
 
 Client role:
 

@@ -23,6 +23,7 @@ Application as a server:
 | No downgrade | OpenSSL 3.5 client, default settings | the negotiated group is `X25519MLKEM768` |
 | Key-share preference (warning; failure with `strict: true`) | OpenSSL 3.5 client listing `X25519` first but supporting `X25519MLKEM768` | the server still selects `X25519MLKEM768` |
 | Rejects invalid hybrid key shares (warning; failure with `strict: true`; only if interoperability passes) | hand-built ClientHellos offering only `X25519MLKEM768`: a valid share (control), an ML-KEM key with a coefficient of 4095, and a share one byte short | the server answers both invalid shares with an alert |
+| Fresh key exchange on every connection (warning; failure with `strict: true`; only if interoperability passes) | two OpenSSL 3.5 connections: the second resumes the first's session ticket and also allows resumption without a key exchange (`psk_ke`) | a resumed connection still runs a key exchange, and the server's ephemeral X25519 share differs between the connections |
 
 When the interoperability check fails, pqassay also offers each other
 post-quantum group OpenSSL 3.5 implements (`SecP256r1MLKEM768`,
@@ -144,6 +145,28 @@ For the client role, the group and the completion of the handshake are read
 from the reference server's protocol trace (`openssl s_server -trace`). The
 client's exit code must agree with it: a client that exits 0 without a
 completed handshake fails, so swallowed errors are caught.
+
+### Session resumption and key share freshness
+
+The other checks each make one connection. This one makes two from one
+OpenSSL 3.5 client with `-trace`: the first keeps the session ticket the
+server sends (waiting at most 5 seconds for one), the second resumes with it
+and, like some clients, also offers `psk_ke`, resumption without a key
+exchange. It warns when:
+
+- the server resumes in `psk_ke` mode. The resumed connection has no
+  forward secrecy, and is only as quantum-resistant as the handshake that
+  created the ticket. OpenSSL servers do this only with the `AllowNoDHEKEX`
+  and `PreferNoDHEKEX` options (example: `nginx-weak-psk-resumption`);
+- the X25519 half of the server's `X25519MLKEM768` share (its last 32 bytes,
+  draft-ietf-tls-ecdhe-mlkem section 4.2) is the same in both connections,
+  which means the server reuses its ephemeral key.
+
+A server that sends no ticket, or does not resume, passes: every connection
+then runs a full handshake. Most clients only offer `psk_dhe_ke`, so `psk_ke`
+affects only the clients that allow it; that is why both findings are
+warnings. Reuse of the ML-KEM half cannot happen on the server side: its
+ciphertext comes from a fresh encapsulation to the client's key.
 
 ### Invalid hybrid key shares
 

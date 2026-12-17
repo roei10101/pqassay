@@ -1254,6 +1254,98 @@ class ClientHybridShareTest(unittest.TestCase):
                                                  retries=["no_hybrid_share"])).status, "pass")
 
 
+def session_trace(resumed=False, share="AA" * 1088 + "11" * 32, ticket=False,
+                  group="X25519MLKEM768", completed=True):
+    """A minimal `s_client -trace` connection in OpenSSL 3.5's format."""
+    hello = ["Received TLS Record", "Header:", "  Version = TLS 1.2 (0x303)",
+             "  Content Type = Handshake (22)", "  Length = 1210",
+             "    ServerHello, Length=1206", "      extensions, length = 1134",
+             "        extension_type=supported_versions(43), length=2"]
+    if share is not None:
+        hello += ["        extension_type=key_share(51), length=1124",
+                  f"            NamedGroup: {group} (4588)",
+                  f"            key_exchange:  (len={len(share) // 2}): {share}"]
+    if resumed:
+        hello += ["        extension_type=psk(41), length=2"]
+    lines = ["CONNECTED(00000003)", "Sent TLS Record", "    ClientHello, Length=1500", "",
+             *hello, "", "Received TLS Record", "    EncryptedExtensions, Length=2", ""]
+    if completed:
+        lines.append(f"{'Reused' if resumed else 'New'}, TLSv1.3, Cipher is TLS_AES_256_GCM_SHA384")
+        if share is not None:
+            lines.insert(0, f"Negotiated TLS1.3 group: {group}")
+    if ticket:
+        lines += ["Received TLS Record", "    NewSessionTicket, Length=229"]
+    return "\n".join(lines) + "\n"
+
+
+class SessionKeysTest(unittest.TestCase):
+    def check(self, first, second, strict=False):
+        conns = [pqassay.parse_session_connection(first), pqassay.parse_session_connection(second)]
+        probe = pqassay.Probe(peer="reference", peer_args=[])
+        pqassay.parse_s_client(second, probe)
+        return pqassay.check_session_keys(probe, conns, strict)
+
+    def test_parse(self):
+        conn = pqassay.parse_session_connection(session_trace(ticket=True))
+        self.assertEqual(conn, {"resumed": False, "completed": True, "ticket": True,
+                                "share_group": "X25519MLKEM768",
+                                "share": "AA" * 1088 + "11" * 32})
+        conn = pqassay.parse_session_connection(session_trace(resumed=True, share=None))
+        self.assertEqual((conn["resumed"], conn["share_group"], conn["share"]), (True, None, None))
+
+    def test_resumption_with_a_new_hybrid_key_exchange_passes(self):
+        c = self.check(session_trace(ticket=True),
+                       session_trace(resumed=True, share="BB" * 1088 + "22" * 32))
+        self.assertEqual(c.id, "server.session-keys")
+        self.assertEqual(c.status, "pass")
+        self.assertEqual(c.summary, "The resumed connection ran a new X25519MLKEM768 key "
+                                    "exchange; the server's X25519 share differed between "
+                                    "the two connections.")
+
+    def test_no_ticket_passes(self):
+        c = self.check(session_trace(), session_trace(share="BB" * 1088 + "22" * 32))
+        self.assertEqual(c.status, "pass")
+        self.assertTrue(c.summary.startswith("The server sent no session ticket"))
+        c = self.check(session_trace(ticket=True), session_trace(share="BB" * 1088 + "22" * 32))
+        self.assertTrue(c.summary.startswith("The server sent a session ticket but did not resume"))
+
+    def test_psk_ke_resumption_warns(self):
+        c = self.check(session_trace(ticket=True), session_trace(resumed=True, share=None))
+        self.assertEqual(c.status, "warn")
+        self.assertEqual(c.summary, "The server resumed a session without a key exchange (psk_ke).")
+        self.assertIn("no forward secrecy", c.details)
+        self.assertIn("here X25519MLKEM768", c.details)
+        self.assertIn("PreferNoDHEKEX", c.details)
+        self.assertEqual(self.check(session_trace(ticket=True),
+                                    session_trace(resumed=True, share=None), strict=True).status,
+                         "fail")
+
+    def test_reused_x25519_share_warns(self):
+        # Different ML-KEM ciphertexts, same X25519 half (the last 32 bytes).
+        c = self.check(session_trace(ticket=True),
+                       session_trace(resumed=True, share="BB" * 1088 + "11" * 32))
+        self.assertEqual(c.status, "warn")
+        self.assertEqual(c.summary, "The server sent the same X25519 share in two connections.")
+        self.assertIn("X25519 share repeated: 1111111111111111...", c.probe["errors"])
+
+    def test_classical_shares_are_not_compared(self):
+        c = self.check(session_trace(group="x25519", share="11" * 32),
+                       session_trace(group="x25519", share="11" * 32))
+        self.assertEqual(c.status, "pass")
+
+    def test_incomplete_second_connection_is_inconclusive(self):
+        c = self.check(session_trace(ticket=True), session_trace(completed=False))
+        self.assertEqual(c.status, "warn")
+        self.assertTrue(c.summary.startswith("Inconclusive"))
+
+    def test_script_resumes_only_with_a_ticket(self):
+        script = pqassay.SESSION_SCRIPT
+        self.assertIn("-sess_out sess.pem", script)
+        self.assertIn("-sess_in sess.pem", script)
+        self.assertIn("-allow_no_dhe_kex", script)
+        self.assertIn(pqassay.SESSION_MARKER, script)
+
+
 class RunDeadlineTest(unittest.TestCase):
     def test_tracks_and_forgets_named_resources(self):
         live = pqassay._LIVE_RESOURCES
