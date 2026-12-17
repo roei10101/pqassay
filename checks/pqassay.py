@@ -3140,14 +3140,27 @@ def run_base_checks(args: argparse.Namespace, run_tag: str) -> dict:
 def image_digest(ref: str) -> str | None:
     """The registry digest (sha256:...) of an image tag, without pulling it.
     For multi-platform images this is the digest of the index, the value a
-    Dockerfile pins. None if the registry cannot be asked."""
-    # The plain output reads only the top manifest; --format with .Manifest
-    # also fetches every platform's manifest, which trips registry quotas.
-    proc = docker("buildx", "imagetools", "inspect", ref, timeout=60, check=False)
-    if proc.returncode != 0:
+    Dockerfile pins. None if the registry cannot be asked.
+
+    The digest is computed from the manifest's exact bytes, as the registry
+    does (a digest is the SHA-256 of the manifest), so nothing depends on
+    the wording of a CLI's output. `imagetools inspect --raw` fetches only
+    the top manifest, which keeps within registry rate limits.
+    """
+    try:
+        proc = subprocess.run(["docker", "buildx", "imagetools", "inspect", "--raw", ref],
+                              capture_output=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
         return None
-    m = re.search(r"^Digest:\s+(sha256:[0-9a-f]{64})\s*$", proc.stdout, re.MULTILINE)
-    return m.group(1) if m else None
+    if proc.returncode != 0 or not proc.stdout:
+        return None
+    try:
+        manifest = json.loads(proc.stdout)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return None
+    if not isinstance(manifest, dict) or manifest.get("schemaVersion") != 2:
+        return None
+    return "sha256:" + hashlib.sha256(proc.stdout).hexdigest()
 
 
 def suggest_fixes(args: argparse.Namespace, cfg: Config, result: dict, run_tag: str,
