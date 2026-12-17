@@ -286,7 +286,8 @@ can rerun a failing check on their own machine.
 
 The action sets `result` (`pass`, `fail` or `error`), `report-path` (the
 Markdown report, also written to the job summary), `json-path` and
-`cbom-path` (see [CBOM](#cbom)) and `evidence-path` (see
+`cbom-path` (see [CBOM](#cbom)), `sarif-path` (see
+[Code scanning](#code-scanning-sarif)) and `evidence-path` (see
 [Evidence pack](#evidence-pack)). The JSON
 follows [`schema/result.schema.json`](../schema/result.schema.json) and carries
 `schema_version`. The version only changes when a field is removed or changes
@@ -343,7 +344,7 @@ uploads it as a workflow artifact (`pqassay-evidence` unless
 default 90):
 
 ```yaml
-      - uses: roei10101/pqassay@main   # no release tag exists yet
+      - uses: roei10101/pqassay@v0
         with:
           evidence: "true"
 ```
@@ -365,6 +366,58 @@ workflow run URL and GitHub's artifact retention do. Runs outside GitHub
 Actions record only the time.
 
 Locally: `python3 checks/pqassay.py --config pqassay.yml --evidence-out evidence/`.
+
+### Code scanning (SARIF)
+
+Every run writes a [SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html)
+log to `sarif-path`. With `code-scanning: "true"` the action uploads it to
+GitHub code scanning (category `pqassay`), so problems become alerts:
+
+- each check is a rule with its stable id (`server.fallback`,
+  `server.peer.go-default`, ...); a failed check is an alert of severity
+  "error", a warning one of severity "warning", and a passing check closes
+  the alert from an earlier run;
+- an alert points at the first configuration line the report lists under
+  "Where to look" (the other lines are related locations), or at line 1 of
+  `pqassay.yml` when no such line was found;
+- the message is the check's summary and details and the peer it was tested
+  against; the full report stays in the job summary and PR comment.
+
+```yaml
+permissions:
+  contents: read
+  pull-requests: write
+  security-events: write   # for code-scanning
+jobs:
+  pqassay:
+    runs-on: ubuntu-latest
+    steps:
+      # ... checkouts as in secure mode above ...
+      - uses: roei10101/pqassay@v0
+        with:
+          source: .pqassay-pr
+          code-scanning: "true"
+```
+
+Things to know:
+
+- Code scanning is free for public repositories; private and internal
+  repositories need GitHub Code Security. Without it, or without
+  `security-events: write`, the upload step fails on its own and the gate's
+  result does not change.
+- In secure mode the action files the alerts under the pull request
+  (`refs/pull/<number>/head` and its head commit), because
+  `pull_request_target` itself runs on the base branch.
+- In simple mode, pull requests from forks get a read-only token, so their
+  upload fails; the report and comment work as before.
+- A run that ended in an error (the application did not build or start) is
+  not uploaded, because an analysis with no results would close every open
+  alert.
+- The upload does not wait for GitHub to process the log, so it adds only
+  a few seconds to the run.
+
+Locally: `python3 checks/pqassay.py --config pqassay.yml --sarif-out results.sarif`,
+then view it with any SARIF viewer.
 
 When the result is `fail`, the action also adds a warning annotation to each
 line the report lists under "Where to look" (lines that look like key
