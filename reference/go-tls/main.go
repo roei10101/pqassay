@@ -24,6 +24,9 @@
 // more) often arrive in two segments; a server or proxy that expects the
 // whole ClientHello from one read fails on them (see tldr.fail).
 //
+// With -bench N (client mode), the probe measures the cost of N full
+// handshakes instead and prints the timing and byte counts (bench.go).
+//
 // In client mode the certificate is not verified, like `openssl s_client`
 // without -verify_return_error: pqassay judges key exchange, not the
 // certificate.
@@ -176,6 +179,7 @@ func main() {
 	groups := flag.String("groups", "", "colon-separated groups to offer, in order (default: Go's defaults)")
 	timeout := flag.Duration("timeout", 10*time.Second, "connect and handshake timeout")
 	splitAt := flag.Int("split-first-write", 0, "client mode: send the ClientHello as two TCP segments, the first this many bytes")
+	bench := flag.Int("bench", 0, "client mode: run this many full handshakes and print their median and p95 time and the handshake bytes (see bench.go)")
 	share := flag.String("hybrid-share", "", "client mode: send one hand-built ClientHello with a valid, bad-coefficient or short X25519MLKEM768 share and report the answer (see hybridshare.go); server mode (with -accept): answer each ClientHello with a hand-built ServerHello carrying a valid, short or zero-x25519 share (see servershare.go)")
 	flag.Parse()
 
@@ -228,6 +232,12 @@ func main() {
 			res.Error = err.Error()
 			return
 		}
+	}
+
+	if *bench > 0 {
+		out, _ := json.Marshal(runBench(*connect, cfg, *bench, *timeout, res.Peer))
+		fmt.Println(string(out))
+		os.Exit(0)
 	}
 
 	dialer := &net.Dialer{Timeout: *timeout}
