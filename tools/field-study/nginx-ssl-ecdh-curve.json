@@ -1,0 +1,903 @@
+{
+ "_comment": [
+  "Key exchange settings from public nginx configurations that enable X25519MLKEM768.",
+  "Collected 2026-12-17 with GitHub code search for 'ssl_ecdh_curve X25519MLKEM768' (by file type: conf, md, j2, template, nix, yml, yaml, sh and the Nginx language), default branches only; 899 files fetched, 624 of them with a literal ssl_ecdh_curve value containing MLKEM (10 templated or prose values skipped). Tuple syntax (X25519MLKEM768/X25519:...) is kept as written.",
+  "Only the settings are kept, aggregated: no repository or file names. Documentation and templates count like deployed configs, because they are what people copy.",
+  "prefer_server: ssl_prefer_server_ciphers on in the same file (nginx's default is off). protocols: tls1.3-only when ssl_protocols is exactly TLSv1.3, no-tls1.3 when it lists TLS versions without 1.3, otherwise tls1.2+.",
+  "count: how many (file, value) pairs had these settings."
+ ],
+ "source": "nginx ssl_ecdh_curve",
+ "collected": "2026-12-17",
+ "files_fetched": 899,
+ "files_with_value": 624,
+ "configs": [
+  {
+   "groups": "X25519MLKEM768:X25519:prime256v1:secp384r1",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 105
+  },
+  {
+   "groups": "X25519MLKEM768",
+   "prefer_server": false,
+   "protocols": "tls1.3-only",
+   "count": 68
+  },
+  {
+   "groups": "X25519MLKEM768:X25519:prime256v1",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 63
+  },
+  {
+   "groups": "X25519MLKEM768:X25519",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 39
+  },
+  {
+   "groups": "X25519MLKEM768:X25519",
+   "prefer_server": false,
+   "protocols": "tls1.3-only",
+   "count": 38
+  },
+  {
+   "groups": "X25519MLKEM768:X25519:prime256v1",
+   "prefer_server": true,
+   "protocols": "tls1.2+",
+   "count": 38
+  },
+  {
+   "groups": "X25519MLKEM768",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 22
+  },
+  {
+   "groups": "X25519MLKEM768/X25519:prime256v1:secp384r1",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 20
+  },
+  {
+   "groups": "X25519MLKEM768/X25519:prime256v1:secp384r1",
+   "prefer_server": false,
+   "protocols": "tls1.3-only",
+   "count": 15
+  },
+  {
+   "groups": "X25519MLKEM768:X25519:prime256v1",
+   "prefer_server": false,
+   "protocols": "tls1.3-only",
+   "count": 15
+  },
+  {
+   "groups": "X25519MLKEM768:X25519:secp256r1",
+   "prefer_server": false,
+   "protocols": "tls1.3-only",
+   "count": 14
+  },
+  {
+   "groups": "X25519MLKEM768:X25519:secp256r1:secp384r1",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 14
+  },
+  {
+   "groups": "X25519MLKEM768:X25519:prime256v1:secp384r1",
+   "prefer_server": false,
+   "protocols": "tls1.3-only",
+   "count": 11
+  },
+  {
+   "groups": "X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024/X448:secp521r1/secp384r1/X25519:secp256r1",
+   "prefer_server": true,
+   "protocols": "tls1.2+",
+   "count": 9
+  },
+  {
+   "groups": "X25519MLKEM768:X25519:secp384r1",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 9
+  },
+  {
+   "groups": "X25519MLKEM768:X25519:secp256r1",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 8
+  },
+  {
+   "groups": "X25519MLKEM768:X25519:secp384r1",
+   "prefer_server": false,
+   "protocols": "tls1.3-only",
+   "count": 8
+  },
+  {
+   "groups": "X25519MLKEM768:X25519:prime256v1:secp384r1",
+   "prefer_server": true,
+   "protocols": "tls1.2+",
+   "count": 5
+  },
+  {
+   "groups": "X25519MLKEM768:secp384r1",
+   "prefer_server": false,
+   "protocols": "tls1.3-only",
+   "count": 5
+  },
+  {
+   "groups": "X25519MLKEM768/P-384/X25519",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 4
+  },
+  {
+   "groups": "X25519MLKEM768:SecP384r1MLKEM1024:X25519:secp384r1:prime256v1",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 4
+  },
+  {
+   "groups": "X25519MLKEM768",
+   "prefer_server": false,
+   "protocols": "no-tls1.3",
+   "count": 3
+  },
+  {
+   "groups": "X25519MLKEM768/X25519:prime256v1",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 3
+  },
+  {
+   "groups": "X25519MLKEM768:X25519",
+   "prefer_server": true,
+   "protocols": "tls1.3-only",
+   "count": 3
+  },
+  {
+   "groups": "X25519MLKEM768:X25519:P-256",
+   "prefer_server": false,
+   "protocols": "tls1.3-only",
+   "count": 3
+  },
+  {
+   "groups": "X25519MLKEM768:X25519:prime256v1:secp384r1",
+   "prefer_server": true,
+   "protocols": "tls1.3-only",
+   "count": 3
+  },
+  {
+   "groups": "X25519MLKEM768:x25519:secp521r1:secp384r1:prime256v1",
+   "prefer_server": true,
+   "protocols": "tls1.2+",
+   "count": 3
+  },
+  {
+   "groups": "?X25519MLKEM768:?SecP256r1MLKEM768:?X25519:secp256r1:secp384r1",
+   "prefer_server": false,
+   "protocols": "tls1.3-only",
+   "count": 2
+  },
+  {
+   "groups": "SecP384r1MLKEM1024/X25519MLKEM768/secp384r1",
+   "prefer_server": true,
+   "protocols": "tls1.3-only",
+   "count": 2
+  },
+  {
+   "groups": "X25519MLKEM768/X25519:prime256v1:secp384r1",
+   "prefer_server": true,
+   "protocols": "tls1.2+",
+   "count": 2
+  },
+  {
+   "groups": "X25519MLKEM768/secp384r1/X25519:prime256v1",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 2
+  },
+  {
+   "groups": "X25519MLKEM768:MLKEM1024:X25519:P-384:P-521",
+   "prefer_server": true,
+   "protocols": "tls1.2+",
+   "count": 2
+  },
+  {
+   "groups": "X25519MLKEM768:SecP256r1MLKEM768:X25519",
+   "prefer_server": false,
+   "protocols": "tls1.3-only",
+   "count": 2
+  },
+  {
+   "groups": "X25519MLKEM768:SecP384r1MLKEM1024",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 2
+  },
+  {
+   "groups": "X25519MLKEM768:X25519:P-256:P-384:P-521",
+   "prefer_server": true,
+   "protocols": "tls1.2+",
+   "count": 2
+  },
+  {
+   "groups": "X25519MLKEM768:X25519:prime256v1:secp384r1:secp521r1",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 2
+  },
+  {
+   "groups": "X25519MLKEM768:X25519:prime256v1:secp384r1:secp521r1",
+   "prefer_server": false,
+   "protocols": "tls1.3-only",
+   "count": 2
+  },
+  {
+   "groups": "X25519MLKEM768:X25519:secp384r1",
+   "prefer_server": true,
+   "protocols": "tls1.2+",
+   "count": 2
+  },
+  {
+   "groups": "X25519MLKEM768:X25519:secp384r1:prime256v1",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 2
+  },
+  {
+   "groups": "X25519MLKEM768:X25519:secp384r1:prime256v1",
+   "prefer_server": false,
+   "protocols": "tls1.3-only",
+   "count": 2
+  },
+  {
+   "groups": "X25519MLKEM768:X25519:secp521r1:secp384r1",
+   "prefer_server": true,
+   "protocols": "tls1.2+",
+   "count": 2
+  },
+  {
+   "groups": "X25519MLKEM768:prime256v1:secp384r1",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 2
+  },
+  {
+   "groups": "X25519MLKEM768:x25519",
+   "prefer_server": false,
+   "protocols": "tls1.3-only",
+   "count": 2
+  },
+  {
+   "groups": "*X25519MLKEM768/?*X25519:?secp256r1/?X448:?secp384r1:?secp521r1/?ffdhe2048:?ffdhe3072",
+   "prefer_server": true,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "?*X25519MLKEM768:?SecP384r1MLKEM1024:?MLKEM1024/?*X25519:?secp256r1/?X448:?secp384r1:?secp521r1/?ffdhe2048:?ffdhe3072",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "?X25519MLKEM768/X25519:X448:secp384r1:secp256k1",
+   "prefer_server": true,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "?X25519MLKEM768/X25519:prime256v1:secp384r1",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "?X25519MLKEM768/X25519:secp384r1",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "?X25519MLKEM768/X25519:secp384r1:prime256v1",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "?X25519MLKEM768/X25519:secp384r1:prime256v1",
+   "prefer_server": false,
+   "protocols": "tls1.3-only",
+   "count": 1
+  },
+  {
+   "groups": "?X25519MLKEM768:?X25519:?secp256r1:?secp384r1",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "?X448MLKEM1024:X25519MLKEM768:SecP384r1MLKEM1024/X448:X25519/secp384r1",
+   "prefer_server": true,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "DEFAULT:-X25519MLKEM768",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "MLKEM1024",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "MLKEM1024",
+   "prefer_server": false,
+   "protocols": "tls1.3-only",
+   "count": 1
+  },
+  {
+   "groups": "MLKEM1024",
+   "prefer_server": true,
+   "protocols": "tls1.3-only",
+   "count": 1
+  },
+  {
+   "groups": "MLKEM1024:X25519MLKEM768",
+   "prefer_server": false,
+   "protocols": "no-tls1.3",
+   "count": 1
+  },
+  {
+   "groups": "MLKEM1024:X25519MLKEM768:MLKEM512:MLKEM768:prime256v1/secp384r1",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "MLKEM1024:secp384r1",
+   "prefer_server": false,
+   "protocols": "tls1.3-only",
+   "count": 1
+  },
+  {
+   "groups": "MLKEM512:MLKEM768:MLKEM1024:X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024",
+   "prefer_server": false,
+   "protocols": "tls1.3-only",
+   "count": 1
+  },
+  {
+   "groups": "MLKEM768",
+   "prefer_server": false,
+   "protocols": "no-tls1.3",
+   "count": 1
+  },
+  {
+   "groups": "MLKEM768:X25519MLKEM768",
+   "prefer_server": false,
+   "protocols": "no-tls1.3",
+   "count": 1
+  },
+  {
+   "groups": "SecP256r1MLKEM768:prime256v1:X25519MLKEM768/X25519:SecP384r1MLKEM1024:MLKEM1024",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "SecP384r1MLKEM1024/X25519MLKEM768/SecP256r1MLKEM768",
+   "prefer_server": true,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "SecP384r1MLKEM1024/X25519MLKEM768/SecP256r1MLKEM768/secp384r1/X25519/prime256v1",
+   "prefer_server": true,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "SecP384r1MLKEM1024:MLKEM1024",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "SecP384r1MLKEM1024:MLKEM1024",
+   "prefer_server": false,
+   "protocols": "tls1.3-only",
+   "count": 1
+  },
+  {
+   "groups": "SecP384r1MLKEM1024:MLKEM1024",
+   "prefer_server": true,
+   "protocols": "tls1.3-only",
+   "count": 1
+  },
+  {
+   "groups": "SecP384r1MLKEM1024:MLKEM1024:prime256v1/X25519MLKEM768:MLKEM768:secp384r1",
+   "prefer_server": false,
+   "protocols": "tls1.3-only",
+   "count": 1
+  },
+  {
+   "groups": "SecP384r1MLKEM1024:X25519MLKEM768/secp384r1:X25519:prime256v1",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "SecP384r1MLKEM1024:X25519MLKEM768:MLKEM768:SecP256r1MLKEM768:prime256v1:X25519",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "SecP384r1MLKEM1024:X25519MLKEM768:SecP256r1MLKEM768:x448:x25519:secp384r1:secp256r1",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "SecP384r1MLKEM1024:X25519MLKEM768:secp384r1",
+   "prefer_server": false,
+   "protocols": "tls1.3-only",
+   "count": 1
+  },
+  {
+   "groups": "X25519/X25519MLKEM768:prime256v1",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "X25519:SecP256r1MLKEM768:X25519MLKEM768:MLKEM768:MLKEM512",
+   "prefer_server": false,
+   "protocols": "tls1.3-only",
+   "count": 1
+  },
+  {
+   "groups": "X25519:X25519MLKEM768:prime256v1",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "X25519:X25519MLKEM768:secp384r1:secp256r1",
+   "prefer_server": true,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "X25519:prime256v1:MLKEM768/secp384r1:X25519MLKEM768",
+   "prefer_server": false,
+   "protocols": "tls1.3-only",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768",
+   "prefer_server": true,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768",
+   "prefer_server": true,
+   "protocols": "tls1.3-only",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768/X25519",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768/X25519",
+   "prefer_server": true,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768/X25519:P-256",
+   "prefer_server": false,
+   "protocols": "tls1.3-only",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768/X25519:P-256:P-384",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768/X25519:prime256v1",
+   "prefer_server": false,
+   "protocols": "tls1.3-only",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768/X25519:prime256v1:secp384r1:secp521r1:X448",
+   "prefer_server": true,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768/X25519:secp256r1",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768/X25519:secp256r1/X448:secp384r1:secp521r1",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768/X25519:secp384r1",
+   "prefer_server": false,
+   "protocols": "tls1.3-only",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768/secp384r1:SecP384r1MLKEM1024/MLKEM1024:prime256v1",
+   "prefer_server": false,
+   "protocols": "tls1.3-only",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:DEFAULT",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:P-256:X25519",
+   "prefer_server": true,
+   "protocols": "tls1.3-only",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:SecP256r1MLKEM768:MLKEM1024:secp384r1",
+   "prefer_server": false,
+   "protocols": "tls1.3-only",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:SecP256r1MLKEM768:MLKEM768:MLKEM512:MLKEM1024",
+   "prefer_server": true,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024/X25519:secp256r1:secp384r1",
+   "prefer_server": true,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024/X25519:secp384r1:prime256v1",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024/X25519:secp521r1:secp384r1",
+   "prefer_server": true,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024/X448:secp521r1/secp384r1/X25519:secp256r1/ffdhe2048",
+   "prefer_server": true,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024:MLKEM768:MLKEM1024/secp384r1",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024:MLKEM768:MLKEM1024:X25519:prime256v1",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024:X25519:prime256v1:secp384r1",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:SecP256r1MLKEM768:X25519:prime256v1",
+   "prefer_server": true,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:SecP256r1MLKEM768:X25519:prime256v1:secp384r1",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:SecP256r1MLKEM768:secp384r1:secp521r1:sect571r1",
+   "prefer_server": true,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:SecP384r1MLKEM1024",
+   "prefer_server": false,
+   "protocols": "tls1.3-only",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:SecP384r1MLKEM1024",
+   "prefer_server": true,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:SecP384r1MLKEM1024",
+   "prefer_server": true,
+   "protocols": "tls1.3-only",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:SecP384r1MLKEM1024/secp384r1/X25519:prime256v1",
+   "prefer_server": true,
+   "protocols": "tls1.3-only",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:SecP384r1MLKEM1024:MLKEM1024:X25519",
+   "prefer_server": false,
+   "protocols": "tls1.3-only",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:SecP384r1MLKEM1024:MLKEM1024:X25519",
+   "prefer_server": true,
+   "protocols": "tls1.3-only",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:SecP384r1MLKEM1024:SecP256r1MLKEM768:X25519",
+   "prefer_server": false,
+   "protocols": "tls1.3-only",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:SecP384r1MLKEM1024:X25519",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:SecP384r1MLKEM1024:X25519",
+   "prefer_server": false,
+   "protocols": "tls1.3-only",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:SecP384r1MLKEM1024:X25519:prime256v1",
+   "prefer_server": false,
+   "protocols": "tls1.3-only",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:SecP384r1MLKEM1024:X25519:secp384r1:secp256r1",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:SecP384r1MLKEM1024:X25519:secp384r1:secp256r1",
+   "prefer_server": false,
+   "protocols": "tls1.3-only",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:SecP384r1MLKEM1024:secp384r1:prime256v1",
+   "prefer_server": true,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:SecP384r1MLKEM1024:x25519:secp384r1",
+   "prefer_server": false,
+   "protocols": "tls1.3-only",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:X25519",
+   "prefer_server": false,
+   "protocols": "no-tls1.3",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:X25519",
+   "prefer_server": true,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:X25519:P-256:P-384",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:X25519:P-256:P-384",
+   "prefer_server": false,
+   "protocols": "tls1.3-only",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:X25519:SecP384r1MLKEM1024:SecP256r1MLKEM768:secp521r1:secp384r1:prime256v1",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:X25519:auto",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:X25519:prime256v1",
+   "prefer_server": true,
+   "protocols": "tls1.3-only",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:X25519:prime256v1:secp384r1:secp521r1",
+   "prefer_server": true,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:X25519:secp256r1:secp384r1:secp521r1:X448",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:X25519:secp384r1",
+   "prefer_server": true,
+   "protocols": "tls1.3-only",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:X25519:secp384r1:secp256r1",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:X25519:secp384r1:secp521r1",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:X25519:secp521r1",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:X25519:secp521r1:secp384r1:prime256v1",
+   "prefer_server": true,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:p384_mlkem768:x25519_mlkem512:x448_mlkem768:SecP256r1MLKEM768:SecP384r1MLKEM1024",
+   "prefer_server": true,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:prime256v1",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:prime256v1:MLKEM512",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:prime256v1:secp384r1",
+   "prefer_server": true,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:prime256v1:x25519",
+   "prefer_server": false,
+   "protocols": "tls1.3-only",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:secp384r1:X25519:prime256v1",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:secp384r1:secp521r1",
+   "prefer_server": true,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "X25519MLKEM768:x25519:secp384r1",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "X448/X25519MLKEM768:X25519:prime256v1:secp384r1",
+   "prefer_server": true,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "ffdhe2048/X25519MLKEM768:X25519:prime256v1",
+   "prefer_server": true,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "p521_mlkem1024:p384_mlkem768",
+   "prefer_server": true,
+   "protocols": "tls1.3-only",
+   "count": 1
+  },
+  {
+   "groups": "p521_mlkem1024:p521_frodo1344shake:p521_bikel5:X25519MLKEM768",
+   "prefer_server": true,
+   "protocols": "tls1.3-only",
+   "count": 1
+  },
+  {
+   "groups": "prime256v1/X25519MLKEM768:X25519",
+   "prefer_server": false,
+   "protocols": "tls1.3-only",
+   "count": 1
+  },
+  {
+   "groups": "prime256v1/X25519MLKEM768:X25519",
+   "prefer_server": true,
+   "protocols": "tls1.2+",
+   "count": 1
+  },
+  {
+   "groups": "prime256v1:secp384r1:X25519:mlkem512:mlkem768:mlkem1024:X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024:p256_mlkem512:p384_mlkem768:frodo640aes:frodo640shake:frodo976aes:frodo976shake:frodo1344aes:frodo1344shake:bikel1:bikel3:bikel5",
+   "prefer_server": false,
+   "protocols": "tls1.3-only",
+   "count": 1
+  },
+  {
+   "groups": "secp384r1/MLKEM1024:X25519MLKEM768:X25519:prime256v1",
+   "prefer_server": false,
+   "protocols": "tls1.2+",
+   "count": 1
+  }
+ ]
+}
