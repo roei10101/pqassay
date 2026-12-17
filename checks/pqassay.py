@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""pqassay MVP 0: TLS 1.3 X25519MLKEM768 migration checks.
+"""pqassay: post-quantum (ML-KEM hybrid) migration checks for TLS and SSH.
 
 Builds the application under test from its pqassay.yml, starts it in an
 isolated Docker network and runs TLS handshakes against it from reference
@@ -745,13 +745,16 @@ BUILD_CRASH_RETRIES = 1
 
 
 def build_image(tag: str, context: Path, dockerfile: Path | None = None,
-                target: str | None = None, build_args: dict[str, str] | None = None) -> None:
+                target: str | None = None, build_args: dict[str, str] | None = None,
+                build_contexts: dict[str, Path] | None = None) -> None:
     """docker build, retrying on registry errors, package mirror syncs and a
-    crashed build step."""
+    crashed build step. build_contexts are named contexts (docker build
+    --build-context NAME=DIR); one with a stage's name replaces that stage."""
     sync_retries = crash_retries = 0
     while True:
         try:
-            return _build_image_once(tag, context, dockerfile, target, build_args)
+            return _build_image_once(tag, context, dockerfile, target, build_args,
+                                     build_contexts)
         except InfraError as exc:
             if MIRROR_SYNC_RE.search(str(exc)) and sync_retries < MIRROR_SYNC_RETRIES:
                 sync_retries += 1
@@ -766,7 +769,8 @@ def build_image(tag: str, context: Path, dockerfile: Path | None = None,
 
 
 def _build_image_once(tag: str, context: Path, dockerfile: Path | None,
-                      target: str | None, build_args: dict[str, str] | None = None) -> None:
+                      target: str | None, build_args: dict[str, str] | None = None,
+                      build_contexts: dict[str, Path] | None = None) -> None:
     """docker build, retrying with another base registry on registry errors."""
     started = time.monotonic()
     log(f"building {tag} from {context}")
@@ -780,6 +784,8 @@ def _build_image_once(tag: str, context: Path, dockerfile: Path | None,
             args += ["--target", target]
         for key, value in (build_args or {}).items():
             args += ["--build-arg", f"{key}={value}"]
+        for name, path in (build_contexts or {}).items():
+            args += ["--build-context", f"{name}={path}"]
         args.append(str(context))
         try:
             docker(*args, timeout=900)
@@ -1239,7 +1245,7 @@ def check_fallback(p: Probe) -> CheckResult:
     elif p.protocol != "TLSv1.3":
         status = "warn"
         summary = f"Legacy client connected, but with {p.protocol} and {p.group or 'an unknown group'}."
-        details = ("The fallback works, but not over TLS 1.3. MVP 0 only covers TLS 1.3, so this "
+        details = ("The fallback works, but not over TLS 1.3. pqassay only judges TLS 1.3, so this "
                    "result is reported without being judged.")
     elif p.group not in CLASSICAL_GROUPS:
         status = "warn"
@@ -1984,7 +1990,7 @@ def check_peer(profile: PeerProfile, p: Probe, policy_group: str | None = None) 
         elif p.protocol != "TLSv1.3":
             status = "warn"
             summary = f"Connected, but with {p.protocol}."
-            details = ("The fallback works, but not over TLS 1.3. MVP 0 only covers TLS 1.3, "
+            details = ("The fallback works, but not over TLS 1.3. pqassay only judges TLS 1.3, "
                        "so this result is reported without being judged.")
         elif p.group not in CLASSICAL_GROUPS:
             status = "warn"
@@ -2052,7 +2058,7 @@ def check_client_fallback(p: Probe) -> CheckResult:
     elif p.protocol != "TLSv1.3":
         with_group = f" ({p.group})" if p.group else ""
         status, summary = "warn", f"Connected, but with {p.protocol}{with_group}."
-        details = "The fallback works, but not over TLS 1.3, which is all MVP 0 judges."
+        details = "The fallback works, but not over TLS 1.3, which is all pqassay judges."
     elif p.group not in CLASSICAL_GROUPS:
         status, summary = "warn", f"Connected with an unrecognised group ({p.group})."
         details = "The handshake succeeded, but pqassay does not recognise the reported group."
@@ -2597,7 +2603,10 @@ def required_reference_images(cfg: Config) -> list[str]:
 
 def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                app_images: dict[str, str], build: bool, allow_pull: bool = True,
-               ssh_images: dict[str, str] | None = None) -> dict:
+               ssh_images: dict[str, str] | None = None, ensure_peers: bool = True) -> dict:
+    """Build the application images, run every configured check and return the
+    result. ensure_peers=False builds only the application images and uses
+    reference images already present (the verification run of autofix.py)."""
     tls = cfg.server is not None or cfg.client is not None or cfg.endpoint is not None
     ssh_images = ssh_images or ssh_peer_images("pqassay/ssh")
     if build:
@@ -2612,9 +2621,10 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                 tasks.append((build_image, app_images[role_name], role.context,
                               role.dockerfile))
         local_tags = {"reference": ref_image, "legacy": legacy_image, **ssh_images}
-        for name in required_reference_images(cfg):
-            tasks.append((ensure_reference_image, name,
-                          local_tags.get(name) or peer_image_tag(name), allow_pull))
+        if ensure_peers:
+            for name in required_reference_images(cfg):
+                tasks.append((ensure_reference_image, name,
+                              local_tags.get(name) or peer_image_tag(name), allow_pull))
         _run_side_by_side(tasks)
         used_images = {name: REFERENCE_SOURCES[name] for name in required_reference_images(cfg)
                        if name in REFERENCE_SOURCES}
@@ -2697,7 +2707,7 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
     return {
         "schema_version": RESULT_SCHEMA_VERSION,
         "tool": "pqassay",
-        "scope": "MVP 0: " + "; ".join(scope),
+        "scope": "; ".join(scope),
         "strict": cfg.strict,
         "overall": "fail" if "fail" in statuses else "pass",
         "checks": [asdict(c) for c in checks],
@@ -3003,9 +3013,10 @@ def render_markdown(result: dict) -> str:
     comparison = result.get("comparison")
     if comparison and overall != "error":
         out += [_comparison_headline(comparison), ""]
-    out.append(f"Scope: {result['scope']}."
-               + (" Strict mode is on." if result.get("strict") else ""))
-    out.append("")
+    if result.get("scope"):
+        out.append(f"Scope: {result['scope']}."
+                   + (" Strict mode is on." if result.get("strict") else ""))
+        out.append("")
 
     if overall == "error":
         out += [*code_block(result.get("error", "unknown error")), ""]
@@ -3077,6 +3088,9 @@ def render_markdown(result: dict) -> str:
                 "this list may be incomplete or include unrelated lines):", ""]
         out += code_block(result["config_hints"])
         out += [""]
+    if problems:
+        import autofix  # imported here: it imports this module
+        out += autofix.render(result.get("fixes"))
 
     env = result["environment"]
     labels = {"reference": "Reference TLS peer", "legacy": "Legacy TLS peer",
@@ -3132,6 +3146,35 @@ def run_base_checks(args: argparse.Namespace, run_tag: str) -> dict:
         return {"overall": "error", "error": str(exc)}
 
 
+def suggest_fixes(args: argparse.Namespace, cfg: Config, result: dict, run_tag: str,
+                  started: float, head_run_s: float) -> dict:
+    """Propose and verify a configuration fix (autofix.py). Never raises
+    ConfigError or InfraError: a fix that cannot be verified is reported as such.
+
+    The changed application is always built, also with --no-build (which
+    only means the images of the unchanged application already exist); the
+    reference images are the ones this run already used."""
+    import autofix  # imported here: it imports this module
+    log("looking for a verified configuration fix")
+
+    def run_fixed(fixed_cfg: Config, suffix: str) -> dict:
+        tags = {role: f"pqassay/app-under-test:{suffix}-{role}-{run_tag}"
+                for role in ("server", "client", "ssh-server", "ssh-client", "kat")}
+        return run_checks(fixed_cfg, args.ref_image, args.legacy_image, tags, build=True,
+                          allow_pull=not args.no_pull,
+                          ssh_images=ssh_peer_images(args.ssh_image_prefix),
+                          ensure_peers=False)
+
+    def time_left() -> float | None:
+        if not args.timeout_minutes:
+            return None
+        return args.timeout_minutes * 60 - (time.monotonic() - started)
+
+    fixes = autofix.propose(cfg, result, run_fixed, time_left, head_run_s)
+    log(f"fix: {fixes['status']}")
+    return fixes
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--config", default="pqassay.yml", type=Path,
@@ -3181,6 +3224,10 @@ def main(argv: list[str] | None = None) -> int:
                     help="always build the reference images instead of pulling prebuilt ones")
     ap.add_argument("--print-reference-tags", action="store_true",
                     help="print the registry tags of the reference images and exit")
+    ap.add_argument("--suggest-fixes", action="store_true",
+                    help="when checks fail, look for a key exchange setting to change, verify "
+                         "the change by rebuilding and re-running every check, and put the "
+                         "verified patch in the report (see checks/autofix.py)")
     ap.add_argument("--timeout-minutes", type=float, default=0,
                     help="stop with an error report if the whole run takes longer "
                          "(default: no limit; every single step is bounded anyway)")
@@ -3212,6 +3259,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.timeout_minutes < 0:
         ap.error("--timeout-minutes must not be negative")
     run_tag = uuid.uuid4().hex[:12]
+    started = time.monotonic()
     deadline = None
     if args.timeout_minutes:
         deadline = threading.Timer(args.timeout_minutes * 60, _deadline_reached, (args,))
@@ -3258,15 +3306,19 @@ def main(argv: list[str] | None = None) -> int:
                              "kat": kat_image},
                             build=not args.no_build, allow_pull=not args.no_pull,
                             ssh_images=ssh_peer_images(args.ssh_image_prefix))
+        head_run_s = time.monotonic() - started
         code = 0 if result["overall"] == "pass" else 1
         if args.compare_base:
             result["comparison"] = compare_results(
                 result, run_base_checks(args, run_tag))
+        # A live endpoint (monitor mode) has no source to change.
+        if args.suggest_fixes and code == 1 and cfg.endpoint is None:
+            result["fixes"] = suggest_fixes(args, cfg, result, run_tag, started, head_run_s)
     except (ConfigError, InfraError) as exc:
         kind = "configuration error" if isinstance(exc, ConfigError) else "error"
         result = {"schema_version": RESULT_SCHEMA_VERSION, "tool": "pqassay",
                   "overall": "error",
-                  "scope": "MVP 0",
+                  "scope": "",
                   "error": f"{kind}: {exc}", "checks": []}
         code = 2
         if args.endpoint:
@@ -3337,7 +3389,7 @@ def _deadline_reached(args: argparse.Namespace) -> None:
     log(f"the run exceeded --timeout-minutes {args.timeout_minutes:g}; stopping")
     remove_live_resources()
     result = {"schema_version": RESULT_SCHEMA_VERSION, "tool": "pqassay",
-              "overall": "error", "scope": "MVP 0", "checks": [],
+              "overall": "error", "scope": "", "checks": [],
               "error": (f"error: the run did not finish within {args.timeout_minutes:g} "
                         "minutes (timeout-minutes) and was stopped. This usually means a "
                         "slow image build or a hanging application; the log above shows "
