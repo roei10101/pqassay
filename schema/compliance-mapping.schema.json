@@ -1,0 +1,130 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/roei10101/pqassay/main/schema/compliance-mapping.schema.json",
+  "title": "pqassay compliance mapping",
+  "description": "compliance/frameworks.json: requirements of published post-quantum guidance and the pqassay checks that evidence them.",
+  "type": "object",
+  "required": ["mapping_version", "verified", "frameworks", "requirements"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {"type": "string"},
+    "mapping_version": {"type": "integer", "minimum": 1},
+    "verified": {"type": "string", "format": "date", "description": "Date every citation was last checked against the primary documents."},
+    "note": {"type": "string"},
+    "frameworks": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "title", "applies_to", "documents"],
+        "additionalProperties": false,
+        "properties": {
+          "id": {"type": "string", "pattern": "^[a-z0-9]+$"},
+          "aliases": {"type": "array", "items": {"type": "string", "pattern": "^[a-z0-9.-]+$"}},
+          "title": {"type": "string"},
+          "applies_to": {"type": "string"},
+          "documents": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": ["id", "short", "title", "publisher", "version", "date", "url", "status"],
+              "additionalProperties": false,
+              "properties": {
+                "id": {"type": "string"},
+                "short": {"type": "string", "description": "Name used in the Source column of reports."},
+                "title": {"type": "string"},
+                "publisher": {"type": "string"},
+                "version": {"type": "string"},
+                "date": {"type": "string", "pattern": "^\\d{4}-\\d{2}(-\\d{2})?$"},
+                "url": {"type": "string", "pattern": "^https://"},
+                "status": {"type": "string"}
+              }
+            }
+          }
+        }
+      }
+    },
+    "requirements": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "framework", "document", "citation", "requirement", "evidence"],
+        "additionalProperties": false,
+        "properties": {
+          "id": {"type": "string", "pattern": "^[a-z0-9]+\\.[a-z0-9-]+$"},
+          "framework": {"type": "string"},
+          "document": {"type": "string"},
+          "citation": {"type": "string", "description": "Section, table or page of the document."},
+          "requirement": {"type": "string", "description": "Short paraphrase; the cited section is authoritative."},
+          "deadline": {"type": "string"},
+          "evidence": {"type": "array", "items": {"$ref": "#/$defs/evidence"}},
+          "how_to_test": {"type": "string", "description": "What to configure so that a run evidences the requirement."},
+          "not_covered": {"type": "string", "description": "Why pqassay cannot evidence the requirement; required when evidence is empty."}
+        },
+        "if": {"properties": {"evidence": {"maxItems": 0}}},
+        "then": {"required": ["not_covered"]}
+      }
+    }
+  },
+  "$defs": {
+    "checks": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": "^(server|client|ssh-server|ssh-client|kat)\\.[a-z0-9.*-]+$"}},
+    "strength": {"enum": ["direct", "partial"]},
+    "evidence": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["type", "checks", "strength", "note"],
+          "additionalProperties": false,
+          "properties": {
+            "type": {"const": "check"},
+            "checks": {"$ref": "#/$defs/checks"},
+            "policy_group": {"type": "array", "items": {"type": "string"}, "description": "Only when the role's require-group is one of these."},
+            "match": {
+              "type": "object", "required": ["field"], "additionalProperties": false,
+              "properties": {"field": {"type": "string"}, "values": {"type": "array"}, "regex": {"type": "string"}},
+              "description": "Only checks whose probe field matches."
+            },
+            "strength": {"$ref": "#/$defs/strength"},
+            "note": {"type": "string"}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["type", "checks", "field", "strength", "note"],
+          "additionalProperties": false,
+          "properties": {
+            "type": {"const": "observation"},
+            "checks": {"$ref": "#/$defs/checks"},
+            "field": {"enum": ["protocol", "group", "cipher", "signature"]},
+            "values": {"type": "array", "items": {"type": "string"}},
+            "regex": {"type": "string"},
+            "strength": {"$ref": "#/$defs/strength"},
+            "note": {"type": "string"}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["type", "artifact", "strength", "note"],
+          "additionalProperties": false,
+          "properties": {
+            "type": {"const": "artifact"},
+            "artifact": {"enum": ["cbom"]},
+            "strength": {"$ref": "#/$defs/strength"},
+            "note": {"type": "string"}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["type", "checks", "note"],
+          "additionalProperties": false,
+          "properties": {
+            "type": {"const": "context"},
+            "checks": {"$ref": "#/$defs/checks"},
+            "note": {"type": "string"}
+          }
+        }
+      ]
+    }
+  }
+}

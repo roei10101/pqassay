@@ -29,6 +29,10 @@
     "scope": {
       "type": "string"
     },
+    "endpoint": {
+      "type": "string",
+      "description": "Monitor mode only: the live endpoint that was checked, host:port."
+    },
     "strict": {
       "type": "boolean"
     },
@@ -208,6 +212,24 @@
               },
               "failed": {
                 "type": "integer"
+              },
+              "handshake_bytes_read": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "description": "OpenSSL s_client probes only: bytes the client read during a successful handshake (the server's handshake flight)."
+              },
+              "handshake_bytes_written": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "description": "OpenSSL s_client probes only: bytes the client wrote during a successful handshake."
+              },
+              "performance": {
+                "type": "object",
+                "description": "server.performance only: the budget from pqassay.yml and what was measured (handshake_bytes, median_ms, p95_ms, handshakes, group, classical_median_ms)."
               }
             }
           }
@@ -250,6 +272,37 @@
     },
     "app_log_tail": {
       "type": "string"
+    },
+    "policy": {
+      "type": "object",
+      "description": "The require-group policy of each TLS role that has one (pqassay.yml require-group).",
+      "additionalProperties": false,
+      "properties": {
+        "server": {
+          "type": "object",
+          "required": [
+            "require_group"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "require_group": {
+              "type": "string"
+            }
+          }
+        },
+        "client": {
+          "type": "object",
+          "required": [
+            "require_group"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "require_group": {
+              "type": "string"
+            }
+          }
+        }
+      }
     },
     "reproduce": {
       "type": "string",
@@ -455,6 +508,22 @@
           "type": "object",
           "additionalProperties": {
             "type": "integer"
+          }
+        },
+        "handshake_bytes": {
+          "type": "object",
+          "description": "Present when the server's handshake size (bytes an OpenSSL 3.5 default client read, check server.downgrade) changed by at least 10% and 500 bytes.",
+          "required": [
+            "base",
+            "now"
+          ],
+          "properties": {
+            "base": {
+              "type": "integer"
+            },
+            "now": {
+              "type": "integer"
+            }
           }
         }
       }

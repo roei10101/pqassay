@@ -9,6 +9,45 @@ section of a version as its release notes, so every release needs one.
 
 ### Added
 
+- MCP server (`mcp-server/pqassay_mcp.py`): AI coding agents run the full
+  check matrix from their editor before opening a pull request. Tools
+  `pqassay_check`, `pqassay_explain` and `pqassay_check_endpoint`; paths are
+  confined to the workspace. See docs/mcp.md.
+- docs/ai-agents.md: gating post-quantum migrations written by AI coding
+  agents (required check in secure mode, CODEOWNERS on the gate, an
+  instruction-file snippet) and the mistakes that pass local tests, each
+  with the example that catches it.
+- Monitor mode: the TLS server checks against a live endpoint, from the
+  command line (`--endpoint HOST[:PORT]`), the action input `endpoint`, or
+  an `endpoint:` section in pqassay.yml (with `require-group`, budgets and
+  `strict`). The action input `monitor-issue` keeps one issue per endpoint
+  open while it fails, comments only when the outcome changes, and closes it
+  when the checks pass again. The invalid hybrid key share probes are left
+  out in this mode. See docs/monitoring.md.
+- Performance budget for the TLS server role: `max-handshake-bytes` and
+  `max-handshake-ms` in `server:` turn on the check `server.performance`.
+  Size is what an OpenSSL 3.5 client reads during the handshake (the
+  server's whole flight, ML-DSA chains included); time is the median of 50
+  full handshakes from a Go client, with the classical X25519 time for
+  comparison. New Go peer mode `-bench N`. Examples
+  `perf-good-mldsa-leaf`, `perf-broken-mldsa-chain`,
+  `perf-broken-slow-handshake`. OpenSSL probes now record the handshake byte
+  counts in the result, and `compare-base` reports when a pull request
+  changes the server's handshake size by 10% and 500 bytes or more.
+- Compliance report for auditors (action input `compliance`, e.g.
+  `cnsa2,omb` or `all`; `--compliance` and `--compliance-pdf` on the command
+  line; `checks/compliance.py` to render it from any `result.json`). Maps the
+  checks to 36 cited requirements of NSA CNSA 2.0, OMB M-26-15, NIST
+  (FIPS 203, SP 800-227, IR 8547), RFC 10024 and RFC 10042, the EU PQC
+  roadmap and the UK NCSC timelines, and marks each as evidenced, partly
+  evidenced, failed, not shown by the run, or not covered by pqassay, with a
+  "what this report does not prove" section. Written into the evidence pack
+  as Markdown, HTML, JSON and, with Chrome, PDF. The mapping is
+  `compliance/frameworks.json` with its own schema.
+- The result names each TLS role's `require-group` (`policy`).
+- gRPC examples: `python-grpc-good` (grpcio 1.86.1: hybrid by default, with
+  a key-share warning) and `python-grpc-broken-1.82` (grpcio 1.82 and older
+  accept only P-256), and a gRPC row in the support matrix.
 - SARIF 2.1.0 output (`--sarif-out`, action output `sarif-path`) and the
   action input `code-scanning`, which uploads failed and warned checks to
   GitHub code scanning as alerts on the configuration lines. In secure mode
@@ -49,6 +88,16 @@ section of a version as its release notes, so every release needs one.
 - The evidence pack recorded no pqassay version when run from the action
   (the runner leaves the action ref empty in composite actions); it now
   uses the action path like the report does.
+- A build step that crashes with SIGSEGV (exit code 139) is retried once.
+  The Swift toolchain occasionally crashed this way on loaded CI runners,
+  which turned a correct migration into an error report.
+- The pull request comment is shortened (at a line break, with open code
+  blocks and `<details>` closed) when the report exceeds GitHub's 65,536
+  character limit, instead of failing to post. The monitoring issue uses the
+  same shortening.
+- A comment that someone else started with pqassay's marker can no longer
+  keep the report off a pull request: comments written by a bot are updated
+  first, and one the token cannot edit is skipped.
 
 ## [0.1.1] - 2026-12-17
 
