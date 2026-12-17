@@ -2371,6 +2371,11 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
         environment["reference_images"] = used_images
     environment["pqassay"] = tool_version()
 
+    # The require-group policy of each TLS role, for reports that need to
+    # know what the policy checks asked for (compliance.py).
+    policy = {name: {"require_group": role.require_group}
+              for name, role in (("server", cfg.server), ("client", cfg.client))
+              if role is not None and role.require_group}
     statuses = {c.status for c in checks}
     contexts = sorted({r.context for r in (cfg.server, cfg.client, cfg.ssh_server,
                                            cfg.ssh_client, cfg.kat) if r is not None})
@@ -2388,6 +2393,7 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
         "environment": environment,
         "config_hints": hints[:15],
         "app_log_tail": app_log[-4000:],
+        **({"policy": policy} if policy else {}),
     }
 
 
@@ -2785,6 +2791,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--evidence-out", type=Path,
                     help="write an evidence pack for auditors into this directory "
                          "(evidence.md, result, report, CBOM, run metadata, SHA256SUMS)")
+    ap.add_argument("--compliance", default="",
+                    help="with --evidence-out: add a compliance report mapping the checks to "
+                         "these frameworks (comma-separated: cnsa2, omb, nist, ietf, eu, uk, "
+                         "or all)")
+    ap.add_argument("--compliance-pdf", action="store_true",
+                    help="also print the compliance report to PDF (needs Chrome or Chromium)")
     ap.add_argument("--ref-image", default="pqassay/reference:openssl-3.5")
     ap.add_argument("--legacy-image", default="pqassay/legacy:openssl-3.0")
     ap.add_argument("--app-image", default=None,
@@ -2809,6 +2821,16 @@ def main(argv: list[str] | None = None) -> int:
                     help="stop with an error report if the whole run takes longer "
                          "(default: no limit; every single step is bounded anyway)")
     args = ap.parse_args(argv)
+    args.compliance_frameworks = []
+    if args.compliance.strip():
+        import compliance  # checks/ is on sys.path when run as a script
+        if not args.evidence_out:
+            ap.error("--compliance needs --evidence-out: the report is part of the evidence pack")
+        try:
+            args.compliance_frameworks = compliance.resolve_frameworks(
+                args.compliance, compliance.load_mapping())
+        except compliance.MappingError as exc:
+            args.compliance_error = str(exc)
 
     if args.print_reference_tags:
         # "<build directory> <registry tag> [<target>]", one image per line.
@@ -2832,6 +2854,8 @@ def main(argv: list[str] | None = None) -> int:
         deadline.daemon = True
         deadline.start()
     try:
+        if getattr(args, "compliance_error", None):
+            raise ConfigError(args.compliance_error)
         cfg = load_config(args.config, args.source)
         server_image = args.app_image or f"pqassay/app-under-test:server-{run_tag}"
         client_image = (args.client_app_image
@@ -2906,7 +2930,9 @@ def write_outputs(args: argparse.Namespace, result: dict) -> None:
         args.cbom_out.write_text(json.dumps(cbom_doc, indent=2) + "\n", encoding="utf-8")
     if args.evidence_out:
         import evidence
-        evidence.write_pack(args.evidence_out, result, markdown, cbom_doc, dict(os.environ))
+        evidence.write_pack(args.evidence_out, result, markdown, cbom_doc, dict(os.environ),
+                            compliance_frameworks=getattr(args, "compliance_frameworks", None),
+                            compliance_pdf=getattr(args, "compliance_pdf", False))
     sys.stdout.write(markdown)
     sys.stdout.flush()
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY")

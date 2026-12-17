@@ -65,6 +65,23 @@ inputs:
       organization allows).
     required: false
     default: "90"
+  compliance:
+    description: >-
+      Add a compliance report to the evidence pack: the checks mapped to the
+      requirements of these frameworks, with what this run evidences, what
+      failed and what pqassay does not cover. Comma-separated: cnsa2 (NSA
+      CNSA 2.0), omb (OMB M-26-15), nist (FIPS 203, SP 800-227, NIST IR 8547),
+      ietf (RFC 10024, RFC 10042), eu (EU PQC roadmap), uk (NCSC timelines),
+      or all. Empty (the default): no compliance report. Written as
+      compliance.md, compliance.html, compliance.json and, where Chrome is
+      installed (GitHub's Ubuntu runners), compliance.pdf.
+    required: false
+    default: ""
+  compliance-pdf:
+    description: >-
+      "false": skip the PDF copy of the compliance report.
+    required: false
+    default: "true"
   github-token:
     description: >-
       Token used only to write the PR comment. Needs pull-requests write
@@ -104,6 +121,8 @@ runs:
         PQASSAY_SOURCE: ${{ inputs.source }}
         PQASSAY_COMPARE_BASE: ${{ inputs.compare-base }}
         PQASSAY_TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}
+        PQASSAY_COMPLIANCE: ${{ inputs.compliance }}
+        PQASSAY_COMPLIANCE_PDF: ${{ inputs.compliance-pdf }}
         # Recorded in the evidence pack as the pqassay version that ran.
         PQASSAY_TOOL_REPOSITORY: ${{ github.action_repository }}
         PQASSAY_TOOL_REF: ${{ github.action_ref }}
@@ -129,8 +148,15 @@ runs:
         # random, so the PR cannot print it to turn commands back on.
         stop_marker="pqassay-$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
         echo "::stop-commands::${stop_marker}"
+        compliance_args=()
+        if [ -n "$PQASSAY_COMPLIANCE" ]; then
+          compliance_args=(--compliance "$PQASSAY_COMPLIANCE")
+          if [ "$PQASSAY_COMPLIANCE_PDF" = "true" ]; then
+            compliance_args+=(--compliance-pdf)
+          fi
+        fi
         python3 "${GITHUB_ACTION_PATH}/checks/pqassay.py" \
-          --config "$PQASSAY_CONFIG" "${source_args[@]}" \
+          --config "$PQASSAY_CONFIG" "${source_args[@]}" "${compliance_args[@]}" \
           --timeout-minutes "$PQASSAY_TIMEOUT_MINUTES" \
           --json-out "$out_dir/result.json" \
           --markdown-out "$out_dir/report.md" \

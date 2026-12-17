@@ -11,6 +11,9 @@ answers them from the same run, and makes the files tamper-evident:
     cbom.json     CycloneDX 1.7 CBOM of the cryptography observed (cbom.py)
     run.json      when and where the run happened (CI metadata)
     evidence.md   the human-readable evidence record built from the above
+    compliance.*  with --compliance: the requirements of the chosen frameworks
+                  that this run evidences (compliance.py; .json, .md, .html,
+                  and .pdf where Chrome is available)
     SHA256SUMS    SHA-256 of every file above, for `sha256sum -c SHA256SUMS`
 
 evidence.md quotes only text pqassay wrote itself (check titles,
@@ -104,7 +107,7 @@ def _inventory_rows(cbom_doc: dict) -> list[str]:
 
 
 def render_evidence(result: dict, cbom_doc: dict | None, run: dict,
-                    hashes: dict[str, str]) -> str:
+                    hashes: dict[str, str], compliance_files: list[str] | None = None) -> str:
     out = ["# pqassay evidence record", ""]
     overall = result.get("overall", "error")
     facts = [("Result", OVERALL_WORDS.get(overall, overall)),
@@ -176,6 +179,11 @@ def render_evidence(result: dict, cbom_doc: dict | None, run: dict,
                     "| Algorithm | Primitive | Quantum-safe | Observed in |",
                     "| --- | --- | --- | --- |", *rows, ""]
 
+    if compliance_files:
+        out += ["## Compliance report", "",
+                "The checks above mapped to published requirements, with what they do and do "
+                "not evidence: " + ", ".join(f"`{n}`" for n in compliance_files) + ".", ""]
+
     out += ["## What this record does not show", ""]
     out += [f"- {line}" for line in LIMITATIONS]
     out.append("")
@@ -192,8 +200,13 @@ def _sha256(path: Path) -> str:
 
 
 def write_pack(directory: Path, result: dict, report_markdown: str, cbom_doc: dict | None,
-               env: dict, now: datetime | None = None) -> Path:
-    """Write the evidence pack into directory; returns the path of evidence.md."""
+               env: dict, now: datetime | None = None,
+               compliance_frameworks: list[str] | None = None,
+               compliance_pdf: bool = False) -> Path:
+    """Write the evidence pack into directory; returns the path of evidence.md.
+
+    compliance_frameworks (framework ids, see compliance.py) adds the
+    compliance report; compliance_pdf also prints it to PDF where possible."""
     directory.mkdir(parents=True, exist_ok=True)
     run = run_metadata(env, now)
     files = {"result.json": json.dumps(result, indent=2) + "\n",
@@ -203,9 +216,18 @@ def write_pack(directory: Path, result: dict, report_markdown: str, cbom_doc: di
         files["cbom.json"] = json.dumps(cbom_doc, indent=2) + "\n"
     for name, text in files.items():
         (directory / name).write_text(text, encoding="utf-8")
-    hashes = {name: _sha256(directory / name) for name in files}
+    names = list(files)
+    compliance_files: list[str] = []
+    if compliance_frameworks:
+        import compliance  # checks/ is on sys.path when run as a script
+        compliance_files = compliance.write_reports(
+            directory, result, compliance_frameworks, run, cbom_doc is not None,
+            pdf=compliance_pdf)
+        names += compliance_files
+    hashes = {name: _sha256(directory / name) for name in names}
     evidence = directory / "evidence.md"
-    evidence.write_text(render_evidence(result, cbom_doc, run, hashes), encoding="utf-8")
+    evidence.write_text(render_evidence(result, cbom_doc, run, hashes, compliance_files),
+                        encoding="utf-8")
     hashes["evidence.md"] = _sha256(evidence)
     (directory / "SHA256SUMS").write_text(
         "".join(f"{digest}  {name}\n" for name, digest in sorted(hashes.items())),
