@@ -89,6 +89,27 @@ def select_shard(configs, index, count):
     return [c for c in configs if c.parent.name in mine]
 
 
+MISMATCH_DETAIL_CHARS = 2000
+
+
+def mismatch_details(result, want):
+    """What pqassay said about each check whose status differs from the
+    expected one, so a red CI log shows why (a peer's error, the
+    application's output) without rerunning the example."""
+    lines = []
+    for check in result.get("checks", []):
+        if want.get(check["id"]) == check["status"]:
+            continue
+        text = "\n".join(part for part in (check.get("summary", ""), check.get("details", ""))
+                         if part).strip()
+        if len(text) > MISMATCH_DETAIL_CHARS:
+            text = text[:MISMATCH_DETAIL_CHARS] + " ..."
+        lines.append(f"     {check['id']} is {check['status']}, expected "
+                     f"{want.get(check['id'], 'absent')}:")
+        lines += [f"       {line}" for line in text.splitlines()]
+    return lines
+
+
 def config_sections(config):
     return set(pqassay.parse_config_text(config.read_text()))
 
@@ -195,6 +216,7 @@ def main(argv=None):
             if not ok:
                 lines += [f"     expected exit={want['exit']} {want['checks']}",
                           result.get("error", "")]
+                lines += mismatch_details(result, want["checks"])
             say("\n".join(lines))
             return ok
 
