@@ -529,7 +529,7 @@
     "kotlin-spring-boot-broken-java21": [
       {
         "path": "examples/kotlin-spring-boot-broken-java21/Dockerfile",
-        "line": 21,
+        "line": 30,
         "template": "image-temurin-25",
         "new": [
           "FROM ${PQASSAY_BASE_REGISTRY}/eclipse-temurin:25-jre@sha256:<new digest>"
