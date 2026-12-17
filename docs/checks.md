@@ -227,6 +227,49 @@ affects only the clients that allow it; that is why both findings are
 warnings. Reuse of the ML-KEM half cannot happen on the server side: its
 ciphertext comes from a fresh encapsulation to the client's key.
 
+### Performance budget (optional)
+
+Post-quantum handshakes are bigger: the `X25519MLKEM768` shares add about
+2.3 KB, and an ML-DSA certificate chain adds kilobytes per certificate. Set a
+budget in the `server:` section and pqassay checks every pull request against
+it (`server.performance`, a failure when over budget):
+
+```yaml
+server:
+  port: 4433
+  max-handshake-bytes: 14000   # 500 to 1000000
+  max-handshake-ms: 50         # 0.1 to 60000
+```
+
+- **Size**: the bytes an OpenSSL 3.5 client with default settings (hybrid key
+  exchange, ML-DSA signatures accepted) reads during the handshake, which is
+  the server's whole flight: ServerHello with its key share, certificate
+  chain, CertificateVerify and Finished. Session tickets come later and are
+  not counted. 14,000 bytes keeps the flight inside a typical TCP initial
+  congestion window (10 segments, RFC 6928, about 14,600 bytes); above that,
+  clients wait an extra round trip. One ML-DSA-65 certificate next to an
+  ECDSA one comes to about 10.2 KB, an ML-DSA-65 leaf with an ML-DSA-65
+  intermediate to about 15.8 KB.
+- **Time**: the median of 50 full handshakes (no resumption, TCP connect
+  included) from a Go 1.27 client with its default, hybrid settings, run
+  after all other probes so nothing competes for the CPU. When the first run
+  is over budget, a second run is made and the faster one counts, so one
+  noisy moment on a shared CI machine does not fail the check. The report
+  also shows the 95th percentile and the median with classical `X25519`
+  only, the cost of the hybrid key exchange on that machine. The numbers
+  come from the CI machine and a local Docker network: compare them between
+  runs, not with production latency.
+
+With `compare-base` (secure mode), the report also says when a pull request
+changes the server's handshake size by at least 10% and 500 bytes, with or
+without a budget.
+
+A budget that cannot be measured is a warning, for example a time budget for
+a server the Go client cannot connect to (Go 1.27 does not accept ML-DSA
+certificates, so give such a server a classical certificate too). Examples:
+`perf-good-mldsa-leaf`, `perf-broken-mldsa-chain` and
+`perf-broken-slow-handshake`.
+
 ### Invalid hybrid key shares
 
 Real peers never send an invalid share, so these probes are built byte by

@@ -16,6 +16,8 @@ server:
   # require-signature: mldsa87           # optional ML-DSA signature policy
   # client-certificate: required         # optional; mutual TLS (see below)
   # startup-timeout: 120   # optional; seconds to wait for the port (default 30)
+  # max-handshake-bytes: 14000   # optional performance budget (docs/checks.md)
+  # max-handshake-ms: 50         # optional performance budget (docs/checks.md)
 client:                    # optional; the client role
   dockerfile: Dockerfile.client
   context: .
@@ -41,6 +43,9 @@ after its container starts; raise it for servers that take long to start,
 such as a JVM or one that loads data first. The checks themselves start only
 once the port accepts connections, so a higher value costs nothing when the
 server is quick.
+`max-handshake-bytes` and `max-handshake-ms` (TLS server role only) set a
+performance budget and turn on the check `server.performance`; see
+[Performance budget](checks.md#performance-budget-optional).
 Unknown or repeated keys are errors, with a suggestion for likely typos, so a
 misspelled option never goes unnoticed.
 
@@ -356,6 +361,12 @@ workflow run URL and GitHub's artifact retention do. Runs outside GitHub
 Actions record only the time.
 
 Locally: `python3 checks/pqassay.py --config pqassay.yml --evidence-out evidence/`.
+
+With `compliance` (for example `compliance: cnsa2,omb`, or `all`), the pack
+also holds a compliance report (`compliance.md`, `.html`, `.json` and,
+where Chrome is installed, `.pdf`): every requirement of the chosen
+frameworks with what this run evidences, what failed, and what pqassay does
+not cover. See [docs/compliance.md](compliance.md).
 
 ### Code scanning (SARIF)
 
