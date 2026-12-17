@@ -745,13 +745,16 @@ BUILD_CRASH_RETRIES = 1
 
 
 def build_image(tag: str, context: Path, dockerfile: Path | None = None,
-                target: str | None = None, build_args: dict[str, str] | None = None) -> None:
+                target: str | None = None, build_args: dict[str, str] | None = None,
+                build_contexts: dict[str, Path] | None = None) -> None:
     """docker build, retrying on registry errors, package mirror syncs and a
-    crashed build step."""
+    crashed build step. build_contexts are named contexts (docker build
+    --build-context NAME=DIR); one with a stage's name replaces that stage."""
     sync_retries = crash_retries = 0
     while True:
         try:
-            return _build_image_once(tag, context, dockerfile, target, build_args)
+            return _build_image_once(tag, context, dockerfile, target, build_args,
+                                     build_contexts)
         except InfraError as exc:
             if MIRROR_SYNC_RE.search(str(exc)) and sync_retries < MIRROR_SYNC_RETRIES:
                 sync_retries += 1
@@ -766,7 +769,8 @@ def build_image(tag: str, context: Path, dockerfile: Path | None = None,
 
 
 def _build_image_once(tag: str, context: Path, dockerfile: Path | None,
-                      target: str | None, build_args: dict[str, str] | None = None) -> None:
+                      target: str | None, build_args: dict[str, str] | None = None,
+                      build_contexts: dict[str, Path] | None = None) -> None:
     """docker build, retrying with another base registry on registry errors."""
     started = time.monotonic()
     log(f"building {tag} from {context}")
@@ -780,6 +784,8 @@ def _build_image_once(tag: str, context: Path, dockerfile: Path | None,
             args += ["--target", target]
         for key, value in (build_args or {}).items():
             args += ["--build-arg", f"{key}={value}"]
+        for name, path in (build_contexts or {}).items():
+            args += ["--build-context", f"{name}={path}"]
         args.append(str(context))
         try:
             docker(*args, timeout=900)
