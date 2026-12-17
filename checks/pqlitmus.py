@@ -5,7 +5,8 @@ Builds the application under test from its pqlitmus.yml, starts it in an
 isolated Docker network and runs TLS handshakes against it from reference
 peers:
 
-  * OpenSSL 3.5 (reference/openssl-3.5), which supports X25519MLKEM768
+  * OpenSSL 3.5 LTS (reference/openssl-3.5), built from the upstream release,
+    which supports X25519MLKEM768
   * OpenSSL 3.0 (reference/legacy), which has no post-quantum key exchange
 
 `ssh-server:` and `ssh-client:` sections add SSH key exchange checks against
@@ -161,6 +162,14 @@ SERVER_PEER_PROFILES = [
             "curves: X25519 was not approved for FIPS 140 before SP 800-186 (2023), and "
             "many validated modules still lack it. A server whose only classical group is "
             "X25519 locks them out."),
+    PeerProfile(
+        id="go-split-clienthello", image="go-tls", expects="hybrid",
+        label="Go crypto/tls client, ClientHello in two TCP segments",
+        args=("-split-first-write", "200"),
+        why="A hybrid ClientHello is about 1.5 KB (1.8 KB from Chrome), so on real networks "
+            "it often arrives in two TCP segments. Servers, proxies and SNI routers that "
+            "expect the whole ClientHello from one read drop these clients (tldr.fail). "
+            "This client sends its first 200 bytes, pauses 200 ms, then sends the rest."),
     PeerProfile(
         id="rustls-default", image="rustls", expects="hybrid",
         label="rustls client, default settings (aws-lc-rs)",
@@ -599,9 +608,23 @@ def ensure_reference_image(name: str, local_tag: str, allow_pull: bool) -> None:
     build_image(local_tag, REPO_ROOT / "reference" / image.directory, target=image.target)
 
 
+# Image label naming the upstream release tag a reference image was built
+# from (reference/openssl-3.5); images from distribution packages have none.
+UPSTREAM_TAG_LABEL = "io.pqlitmus.upstream-tag"
+
+
 def openssl_version(image: str) -> str:
+    """`openssl version` of an image, e.g. "OpenSSL 3.5.10 1 Dec 2026", plus
+    the upstream tag it was built from when the image carries one."""
     proc = docker("run", "--rm", "--network", "none", image, "version", timeout=60)
-    return proc.stdout.strip()
+    version = proc.stdout.strip()
+    inspect = docker("image", "inspect", "--format",
+                     f'{{{{index .Config.Labels "{UPSTREAM_TAG_LABEL}"}}}}', image,
+                     timeout=60, check=False)
+    tag = inspect.stdout.strip() if inspect.returncode == 0 else ""
+    if tag and tag != "<no value>":
+        version += f" (built from upstream tag {tag})"
+    return version
 
 
 # --------------------------------------------------------------------------
@@ -1181,6 +1204,95 @@ def check_keyshare_preference(p: Probe, strict: bool = False,
     return CheckResult("server.keyshare-preference", title, status, summary, details, asdict(p))
 
 
+SHARE_MODES = ("valid", "bad-coefficient", "short")
+SHARE_MODE_TEXT = {
+    "bad-coefficient": "an ML-KEM encapsulation key with a coefficient of 4095 (not below "
+                       "q = 3329), which FIPS 203 requires an implementation to reject",
+    "short": "a key share one byte too short (1215 instead of 1216 bytes)",
+}
+
+
+def run_hybrid_share_probes(network: str, host: str, port: int) -> tuple[Probe, dict]:
+    """Hand-built ClientHellos with a valid and two invalid X25519MLKEM768
+    shares (reference/go-tls/hybridshare.go). Returns the probe for the
+    report and the parsed answer per mode."""
+    def one(mode: str) -> tuple[str, dict, str]:
+        proc = docker("run", "--rm", "--network", network, "--cap-drop", "ALL",
+                      "--security-opt", "no-new-privileges", "--read-only",
+                      peer_image_tag("go-tls"), "-connect", f"{host}:{port}",
+                      "-servername", host, "-hybrid-share", mode,
+                      timeout=PROBE_TIMEOUT_S, check=False)
+        out = proc.stdout + proc.stderr
+        line = next((ln for ln in reversed(out.splitlines()) if ln.startswith("{")), "")
+        try:
+            data = json.loads(line) if line else {}
+        except json.JSONDecodeError:
+            data = {}
+        return mode, data if isinstance(data, dict) else {}, out.strip()
+
+    with ThreadPoolExecutor(max_workers=len(SHARE_MODES)) as pool:
+        results = list(pool.map(one, SHARE_MODES))
+    probe = Probe(peer="go-hybrid-share", peer_args=["-hybrid-share", "valid|bad-coefficient|short"])
+    probe.peer_desc = ("hand-built TLS 1.3 ClientHello offering only "
+                       f"{HYBRID_GROUP} (Go, reference/go-tls/hybridshare.go)")
+    probe.raw_tail = "\n".join(out for _, _, out in results)[-4000:]
+    answers = {mode: data for mode, data, _ in results}
+    probe.peer_version = answers.get("valid", {}).get("peer", "")
+    return probe, answers
+
+
+def _share_answer(data: dict) -> str:
+    response = data.get("response") or "no answer"
+    if response == "alert":
+        return f"alert {data.get('alert', '')}".strip()
+    if response in ("server_hello", "hello_retry_request"):
+        return f"{response.replace('_', ' ')} selecting {data.get('group') or 'an unknown group'}"
+    return response
+
+
+def check_hybrid_share_validation(probe: Probe, answers: dict, strict: bool = False) -> CheckResult:
+    """Run only when the server accepts HYBRID_GROUP: invalid hybrid key
+    shares must end the handshake (RFC 8446 4.2.8, FIPS 203 7.2)."""
+    title = "Server: Rejects invalid hybrid key shares"
+    control = answers.get("valid", {})
+    accepted = [m for m in SHARE_MODES[1:]
+                if answers.get(m, {}).get("response") in ("server_hello", "hello_retry_request")]
+    if control.get("response") != "server_hello" or control.get("group") != HYBRID_GROUP:
+        status = "fail" if strict else "warn"
+        summary = ("Inconclusive: the server did not accept pqlitmus's hand-built ClientHello "
+                   f"with a valid share ({_share_answer(control)}).")
+        details = ("The server completes handshakes with real clients, but answered the "
+                   "minimal ClientHello this probe builds differently, so the answers to the "
+                   "invalid shares cannot be judged. Please report this as a pqlitmus issue.")
+        probe.errors.append(f"valid share: {_share_answer(control)}")
+    elif accepted:
+        status = "fail" if strict else "warn"
+        what = "; ".join(f"{SHARE_MODE_TEXT[m]}: {_share_answer(answers[m])}" for m in accepted)
+        summary = (f"The server continued the handshake after an invalid {HYBRID_GROUP} key "
+                   f"share ({', '.join(accepted)}).")
+        details = (f"pqlitmus sent ClientHellos that offer only {HYBRID_GROUP}. The server "
+                   f"answered {what}. RFC 8446 (section 4.2.8) and the hybrid ML-KEM "
+                   "specification require the server to abort with an alert, and FIPS 203 "
+                   "requires the encapsulation key check; a server that goes on uses input "
+                   "it should have rejected. Real clients do not send such shares, so this "
+                   "does not break interoperability; it shows that the TLS stack does not "
+                   "validate the hybrid share. "
+                   + ("This repository sets 'strict: true', so it is a failure." if strict else
+                      "It is a warning; set 'strict: true' in pqlitmus.yml to fail on it.")
+                   + " Update the TLS library, or report it to its maintainers.")
+        for m in accepted:
+            probe.errors.append(f"{m} share: {_share_answer(answers[m])}")
+    else:
+        status = "pass"
+        summary = ("Invalid hybrid key shares end the handshake ("
+                   + "; ".join(f"{m}: {_share_answer(answers.get(m, {}))}"
+                               for m in SHARE_MODES[1:]) + ").")
+        details = ""
+    probe.handshake_ok = False
+    return CheckResult("server.hybrid-share-validation", title, status, summary, details,
+                       asdict(probe))
+
+
 def check_peer(profile: PeerProfile, p: Probe, policy_group: str | None = None) -> CheckResult:
     """Judge one peer matrix handshake against what the profile expects.
 
@@ -1462,6 +1574,10 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
             cert_fallback = run_probe(network, ref_image, "reference", host, role.port,
                                       ["-sigalgs", CLASSICAL_SIGALGS])
         log(f"server role: OpenSSL probes finished in {time.monotonic() - started:.1f}s")
+        # Invalid hybrid shares only mean something for a server that
+        # accepts the hybrid group at all.
+        share_check = (run_hybrid_share_probes(network, host, role.port)
+                       if interop.handshake_ok else None)
         started = time.monotonic()
         # The peers are independent of each other: run them concurrently.
         with ThreadPoolExecutor(max_workers=4) as pool:
@@ -1477,6 +1593,8 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
     checks = [check_interop(interop), check_fallback(fallback),
               check_downgrade(downgrade, has_hybrid),
               check_keyshare_preference(keyshare, strict, has_hybrid)]
+    if share_check is not None:
+        checks.append(check_hybrid_share_validation(*share_check, strict))
     if policy is not None:
         checks.append(check_policy_group(role.require_group, *policy))
     if cert_fallback is not None:

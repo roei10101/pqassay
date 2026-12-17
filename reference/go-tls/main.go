@@ -18,6 +18,12 @@
 //	{"peer": "...", "ok": true, "version": "TLSv1.3", "group": "X25519MLKEM768",
 //	 "cipher": "...", "hello_retry_request": false, "error": ""}
 //
+// With -split-first-write N (client mode), the first write on the connection,
+// which is the ClientHello, goes out as two TCP segments: the first N bytes,
+// then the rest after a pause. Real hybrid ClientHellos (about 1.5 KB and
+// more) often arrive in two segments; a server or proxy that expects the
+// whole ClientHello from one read fails on them (see tldr.fail).
+//
 // In client mode the certificate is not verified, like `openssl s_client`
 // without -verify_return_error: pqlitmus judges key exchange, not the
 // certificate.
@@ -169,7 +175,17 @@ func main() {
 	serverName := flag.String("servername", "", "SNI host name (default: the host of -connect)")
 	groups := flag.String("groups", "", "colon-separated groups to offer, in order (default: Go's defaults)")
 	timeout := flag.Duration("timeout", 10*time.Second, "connect and handshake timeout")
+	splitAt := flag.Int("split-first-write", 0, "client mode: send the ClientHello as two TCP segments, the first this many bytes")
+	share := flag.String("hybrid-share", "", "client mode: send one hand-built ClientHello with a valid, bad-coefficient or short X25519MLKEM768 share and report the answer (see hybridshare.go)")
 	flag.Parse()
+
+	if *share != "" {
+		name := *serverName
+		if name == "" {
+			name, _, _ = net.SplitHostPort(*connect)
+		}
+		os.Exit(runHybridShare(*connect, name, *share, *timeout))
+	}
 
 	if *accept != 0 {
 		var curves []tls.CurveID
@@ -207,13 +223,42 @@ func main() {
 	}
 
 	dialer := &net.Dialer{Timeout: *timeout}
-	conn, err := tls.DialWithDialer(dialer, "tcp", *connect, cfg)
+	raw, err := dialer.Dial("tcp", *connect)
 	if err != nil {
 		res.Error = err.Error()
 		return
 	}
+	raw.SetDeadline(time.Now().Add(*timeout))
+	conn := tls.Client(&splitConn{Conn: raw, at: *splitAt, pause: 200 * time.Millisecond}, cfg)
 	defer conn.Close()
+	if err := conn.Handshake(); err != nil {
+		res.Error = err.Error()
+		return
+	}
 	describe(conn.ConnectionState(), &res)
+}
+
+// splitConn sends its first Write in two parts, with a pause in between, so
+// they reach the server as separate TCP segments (Go sets TCP_NODELAY).
+type splitConn struct {
+	net.Conn
+	at    int
+	pause time.Duration
+	done  bool
+}
+
+func (c *splitConn) Write(b []byte) (int, error) {
+	if c.done || c.at <= 0 || len(b) <= c.at {
+		return c.Conn.Write(b)
+	}
+	c.done = true
+	n, err := c.Conn.Write(b[:c.at])
+	if err != nil {
+		return n, err
+	}
+	time.Sleep(c.pause)
+	m, err := c.Conn.Write(b[c.at:])
+	return n + m, err
 }
 
 func init() {

@@ -8,10 +8,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 import ecosystem_watch as ew  # noqa: E402
 
 PINS = {"go": "1.27.5", "x-crypto": "0.62.0", "rustls": "0.23.49", "java27": "27.0.1.1_4",
-        "java21": "21.0.13.1_2", "libssh": "0.12.2", "boringssl": "a" * 40}
+        "java21": "21.0.13.1_2", "libssh": "0.12.2", "boringssl": "a" * 40,
+        "openssl": "3.5.6"}
 
 
-def feeds(go="1.27.5", crypto="0.62.0", rustls="0.23.49", boring="a" * 40):
+def feeds(go="1.27.5", crypto="0.62.0", rustls="0.23.49", boring="a" * 40, openssl35="3.5.6"):
     def get(url):
         if url.endswith("toolchain/@v/list"):
             return (f"v0.0.1-go1.27.4.linux-amd64\nv0.0.1-go{go}.linux-amd64\n"
@@ -29,7 +30,8 @@ def feeds(go="1.27.5", crypto="0.62.0", rustls="0.23.49", boring="a" * 40):
             return [{"name": "libssh-0.12.2"}, {"name": "libssh-0.11.5"}, {"name": "stable-0.12"}]
         if "openssl/openssl" in url:
             return [{"tag_name": "openssl-4.0.0-alpha1", "prerelease": True},
-                    {"tag_name": "openssl-3.6.1"}, {"tag_name": "openssl-3.5.6"}]
+                    {"tag_name": "openssl-3.6.1"}, {"tag_name": f"openssl-{openssl35}"},
+                    {"tag_name": "openssl-3.5.5"}]
         if "openssh-portable" in url:
             return [{"name": "V_10_2_P1"}, {"name": "V_9_9_P2"}, {"name": "V_10_3"}]
         if "mkj/dropbear" in url:
@@ -56,13 +58,14 @@ class EcosystemWatchTest(unittest.TestCase):
         self.assertEqual(rows["Go (crypto/tls, ssh-relay)"].status, "current")
         self.assertEqual(rows["Java 27 (Temurin)"].status, "current")  # 27.0.1.1_4 > 27.0.1_5
         self.assertEqual(rows["BoringSSL"].status, "current")
-        self.assertEqual(rows["OpenSSL (upstream)"].latest, "3.6.1")
-        self.assertEqual(rows["OpenSSL (upstream)"].status, "info")
+        self.assertEqual(rows["OpenSSL 3.5 LTS"].status, "current")  # 3.6.1 is another series
+        self.assertEqual(rows["OpenSSL (newest series)"].latest, "3.6.1")
+        self.assertEqual(rows["OpenSSL (newest series)"].status, "info")
         self.assertEqual(rows["OpenSSH (upstream)"].latest, "10.2.1")
         self.assertEqual(rows["Dropbear (upstream)"].latest, "2025.89")
 
     def test_updates(self):
-        rows = self.rows(go="1.28.0", rustls="0.23.50", boring="b" * 40)
+        rows = self.rows(go="1.28.0", rustls="0.23.50", boring="b" * 40, openssl35="3.5.10")
         self.assertEqual(rows["Go (crypto/tls, ssh-relay)"].latest, "1.28.0")
         self.assertEqual(rows["Go (crypto/tls, ssh-relay)"].status, "update")
         self.assertEqual(rows["rustls"].status, "update")
@@ -70,7 +73,9 @@ class EcosystemWatchTest(unittest.TestCase):
         self.assertEqual(rows["Java 21 LTS (Temurin)"].status, "update")  # 21.0.14_7
         self.assertEqual(rows["libssh"].status, "current")
         text = ew.render(list(rows.values()))
-        self.assertIn("4 update(s) available.", text)
+        self.assertEqual(rows["OpenSSL 3.5 LTS"].latest, "3.5.10")
+        self.assertEqual(rows["OpenSSL 3.5 LTS"].status, "update")
+        self.assertIn("5 update(s) available.", text)
         self.assertIn("| BoringSSL | aaaaaaaaaaaa | bbbbbbbbbbbb |", text)
 
     def test_one_failing_feed_does_not_hide_the_others(self):
