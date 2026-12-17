@@ -9,6 +9,15 @@ section of a version as its release notes, so every release needs one.
 
 ### Added
 
+- Reverse proxy in the path: an `upstream:` section in pqassay.yml describes
+  the application behind a TLS-terminating proxy. pqassay starts it next to
+  the proxy (the `server:` section) and the new check
+  `server.proxy-forwarding` sends an HTTP request through the proxy over a
+  hybrid handshake; a gateway error (502, 503, 504) fails it and the report
+  quotes the proxy's upstream log lines. Examples `proxy-good` and
+  `proxy-broken-upstream-groups` (nginx with
+  `proxy_ssl_conf_command Groups X25519:P-256` in front of an application
+  that accepts only `X25519MLKEM768`).
 - docs/ai-agents.md: gating post-quantum migrations written by AI coding
   agents (required check in secure mode, CODEOWNERS on the gate, an
   instruction-file snippet) and the mistakes that pass local tests, each

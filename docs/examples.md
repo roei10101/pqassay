@@ -52,6 +52,15 @@ the setting that most often undoes the migration:
 | `traefik-broken-curve-preferences` | `curvePreferences: [CurveP256, X25519]` | interop and downgrade fail |
 | `traefik-broken-pq-only` | `minVersion: VersionTLS13` and `curvePreferences: [X25519MLKEM768]`, which is what Traefik's own start-up warning recommends | fallback fails: clients without post-quantum support are locked out |
 
+A reverse proxy in front of the application (`upstream:` in pqassay.yml):
+nginx terminates TLS for clients and forwards each request over TLS to an
+application that was migrated to accept only `X25519MLKEM768`:
+
+| Example | Proxy's upstream TLS setting | Expected |
+| --- | --- | --- |
+| `proxy-good` | none: OpenSSL 3.5 defaults offer `X25519MLKEM768` upstream | all pass |
+| `proxy-broken-upstream-groups` | `proxy_ssl_conf_command Groups X25519:P-256` | every check of the proxy itself passes; proxy forwarding fails with 502 Bad Gateway |
+
 Client role:
 
 | Example | Client groups (OpenSSL syntax) | Expected |
