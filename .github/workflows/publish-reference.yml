@@ -15,6 +15,11 @@ on:
 permissions:
   contents: read
   packages: write
+  # Build provenance for every image this run pushes (actions/attest signs
+  # it with the workflow's OIDC identity and stores it in the repository's
+  # attestations).
+  id-token: write
+  attestations: write
 
 jobs:
   publish:
@@ -28,7 +33,11 @@ jobs:
           ACTOR: ${{ github.actor }}
         run: echo "$TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
       - name: Build and push images that are not published yet
+        id: push
+        env:
+          SUBJECTS: ${{ runner.temp }}/reference-subjects.txt
         run: |
+          : > "$SUBJECTS"
           # Each line: <build directory> <registry tag> [<Dockerfile target>]
           python3 checks/pqlitmus.py --print-reference-tags | while read -r dir tag target; do
             if docker manifest inspect "$tag" >/dev/null 2>&1; then
@@ -37,4 +46,24 @@ jobs:
             fi
             docker build --tag "$tag" ${target:+--target "$target"} "reference/$dir"
             docker push "$tag"
+            # The registry digest of what was just pushed, as
+            # ghcr.io/<owner>/pqlitmus/<name>@sha256:<hex>. The subject name
+            # is the repository without the tag, as attestations expect.
+            ref=$(docker image inspect --format '{{index .RepoDigests 0}}' "$tag")
+            echo "${ref#*@sha256:}  ${tag%:*}" >> "$SUBJECTS"
           done
+          if [ -s "$SUBJECTS" ]; then
+            echo "Attesting:"; cat "$SUBJECTS"
+            echo "subjects=$SUBJECTS" >> "$GITHUB_OUTPUT"
+          fi
+      # Only images built in this run are attested: an image that was already
+      # published got its attestation from the run that pushed it. The
+      # attestation is kept by GitHub, not pushed to GHCR (push-to-registry
+      # takes a single subject), and no storage record is created, since
+      # those exist only for organization-owned repositories.
+      - name: Attest build provenance
+        if: steps.push.outputs.subjects != ''
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: ${{ steps.push.outputs.subjects }}
+          create-storage-record: false
