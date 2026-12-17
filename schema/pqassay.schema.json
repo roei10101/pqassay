@@ -34,6 +34,10 @@
     "kat": {
       "$ref": "#/$defs/clientRole",
       "description": "A known-answer test harness for the code under test. The container reads one JSON request per line on stdin (ML-KEM-768 keygen, encaps and decaps, X25519) and writes one JSON response per line on stdout; it runs without network. See docs/checks.md (Known-answer tests) for the request format."
+    },
+    "endpoint": {
+      "$ref": "#/$defs/endpoint",
+      "description": "Monitor mode: a live TLS server to check instead of an application built from source (docs/monitoring.md). Cannot be combined with the other sections."
     }
   },
   "$defs": {
@@ -93,7 +97,31 @@
         "port": {"$ref": "#/$defs/serverRole/properties/port"},
         "require-group": {"$ref": "#/$defs/requireGroup"},
         "require-signature": {"$ref": "#/$defs/requireSignature"},
-        "startup-timeout": {"$ref": "#/$defs/startupTimeout"}
+        "startup-timeout": {"$ref": "#/$defs/startupTimeout"},
+        "max-handshake-bytes": {
+          "description": "Performance budget: most bytes the server may send during a full handshake with an OpenSSL 3.5 client (check server.performance).",
+          "type": "integer", "minimum": 500, "maximum": 1000000
+        },
+        "max-handshake-ms": {
+          "description": "Performance budget: highest median time in milliseconds for a full handshake from a Go client on the test machine (check server.performance).",
+          "type": "number", "minimum": 0.1, "maximum": 60000
+        }
+      }
+    },
+    "endpoint": {
+      "type": "object",
+      "required": ["host"],
+      "additionalProperties": false,
+      "properties": {
+        "host": {
+          "description": "DNS name or IPv4 address of the server; also sent as SNI.",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9.-]*$"
+        },
+        "port": {"type": "integer", "minimum": 1, "maximum": 65535, "default": 443},
+        "require-group": {"$ref": "#/$defs/requireGroup"},
+        "max-handshake-bytes": {"$ref": "#/$defs/tlsServerRole/properties/max-handshake-bytes"},
+        "max-handshake-ms": {"$ref": "#/$defs/tlsServerRole/properties/max-handshake-ms"}
       }
     },
     "tlsClientRole": {
