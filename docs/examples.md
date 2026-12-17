@@ -158,6 +158,8 @@ the migration goes wrong in that stack (summary per stack in
 | `kotlin-spring-boot-good-java25-openssl` | the same service with Tomcat terminating TLS through OpenSSL 3.5 (`tomcat-coyote-ffm`, Java 22+), independent of SunJSSE | all pass, without the SunJSSE warnings |
 | `python-paramiko-client-good` | paramiko 5.1 SSH client with cryptography 51 | all pass |
 | `python-paramiko-client-broken-old-cryptography` | paramiko 5.1, but the lock file still pins cryptography 47 (no ML-KEM); paramiko then drops the hybrid without any error | interop and downgrade fail, Go and Dropbear 2025 fall back to `curve25519` |
+| `rust-russh-client-good` | Rust SSH client on russh 0.66.2 with default features: `mlkem768x25519-sha256` first (from 0.54.6 and 0.55) | all pass |
+| `rust-russh-client-broken-default-features` | the same client with `default-features = false` and the `ring` backend: the default `kex-mlkem` feature is gone and the client offers only `curve25519-sha256` | interop and downgrade fail |
 
 Known-answer test harnesses (Go standard library, with one deliberate bug
 each):
