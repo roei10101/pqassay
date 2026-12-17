@@ -775,7 +775,8 @@ class ReportEscapingTest(unittest.TestCase):
 class ReproduceCommandTest(unittest.TestCase):
     def setUp(self):
         self.saved = {k: os.environ.pop(k, None)
-                      for k in ("GITHUB_ACTION_REPOSITORY", "GITHUB_ACTION_REF")}
+                      for k in ("GITHUB_ACTION_REPOSITORY", "GITHUB_ACTION_REF",
+                                "GITHUB_ACTION_PATH")}
 
     def tearDown(self):
         for k, v in self.saved.items():
@@ -783,9 +784,10 @@ class ReproduceCommandTest(unittest.TestCase):
             if v is not None:
                 os.environ[k] = v
 
-    def test_default_points_at_main(self):
+    def test_default_points_at_the_latest_release(self):
         cmd = pqassay.reproduce_command(Path("examples/demo/pqassay.yml"))
-        self.assertIn(f"--branch main https://github.com/{pqassay.TOOL_REPOSITORY} ", cmd)
+        self.assertIn(f"--branch v{pqassay.TOOL_VERSION} "
+                      f"https://github.com/{pqassay.TOOL_REPOSITORY} ", cmd)
         self.assertTrue(cmd.endswith("--config examples/demo/pqassay.yml"))
 
     def test_uses_the_action_ref_and_quotes_odd_paths(self):
@@ -802,7 +804,14 @@ class ReproduceCommandTest(unittest.TestCase):
         cmd = pqassay.reproduce_command(Path("pqassay.yml"))
         self.assertNotIn("evil", cmd)
         self.assertNotIn("rm -rf", cmd)
-        self.assertIn("--branch main", cmd)
+        self.assertIn(f"--branch v{pqassay.TOOL_VERSION}", cmd)
+
+    def test_composite_action_falls_back_to_the_action_path(self):
+        # Inside composite action steps the runner leaves the ref variables
+        # empty; the action path still names repository and ref.
+        os.environ["GITHUB_ACTION_PATH"] = "/home/runner/work/_actions/roei10101/pqassay/v0"
+        cmd = pqassay.reproduce_command(Path("pqassay.yml"))
+        self.assertIn("--branch v0 https://github.com/roei10101/pqassay ", cmd)
 
     def test_report_includes_the_commands(self):
         result = {"overall": "error", "scope": "test", "checks": [], "error": "boom",
@@ -1398,6 +1407,18 @@ class ToolVersionTest(unittest.TestCase):
                                           "GITHUB_ACTION_REF": "x; rm -rf /"}):
             self.assertEqual(pqassay.tool_version(), "local checkout")
 
+    def test_action_path_fallback(self):
+        from unittest import mock
+        env = {"GITHUB_ACTION_REPOSITORY": "", "GITHUB_ACTION_REF": ""}
+        for path, want in (
+                ("/home/runner/work/_actions/roei10101/pqassay/v0", "roei10101/pqassay@v0"),
+                ("/r/_actions/a/b/feature/x", "a/b@feature/x"),
+                ("/r/_actions/a/b", "local checkout"),
+                ("/home/runner/work/repo/repo", "local checkout"),
+                ("/r/_actions/a/b/x;rm", "local checkout")):
+            with mock.patch.dict(os.environ, {**env, "GITHUB_ACTION_PATH": path}):
+                self.assertEqual(pqassay.tool_version(), want, path)
+
 
 class DocsVersionTest(unittest.TestCase):
     def test_clone_commands_use_the_latest_release(self):
@@ -1410,3 +1431,4 @@ class DocsVersionTest(unittest.TestCase):
                               r"roei10101/pqassay", (ROOT / doc).read_text())
             self.assertTrue(tags, doc)
             self.assertEqual(set(tags), {f"v{versions[0]}"}, doc)
+        self.assertEqual(pqassay.TOOL_VERSION, versions[0])
