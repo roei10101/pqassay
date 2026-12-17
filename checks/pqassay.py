@@ -2250,13 +2250,15 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
                 log_text, "--- upstream ---",
                 (behind_logs.stdout + behind_logs.stderr).strip()]))
     finally:
-        docker("rm", "--force", app, behind, check=False)
+        docker("rm", "--force", app, *([behind] if upstream is not None else []),
+               check=False)
         docker("network", "rm", network, check=False)
     return checks, log_text
 
 
-# Status line of an HTTP/1.x response, as s_client prints what it received.
-HTTP_STATUS_RE = re.compile(r"HTTP/1\.[01] (\d{3})[^\r\n]*")
+# Status line of an HTTP/1.x response: s_client prints what it received
+# after the session summary, so the line starts with the response itself.
+HTTP_STATUS_RE = re.compile(r"^HTTP/1\.[01] (\d{3})[^\r\n]*", re.M)
 # What a reverse proxy answers when it cannot get a response from upstream.
 GATEWAY_ERRORS = {502: "Bad Gateway", 503: "Service Unavailable", 504: "Gateway Timeout"}
 
@@ -2274,11 +2276,15 @@ def run_forwarding_probe(network: str, ref_image: str, host: str, port: int,
         "-groups", HYBRID_GROUP, "-ign_eof",
         timeout=PROBE_TIMEOUT_S, stdin=request,
     )
-    # The status line is read from stdout alone: stderr lines can interleave
-    # with the response.
     parse_s_client(proc.stdout + "\n" + proc.stderr, probe)
-    m = HTTP_STATUS_RE.search(proc.stdout)
-    return probe, (m.group(0).strip() if m else None)
+    # stdout alone: stderr lines can interleave with the response.
+    return probe, http_status_line(proc.stdout)
+
+
+def http_status_line(s_client_stdout: str) -> str | None:
+    """The first HTTP status line in s_client's output, without line end."""
+    m = HTTP_STATUS_RE.search(s_client_stdout)
+    return m.group(0).strip() if m else None
 
 
 def upstream_log_lines(log_text: str, limit: int = 3) -> list[str]:

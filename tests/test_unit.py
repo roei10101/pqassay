@@ -1570,12 +1570,22 @@ class ProxyForwardingTest(unittest.TestCase):
     def outcome(self, stdout, handshake=True, log=None):
         p = probe_from_fixture("s_client-3.5-hybrid-ok.txt" if handshake
                                else "s_client-3.0-handshake-failure.txt")
-        m = pqassay.HTTP_STATUS_RE.search(stdout)
-        return pqassay.check_proxy_forwarding(p, m.group(0).strip() if m else None,
+        return pqassay.check_proxy_forwarding(p, pqassay.http_status_line(stdout),
                                               self.upstream(), log)
 
+    def test_status_line_from_real_s_client_output(self):
+        # Recorded with examples/proxy-good and proxy-broken-upstream-groups.
+        for name, line in (("s_client-3.5-proxy-200.txt", "HTTP/1.1 200 ok"),
+                           ("s_client-3.5-proxy-502.txt", "HTTP/1.1 502 Bad Gateway")):
+            text = (FIXTURES / name).read_text()
+            self.assertEqual(pqassay.http_status_line(text), line, name)
+            p = probe_from_fixture(name)
+            self.assertEqual((p.handshake_ok, p.group), (True, "X25519MLKEM768"), name)
+        # Only a line that starts with the status counts, not text inside one.
+        self.assertIsNone(pqassay.http_status_line("subject=CN=HTTP/1.1 200 ok\n"))
+
     def test_pass_on_an_answer_from_the_application(self):
-        c = self.outcome("---\nread R BLOCK\nHTTP/1.1 200 ok\r\nContent-Type: text/html\r\n")
+        c = self.outcome((FIXTURES / "s_client-3.5-proxy-200.txt").read_text())
         self.assertEqual((c.id, c.status), ("server.proxy-forwarding", "pass"))
         self.assertIn('"HTTP/1.1 200 ok" from app:9443', c.summary)
         self.assertEqual(c.probe["http_status"], "HTTP/1.1 200 ok")
@@ -1588,6 +1598,8 @@ class ProxyForwardingTest(unittest.TestCase):
             "2026/12/17 [error] SSL_do_handshake() failed (SSL: error:0A000410) "
             "while SSL handshaking to upstream, client: 172.22.0.4\n")
         self.assertEqual(len(log), 1)
+        c = self.outcome((FIXTURES / "s_client-3.5-proxy-502.txt").read_text(), log=log)
+        self.assertEqual(c.status, "fail")
         for code in ("502 Bad Gateway", "503 Service Unavailable", "504 Gateway Timeout"):
             c = self.outcome(f"HTTP/1.1 {code}\r\nServer: nginx\r\n", log=log)
             self.assertEqual(c.status, "fail", code)
