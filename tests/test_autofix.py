@@ -88,6 +88,27 @@ class ExampleChangesTest(InRepo):
                     self.assertEqual(autofix.find_changes_in_file(path, path.name, templates,
                                                                   prefer), [])
 
+    def test_a_prebuilt_image_role_is_left_alone(self):
+        # image: has no source in the checkout to change; the built role of
+        # the same configuration still gets its fix, and verification copies
+        # and relocates only the built role.
+        from dataclasses import replace
+        cfg = example_config("nginx-broken-old-curves")
+        cfg = replace(cfg, client=pqassay.RoleConfig(dockerfile=None, context=None,
+                                                     image="prebuilt/client:1"))
+        changes = autofix.find_changes(cfg, failed_result(
+            EXAMPLES["nginx-broken-old-curves"]["checks"]))
+        self.assertEqual([c.path for c in changes],
+                         ["examples/nginx-broken-old-curves/nginx.conf"])
+        with tempfile.TemporaryDirectory() as tmp:
+            autofix._copy_sources(cfg, Path(tmp))
+            moved = autofix._relocate(cfg, Path(tmp))
+            copied = Path(tmp) / "examples" / "nginx-broken-old-curves"
+            self.assertEqual(moved.server.context, copied)
+            self.assertTrue((copied / "nginx.conf").is_file())
+        self.assertEqual(moved.client.image, "prebuilt/client:1")
+        self.assertIsNone(moved.client.context)
+
     def test_patch_applies_and_matches_changes(self):
         cfg = example_config("nginx-broken-old-curves")
         changes = autofix.find_changes(cfg, failed_result(

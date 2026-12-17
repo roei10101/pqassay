@@ -592,6 +592,8 @@ def find_changes(cfg: "pqassay.Config", result: dict) -> list[Change]:
     changes: list[Change] = []
     seen: set[tuple[str, int]] = set()
     for role, templates in roles:
+        if role.context is None:
+            continue  # a prebuilt image (image:): no source in the checkout to change
         for path in _source_files(role.context):
             try:
                 rel = path.relative_to(cfg.source_root).as_posix()
@@ -647,8 +649,10 @@ def _copy_sources(cfg: "pqassay.Config", dst: Path) -> None:
     """Copy what the builds use (each role's build context and Dockerfile) to
     the same relative paths under dst. Symlinks are copied as links, never
     followed; .git is left out."""
+    # Roles with a prebuilt image (image:) have nothing to copy; the re-run
+    # tests the same image again.
     roles = [r for r in (cfg.server, cfg.client, cfg.ssh_server, cfg.ssh_client, cfg.kat)
-             if r is not None]
+             if r is not None and r.context is not None]
     copied: list[Path] = []
     for context in sorted({r.context for r in roles}, key=lambda p: len(p.parts)):
         if any(pqassay._inside(context, done) for done in copied):
@@ -665,8 +669,8 @@ def _copy_sources(cfg: "pqassay.Config", dst: Path) -> None:
 
 def _relocate(cfg: "pqassay.Config", new_root: Path) -> "pqassay.Config":
     def move(role):
-        if role is None:
-            return None
+        if role is None or role.context is None:
+            return role
         return replace(role, context=new_root / role.context.relative_to(cfg.source_root),
                        dockerfile=new_root / role.dockerfile.relative_to(cfg.source_root))
     return replace(cfg, source_root=new_root, server=move(cfg.server), client=move(cfg.client),
