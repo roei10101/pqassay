@@ -1406,6 +1406,37 @@ def check_cert_fallback(p: Probe, pq_signature: str | None) -> CheckResult:
     return CheckResult("server.cert-fallback", title, status, summary, details, asdict(p))
 
 
+# NIST security categories (FIPS 203 section 8, FIPS 204 section 4) of the
+# post-quantum parameter sets, for the parameter level in every result.
+MLKEM_CATEGORIES = {"512": 1, "768": 3, "1024": 5}
+MLDSA_CATEGORIES = {"44": 2, "65": 3, "87": 5}
+MLKEM_NAME_RE = re.compile(r"mlkem(512|768|1024)", re.IGNORECASE)
+MLDSA_NAME_RE = re.compile(r"ml-?dsa-?(44|65|87)", re.IGNORECASE)
+
+
+def parameter_level(probe: dict) -> str | None:
+    """The post-quantum parameter sets a completed handshake used, e.g.
+    "ML-KEM-768 (NIST category 3), ML-DSA-65 (NIST category 3)", or
+    "classical key exchange (X25519)". None when there was no handshake."""
+    if probe.get("role") == "kat" or not probe.get("handshake_ok"):
+        return None
+    group = probe.get("group")
+    if not group:
+        return None
+    parts = []
+    kem = MLKEM_NAME_RE.search(group)
+    if kem:
+        parts.append(f"ML-KEM-{kem.group(1)} (NIST category {MLKEM_CATEGORIES[kem.group(1)]})")
+    elif "sntrup761" in group:
+        parts.append("sntrup761 (not a NIST parameter set)")
+    else:
+        parts.append(f"classical key exchange ({group})")
+    dsa = MLDSA_NAME_RE.search(probe.get("signature") or "")
+    if dsa:
+        parts.append(f"ML-DSA-{dsa.group(1)} (NIST category {MLDSA_CATEGORIES[dsa.group(1)]})")
+    return ", ".join(parts)
+
+
 def _blame_mldsa_only_certificate(checks: list[CheckResult]) -> None:
     """Point failed handshakes at the certificate when the server has only an
     ML-DSA one, so they are not read as key exchange problems."""
@@ -2678,7 +2709,7 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
         "scope": "MVP 0: " + "; ".join(scope),
         "strict": cfg.strict,
         "overall": "fail" if "fail" in statuses else "pass",
-        "checks": [asdict(c) for c in checks],
+        "checks": [{**asdict(c), "level": parameter_level(c.probe)} for c in checks],
         "environment": environment,
         "config_hints": hints[:15],
         "app_log_tail": app_log[-4000:],
@@ -2992,8 +3023,8 @@ def render_markdown(result: dict) -> str:
 
     changes = comparison.get("changes", {}) if comparison else {}
     if changes:
-        out += ["| Check | Result | Base branch | What happened |",
-                "| --- | --- | --- | --- |"]
+        out += ["| Check | Result | Base branch | Parameters | What happened |",
+                "| --- | --- | --- | --- | --- |"]
         for c in result["checks"]:
             entry = changes.get(c["id"], {})
             before = ICONS.get(entry.get("base"), "not run")
@@ -3004,11 +3035,12 @@ def render_markdown(result: dict) -> str:
                 note += GROUP_CHANGE_NOTES[entry["group_change"]].format(
                     _md_text(entry["head_group"]))
             out.append(f"| {c['title']} | {ICONS[c['status']]}{note} | {before} | "
-                       f"{c['summary']} |")
+                       f"{c.get('level') or '-'} | {c['summary']} |")
     else:
-        out += ["| Check | Result | What happened |", "| --- | --- | --- |"]
+        out += ["| Check | Result | Parameters | What happened |", "| --- | --- | --- | --- |"]
         for c in result["checks"]:
-            out.append(f"| {c['title']} | {ICONS[c['status']]} | {c['summary']} |")
+            out.append(f"| {c['title']} | {ICONS[c['status']]} | {c.get('level') or '-'} | "
+                       f"{c['summary']} |")
     out.append("")
 
     problems = [c for c in result["checks"] if c["status"] != "pass"]

@@ -620,7 +620,7 @@ class CompareBaseTest(unittest.TestCase):
         head["comparison"] = pqassay.compare_results(head, base)
         report = pqassay.render_markdown(head)
         self.assertIn("this PR introduces 1 new failure(s), fixes 1 failure(s).", report)
-        self.assertIn("| Check | Result | Base branch | What happened |", report)
+        self.assertIn("| Check | Result | Base branch | Parameters | What happened |", report)
         self.assertIn("(fixed by this PR)", report)
         self.assertIn("(new in this PR)", report)
 
