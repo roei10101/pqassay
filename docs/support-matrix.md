@@ -31,6 +31,7 @@ not test every release in between, the row says which ones we tested.
 | PHP (mod_php on Apache httpd, or behind nginx) | Apache `mod_ssl` or nginx, with the system OpenSSL | `php:8.5-apache` (trixie, OpenSSL 3.5.9); `-bookworm` has 3.0.22 | bookworm tags; `SSLOpenSSLConfCmd Curves ...` | `php-apache-*` |
 | Ruby on Puma (Rails, Sinatra, Rack) | Puma's MiniSSL on the system OpenSSL | `ruby:4.0` (trixie, OpenSSL 3.5.10); bookworm images have 3.0 | bookworm images; Puma has no group setting | `ruby-puma-*` |
 | Elixir and Erlang (Phoenix with Bandit or Cowboy, Plug, Ranch) | Erlang/OTP `ssl` | OTP 29 (ssl 11.7 and later). OTP 28.5 implements and enables it but ranks it last, so most clients still get `x25519` | OTP 28; a `supported_groups` list. Plug's `cipher_suite: :strong` only sets `eccs` and does not affect TLS 1.3 | `elixir-ssl-*` |
+| Swift on SwiftNIO (Vapor, Hummingbird) | BoringSSL bundled in swift-nio-ssl | swift-nio-ssl 2.39.1 (tested version) with `curves` left unset | a `curves` list without `.x25519_MLKEM768` | `swift-nio-*` |
 | C and C++ on OpenSSL (including Boost.Asio) | OpenSSL | OpenSSL 3.5 | `SSL_CTX_set1_groups_list` with a pre-PQC list; OpenSSL 3.0 base images | baseline and `broken-*` examples |
 
 ## Web servers and proxies
@@ -72,8 +73,8 @@ PHP, Ruby, .NET, and Tomcat on OpenSSL) neither warning appears.
 
 ## Not covered yet
 
-- **Swift (SwiftNIO SSL)**, **C++ frameworks other than plain OpenSSL**,
-  **Ktor/Netty with netty-tcnative**: not tested yet. pqassay checks them
+- **C++ frameworks other than plain OpenSSL** and **Ktor/Netty with
+  netty-tcnative**: not tested yet. pqassay checks them
   like any other image; there is just no example or verified version row.
 - **Windows Server and IIS (SChannel)**: pqassay runs Linux containers
   only.
