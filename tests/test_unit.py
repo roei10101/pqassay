@@ -985,3 +985,36 @@ class PolicyGroupTest(unittest.TestCase):
         check = pqlitmus.check_peer(profile, probe, self.REQ)
         self.assertEqual(check.status, "pass")
         self.assertIn("the group the policy requires", check.summary)
+
+
+class HybridShareValidationTest(unittest.TestCase):
+    def answers(self, bad="alert", short="alert", valid=None):
+        def a(resp):
+            if resp == "alert":
+                return {"response": "alert", "alert": "illegal_parameter"}
+            if resp == "server_hello":
+                return {"response": "server_hello", "group": "X25519MLKEM768"}
+            return {"response": resp}
+        return {"valid": valid or a("server_hello"), "bad-coefficient": a(bad), "short": a(short)}
+
+    def check(self, answers, strict=False):
+        probe = pqlitmus.Probe(peer="go-hybrid-share", peer_args=[])
+        return pqlitmus.check_hybrid_share_validation(probe, answers, strict)
+
+    def test_rejected(self):
+        c = self.check(self.answers())
+        self.assertEqual(c.status, "pass")
+        self.assertIn("bad-coefficient: alert illegal_parameter", c.summary)
+        self.assertEqual(self.check(self.answers(bad="closed")).status, "pass")
+
+    def test_accepted_short_share_warns_or_fails_with_strict(self):
+        c = self.check(self.answers(short="server_hello"))
+        self.assertEqual(c.status, "warn")
+        self.assertIn("(short)", c.summary)
+        self.assertIn("one byte too short", c.details)
+        self.assertEqual(self.check(self.answers(short="server_hello"), strict=True).status, "fail")
+
+    def test_inconclusive_without_a_working_control(self):
+        c = self.check(self.answers(valid={"response": "alert", "alert": "decode_error"}))
+        self.assertEqual(c.status, "warn")
+        self.assertIn("Inconclusive", c.summary)
