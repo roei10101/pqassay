@@ -15,6 +15,7 @@ server:
   # require-group: SecP384r1MLKEM1024   # optional policy group (docs/checks.md)
   # require-signature: mldsa87           # optional ML-DSA signature policy
   # client-certificate: required         # optional; mutual TLS (see below)
+  # quic-port: 4433        # optional; UDP port of an HTTP/3 (QUIC) listener
   # startup-timeout: 120   # optional; seconds to wait for the port (default 30)
 client:                    # optional; the client role
   dockerfile: Dockerfile.client

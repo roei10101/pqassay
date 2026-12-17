@@ -50,6 +50,8 @@ the setting that most often undoes the migration:
 | `envoy-broken-ecdh-curves` | Envoy 1.40 with `ecdh_curves: [X25519, P-256]` | interop and downgrade fail |
 | `caddy-good` | Caddy 2.11, no `curves`: Caddy's own defaults are `x25519mlkem768`, `x25519`, `secp256r1` since 2.10 | all pass |
 | `caddy-broken-curves` | `curves x25519 secp256r1 secp384r1` in the `tls` block | interop and downgrade fail |
+| `caddy-good/pqassay.quic.yml` | the same Caddy, also checked over QUIC (`quic-port: 8443`; Caddy serves HTTP/3 on the same port) | all pass, including the three QUIC checks |
+| `caddy-broken-curves/pqassay.quic.yml` | the same broken Caddy over QUIC | QUIC interop and QUIC downgrade fail too: Caddy uses one TLS config for TCP and QUIC |
 | `traefik-good` | Traefik 3.8, no `curvePreferences`: Go's defaults apply | all pass |
 | `traefik-broken-curve-preferences` | `curvePreferences: [CurveP256, X25519]` | interop and downgrade fail |
 | `traefik-broken-pq-only` | `minVersion: VersionTLS13` and `curvePreferences: [X25519MLKEM768]`, which is what Traefik's own start-up warning recommends | fallback fails: clients without post-quantum support are locked out |
