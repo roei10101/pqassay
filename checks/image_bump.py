@@ -63,9 +63,10 @@ def _repository(name: str) -> str:
     return name.rsplit("/", 1)[-1]
 
 
-# Official images whose runtime bundles its own TLS library, so the Debian
-# release under it does not matter for the key exchange.
-BUNDLES_OPENSSL = {"node", "deno", "bun"}
+# Images whose runtime bundles its own TLS library, so the Debian release
+# under it does not matter for the key exchange. OpenResty links its own
+# openresty-openssl3 build, not the distribution's libssl.
+BUNDLES_OPENSSL = {"node", "deno", "bun", "openresty"}
 
 
 def debian_trixie(name: str, tag: str, final: bool = True) -> str | None:
