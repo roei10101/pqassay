@@ -523,6 +523,12 @@ follows [`schema/result.schema.json`](schema/result.schema.json) and carries
 meaning, so tools can rely on it. Check ids such as `server.interop` and
 `client.fallback` are stable.
 
+When the result is `fail`, the action also adds a warning annotation to each
+line the report lists under "Where to look" (lines that look like key
+exchange configuration, at most 10), so they are marked in the pull
+request's "Files changed" view. The annotation text is pqlitmus's own; file
+names from the pull request are escaped.
+
 ## How it runs your code
 
 - Your image is built with `docker build` and started on a Docker network

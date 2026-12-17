@@ -105,6 +105,15 @@ runs:
           echo "json=$out_dir/result.json"
         } >> "$GITHUB_OUTPUT"
 
+    - name: Annotate configuration lines
+      # Runs with workflow commands on, so it prints only pqlitmus's own
+      # message; file names from the pull request are escaped (annotate.py).
+      if: ${{ steps.run.outputs.result == 'fail' }}
+      shell: bash
+      env:
+        RESULT_JSON: ${{ steps.run.outputs.json }}
+      run: python3 "${GITHUB_ACTION_PATH}/checks/annotate.py" "$RESULT_JSON"
+
     - name: Post report to the pull request
       if: ${{ inputs.comment == 'true' && github.event.pull_request.number != '' }}
       shell: bash
