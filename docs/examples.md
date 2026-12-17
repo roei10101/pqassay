@@ -97,7 +97,8 @@ SSH client role (OpenSSH clients):
 | `ssh-client-broken-ignores-errors` | `mlkem768x25519-sha256` only, always exits 0 | fallback fails despite exit code 0 |
 
 Real application stacks, each with a good migration and the most common way
-the migration goes wrong in that stack:
+the migration goes wrong in that stack (summary per stack in
+[support-matrix.md](support-matrix.md)):
 
 | Example | Stack and setting | Expected |
 | --- | --- | --- |
@@ -121,6 +122,8 @@ the migration goes wrong in that stack:
 | `deno-broken-2.4.1` | the same server on Deno 2.4.1, the last release without the hybrid (2.0.6 to 2.4.1 checked) | interop and downgrade fail |
 | `bun-good` | Bun 1.4 `Bun.serve` (BoringSSL); hybrid by default from Bun 1.4.1 (1.4.0 and 1.3 have none) | all pass |
 | `bun-broken-ecdh-curve` | a Node.js `https` server with `ecdhCurve: "X25519:prime256v1:secp384r1"` run on Bun 1.4, which honours the option (Deno ignores it) | interop and downgrade fail |
+| `swift-nio-good` | Swift 6.4 on SwiftNIO 2.106 with swift-nio-ssl 2.39 (bundled BoringSSL), `curves` unset | all pass |
+| `swift-nio-broken-curves` | the same binary with `curves` set to `x25519, secp256r1, secp384r1` from the service's configuration | interop and downgrade fail |
 | `rust-rustls-server-good` | rustls 0.23.49 server with the default aws-lc-rs provider | all pass |
 | `rust-rustls-server-broken-ring` | the same server with the ring provider (`default-features = false, features = ["ring", ...]`); ring has no ML-KEM, and rustls only flags it with a deprecation warning | interop and downgrade fail |
 | `rust-rustls-client-good` | rustls 0.23.49 client with the default aws-lc-rs provider | all pass |

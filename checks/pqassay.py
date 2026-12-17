@@ -2924,6 +2924,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--markdown-out", type=Path, help="write the Markdown report here")
     ap.add_argument("--cbom-out", type=Path,
                     help="write a CycloneDX 1.7 CBOM of the cryptography observed here")
+    ap.add_argument("--sarif-out", type=Path,
+                    help="write a SARIF 2.1.0 log of failed and warned checks here, "
+                         "for GitHub code scanning")
     ap.add_argument("--evidence-out", type=Path,
                     help="write an evidence pack for auditors into this directory "
                          "(evidence.md, result, report, CBOM, run metadata, SHA256SUMS)")
@@ -3046,9 +3049,19 @@ def write_outputs(args: argparse.Namespace, result: dict) -> None:
         cbom_doc = cbom.build_cbom(result, application)
     if args.cbom_out:
         args.cbom_out.write_text(json.dumps(cbom_doc, indent=2) + "\n", encoding="utf-8")
+    if args.sarif_out:
+        import sarif
+        args.sarif_out.write_text(json.dumps(sarif.build_sarif(
+            result, args.config.as_posix(), TOOL_VERSION), indent=2) + "\n", encoding="utf-8")
     if args.evidence_out:
         import evidence
-        evidence.write_pack(args.evidence_out, result, markdown, cbom_doc, dict(os.environ))
+        env = dict(os.environ)
+        # The action passes github.action_repository/action_ref, which are
+        # empty inside composite actions (see action_identity).
+        repo, ref = action_identity()
+        if repo and not (env.get("PQASSAY_TOOL_REPOSITORY") and env.get("PQASSAY_TOOL_REF")):
+            env["PQASSAY_TOOL_REPOSITORY"], env["PQASSAY_TOOL_REF"] = repo, ref
+        evidence.write_pack(args.evidence_out, result, markdown, cbom_doc, env)
     sys.stdout.write(markdown)
     sys.stdout.flush()
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY")

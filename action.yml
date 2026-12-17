@@ -65,6 +65,16 @@ inputs:
       organization allows).
     required: false
     default: "90"
+  code-scanning:
+    description: >-
+      "true": upload the failed and warned checks to GitHub code scanning
+      (SARIF, category "pqassay"), so they show up as alerts on the
+      configuration lines and in the repository's Security tab. Needs
+      `security-events: write` in the job's permissions; private repositories
+      need GitHub Code Security. An upload problem never changes the result.
+      Runs that ended in an error are not uploaded. See docs/usage.md.
+    required: false
+    default: "false"
   github-token:
     description: >-
       Token used only to write the PR comment. Needs pull-requests write
@@ -87,6 +97,11 @@ outputs:
       Path of a CycloneDX 1.7 CBOM listing the cryptography observed in the
       handshakes (protocols, key exchange groups, signatures) and what tested it.
     value: ${{ steps.run.outputs.cbom }}
+  sarif-path:
+    description: >-
+      Path of a SARIF 2.1.0 log of the failed and warned checks, for code
+      scanning or other SARIF viewers.
+    value: ${{ steps.run.outputs.sarif }}
   evidence-path:
     description: >-
       Directory of the evidence pack (evidence.md, result.json, report.md,
@@ -135,6 +150,7 @@ runs:
           --json-out "$out_dir/result.json" \
           --markdown-out "$out_dir/report.md" \
           --cbom-out "$out_dir/cbom.json" \
+          --sarif-out "$out_dir/results.sarif" \
           --evidence-out "$out_dir/evidence"
         code=$?
         echo "::${stop_marker}::"
@@ -149,6 +165,7 @@ runs:
           echo "report=$out_dir/report.md"
           echo "json=$out_dir/result.json"
           echo "cbom=$out_dir/cbom.json"
+          echo "sarif=$out_dir/results.sarif"
           echo "evidence=$out_dir/evidence"
         } >> "$GITHUB_OUTPUT"
 
@@ -201,6 +218,37 @@ runs:
         path: ${{ steps.run.outputs.evidence }}
         retention-days: ${{ inputs.evidence-retention-days }}
         if-no-files-found: error
+
+    - name: Choose the code scanning ref
+      id: scanning
+      if: ${{ inputs.code-scanning == 'true' && steps.run.outputs.result != 'error' }}
+      shell: bash
+      env:
+        EVENT: ${{ github.event_name }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      run: |
+        # pull_request_target runs on the base branch: without an explicit
+        # ref the alerts of the pull request would be filed against it.
+        if [ "$EVENT" = "pull_request_target" ] && [[ "$PR_NUMBER" =~ ^[0-9]+$ ]] \
+            && [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+          echo "ref=refs/pull/$PR_NUMBER/head" >> "$GITHUB_OUTPUT"
+          echo "sha=$HEAD_SHA" >> "$GITHUB_OUTPUT"
+        fi
+        echo "upload=true" >> "$GITHUB_OUTPUT"
+
+    - name: Upload to code scanning
+      if: ${{ steps.scanning.outputs.upload == 'true' }}
+      # A missing permission, a private repository without Code Security or
+      # a read-only fork token must not turn a passing gate red.
+      continue-on-error: true
+      uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+      with:
+        sarif_file: ${{ steps.run.outputs.sarif }}
+        category: pqassay
+        ref: ${{ steps.scanning.outputs.ref }}
+        sha: ${{ steps.scanning.outputs.sha }}
+        wait-for-processing: "false"
 
     - name: Set job result
       shell: bash
