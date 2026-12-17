@@ -162,6 +162,14 @@ SERVER_PEER_PROFILES = [
             "many validated modules still lack it. A server whose only classical group is "
             "X25519 locks them out."),
     PeerProfile(
+        id="go-split-clienthello", image="go-tls", expects="hybrid",
+        label="Go crypto/tls client, ClientHello in two TCP segments",
+        args=("-split-first-write", "200"),
+        why="A hybrid ClientHello is about 1.5 KB (1.8 KB from Chrome), so on real networks "
+            "it often arrives in two TCP segments. Servers, proxies and SNI routers that "
+            "expect the whole ClientHello from one read drop these clients (tldr.fail). "
+            "This client sends its first 200 bytes, pauses 200 ms, then sends the rest."),
+    PeerProfile(
         id="rustls-default", image="rustls", expects="hybrid",
         label="rustls client, default settings (aws-lc-rs)",
         why="rustls sends a key share for X25519MLKEM768 only, so a server without the "

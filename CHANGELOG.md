@@ -30,6 +30,10 @@ First public version. Everything below is tested by an example in
   serve a classical certificate to clients that cannot verify ML-DSA.
 - Failed runs annotate the configuration lines the report points to, so
   they are marked in the pull request's "Files changed" view.
+- Split ClientHello: a Go client sends its hybrid ClientHello in two TCP
+  segments, catching servers and proxies that expect it from one read
+  (the tldr.fail class of bugs, which hybrid ClientHellos of 1.5 KB and
+  more trigger on real networks).
 - A weekly ecosystem watch reports reference peers that have newer
   releases, so the peers stay the versions users actually run.
 - Policy groups: `require-group` in the `server:` or `client:` section (for
