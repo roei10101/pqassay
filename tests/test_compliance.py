@@ -1,0 +1,376 @@
+"""Tests for checks/compliance.py and compliance/frameworks.json."""
+
+import copy
+import fnmatch
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+import unittest.mock
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "checks"))
+import cbom  # noqa: E402
+import compliance  # noqa: E402
+import evidence  # noqa: E402
+
+MAPPING = compliance.load_mapping()
+# A server-role run shaped like examples/policy-cnsa-good (require-group
+# SecP384r1MLKEM1024, every check passing), built from the real check
+# functions with recorded peer behaviour.
+CNSA_RESULT = json.loads((ROOT / "tests" / "fixtures" / "result-policy-cnsa-good.json")
+                         .read_text(encoding="utf-8"))
+RUN = {"generated_at": "2026-12-17T15:00:00Z", "repository": "acme/web",
+       "commit": "0123abcd" * 5, "run_url": "https://github.com/acme/web/actions/runs/42"}
+
+
+def known_check_ids() -> set[str]:
+    """Every check id an example produces, plus the ids only some runs have."""
+    expected = json.loads((ROOT / "tests" / "expected.json").read_text(encoding="utf-8"))
+    ids = {cid for name, ex in expected.items() if not name.startswith("_")
+           for cid in ex.get("checks", {})}
+    return ids | {"server.cert-fallback", "kat.harness"}
+
+
+def evaluate(result, frameworks=("cnsa2", "omb", "nist", "ietf", "eu", "uk"), cbom=True):
+    report = compliance.evaluate(result, MAPPING, list(frameworks), cbom)
+    return {r["id"]: r for fw in report["frameworks"] for r in fw["requirements"]}
+
+
+def with_check(result, check_id, **changes):
+    result = copy.deepcopy(result)
+    for c in result["checks"]:
+        if c["id"] == check_id:
+            probe = changes.pop("probe", {})
+            c.update(changes)
+            c["probe"].update(probe)
+    return result
+
+
+class MappingTest(unittest.TestCase):
+    def test_references_are_consistent(self):
+        frameworks = {fw["id"]: fw for fw in MAPPING["frameworks"]}
+        docs = {d["id"]: fw["id"] for fw in MAPPING["frameworks"] for d in fw["documents"]}
+        ids = [r["id"] for r in MAPPING["requirements"]]
+        self.assertEqual(len(ids), len(set(ids)), "duplicate requirement ids")
+        for r in MAPPING["requirements"]:
+            with self.subTest(r["id"]):
+                self.assertIn(r["framework"], frameworks)
+                self.assertTrue(r["id"].startswith(r["framework"] + "."))
+                self.assertEqual(docs.get(r["document"]), r["framework"],
+                                 "document belongs to another framework")
+                if not r["evidence"]:
+                    self.assertTrue(r.get("not_covered"), "say why it is not covered")
+                    self.assertNotIn("how_to_test", r)
+                elif any(e["type"] != "context" for e in r["evidence"]):
+                    self.assertTrue(r.get("how_to_test"))
+        for fw in MAPPING["frameworks"]:
+            self.assertTrue(any(r["framework"] == fw["id"] for r in MAPPING["requirements"]))
+            for d in fw["documents"]:
+                self.assertTrue(d["url"].startswith("https://"))
+
+    def test_every_check_pattern_matches_a_real_check(self):
+        # Renamed or removed checks must not leave requirements silently
+        # without evidence.
+        known = known_check_ids()
+        for r in MAPPING["requirements"]:
+            for e in r["evidence"]:
+                for pattern in e.get("checks", []):
+                    with self.subTest(requirement=r["id"], pattern=pattern):
+                        self.assertTrue(any(fnmatch.fnmatchcase(c, pattern) for c in known))
+
+    def test_docs_list_every_requirement(self):
+        page = (ROOT / "docs" / "compliance.md").read_text(encoding="utf-8")
+        for r in MAPPING["requirements"]:
+            self.assertIn(f"| `{r['id']}` |", page)
+
+    def test_aliases_are_unique(self):
+        names = [n for fw in MAPPING["frameworks"] for n in [fw["id"], *fw.get("aliases", [])]]
+        self.assertEqual(len(names), len(set(names)))
+
+    def test_mapping_matches_its_schema(self):
+        try:
+            import jsonschema
+        except ImportError:
+            if os.environ.get("PQASSAY_REQUIRE_JSONSCHEMA"):
+                raise
+            self.skipTest("jsonschema not installed")
+        schema = json.loads((ROOT / "schema" / "compliance-mapping.schema.json").read_text())
+        jsonschema.Draft202012Validator(schema).validate(MAPPING)
+
+    def test_fixture_matches_the_result_schema(self):
+        sys.path.insert(0, str(ROOT / "tests"))
+        import schema_check
+        self.assertEqual(schema_check.validate(CNSA_RESULT), [])
+
+
+class ResolveTest(unittest.TestCase):
+    def test_ids_aliases_and_all(self):
+        self.assertEqual(compliance.resolve_frameworks("omb, CNSA-2.0", MAPPING), ["cnsa2", "omb"])
+        self.assertEqual(compliance.resolve_frameworks("all", MAPPING),
+                         [fw["id"] for fw in MAPPING["frameworks"]])
+        self.assertEqual(compliance.resolve_frameworks("", MAPPING), [])
+
+    def test_unknown_name_suggests(self):
+        with self.assertRaisesRegex(compliance.MappingError, "unknown.*'cnsa3'.*'cnsa'"):
+            compliance.resolve_frameworks("cnsa3", MAPPING)
+
+
+class EvaluateTest(unittest.TestCase):
+    def test_cnsa_with_nist_curve_hybrid_is_partial(self):
+        reqs = evaluate(CNSA_RESULT)
+        kem = reqs["cnsa2.kem-mlkem1024"]
+        self.assertEqual(kem["status"], compliance.PARTIAL)
+        self.assertIn("SecP384r1MLKEM1024", kem["evidence"][0]["note"])
+        self.assertIn("require-group: MLKEM1024", kem["how_to_test"])
+
+    def test_cnsa_with_pure_mlkem1024_is_evidenced(self):
+        result = copy.deepcopy(CNSA_RESULT)
+        result["policy"]["server"]["require_group"] = "MLKEM1024"
+        self.assertEqual(evaluate(result)["cnsa2.kem-mlkem1024"]["status"], compliance.EVIDENCED)
+
+    def test_failed_policy_check_fails_the_requirement(self):
+        result = with_check(CNSA_RESULT, "server.policy-group", status="fail",
+                            probe={"group": "X25519MLKEM768"})
+        result["policy"]["server"]["require_group"] = "MLKEM1024"
+        reqs = evaluate(result)
+        self.assertEqual(reqs["cnsa2.kem-mlkem1024"]["status"], compliance.FAILED)
+        self.assertEqual(reqs["cnsa2.web-prefer-2025"]["status"], compliance.FAILED)
+
+    def test_without_policy_the_cnsa_requirement_is_not_shown(self):
+        result = copy.deepcopy(CNSA_RESULT)
+        del result["policy"]
+        result["checks"] = [c for c in result["checks"] if c["id"] != "server.policy-group"]
+        kem = evaluate(result)["cnsa2.kem-mlkem1024"]
+        self.assertEqual(kem["status"], compliance.NOT_SHOWN)
+        self.assertEqual(kem["evidence"], [])
+        self.assertIn("X25519MLKEM768", kem["how_to_test"])
+
+    def test_old_results_carry_the_policy_group_in_the_probe(self):
+        result = copy.deepcopy(CNSA_RESULT)
+        del result["policy"]
+        self.assertEqual(compliance.policy_group(result, "server"), "SecP384r1MLKEM1024")
+        self.assertEqual(evaluate(result)["cnsa2.kem-mlkem1024"]["status"], compliance.PARTIAL)
+
+    def test_uncoverable_requirements_say_so(self):
+        reqs = evaluate(CNSA_RESULT)
+        for rid in ("cnsa2.web-exclusive-2033", "cnsa2.niap-validation",
+                    "nist.fips140-validation", "omb.crypto-agility", "ietf.ssh-input-checks"):
+            self.assertEqual(reqs[rid]["status"], compliance.NOT_COVERED, rid)
+            self.assertTrue(reqs[rid]["not_covered"])
+
+    def test_passing_server_run(self):
+        reqs = evaluate(CNSA_RESULT)
+        expect = {
+            "omb.tls13": compliance.EVIDENCED,
+            "omb.pqc-key-establishment": compliance.EVIDENCED,
+            "omb.downgrade-resistance": compliance.PARTIAL,
+            "omb.cbom": compliance.PARTIAL,
+            "omb.signatures-2031": compliance.NOT_SHOWN,
+            "omb.legacy-identification": compliance.CONTEXT,
+            "nist.encaps-key-check": compliance.EVIDENCED,
+            "nist.keygen": compliance.NOT_SHOWN,
+            "nist.parameter-strength": compliance.EVIDENCED,
+            "nist.classical-sunset": compliance.CONTEXT,
+            "ietf.tls-server-share-check": compliance.EVIDENCED,
+            "ietf.tls-client-share-check": compliance.NOT_SHOWN,
+            "ietf.ssh-mlkem-interop": compliance.NOT_SHOWN,
+            "cnsa2.tls13": compliance.PARTIAL,
+            "cnsa2.tls-aes256": compliance.PARTIAL,
+            "cnsa2.mldsa87": compliance.NOT_SHOWN,
+            "uk.no-fallback-in-use": compliance.EVIDENCED,
+            "eu.hybrid": compliance.EVIDENCED,
+        }
+        self.assertEqual({k: reqs[k]["status"] for k in expect}, expect)
+
+    def test_failure_and_warning(self):
+        failed = evaluate(with_check(CNSA_RESULT, "server.downgrade", status="fail"))
+        self.assertEqual(failed["omb.pqc-key-establishment"]["status"], compliance.FAILED)
+        self.assertEqual(failed["uk.no-fallback-in-use"]["status"], compliance.FAILED)
+        warned = evaluate(with_check(CNSA_RESULT, "server.keyshare-preference", status="warn"))
+        self.assertEqual(warned["omb.downgrade-resistance"]["status"], compliance.ATTENTION)
+
+    def test_context_never_fails(self):
+        reqs = evaluate(with_check(CNSA_RESULT, "server.fallback", status="fail"))
+        self.assertEqual(reqs["nist.classical-sunset"]["status"], compliance.CONTEXT)
+        self.assertEqual(reqs["eu.testing"]["status"], compliance.FAILED)
+
+    def test_observations_need_a_completed_handshake(self):
+        signed = with_check(CNSA_RESULT, "server.downgrade", probe={"signature": "mldsa87"})
+        reqs = evaluate(signed)
+        self.assertEqual(reqs["cnsa2.mldsa87"]["status"], compliance.PARTIAL)
+        self.assertEqual(reqs["omb.signatures-2031"]["status"], compliance.PARTIAL)
+        rows = reqs["cnsa2.mldsa87"]["evidence"][0]["results"]
+        self.assertEqual(rows[0]["observed"], "signature mldsa87")
+        failed = with_check(signed, "server.downgrade", probe={"handshake_ok": False})
+        self.assertEqual(evaluate(failed)["cnsa2.mldsa87"]["status"], compliance.NOT_SHOWN)
+
+    def test_mldsa65_is_not_cnsa(self):
+        reqs = evaluate(with_check(CNSA_RESULT, "server.downgrade",
+                                   probe={"signature": "mldsa65"}))
+        self.assertEqual(reqs["cnsa2.mldsa87"]["status"], compliance.NOT_SHOWN)
+        self.assertEqual(reqs["omb.signatures-2031"]["status"], compliance.PARTIAL)
+
+    def test_no_cbom_no_inventory_evidence(self):
+        self.assertEqual(evaluate(CNSA_RESULT, cbom=False)["omb.cbom"]["status"],
+                         compliance.NOT_SHOWN)
+
+    def test_ssh_sntrup_is_not_a_nist_algorithm(self):
+        def ssh(cid, group):
+            return {"id": cid, "title": cid, "status": "pass", "summary": "ok", "details": "",
+                    "probe": {"peer": "openssh-10", "role": "ssh-server", "handshake_ok": True,
+                              "group": group}}
+        result = {"overall": "pass", "scope": "SSH", "checks": [
+            ssh("ssh-server.downgrade", "sntrup761x25519-sha512")]}
+        reqs = evaluate(result)
+        self.assertEqual(reqs["omb.pqc-key-establishment"]["status"], compliance.NOT_SHOWN)
+        self.assertEqual(reqs["nist.parameter-strength"]["status"], compliance.NOT_SHOWN)
+        result["checks"] = [ssh("ssh-server.downgrade", "mlkem768x25519-sha256"),
+                            ssh("ssh-server.interop", "mlkem768x25519-sha256")]
+        reqs = evaluate(result)
+        self.assertEqual(reqs["omb.pqc-key-establishment"]["status"], compliance.EVIDENCED)
+        self.assertEqual(reqs["ietf.ssh-mlkem-interop"]["status"], compliance.EVIDENCED)
+        self.assertEqual(reqs["eu.hybrid"]["status"], compliance.EVIDENCED)
+
+    def test_error_run_evidences_nothing(self):
+        report = compliance.evaluate({"overall": "error", "scope": "MVP 0", "checks": []},
+                                     MAPPING, ["omb"], True)
+        statuses = {r["status"] for fw in report["frameworks"] for r in fw["requirements"]}
+        self.assertLessEqual(statuses, {compliance.NOT_SHOWN, compliance.NOT_COVERED})
+        self.assertIn("No requirement is evidenced", compliance.render_markdown(report, {}))
+
+    def test_only_selected_frameworks(self):
+        report = compliance.evaluate(CNSA_RESULT, MAPPING, ["omb"], True)
+        self.assertEqual([fw["id"] for fw in report["frameworks"]], ["omb"])
+        self.assertEqual(list(report["documents"]), ["omb-m-26-15"])
+
+
+class RenderTest(unittest.TestCase):
+    def report(self, result=CNSA_RESULT):
+        return compliance.evaluate(result, MAPPING, ["cnsa2", "omb", "nist", "ietf", "eu",
+                                                     "uk"], True)
+
+    def test_markdown_has_every_requirement_sources_and_limits(self):
+        text = compliance.render_markdown(self.report(), RUN)
+        for r in MAPPING["requirements"]:
+            self.assertIn(f"`{r['id']}`", text)
+        self.assertIn("## What this report does not prove", text)
+        self.assertIn("not a certification", text)
+        self.assertIn("M-26-15-Execution-of-the-Migration-to-Post-Quantum-Cryptography.pdf", text)
+        self.assertIn("| Commit | " + "0123abcd" * 5 + " |", text)
+
+    def test_hostile_text_is_escaped(self):
+        result = with_check(CNSA_RESULT, "server.downgrade",
+                            summary="<script>alert(1)</script> | x",
+                            probe={"signature": "mldsa87<img src=x>"})
+        run = dict(RUN, repository="<b>acme</b>", run_url="javascript:alert(1)")
+        report = self.report(result)
+        page = compliance.render_html(report, run)
+        self.assertNotIn("<script>", page)
+        self.assertNotIn("<b>acme", page)
+        self.assertNotIn('href="javascript', page)
+        self.assertNotIn("<img", page)
+        md = compliance.render_markdown(report, run)
+        self.assertNotIn("<img", md)
+        rows = [r for fw in report["frameworks"] for r in fw["requirements"]
+                if r["id"] == "omb.signatures-2031"][0]["evidence"][0]["results"]
+        self.assertEqual(rows[0]["observed"], "signature mldsa87imgsrcx")
+
+    def test_html_is_self_contained(self):
+        page = compliance.render_html(self.report(), RUN)
+        self.assertTrue(page.startswith("<!DOCTYPE html>"))
+        self.assertNotIn("<script", page)
+        self.assertNotIn("<link", page)
+        self.assertNotIn("src=", page)
+        self.assertIn('<a href="https://github.com/acme/web/actions/runs/42">', page)
+
+    @unittest.skipUnless(compliance.find_chrome(), "no Chrome or Chromium installed")
+    def test_pdf(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            html_path = Path(tmp) / "compliance.html"
+            html_path.write_text(compliance.render_html(self.report(), RUN), encoding="utf-8")
+            ok, message = compliance.render_pdf(html_path, Path(tmp) / "compliance.pdf")
+            self.assertTrue(ok, message)
+            self.assertEqual((Path(tmp) / "compliance.pdf").read_bytes()[:5], b"%PDF-")
+
+    def test_pdf_without_chrome_is_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            html_path, pdf_path = Path(tmp) / "x.html", Path(tmp) / "x.pdf"
+            html_path.write_text("<!DOCTYPE html><p>x</p>", encoding="utf-8")
+            with unittest.mock.patch.object(compliance, "find_chrome", return_value=None):
+                ok, message = compliance.render_pdf(html_path, pdf_path)
+            self.assertFalse(ok)
+            self.assertIn("no Chrome", message)
+            ok, message = compliance.render_pdf(html_path, pdf_path,
+                                                chrome="/nonexistent/chrome")
+            self.assertFalse(ok)
+            self.assertFalse(pdf_path.exists())
+
+
+class PackTest(unittest.TestCase):
+    def test_evidence_pack_includes_and_hashes_the_report(self):
+        env = {"GITHUB_REPOSITORY": "acme/web", "GITHUB_SHA": "0123abcd" * 5}
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            evidence.write_pack(d, CNSA_RESULT, "report", cbom.build_cbom(CNSA_RESULT, "acme"),
+                                env, datetime(2026, 12, 17, tzinfo=timezone.utc),
+                                compliance_frameworks=["cnsa2", "omb"])
+            sums = dict(reversed(line.split("  ")) for line in
+                        (d / "SHA256SUMS").read_text().splitlines())
+            for name in compliance.REPORT_FILES:
+                self.assertIn(name, sums)
+                self.assertEqual(sums[name], hashlib.sha256((d / name).read_bytes()).hexdigest())
+            self.assertIn("## Compliance report", (d / "evidence.md").read_text())
+            data = json.loads((d / "compliance.json").read_text())
+            self.assertEqual([fw["id"] for fw in data["frameworks"]], ["cnsa2", "omb"])
+            self.assertIn("| Commit | " + "0123abcd" * 5, (d / "compliance.md").read_text())
+
+    def test_pack_without_compliance_is_unchanged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            evidence.write_pack(Path(tmp), CNSA_RESULT, "report", None, {})
+            self.assertFalse((Path(tmp) / "compliance.md").exists())
+            self.assertNotIn("Compliance report", (Path(tmp) / "evidence.md").read_text())
+
+
+class CliTest(unittest.TestCase):
+    def test_standalone_render(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            res = Path(tmp) / "result.json"
+            res.write_text(json.dumps(CNSA_RESULT))
+            out = Path(tmp) / "out"
+            proc = subprocess.run([sys.executable, str(ROOT / "checks" / "compliance.py"),
+                                   "--result", str(res), "--frameworks", "nist",
+                                   "--out", str(out)], capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(sorted(p.name for p in out.iterdir()),
+                             sorted(compliance.REPORT_FILES))
+
+    def test_unknown_framework_is_a_configuration_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            proc = subprocess.run(
+                [sys.executable, str(ROOT / "checks" / "pqassay.py"),
+                 "--config", str(ROOT / "examples" / "good-migration" / "pqassay.yml"),
+                 "--compliance", "cnsa3", "--evidence-out", str(out / "ev"),
+                 "--json-out", str(out / "result.json"), "--no-build", "--no-pull",
+                 "--app-image", "pqassay-test/never-used"],
+                capture_output=True, text=True, timeout=60)
+            self.assertEqual(proc.returncode, 2, proc.stderr)
+            result = json.loads((out / "result.json").read_text())
+            self.assertEqual(result["overall"], "error")
+            self.assertIn("unknown compliance framework 'cnsa3'", result["error"])
+
+    def test_compliance_needs_the_evidence_pack(self):
+        proc = subprocess.run([sys.executable, str(ROOT / "checks" / "pqassay.py"),
+                               "--compliance", "all"], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("--compliance needs --evidence-out", proc.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

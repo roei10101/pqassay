@@ -344,6 +344,12 @@ Actions record only the time.
 
 Locally: `python3 checks/pqassay.py --config pqassay.yml --evidence-out evidence/`.
 
+With `compliance` (for example `compliance: cnsa2,omb`, or `all`), the pack
+also holds a compliance report (`compliance.md`, `.html`, `.json` and,
+where Chrome is installed, `.pdf`): every requirement of the chosen
+frameworks with what this run evidences, what failed, and what pqassay does
+not cover. See [docs/compliance.md](compliance.md).
+
 ### Code scanning (SARIF)
 
 Every run writes a [SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html)
