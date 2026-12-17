@@ -62,6 +62,10 @@ section of a version as its release notes, so every release needs one.
 
 ### Fixed
 
+- When the application exits during start-up, the report gives its exit
+  code and, where the output shows it, the restriction that stopped it:
+  out of memory (512 MB limit), the read-only root file system, or the
+  dropped capabilities (the official nginx image hits the last two).
 - The evidence pack recorded no pqassay version when run from the action
   (the runner leaves the action ref empty in composite actions); it now
   uses the action path like the report does.
