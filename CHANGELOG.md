@@ -30,6 +30,13 @@ First public version. Everything below is tested by an example in
   serve a classical certificate to clients that cannot verify ML-DSA.
 - Failed runs annotate the configuration lines the report points to, so
   they are marked in the pull request's "Files changed" view.
+- Invalid hybrid key shares: hand-built ClientHellos with an ML-KEM
+  encapsulation key that fails the FIPS 203 check, and with a share one
+  byte short, must end the handshake (warning; failure with `strict: true`).
+- Split ClientHello: a Go client sends its hybrid ClientHello in two TCP
+  segments, catching servers and proxies that expect it from one read
+  (the tldr.fail class of bugs, which hybrid ClientHellos of 1.5 KB and
+  more trigger on real networks).
 - A weekly ecosystem watch reports reference peers that have newer
   releases, so the peers stay the versions users actually run.
 - Policy groups: `require-group` in the `server:` or `client:` section (for
@@ -69,6 +76,9 @@ First public version. Everything below is tested by an example in
   secrets. Output from the pull request cannot inject Markdown into the
   report or issue workflow commands.
 - Prebuilt reference images on GHCR, tagged by a hash of their build files.
+- The OpenSSL 3.5 reference is built from the upstream release tarball
+  (3.5.10, SHA-256 verified) instead of the Ubuntu package, so it carries no
+  distribution patches; the report names the upstream tag it was built from.
 - Versioned JSON result (`schema/result.schema.json`) and a JSON Schema for
   `pqlitmus.yml` for editor completion; duplicate and misspelled keys are
   errors.

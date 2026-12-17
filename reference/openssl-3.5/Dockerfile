@@ -1,13 +1,24 @@
-# Reference TLS peer: OpenSSL 3.5 with native ML-KEM hybrid groups.
+# Reference TLS peer: OpenSSL 3.5 LTS built from the upstream release.
 #
-# Ubuntu 26.04 ships OpenSSL 3.5.x in its main archive. X25519MLKEM768 is
+# Built from the release tarball published by the OpenSSL project, so the
+# reference carries no distribution patches and its version is exactly the
+# upstream tag. ADD verifies the tarball against the SHA-256 that OpenSSL
+# publishes next to it (openssl-<version>.tar.gz.sha256). X25519MLKEM768 is
 # provided by the default provider; no oqs-provider is involved.
-# The base image is pinned by digest so that runs are reproducible.
-# Registry that serves the Docker official images. The digest pin below makes
-# the result identical whichever mirror is used; pqlitmus switches mirrors
-# when one is rate-limited.
+#
+# Configure options: ssl-trace is off upstream by default and pqlitmus needs
+# `s_server -trace` to see the groups a client offers; no-docs and no-tests
+# only skip work. Base images are pinned by digest so runs are reproducible.
+ARG OPENSSL_VERSION=3.5.10
+ARG OPENSSL_SHA256=809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03
+
+# Registry that serves the Docker official images. The digest pin makes the
+# result identical whichever mirror is used; pqlitmus switches mirrors when
+# one is rate-limited.
 ARG PQLITMUS_BASE_REGISTRY=mirror.gcr.io/library
-FROM ${PQLITMUS_BASE_REGISTRY}/ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+FROM ${PQLITMUS_BASE_REGISTRY}/ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS build
+ARG OPENSSL_VERSION
+ARG OPENSSL_SHA256
 
 # Acquire::Retries does not cover an index that fails its hash check while
 # the Ubuntu mirror is mid-sync ("Mirror sync in progress?"), so the whole
@@ -17,10 +28,30 @@ RUN for attempt in 1 2 3; do \
       [ "$attempt" = 3 ] && exit 1; \
       echo "apt-get update failed (attempt $attempt), retrying in 20s"; sleep 20; \
     done \
- && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends openssl \
- && rm -rf /var/lib/apt/lists/* \
- && openssl version | grep -q '^OpenSSL 3\.5\.' \
- && openssl list -kem-algorithms | grep -q 'X25519MLKEM768'
+ && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+      gcc make perl libc6-dev \
+ && rm -rf /var/lib/apt/lists/*
+ADD --checksum=sha256:${OPENSSL_SHA256} \
+    https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VERSION}/openssl-${OPENSSL_VERSION}.tar.gz \
+    /src/openssl.tar.gz
+RUN tar -xzf /src/openssl.tar.gz -C /src \
+ && cd /src/openssl-${OPENSSL_VERSION} \
+ && ./Configure --prefix=/opt/openssl --openssldir=/opt/openssl/ssl --libdir=lib \
+      enable-ssl-trace no-docs no-tests '-Wl,-rpath,/opt/openssl/lib' \
+ && make -j"$(nproc)" \
+ && make install_sw install_ssldirs \
+ && rm -rf /opt/openssl/lib/*.a /opt/openssl/include
 
-LABEL org.opencontainers.image.title="pqlitmus reference peer (OpenSSL 3.5)"
+FROM ${PQLITMUS_BASE_REGISTRY}/ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+ARG OPENSSL_VERSION
+COPY --from=build /opt/openssl /opt/openssl
+ENV PATH=/opt/openssl/bin:$PATH
+# Fail the build unless the binary is the pinned release and has the hybrid
+# group and the trace support pqlitmus relies on.
+RUN openssl version | grep -q "^OpenSSL ${OPENSSL_VERSION} " \
+ && openssl list -kem-algorithms | grep -q 'X25519MLKEM768' \
+ && openssl s_server -help 2>&1 | grep -q -- '-trace'
+
+LABEL org.opencontainers.image.title="pqlitmus reference peer (OpenSSL ${OPENSSL_VERSION})" \
+      io.pqlitmus.upstream-tag="openssl-${OPENSSL_VERSION}"
 ENTRYPOINT ["openssl"]

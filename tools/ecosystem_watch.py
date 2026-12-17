@@ -9,8 +9,9 @@ asks each project's official release feed for the newest one, and prints a
 Markdown table. Exit code 0 if everything is current, 10 if updates exist,
 and 2 if a feed could not be read (the table still lists what was checked).
 
-Components installed from Ubuntu packages (OpenSSL 3.5, OpenSSH, Dropbear,
-PuTTY) are pinned by base image digest; for them the table shows the newest
+OpenSSL is built from an upstream release and compared with the newest
+release of the same series (3.5 LTS). Components installed from Ubuntu
+packages (OpenSSH, Dropbear, PuTTY) are pinned by base image digest; for them the table shows the newest
 upstream release for information, because a new upstream release reaches
 the reference images only through a newer distribution package.
 
@@ -88,6 +89,7 @@ def pinned(root: Path = REF) -> dict[str, str]:
         "java21": _find(java, r"eclipse-temurin:(21[0-9._]+)-jdk@"),
         "libssh": _find(root / "libssh" / "Dockerfile", r"LIBSSH_TAG=libssh-(\S+)"),
         "boringssl": _find(root / "boringssl" / "Dockerfile", r"BORINGSSL_COMMIT=([0-9a-f]{40})"),
+        "openssl": _find(root / "openssl-3.5" / "Dockerfile", r"OPENSSL_VERSION=(\d+\.\d+\.\d+)"),
     }
 
 
@@ -140,10 +142,12 @@ def github_latest_tag(repo: str, pattern: str, get=http_json) -> str:
     return newest(found)
 
 
-def latest_openssl(get=http_json) -> str:
+def latest_openssl(series: str | None = None, get=http_json) -> str:
+    """Newest OpenSSL release, or the newest of one series such as "3.5"."""
     releases = get("https://api.github.com/repos/openssl/openssl/releases?per_page=30")
+    pattern = (re.escape(series) if series else r"\d+\.\d+") + r"\.\d+"
     return newest(r["tag_name"].removeprefix("openssl-") for r in releases
-                  if not r.get("prerelease") and re.fullmatch(r"openssl-\d+\.\d+\.\d+", r["tag_name"]))
+                  if not r.get("prerelease") and re.fullmatch(f"openssl-{pattern}", r["tag_name"]))
 
 
 def boringssl_head(get=http_json) -> str:
@@ -180,8 +184,10 @@ def collect(get=http_json, pins: dict[str, str] | None = None) -> list[Row]:
         ("libssh", pins["libssh"], lambda: latest_libssh(get), "reference/libssh"),
         ("BoringSSL", pins["boringssl"], lambda: boringssl_head(get),
          "reference/boringssl; no releases, newest commit on main"),
-        ("OpenSSL (upstream)", "-", lambda: latest_openssl(get),
-         "reference uses the Ubuntu 26.04 package (3.5)"),
+        ("OpenSSL 3.5 LTS", pins["openssl"], lambda: latest_openssl("3.5", get),
+         "reference/openssl-3.5, built from the upstream release"),
+        ("OpenSSL (newest series)", "-", lambda: latest_openssl(get=get),
+         "for information: the reference stays on the 3.5 LTS series"),
         ("OpenSSH (upstream)", "-", lambda: github_latest_tag(
             "openssh/openssh-portable", r"V_(\d+)_(\d+)_P(\d+)", get),
          "references use Ubuntu packages 10.2p1, 9.6p1, 8.9p1"),

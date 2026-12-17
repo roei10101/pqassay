@@ -36,15 +36,22 @@ jobs:
         run: python3 tests/run_examples.py --group "${{ matrix.group }}"
 
   mutants:
-    # The mutation corpus: 30 variants of the good server, each with one
-    # key exchange setting changed. Every variant that breaks a real client
-    # must fail, and every harmless one must pass (tests/mutants/).
+    # The mutation corpora: variants of the good server (30) and the good
+    # client (22), each with one key exchange setting changed. Every variant
+    # that breaks a real peer must fail, and every harmless one must pass
+    # (tests/mutants/).
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        corpus: [server, client]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Run the mutation corpus
-        run: python3 tests/run_mutants.py --markdown-out "$RUNNER_TEMP/mutants.md"
+        run: >-
+          python3 tests/run_mutants.py --corpus "${{ matrix.corpus }}"
+          --markdown-out "$RUNNER_TEMP/mutants.md"
       - name: Publish the confusion matrix
         if: always()
         run: cat "$RUNNER_TEMP/mutants.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
