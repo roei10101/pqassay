@@ -9,6 +9,12 @@ section of a version as its release notes, so every release needs one.
 
 ### Added
 
+- Known-answer controls before every TLS server run (server role and monitor
+  mode): each client pqassay uses connects to a migrated and a
+  classical-only reference server first, and a wrong answer makes the run
+  inconclusive (`inconclusive:` error, exit code 2) instead of passing or
+  failing the application.
+
 - docs/ai-agents.md: gating post-quantum migrations written by AI coding
   agents (required check in secure mode, CODEOWNERS on the gate, an
   instruction-file snippet) and the mistakes that pass local tests, each
