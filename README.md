@@ -642,6 +642,10 @@ the migration goes wrong in that stack:
 | `go-net-http-broken-curve-preferences` | Go, `CurvePreferences: []tls.CurveID{tls.CurveP256, tls.X25519}` left over from older hardening | interop and downgrade fail |
 | `python-ssl-good` | Python 3.15 `ssl` server, default groups | all pass |
 | `python-ssl-broken-ecdh-curve` | Python, `ctx.set_ecdh_curve("prime256v1")` | interop and downgrade fail |
+| `node-https-good` | Node.js 24 LTS `https` server (bundled OpenSSL 3.5.10), default `ecdhCurve` | all pass |
+| `node-https-broken-ecdh-curve` | Node.js, `ecdhCurve: "X25519:prime256v1:secp384r1"` (a pre-PQC hardening line) | interop and downgrade fail |
+| `node-tls-client-good` | Node.js 24 `tls.connect`, default `ecdhCurve` | all pass |
+| `node-tls-client-broken-ecdh-curve` | Node.js client, `ecdhCurve: "X25519:prime256v1:secp384r1"` | interop and downgrade fail |
 | `java-https-good` | Java 27 `HttpsServer`, default SunJSSE groups | passes with a key-share preference warning: SunJSSE accepts a client's first `X25519` key share instead of asking for the hybrid |
 | `java-https-broken-named-groups` | Java, `-Djdk.tls.namedGroups=x25519,secp256r1,secp384r1` | interop and downgrade fail |
 | `python-paramiko-client-good` | paramiko 5.1 SSH client with cryptography 51 | all pass |
