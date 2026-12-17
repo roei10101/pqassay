@@ -146,6 +146,17 @@ from the reference server's protocol trace (`openssl s_server -trace`). The
 client's exit code must agree with it: a client that exits 0 without a
 completed handshake fails, so swallowed errors are caught.
 
+A HelloRetryRequest is named in the result in both roles: a check that passes
+only after one says "after a HelloRetryRequest (one extra round trip)" and
+explains why the first ClientHello was not enough. The client-role hybrid
+preference check also tells two causes of a classical result apart: a group
+list with a classical group first, and a list with `X25519MLKEM768` first
+whose first ClientHello still carries only a classical key share (OpenSSL
+`X25519MLKEM768:*X25519:P-256`). Servers that follow the client's order and
+avoid the extra round trip, such as an OpenSSL server with one tuple or a
+Java 27 server, accept that classical share (example:
+`client-broken-classical-keyshare`).
+
 ### Session resumption and key share freshness
 
 The other checks each make one connection. This one makes two from one
