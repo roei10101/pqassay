@@ -128,6 +128,8 @@ def main(argv=None):
         ap.error(str(exc))
     expected = {k: v for k, v in json.loads((ROOT / "tests" / "expected.json").read_text()).items()
                 if not k.startswith("_")}
+    # Examples whose fix (checks/autofix.py) is verified end to end here.
+    fix_expected = json.loads((ROOT / "tests" / "autofix_expected.json").read_text())["verify"]
     configs = sorted((ROOT / "examples").glob("*/pqassay*.yml"))
     # These checks cover the whole set in every group, so no job can miss
     # an example that no group would run.
@@ -182,6 +184,7 @@ def main(argv=None):
             cbom_out = out.with_suffix(".cbom.json")
             sarif_out = out.with_suffix(".sarif")
             run_started = time.monotonic()
+            fix_args = ["--suggest-fixes"] if name in fix_expected else []
             proc = subprocess.run(
                 [sys.executable, str(RUNNER), "--no-build",
                  "--config", str(config),
@@ -189,7 +192,7 @@ def main(argv=None):
                  "--ssh-image-prefix", SSH_PREFIX,
                  "--app-image", f"pqassay-example/{config.parent.name}",
                  "--json-out", str(out), "--cbom-out", str(cbom_out),
-                 "--sarif-out", str(sarif_out)],
+                 "--sarif-out", str(sarif_out), *fix_args],
                 capture_output=True, text=True)
             result = json.loads(out.read_text())
             got = {c["id"]: c["status"] for c in result["checks"]}
@@ -200,8 +203,15 @@ def main(argv=None):
             schema_errors += [f"SARIF {e}" for e in sarif_check.validate(
                 json.loads(sarif_out.read_text()))]
             ok = proc.returncode == want["exit"] and got == want["checks"] and not schema_errors
+            fix_note = ""
+            if name in fix_expected:
+                fix_status = (result.get("fixes") or {}).get("status")
+                fix_note = f" fix={fix_status}"
+                if fix_status != fix_expected[name]:
+                    ok = False
+                    fix_note += f" (expected {fix_expected[name]})"
             lines = [f"{'ok  ' if ok else 'FAIL'} {name} ({time.monotonic() - run_started:.0f}s): "
-                     f"exit={proc.returncode} {got}"]
+                     f"exit={proc.returncode}{fix_note} {got}"]
             lines += [f"     schema: {err}" for err in schema_errors]
             if not ok:
                 lines += [f"     expected exit={want['exit']} {want['checks']}",
