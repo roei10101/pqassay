@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create or update the pqlitmus report comment on a pull request.
+"""Create or update the pqassay report comment on a pull request.
 
 Reads the Markdown report, finds an earlier comment by this tool (by the
 hidden marker on its first line) and edits it, or creates a new comment.
@@ -17,10 +17,11 @@ import sys
 import urllib.error
 import urllib.request
 
-MARKER = "<!-- pqlitmus-report -->"
-# Comments written before the project was renamed from pqproof; they are
-# updated in place instead of leaving a stale report next to a new one.
-LEGACY_MARKERS = ("<!-- pqproof-report -->",)
+MARKER = "<!-- pqassay-report -->"
+# Comments written before the project was renamed (from pqproof, then from
+# pqlitmus) are updated in place instead of leaving a stale report next to a
+# new one.
+LEGACY_MARKERS = ("<!-- pqproof-report -->", "<!-- pqlitmus-report -->")
 
 
 def api(method, url, token, body=None):
@@ -29,14 +30,14 @@ def api(method, url, token, body=None):
         "Authorization": f"Bearer {token}",
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": "pqlitmus-action",
+        "User-Agent": "pqassay-action",
     })
     with urllib.request.urlopen(req, timeout=30) as resp:
         return json.loads(resp.read() or b"null")
 
 
 def find_comment(base, repo, pr, token):
-    """The earlier pqlitmus comment on the pull request, or None."""
+    """The earlier pqassay comment on the pull request, or None."""
     page = 1
     while True:
         comments = api("GET", f"{base}/repos/{repo}/issues/{pr}/comments"
@@ -50,15 +51,15 @@ def find_comment(base, repo, pr, token):
 
 
 def upsert_comment(base, repo, pr, token, body):
-    """Edit the pull request's pqlitmus comment, or create it. Returns its URL."""
+    """Edit the pull request's pqassay comment, or create it. Returns its URL."""
     existing = find_comment(base, repo, pr, token)
     if existing:
         api("PATCH", f"{base}/repos/{repo}/issues/comments/{existing['id']}",
             token, {"body": body})
-        print(f"pqlitmus: updated comment {existing['html_url']}")
+        print(f"pqassay: updated comment {existing['html_url']}")
         return existing["html_url"]
     created = api("POST", f"{base}/repos/{repo}/issues/{pr}/comments", token, {"body": body})
-    print(f"pqlitmus: created comment {created['html_url']}")
+    print(f"pqassay: created comment {created['html_url']}")
     return created["html_url"]
 
 
@@ -72,18 +73,18 @@ def main():
     pr = os.environ.get("PR_NUMBER", "")
     base = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
     if not (token and repo and pr.isdigit()):
-        print("::notice::pqlitmus: not a pull request run, skipping the PR comment")
+        print("::notice::pqassay: not a pull request run, skipping the PR comment")
         return 0
 
     try:
         upsert_comment(base, repo, pr, token, body)
     except urllib.error.HTTPError as exc:
-        print(f"::warning::pqlitmus could not write the PR comment (HTTP {exc.code}). "
+        print(f"::warning::pqassay could not write the PR comment (HTTP {exc.code}). "
               "Pull requests from forks get a read-only token; the report is in the "
               "job summary instead. To comment on them, see the fork comment "
               "workflow in docs/usage.md.")
     except urllib.error.URLError as exc:
-        print(f"::warning::pqlitmus could not reach the GitHub API: {exc.reason}")
+        print(f"::warning::pqassay could not reach the GitHub API: {exc.reason}")
     return 0
 
 

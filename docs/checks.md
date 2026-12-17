@@ -1,4 +1,4 @@
-# What pqlitmus checks
+# What pqassay checks
 
 Every check below ships with an example it must pass or catch
 ([docs/examples.md](examples.md)); the self-test runs all of them on every
@@ -24,7 +24,7 @@ Application as a server:
 | Key-share preference (warning; failure with `strict: true`) | OpenSSL 3.5 client listing `X25519` first but supporting `X25519MLKEM768` | the server still selects `X25519MLKEM768` |
 | Rejects invalid hybrid key shares (warning; failure with `strict: true`; only if interoperability passes) | hand-built ClientHellos offering only `X25519MLKEM768`: a valid share (control), an ML-KEM key with a coefficient of 4095, and a share one byte short | the server answers both invalid shares with an alert |
 
-When the interoperability check fails, pqlitmus also offers each other
+When the interoperability check fails, pqassay also offers each other
 post-quantum group OpenSSL 3.5 implements (`SecP256r1MLKEM768`,
 `SecP384r1MLKEM1024`, `MLKEM768`, `MLKEM1024`) on its own and names the ones
 the server accepts. A server that only offers a NIST-curve hybrid, for
@@ -38,7 +38,7 @@ accept the NIST-curve hybrids by default.
 ### ML-DSA certificates (application as a server)
 
 If the server signs the handshake with ML-DSA for a default OpenSSL 3.5
-client, pqlitmus adds one check:
+client, pqassay adds one check:
 
 | Check | Reference peer | Passes when |
 | --- | --- | --- |
@@ -59,7 +59,7 @@ A team whose policy needs a specific group (for example ML-KEM-1024 under a
 CNSA 2.0-style policy, or a NIST-curve hybrid in a FIPS stack) names it with
 `require-group` in the `server:` or `client:` section. Allowed values:
 `X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`, `MLKEM768`,
-`MLKEM1024`. pqlitmus then adds one check per role, and the failure names the
+`MLKEM1024`. pqassay then adds one check per role, and the failure names the
 required and the negotiated group:
 
 | Check | Reference peer | Passes when |
@@ -257,7 +257,7 @@ They do not simulate an active attacker on the network.
 A handshake with honest peers never sends an encapsulation key that fails
 the ML-KEM modulus check, a modified ciphertext that needs implicit
 rejection, or a low-order X25519 point. If your repository implements or
-wraps these primitives itself, add a `kat:` harness and pqlitmus feeds it
+wraps these primitives itself, add a `kat:` harness and pqassay feeds it
 the [Wycheproof](https://github.com/C2SP/wycheproof) test vectors
 (vendored and pinned by checksum in [`kat/vectors`](../kat/vectors/wycheproof)):
 
@@ -291,7 +291,7 @@ out of the report. The harness runs once, with no network, a read-only file
 system and no capabilities. [`examples/kat-good`](../examples/kat-good) is a
 complete harness on the Go standard library (no ML-KEM-512 there), and
 [`examples/kat-good-openssl`](../examples/kat-good-openssl) one in C on
-OpenSSL 3.5 with all three sizes. pqlitmus never computes these
+OpenSSL 3.5 with all three sizes. pqassay never computes these
 values itself: every expected value comes from the vector files.
 
 A wrong hybrid combiner (for example the wrong concatenation order or hash)

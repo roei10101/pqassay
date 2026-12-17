@@ -1,7 +1,0 @@
-# Same as pqlitmus.yml, with strict mode: warnings become failures.
-strict: true
-version: 0
-ssh-server:
-  dockerfile: Dockerfile
-  context: .
-  port: 2222

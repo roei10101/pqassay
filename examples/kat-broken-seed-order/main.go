@@ -1,7 +1,7 @@
-// kat-harness: the pqlitmus known-answer test contract, implemented with
+// kat-harness: the pqassay known-answer test contract, implemented with
 // the Go standard library (crypto/mlkem and crypto/ecdh).
 //
-// pqlitmus writes one JSON request per line on stdin and expects one JSON
+// pqassay writes one JSON request per line on stdin and expects one JSON
 // response per line on stdout, in any order, matched by "id". Byte strings
 // are lowercase hex. Requests:
 //

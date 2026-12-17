@@ -1,0 +1,10 @@
+# pqassay configuration (format version 0).
+# Paths are relative to the directory of this file.
+# require-group: the team's policy (here CNSA 2.0-style, ML-KEM-1024) needs
+# this post-quantum group; pqassay adds the check server.policy-group.
+version: 0
+server:
+  dockerfile: Dockerfile
+  context: .
+  port: 4433
+  require-group: SecP384r1MLKEM1024

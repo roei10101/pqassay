@@ -1,5 +1,5 @@
 #!/bin/sh
-# pqlitmus reference peer: PuTTY's plink behind ssh-relay.
+# pqassay reference peer: PuTTY's plink behind ssh-relay.
 #
 # PuTTY cannot log the negotiated method under its SSH name and selects key
 # exchange methods only through saved sessions, so it runs behind ssh-relay
@@ -15,7 +15,7 @@ set -eu
 case "${1:-}" in
 client)
     printf 'n\n' | exec /usr/local/bin/ssh-relay client "$2:$3" -- \
-        plink -v -ssh -no-antispoof -P '{port}' -l pqlitmus 127.0.0.1 true
+        plink -v -ssh -no-antispoof -P '{port}' -l pqassay 127.0.0.1 true
     ;;
 *)
     echo "usage: putty-probe client HOST PORT" >&2

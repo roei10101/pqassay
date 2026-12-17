@@ -14,7 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "checks"))
 
-import pqlitmus  # noqa: E402
+import pqassay  # noqa: E402
 import ssh_kex  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -90,7 +90,7 @@ class SshClientChecksTest(unittest.TestCase):
     def test_report_names_the_server_and_the_client_offer(self):
         check = ssh_kex.check_ssh_client_interop(
             probe("sshd-10-mlkem-no-match.txt", app_exit=255, args=MLKEM_ONLY))
-        report = pqlitmus.render_markdown({
+        report = pqassay.render_markdown({
             "overall": "fail", "scope": "MVP 0: SSH", "strict": False,
             "checks": [asdict(check)], "environment": {}, "config_hints": []})
         self.assertIn("- Reference server: OpenSSH 10.2 `sshd -o KexAlgorithms="

@@ -1,4 +1,4 @@
-name: pqlitmus demo
+name: pqassay demo
 
 # Runs the action from this repository on demo pull requests, in secure mode,
 # exactly as a user's repository is recommended to run it.
@@ -17,7 +17,7 @@ permissions:
   pull-requests: write
 
 jobs:
-  pqlitmus:
+  pqassay:
     # Only demo pull requests (branches named demo/...) are migrations of the
     # demo app. Other pull requests that touch demo/ would check the
     # unmigrated baseline, which is expected to fail.
@@ -33,10 +33,10 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
-          path: .pqlitmus-pr
+          path: .pqassay-pr
           persist-credentials: false
       - uses: ./
         with:
-          config: demo/pqlitmus.yml
-          source: .pqlitmus-pr
+          config: demo/pqassay.yml
+          source: .pqassay-pr
           compare-base: "true"

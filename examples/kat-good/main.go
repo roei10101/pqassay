@@ -1,7 +1,7 @@
-// kat-harness: the pqlitmus known-answer test contract, implemented with
+// kat-harness: the pqassay known-answer test contract, implemented with
 // the Go standard library (crypto/mlkem and crypto/ecdh).
 //
-// pqlitmus writes one JSON request per line on stdin and expects one JSON
+// pqassay writes one JSON request per line on stdin and expects one JSON
 // response per line on stdout, in any order, matched by "id". Byte strings
 // are lowercase hex. Requests:
 //
@@ -12,7 +12,7 @@
 //
 // and the same three ML-KEM operations for ML-KEM-1024 ("mlkem1024.*").
 // The Go standard library has no ML-KEM-512, so "mlkem512.*" requests are
-// answered as unsupported and pqlitmus leaves those checks out.
+// answered as unsupported and pqassay leaves those checks out.
 //
 // A rejected input answers {"id":"..","error":"reason"}; an operation the
 // code under test does not implement answers {"id":"..","unsupported":true}.

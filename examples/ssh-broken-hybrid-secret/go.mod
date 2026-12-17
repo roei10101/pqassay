@@ -1,4 +1,4 @@
-module pqlitmus.example/demo-ssh-server
+module pqassay.example/demo-ssh-server
 
 go 1.26.12
 

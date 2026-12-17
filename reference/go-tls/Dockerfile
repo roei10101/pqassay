@@ -6,10 +6,10 @@
 # Both images are pinned by digest so that runs are reproducible.
 
 # Registry that serves the Docker official images. The digest pins make the
-# result identical whichever mirror is used; pqlitmus switches mirrors when
+# result identical whichever mirror is used; pqassay switches mirrors when
 # one is rate-limited.
-ARG PQLITMUS_BASE_REGISTRY=mirror.gcr.io/library
-FROM ${PQLITMUS_BASE_REGISTRY}/golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb AS build
+ARG PQASSAY_BASE_REGISTRY=mirror.gcr.io/library
+FROM ${PQASSAY_BASE_REGISTRY}/golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb AS build
 WORKDIR /src
 COPY go.mod main.go hybridshare.go servershare.go ./
 RUN CGO_ENABLED=0 go build -trimpath -ldflags=-s -o /tls-probe . \
@@ -18,5 +18,5 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags=-s -o /tls-probe . \
 FROM scratch
 COPY --from=build /tls-probe /tls-probe
 USER 65534:65534
-LABEL org.opencontainers.image.title="pqlitmus reference peer (Go crypto/tls)"
+LABEL org.opencontainers.image.title="pqassay reference peer (Go crypto/tls)"
 ENTRYPOINT ["/tls-probe"]

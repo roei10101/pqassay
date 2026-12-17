@@ -1,8 +1,8 @@
-"""Validate a CBOM written by pqlitmus against the CycloneDX 1.7 schema.
+"""Validate a CBOM written by pqassay against the CycloneDX 1.7 schema.
 
 Uses the official schemas vendored in tests/vendor/cyclonedx-1.7 and the
-jsonschema package. jsonschema is not a pqlitmus dependency: where it is not
-installed, only a few structural checks run, unless PQLITMUS_REQUIRE_JSONSCHEMA
+jsonschema package. jsonschema is not a pqassay dependency: where it is not
+installed, only a few structural checks run, unless PQASSAY_REQUIRE_JSONSCHEMA
 is set (CI sets it after installing tests/requirements-schema.txt), in which
 case a missing jsonschema is an error.
 """
@@ -21,7 +21,7 @@ def _validator():
         from jsonschema import Draft7Validator, FormatChecker
         from referencing import Registry, Resource
     except ImportError:
-        if os.environ.get("PQLITMUS_REQUIRE_JSONSCHEMA"):
+        if os.environ.get("PQASSAY_REQUIRE_JSONSCHEMA"):
             raise
         return None
     registry = Registry()

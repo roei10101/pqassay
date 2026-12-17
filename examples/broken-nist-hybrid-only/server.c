@@ -1,6 +1,6 @@
 /*
  * demo-tls-server: a minimal TLS server used as the application under test
- * in pqlitmus's examples.
+ * in pqassay's examples.
  *
  * It accepts connections forever, completes a TLS handshake, sends one line
  * and closes the connection. The only part that differs between the example

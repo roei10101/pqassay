@@ -56,7 +56,7 @@ jobs:
               echo "::error::not published (or not public): $tag"
               missing=1
             fi
-          done < <(python3 checks/pqlitmus.py --print-reference-tags)
+          done < <(python3 checks/pqassay.py --print-reference-tags)
           exit "$missing"
 
   self-test:
@@ -85,7 +85,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-        run: gh release create "$TAG" --verify-tag --title "pqlitmus $TAG" --notes-file "$RUNNER_TEMP/notes.md"
+        run: gh release create "$TAG" --verify-tag --title "pqassay $TAG" --notes-file "$RUNNER_TEMP/notes.md"
       - name: Move the major tag
         env:
           MAJOR: ${{ needs.verify.outputs.major }}

@@ -1,7 +1,7 @@
-# pqlitmus
+# pqassay
 
 **A pull request gate that tests whether a post-quantum migration actually
-works.** pqlitmus builds the application from the pull request, starts it in
+works.** pqassay builds the application from the pull request, starts it in
 an isolated container, and connects to it (or lets it connect) with real TLS
 and SSH implementations: OpenSSL 3.5 and 3.0, Go, rustls, Java 27 and 21,
 BoringSSL (Chrome's TLS library), OpenSSH 10.2, 9.6 and 8.9, Dropbear, PuTTY
@@ -40,7 +40,7 @@ production, because the bugs are between two TLS stacks, not inside one:
   ([`client-broken-ignores-errors`](examples/client-broken-ignores-errors)).
 
 Scanners that inspect a deployed host see one handshake with one client.
-pqlitmus runs the whole matrix before the change is merged, whether a person
+pqassay runs the whole matrix before the change is merged, whether a person
 or an AI migration agent wrote it.
 
 ## What it checks
@@ -64,7 +64,7 @@ locally.
 
 1. Make sure your server builds with Docker and starts on its own
    ([quick start for nginx](docs/quickstart.md)).
-2. Add `pqlitmus.yml`:
+2. Add `pqassay.yml`:
 
    ```yaml
    version: 0
@@ -77,8 +77,8 @@ locally.
 3. Try it locally (Docker and Python 3.10+):
 
    ```sh
-   git clone --depth 1 https://github.com/roei10101/pqlitmus /tmp/pqlitmus
-   python3 /tmp/pqlitmus/checks/pqlitmus.py --config pqlitmus.yml
+   git clone --depth 1 https://github.com/roei10101/pqassay /tmp/pqassay
+   python3 /tmp/pqassay/checks/pqassay.py --config pqassay.yml
    ```
 
 4. Add the workflow. Secure mode (`pull_request_target`, configuration from

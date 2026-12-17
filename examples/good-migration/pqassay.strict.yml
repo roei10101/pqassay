@@ -1,0 +1,7 @@
+# Same as pqassay.yml, with strict mode: warnings become failures.
+version: 0
+strict: true
+server:
+  dockerfile: Dockerfile
+  context: .
+  port: 4433

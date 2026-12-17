@@ -1,4 +1,4 @@
-module pqlitmus.reference/go-ssh
+module pqassay.reference/go-ssh
 
 go 1.27.5
 

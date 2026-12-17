@@ -1,7 +1,7 @@
 // ssh-relay: a transparent TCP relay that records an SSH key exchange.
 //
 // Some SSH implementations, Dropbear among them, neither log the negotiated
-// key exchange method nor let it be configured. pqlitmus places this relay
+// key exchange method nor let it be configured. pqassay places this relay
 // between such a peer and the application under test. It copies every byte
 // unchanged in both directions and reads the parts of the protocol that are
 // sent in clear text before the first NEWKEYS message: the identification
@@ -185,7 +185,7 @@ func relay(client io.ReadWriter, server net.Conn, closeClient func()) report {
 }
 
 const (
-	// Whole probe; pqlitmus gives up on the container a little later.
+	// Whole probe; pqassay gives up on the container a little later.
 	timeout = 25 * time.Second
 	// Lines of command output kept in the report.
 	outputLines = 60
@@ -314,7 +314,7 @@ func runServer(listen string, args []string) report {
 	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
-	// Readiness marker for pqlitmus, on stderr so stdout stays one JSON line.
+	// Readiness marker for pqassay, on stderr so stdout stays one JSON line.
 	fmt.Fprintf(os.Stderr, "ssh-relay: listening on %s\n", listen)
 	var rep report
 	client, err := accept(ln, deadline)

@@ -1,5 +1,5 @@
 /*
- * pqlitmus reference peer: libssh.
+ * pqassay reference peer: libssh.
  *
  * Same interface and output as the Go ssh-probe (reference/go-ssh):
  *
@@ -239,7 +239,7 @@ static int run_server(unsigned int port, long timeout, const char *kex, const ch
         set_error(r, "cannot listen", ssh_get_error(bind));
         return 1;
     }
-    /* Readiness marker for pqlitmus, on stderr so stdout stays one JSON line. */
+    /* Readiness marker for pqassay, on stderr so stdout stays one JSON line. */
     fprintf(stderr, "ssh-probe: listening on port %u\n", port);
     fflush(stderr);
     ssh_bind_set_blocking(bind, 1);
@@ -274,7 +274,7 @@ static void usage(void)
 
 int main(int argc, char **argv)
 {
-    const char *kex = NULL, *hostkey = NULL, *authorized = NULL, *user = "pqlitmus";
+    const char *kex = NULL, *hostkey = NULL, *authorized = NULL, *user = "pqassay";
     const char *host = NULL;
     unsigned int port = 22;
     long timeout = 10;

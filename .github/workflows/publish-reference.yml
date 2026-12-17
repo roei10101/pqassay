@@ -2,7 +2,7 @@ name: publish reference images
 
 # Publishes the reference peer images to GHCR so that action runs can pull
 # them instead of building them. Each tag is a hash of the image's build
-# directory (see reference_image_tag in checks/pqlitmus.py), so a run only
+# directory (see reference_image_tag in checks/pqassay.py), so a run only
 # ever pulls an image built from the same Dockerfile it would build itself.
 on:
   push:
@@ -39,7 +39,7 @@ jobs:
         run: |
           : > "$SUBJECTS"
           # Each line: <build directory> <registry tag> [<Dockerfile target>]
-          python3 checks/pqlitmus.py --print-reference-tags | while read -r dir tag target; do
+          python3 checks/pqassay.py --print-reference-tags | while read -r dir tag target; do
             if docker manifest inspect "$tag" >/dev/null 2>&1; then
               echo "$tag already published"
               continue
@@ -47,7 +47,7 @@ jobs:
             docker build --tag "$tag" ${target:+--target "$target"} "reference/$dir"
             docker push "$tag"
             # The registry digest of what was just pushed, as
-            # ghcr.io/<owner>/pqlitmus/<name>@sha256:<hex>. The subject name
+            # ghcr.io/<owner>/pqassay/<name>@sha256:<hex>. The subject name
             # is the repository without the tag, as attestations expect.
             ref=$(docker image inspect --format '{{index .RepoDigests 0}}' "$tag")
             echo "${ref#*@sha256:}  ${tag%:*}" >> "$SUBJECTS"

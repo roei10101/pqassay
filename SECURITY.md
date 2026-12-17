@@ -1,6 +1,6 @@
 # Security policy
 
-pqlitmus runs untrusted code from pull requests, so security reports are
+pqassay runs untrusted code from pull requests, so security reports are
 welcome and handled first.
 
 ## Reporting a vulnerability
@@ -21,7 +21,7 @@ release of the current major version gets security fixes.
 
 ## Scope
 
-[docs/threat-model.md](docs/threat-model.md) describes what pqlitmus
+[docs/threat-model.md](docs/threat-model.md) describes what pqassay
 protects and its known limits. Reports about those limits are still
 welcome when you see a practical way to close them. Vulnerabilities in the
 reference peers themselves (OpenSSL, OpenSSH, Go, rustls, Java, BoringSSL,

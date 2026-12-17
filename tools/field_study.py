@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Field study: run pqlitmus on key exchange settings found in public configs.
+"""Field study: run pqassay on key exchange settings found in public configs.
 
 Reads a data file from tools/field-study/ (aggregated settings, no
 repository names), builds one image per distinct setting from the
@@ -10,11 +10,11 @@ ssl_ecdh_curve and ssl_prefer_server_ciphers set exactly these), runs
 the TLS server checks on each and writes a Markdown summary and the
 per-setting results as JSON.
 
-The verdicts are pqlitmus's own; this measures what pqlitmus reports on
+The verdicts are pqassay's own; this measures what pqassay reports on
 real-world settings, so the summary says which peers were in the run.
 
 Usage: python3 tools/field_study.py tools/field-study/nginx-ssl-ecdh-curve.json \
-           [--markdown-out FILE] [--json-out FILE] [--runner checks/pqlitmus.py]
+           [--markdown-out FILE] [--json-out FILE] [--runner checks/pqassay.py]
 """
 
 from __future__ import annotations
@@ -33,11 +33,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SERVER_DIR = ROOT / "tests" / "mutants" / "server"
 sys.path.insert(0, str(ROOT / "checks"))
-import pqlitmus  # noqa: E402
+import pqassay  # noqa: E402
 
-REF = "pqlitmus/reference:openssl-3.5"
-LEGACY = "pqlitmus/legacy:openssl-3.0"
-JOBS = int(os.environ.get("PQLITMUS_TEST_JOBS", "4"))
+REF = "pqassay/reference:openssl-3.5"
+LEGACY = "pqassay/legacy:openssl-3.0"
+JOBS = int(os.environ.get("PQASSAY_TEST_JOBS", "4"))
 PROTOCOLS = {"tls1.3-only": ("TLS1_3_VERSION", "0"), "tls1.2+": ("TLS1_2_VERSION", "0"),
              "no-tls1.3": ("TLS1_2_VERSION", "TLS1_2_VERSION")}
 
@@ -68,7 +68,7 @@ def build_args(cfg: dict) -> dict[str, str]:
 
 
 def classify(result: dict) -> tuple[str, dict[str, str], list[str]]:
-    """(verdict, statuses, finding keys) for one pqlitmus result."""
+    """(verdict, statuses, finding keys) for one pqassay result."""
     if result["overall"] == "error":
         return "error", {}, []
     statuses = {c["id"]: c["status"] for c in result["checks"]}
@@ -112,24 +112,24 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("data", type=Path)
     ap.add_argument("--markdown-out", type=Path)
     ap.add_argument("--json-out", type=Path)
-    ap.add_argument("--runner", default=str(ROOT / "checks" / "pqlitmus.py"),
+    ap.add_argument("--runner", default=str(ROOT / "checks" / "pqassay.py"),
                     help=argparse.SUPPRESS)  # local runs with a restricted peer set
     args = ap.parse_args(argv)
 
     data = json.loads(args.data.read_text(encoding="utf-8"))
     configs = data["configs"]
     started = time.monotonic()
-    cfg = pqlitmus.load_config(SERVER_DIR / "pqlitmus.yml")
-    for name in pqlitmus.required_reference_images(cfg):
-        tag = {"reference": REF, "legacy": LEGACY}.get(name) or pqlitmus.peer_image_tag(name)
-        pqlitmus.ensure_reference_image(name, tag, allow_pull=True)
+    cfg = pqassay.load_config(SERVER_DIR / "pqassay.yml")
+    for name in pqassay.required_reference_images(cfg):
+        tag = {"reference": REF, "legacy": LEGACY}.get(name) or pqassay.peer_image_tag(name)
+        pqassay.ensure_reference_image(name, tag, allow_pull=True)
 
     def image(i: int) -> str:
-        return f"pqlitmus-field/setting-{i}"
+        return f"pqassay-field/setting-{i}"
 
     def build(item):
         i, c = item
-        pqlitmus.build_image(image(i), SERVER_DIR, build_args=build_args(c))
+        pqassay.build_image(image(i), SERVER_DIR, build_args=build_args(c))
 
     with ThreadPoolExecutor(max_workers=JOBS) as pool:
         list(pool.map(build, enumerate(configs)))
@@ -140,7 +140,7 @@ def main(argv: list[str] | None = None) -> int:
             i, c = item
             out = Path(tmp) / f"{i}.json"
             subprocess.run([sys.executable, args.runner, "--no-build",
-                            "--config", str(SERVER_DIR / "pqlitmus.yml"),
+                            "--config", str(SERVER_DIR / "pqassay.yml"),
                             "--ref-image", REF, "--legacy-image", LEGACY,
                             "--app-image", image(i), "--json-out", str(out)],
                            capture_output=True, text=True)
@@ -153,7 +153,7 @@ def main(argv: list[str] | None = None) -> int:
         with ThreadPoolExecutor(max_workers=JOBS) as pool:
             rows = list(pool.map(run, enumerate(configs)))
 
-    peers = ["OpenSSL 3.5", "OpenSSL 3.0"] + [p.id for p in pqlitmus.SERVER_PEER_PROFILES]
+    peers = ["OpenSSL 3.5", "OpenSSL 3.0"] + [p.id for p in pqassay.SERVER_PEER_PROFILES]
     markdown = summarize(data, rows, peers, time.monotonic() - started)
     say(markdown)
     if args.markdown_out:

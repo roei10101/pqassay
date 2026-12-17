@@ -20,7 +20,7 @@ class AnnotateTest(unittest.TestCase):
             'server.c:29: #define TLS_GROUPS "X25519:P-256"',
             "conf/nginx.conf:12: ssl_ecdh_curve X25519;"]))
         self.assertEqual(len(out), 2)
-        self.assertTrue(out[0].startswith("::warning file=server.c,line=29,title=pqlitmus::"))
+        self.assertTrue(out[0].startswith("::warning file=server.c,line=29,title=pqassay::"))
         self.assertIn("1 check(s) failed (Check 0)", out[0])
         self.assertTrue(out[1].startswith("::warning file=conf/nginx.conf,line=12,"))
 

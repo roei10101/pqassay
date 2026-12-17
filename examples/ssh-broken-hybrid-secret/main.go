@@ -1,7 +1,7 @@
 // demo-ssh-server: a minimal SSH server built on golang.org/x/crypto/ssh.
 //
 // It completes the key exchange and then refuses every login, which is all
-// pqlitmus needs. The Dockerfile builds it against a patched copy of
+// pqassay needs. The Dockerfile builds it against a patched copy of
 // x/crypto (see hybrid-secret-sha3.patch) to reproduce an implementation
 // bug: the ML-KEM/X25519 hybrid secret is combined with SHA3-256 instead of
 // SHA-256 as RFC 10042 requires.

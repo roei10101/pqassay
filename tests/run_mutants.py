@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mutation corpus: does pqlitmus catch every TLS misconfiguration?
+"""Mutation corpus: does pqassay catch every TLS misconfiguration?
 
 Builds one image per mutant in tests/mutants/<corpus>/mutants.json and runs
 the TLS checks on it. The server corpus is the server of
@@ -7,7 +7,7 @@ examples/good-migration with one key exchange setting changed; the client
 corpus is the client of examples/client-good-migration, changed the same way.
 Each result is compared with what the mutant is expected to break.
 The expectations come from how the real clients behave, written down per
-mutant, not from pqlitmus's own output.
+mutant, not from pqassay's own output.
 
 Prints a confusion matrix:
   caught       expected to fail, failed
@@ -34,11 +34,11 @@ ROOT = Path(__file__).resolve().parent.parent
 MUTANTS_ROOT = ROOT / "tests" / "mutants"
 CORPORA = ("server", "client")
 sys.path.insert(0, str(ROOT / "checks"))
-import pqlitmus  # noqa: E402
+import pqassay  # noqa: E402
 
-REF = "pqlitmus/reference:openssl-3.5"
-LEGACY = "pqlitmus/legacy:openssl-3.0"
-JOBS = int(os.environ.get("PQLITMUS_TEST_JOBS", "4"))
+REF = "pqassay/reference:openssl-3.5"
+LEGACY = "pqassay/legacy:openssl-3.0"
+JOBS = int(os.environ.get("PQASSAY_TEST_JOBS", "4"))
 SETTINGS = {"groups": "TLS_GROUPS", "server_preference": "SERVER_PREFERENCE",
             "min_proto": "MIN_PROTO", "max_proto": "MAX_PROTO",
             "always_exit_zero": "ALWAYS_EXIT_ZERO"}
@@ -89,7 +89,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--corpus", choices=CORPORA, default="server",
                     help="which role's corpus to run (default: server)")
     ap.add_argument("--only", nargs="*", help="run only these mutants")
-    ap.add_argument("--runner", default=str(ROOT / "checks" / "pqlitmus.py"),
+    ap.add_argument("--runner", default=str(ROOT / "checks" / "pqassay.py"),
                     help=argparse.SUPPRESS)  # local experiments with a patched runner
     ap.add_argument("--allow-missing-checks", action="store_true",
                     help="do not require every must_* check to have run (partial peer sets)")
@@ -101,17 +101,17 @@ def main(argv: list[str] | None = None) -> int:
     if args.only:
         mutants = [m for m in mutants if m["name"] in args.only]
     started = time.monotonic()
-    cfg = pqlitmus.load_config(mutants_dir / "pqlitmus.yml")
-    for name in pqlitmus.required_reference_images(cfg):
-        tag = {"reference": REF, "legacy": LEGACY}.get(name) or pqlitmus.peer_image_tag(name)
-        pqlitmus.ensure_reference_image(name, tag, allow_pull=True)
+    cfg = pqassay.load_config(mutants_dir / "pqassay.yml")
+    for name in pqassay.required_reference_images(cfg):
+        tag = {"reference": REF, "legacy": LEGACY}.get(name) or pqassay.peer_image_tag(name)
+        pqassay.ensure_reference_image(name, tag, allow_pull=True)
 
     def image(m):
-        return f"pqlitmus-mutant/{args.corpus}-{m['name']}"
+        return f"pqassay-mutant/{args.corpus}-{m['name']}"
 
     def build(m):
         build_args = {SETTINGS[k]: str(v) for k, v in m.items() if k in SETTINGS}
-        pqlitmus.build_image(image(m), mutants_dir, build_args=build_args)
+        pqassay.build_image(image(m), mutants_dir, build_args=build_args)
 
     with ThreadPoolExecutor(max_workers=JOBS) as pool:
         list(pool.map(build, mutants))
@@ -121,7 +121,7 @@ def main(argv: list[str] | None = None) -> int:
         def run(m):
             out = Path(tmp) / f"{m['name']}.json"
             subprocess.run([sys.executable, args.runner, "--no-build",
-                            "--config", str(mutants_dir / "pqlitmus.yml"),
+                            "--config", str(mutants_dir / "pqassay.yml"),
                             "--ref-image", REF, "--legacy-image", LEGACY,
                             "--app-image", image(m),
                             "--json-out", str(out)], capture_output=True, text=True)

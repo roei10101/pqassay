@@ -1,4 +1,4 @@
-"""Unit tests for checks/pqlitmus.py that do not need Docker.
+"""Unit tests for checks/pqassay.py that do not need Docker.
 
 Run with: python3 -m unittest discover -s tests
 """
@@ -12,14 +12,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "checks"))
 
-import pqlitmus  # noqa: E402
+import pqassay  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 
 def probe_from_fixture(name, peer="reference", args=()):
-    p = pqlitmus.Probe(peer=peer, peer_args=list(args))
-    pqlitmus.parse_s_client((FIXTURES / name).read_text(), p)
+    p = pqassay.Probe(peer=peer, peer_args=list(args))
+    pqassay.parse_s_client((FIXTURES / name).read_text(), p)
     return p
 
 
@@ -49,7 +49,7 @@ class ParseSClientTest(unittest.TestCase):
             p = probe_from_fixture(name, peer=peer)
             self.assertTrue(p.handshake_ok, name)
             self.assertEqual(p.group, "prime256v1", name)
-            self.assertIn(p.group, pqlitmus.CLASSICAL_GROUPS)
+            self.assertIn(p.group, pqassay.CLASSICAL_GROUPS)
 
     def test_failed_handshake_is_not_success(self):
         # s_client still prints "Protocol: TLSv1.3" here; it must not count.
@@ -59,39 +59,39 @@ class ParseSClientTest(unittest.TestCase):
         self.assertTrue(any("handshake failure" in e for e in p.errors))
 
     def test_empty_output_is_failure(self):
-        p = pqlitmus.Probe(peer="reference", peer_args=[])
-        pqlitmus.parse_s_client("", p)
+        p = pqassay.Probe(peer="reference", peer_args=[])
+        pqassay.parse_s_client("", p)
         self.assertFalse(p.handshake_ok)
 
 
 class MldsaCertificateTest(unittest.TestCase):
     def test_signature_is_parsed(self):
-        p = pqlitmus.Probe(peer="reference", peer_args=[])
-        pqlitmus.parse_s_client((FIXTURES / "s_client-3.5-mldsa65.txt").read_text(), p)
+        p = pqassay.Probe(peer="reference", peer_args=[])
+        pqassay.parse_s_client((FIXTURES / "s_client-3.5-mldsa65.txt").read_text(), p)
         self.assertTrue(p.handshake_ok)
         self.assertEqual(p.signature, "mldsa65")
 
     def test_cert_fallback(self):
         classical = ok_probe("X25519MLKEM768")
         classical.signature = "ecdsa_secp256r1_sha256"
-        check = pqlitmus.check_cert_fallback(classical, "mldsa65")
+        check = pqassay.check_cert_fallback(classical, "mldsa65")
         self.assertEqual(check.status, "pass")
         self.assertIn("ecdsa_secp256r1_sha256", check.summary)
-        missing = pqlitmus.check_cert_fallback(failed_probe(), "mldsa65")
+        missing = pqassay.check_cert_fallback(failed_probe(), "mldsa65")
         self.assertEqual(missing.status, "fail")
         self.assertIn("two ssl_certificate", missing.details)
         impossible = ok_probe("X25519MLKEM768")
         impossible.signature = "mldsa65"
-        self.assertEqual(pqlitmus.check_cert_fallback(impossible, "mldsa65").status, "fail")
+        self.assertEqual(pqassay.check_cert_fallback(impossible, "mldsa65").status, "fail")
 
     def test_failed_handshakes_point_at_an_mldsa_only_certificate(self):
         def result(check_id, status, ok):
-            return pqlitmus.CheckResult(check_id, "t", status, "s", "d", {"handshake_ok": ok})
+            return pqassay.CheckResult(check_id, "t", status, "s", "d", {"handshake_ok": ok})
         checks = [result("server.fallback", "fail", False),
                   result("server.peer.go-default", "fail", False),
                   result("server.peer.rustls-default", "pass", True),
                   result("server.downgrade", "fail", True)]
-        pqlitmus._blame_mldsa_only_certificate(checks)
+        pqassay._blame_mldsa_only_certificate(checks)
         self.assertIn("only an ML-DSA certificate", checks[0].details)
         self.assertIn("only an ML-DSA certificate", checks[1].details)
         self.assertEqual(checks[2].details, "d")
@@ -100,7 +100,7 @@ class MldsaCertificateTest(unittest.TestCase):
 
 class ParseServerTraceTest(unittest.TestCase):
     def parse(self, name):
-        return pqlitmus.parse_server_trace((FIXTURES / name).read_text())
+        return pqassay.parse_server_trace((FIXTURES / name).read_text())
 
     def test_hybrid_after_hello_retry_request_is_one_handshake(self):
         self.assertEqual(self.parse("s_server-3.5-hybrid-after-hrr.txt"),
@@ -120,7 +120,7 @@ class ParseServerTraceTest(unittest.TestCase):
         # an unrecognised group.
         handshakes = self.parse("s_server-3.0-rustls-p384.txt")
         self.assertEqual(handshakes[0]["group"], "secp384r1")
-        self.assertIn(handshakes[0]["group"], pqlitmus.CLASSICAL_GROUPS)
+        self.assertIn(handshakes[0]["group"], pqassay.CLASSICAL_GROUPS)
 
     def test_tls12_reports_version_and_named_curve(self):
         # s_client -tls1_2 -groups P-256 against the 3.5 reference server: the
@@ -128,11 +128,11 @@ class ParseServerTraceTest(unittest.TestCase):
         self.assertEqual(self.parse("s_server-3.5-tls12-p256.txt"),
                          [{"group": "secp256r1", "tls13": False, "completed": True,
                            "offered": ["secp256r1"], "version": "TLSv1.2"}])
-        p = pqlitmus.Probe(peer="legacy", peer_args=[], role="client")
-        pqlitmus.fill_client_probe(
+        p = pqassay.Probe(peer="legacy", peer_args=[], role="client")
+        pqassay.fill_client_probe(
             p, (FIXTURES / "s_server-3.5-tls12-p256.txt").read_text(), 0, "")
         self.assertEqual((p.protocol, p.group), ("TLSv1.2", "secp256r1"))
-        check = pqlitmus.check_client_fallback(p)
+        check = pqassay.check_client_fallback(p)
         self.assertEqual(check.status, "warn")
         self.assertEqual(check.summary, "Connected, but with TLSv1.2 (secp256r1).")
 
@@ -144,12 +144,12 @@ class ParseServerTraceTest(unittest.TestCase):
     def test_client_offering_a_nist_curve_hybrid_is_explained(self):
         # A real OpenSSL 3.5 client with -groups SecP256r1MLKEM768:X25519:P-256
         # against the interop server, which accepts only X25519MLKEM768.
-        p = pqlitmus.Probe(peer="reference", peer_args=[], role="client")
-        pqlitmus.fill_client_probe(
+        p = pqassay.Probe(peer="reference", peer_args=[], role="client")
+        pqassay.fill_client_probe(
             p, (FIXTURES / "s_server-3.5-nist-hybrid-client.txt").read_text(), 1, "")
         self.assertFalse(p.handshake_ok)
         self.assertEqual(p.offered_groups, ["SecP256r1MLKEM768", "X25519", "secp256r1"])
-        check = pqlitmus.check_client_interop(p)
+        check = pqassay.check_client_interop(p)
         self.assertEqual(check.status, "fail")
         self.assertIn("offered: SecP256r1MLKEM768, X25519, secp256r1", check.details)
         self.assertIn("The client does offer SecP256r1MLKEM768", check.details)
@@ -157,90 +157,90 @@ class ParseServerTraceTest(unittest.TestCase):
         self.assertIn('"X25519MLKEM768:SecP256r1MLKEM768:X25519:P-256"', check.details)
 
     def test_client_downgrade_names_a_missing_hybrid_group(self):
-        p = pqlitmus.Probe(peer="reference", peer_args=[], role="client", handshake_ok=True,
+        p = pqassay.Probe(peer="reference", peer_args=[], role="client", handshake_ok=True,
                            protocol="TLSv1.3", group="X25519", app_exit=0,
                            offered_groups=["SecP256r1MLKEM768", "X25519", "secp256r1"])
-        check = pqlitmus.check_client_downgrade(p)
+        check = pqassay.check_client_downgrade(p)
         self.assertEqual(check.status, "fail")
         self.assertIn("does not offer X25519MLKEM768", check.summary)
         p.offered_groups = ["X25519", "X25519MLKEM768"]
-        self.assertIn("both sides support", pqlitmus.check_client_downgrade(p).summary)
+        self.assertIn("both sides support", pqassay.check_client_downgrade(p).summary)
 
     def test_exit_code_alone_is_not_trusted(self):
-        p = pqlitmus.Probe(peer="legacy", peer_args=[], role="client")
-        pqlitmus.fill_client_probe(
+        p = pqassay.Probe(peer="legacy", peer_args=[], role="client")
+        pqassay.fill_client_probe(
             p, (FIXTURES / "s_server-3.0-no-shared-group.txt").read_text(), 0, "")
         self.assertFalse(p.handshake_ok)
-        self.assertEqual(pqlitmus.check_client_fallback(p).status, "fail")
+        self.assertEqual(pqassay.check_client_fallback(p).status, "fail")
 
 
 def ok_probe(group, protocol="TLSv1.3", peer="reference", role="server", app_exit=None,
              other_groups=()):
-    return pqlitmus.Probe(peer=peer, peer_args=[], role=role, handshake_ok=True,
+    return pqassay.Probe(peer=peer, peer_args=[], role=role, handshake_ok=True,
                          protocol=protocol, group=group, cipher="TLS_AES_256_GCM_SHA384",
                          app_exit=app_exit, other_groups=list(other_groups))
 
 
 def failed_probe(peer="reference", role="server", app_exit=None):
-    return pqlitmus.Probe(peer=peer, peer_args=[], role=role, app_exit=app_exit)
+    return pqassay.Probe(peer=peer, peer_args=[], role=role, app_exit=app_exit)
 
 
 class CheckLogicTest(unittest.TestCase):
     def test_interop(self):
-        self.assertEqual(pqlitmus.check_interop(ok_probe("X25519MLKEM768")).status, "pass")
-        self.assertEqual(pqlitmus.check_interop(failed_probe()).status, "fail")
-        self.assertEqual(pqlitmus.check_interop(ok_probe("X25519")).status, "fail")
-        self.assertEqual(pqlitmus.check_interop(ok_probe("MLKEM768")).status, "fail")
-        self.assertEqual(pqlitmus.check_interop(ok_probe("X25519MLKEM768", "TLSv1.2")).status, "fail")
+        self.assertEqual(pqassay.check_interop(ok_probe("X25519MLKEM768")).status, "pass")
+        self.assertEqual(pqassay.check_interop(failed_probe()).status, "fail")
+        self.assertEqual(pqassay.check_interop(ok_probe("X25519")).status, "fail")
+        self.assertEqual(pqassay.check_interop(ok_probe("MLKEM768")).status, "fail")
+        self.assertEqual(pqassay.check_interop(ok_probe("X25519MLKEM768", "TLSv1.2")).status, "fail")
 
     def test_interop_names_the_other_pq_groups_the_server_accepts(self):
         probe = failed_probe()
         probe.accepted_pq_groups = ["SecP256r1MLKEM768"]
-        check = pqlitmus.check_interop(probe)
+        check = pqassay.check_interop(probe)
         self.assertEqual(check.status, "fail")
         self.assertIn("does accept SecP256r1MLKEM768", check.details)
         self.assertIn('"X25519MLKEM768:SecP256r1MLKEM768 / X25519:P-256"', check.details)
         self.assertNotIn("pure ML-KEM without", check.details)
 
         probe.accepted_pq_groups = ["MLKEM768", "MLKEM1024"]
-        details = pqlitmus.check_interop(probe).details
+        details = pqassay.check_interop(probe).details
         self.assertIn("accepts MLKEM768 and MLKEM1024: pure ML-KEM", details)
         self.assertNotIn("NIST curve", details)
 
         probe.accepted_pq_groups = []
-        details = pqlitmus.check_interop(probe).details
+        details = pqassay.check_interop(probe).details
         self.assertIn("does not accept any other post-quantum group", details)
         self.assertIn("SecP384r1MLKEM1024", details)
 
     def test_checks_after_a_failed_interop_name_the_real_cause(self):
-        downgrade = pqlitmus.check_downgrade(ok_probe("X25519"), server_has_hybrid=False)
+        downgrade = pqassay.check_downgrade(ok_probe("X25519"), server_has_hybrid=False)
         self.assertEqual(downgrade.status, "fail")
         self.assertIn("does not accept X25519MLKEM768", downgrade.summary)
         self.assertNotIn("both sides", downgrade.summary)
-        keyshare = pqlitmus.check_keyshare_preference(ok_probe("X25519"), server_has_hybrid=False)
+        keyshare = pqassay.check_keyshare_preference(ok_probe("X25519"), server_has_hybrid=False)
         self.assertEqual(keyshare.status, "warn")
         self.assertIn("does not accept X25519MLKEM768 at all", keyshare.summary)
 
     def test_fallback(self):
-        self.assertEqual(pqlitmus.check_fallback(ok_probe("X25519", peer="legacy")).status, "pass")
-        self.assertEqual(pqlitmus.check_fallback(ok_probe("secp256r1", peer="legacy")).status, "pass")
-        self.assertEqual(pqlitmus.check_fallback(failed_probe("legacy")).status, "fail")
-        self.assertEqual(pqlitmus.check_fallback(ok_probe("X25519", "TLSv1.2", "legacy")).status, "warn")
-        self.assertEqual(pqlitmus.check_fallback(ok_probe("weird", peer="legacy")).status, "warn")
+        self.assertEqual(pqassay.check_fallback(ok_probe("X25519", peer="legacy")).status, "pass")
+        self.assertEqual(pqassay.check_fallback(ok_probe("secp256r1", peer="legacy")).status, "pass")
+        self.assertEqual(pqassay.check_fallback(failed_probe("legacy")).status, "fail")
+        self.assertEqual(pqassay.check_fallback(ok_probe("X25519", "TLSv1.2", "legacy")).status, "warn")
+        self.assertEqual(pqassay.check_fallback(ok_probe("weird", peer="legacy")).status, "warn")
 
     def test_downgrade(self):
-        self.assertEqual(pqlitmus.check_downgrade(ok_probe("X25519MLKEM768")).status, "pass")
-        self.assertEqual(pqlitmus.check_downgrade(ok_probe("X25519")).status, "fail")
-        self.assertEqual(pqlitmus.check_downgrade(ok_probe(None)).status, "fail")
-        self.assertEqual(pqlitmus.check_downgrade(failed_probe()).status, "fail")
+        self.assertEqual(pqassay.check_downgrade(ok_probe("X25519MLKEM768")).status, "pass")
+        self.assertEqual(pqassay.check_downgrade(ok_probe("X25519")).status, "fail")
+        self.assertEqual(pqassay.check_downgrade(ok_probe(None)).status, "fail")
+        self.assertEqual(pqassay.check_downgrade(failed_probe()).status, "fail")
 
     def test_keyshare_preference_warns_by_default(self):
-        self.assertEqual(pqlitmus.check_keyshare_preference(ok_probe("X25519MLKEM768")).status, "pass")
-        self.assertEqual(pqlitmus.check_keyshare_preference(ok_probe("X25519")).status, "warn")
-        self.assertEqual(pqlitmus.check_keyshare_preference(failed_probe()).status, "warn")
+        self.assertEqual(pqassay.check_keyshare_preference(ok_probe("X25519MLKEM768")).status, "pass")
+        self.assertEqual(pqassay.check_keyshare_preference(ok_probe("X25519")).status, "warn")
+        self.assertEqual(pqassay.check_keyshare_preference(failed_probe()).status, "warn")
 
     def test_keyshare_preference_fails_in_strict_mode(self):
-        check = pqlitmus.check_keyshare_preference
+        check = pqassay.check_keyshare_preference
         self.assertEqual(check(ok_probe("X25519MLKEM768"), strict=True).status, "pass")
         self.assertEqual(check(ok_probe("X25519"), strict=True).status, "fail")
         self.assertEqual(check(failed_probe(), strict=True).status, "fail")
@@ -248,27 +248,27 @@ class CheckLogicTest(unittest.TestCase):
 
 class ClientCheckLogicTest(unittest.TestCase):
     def test_interop(self):
-        check = pqlitmus.check_client_interop
+        check = pqassay.check_client_interop
         self.assertEqual(check(ok_probe("X25519MLKEM768", role="client", app_exit=0)).status, "pass")
         self.assertEqual(check(failed_probe(role="client", app_exit=1)).status, "fail")
         self.assertEqual(check(ok_probe("X25519MLKEM768", "TLSv1.2 or older", role="client",
                                         app_exit=0)).status, "fail")
 
     def test_exit_code_must_match_handshake(self):
-        check = pqlitmus.check_client_interop
+        check = pqassay.check_client_interop
         # Handshake completed but the app says it failed.
         self.assertEqual(check(ok_probe("X25519MLKEM768", role="client", app_exit=1)).status, "fail")
         # App says success but no handshake completed.
         self.assertEqual(check(failed_probe(role="client", app_exit=0)).status, "fail")
 
     def test_fallback(self):
-        check = pqlitmus.check_client_fallback
+        check = pqassay.check_client_fallback
         self.assertEqual(check(ok_probe("X25519", peer="legacy", role="client", app_exit=0)).status, "pass")
         self.assertEqual(check(failed_probe("legacy", role="client", app_exit=1)).status, "fail")
         self.assertEqual(check(ok_probe("X25519", "TLSv1.2 or older", "legacy", "client", 0)).status, "warn")
 
     def test_downgrade(self):
-        check = pqlitmus.check_client_downgrade
+        check = pqassay.check_client_downgrade
         self.assertEqual(check(ok_probe("X25519MLKEM768", role="client", app_exit=0)).status, "pass")
         self.assertEqual(check(ok_probe("X25519", role="client", app_exit=0)).status, "fail")
         # A later reconnection with a classical group is also a downgrade.
@@ -289,21 +289,21 @@ class SecureModeConfigTest(unittest.TestCase):
         for tree in (self.base, self.pr):
             (tree / "app").mkdir(parents=True)
             (tree / "app" / "Dockerfile").write_text(f"FROM scratch # {tree.name}\n")
-        self.config = self.base / "app" / "pqlitmus.yml"
+        self.config = self.base / "app" / "pqassay.yml"
         self.config.write_text("version: 0\nserver:\n  port: 4433\n")
         self.old_cwd = os.getcwd()
         os.chdir(self.base)
         self.addCleanup(os.chdir, self.old_cwd)
 
     def test_paths_resolve_in_the_pull_request_checkout(self):
-        cfg = pqlitmus.load_config(Path("app/pqlitmus.yml"), self.pr)
+        cfg = pqassay.load_config(Path("app/pqassay.yml"), self.pr)
         self.assertEqual(cfg.server.dockerfile, (self.pr / "app" / "Dockerfile").resolve())
         self.assertEqual(cfg.source_root, self.pr.resolve())
 
     def test_context_escaping_the_checkout_is_rejected(self):
         self.config.write_text("version: 0\nserver:\n  port: 1\n  context: ../..\n")
-        with self.assertRaises(pqlitmus.ConfigError):
-            pqlitmus.load_config(Path("app/pqlitmus.yml"), self.pr)
+        with self.assertRaises(pqassay.ConfigError):
+            pqassay.load_config(Path("app/pqassay.yml"), self.pr)
 
     def test_symlinked_context_is_rejected(self):
         outside = Path(self.tmp.name) / "runner-files"
@@ -312,15 +312,15 @@ class SecureModeConfigTest(unittest.TestCase):
         (self.pr / "app" / "ctx").symlink_to(outside)
         self.config.write_text("version: 0\nserver:\n  port: 1\n  context: ctx\n"
                                "  dockerfile: ctx/Dockerfile\n")
-        with self.assertRaises(pqlitmus.ConfigError):
-            pqlitmus.load_config(Path("app/pqlitmus.yml"), self.pr)
+        with self.assertRaises(pqassay.ConfigError):
+            pqassay.load_config(Path("app/pqassay.yml"), self.pr)
 
     def test_hints_skip_symlinks(self):
         secret = Path(self.tmp.name) / "secret.conf"
         secret.write_text("Groups = X25519\n")
         (self.pr / "app" / "leak.conf").symlink_to(secret)
         (self.pr / "app" / "real.conf").write_text("Groups = X25519MLKEM768\n")
-        hints = pqlitmus.find_config_hints(self.pr / "app", self.pr.resolve())
+        hints = pqassay.find_config_hints(self.pr / "app", self.pr.resolve())
         self.assertEqual(hints, ["app/real.conf:1: Groups = X25519MLKEM768"])
 
 
@@ -330,12 +330,12 @@ def probe_outputs():
 
 
 def peer_probe(line, profile_id="go-default"):
-    p = pqlitmus.Probe(peer=profile_id, peer_args=[])
-    pqlitmus.parse_probe_json(line, p)
+    p = pqassay.Probe(peer=profile_id, peer_args=[])
+    pqassay.parse_probe_json(line, p)
     return p
 
 
-PROFILES = {prof.id: prof for prof in pqlitmus.SERVER_PEER_PROFILES}
+PROFILES = {prof.id: prof for prof in pqassay.SERVER_PEER_PROFILES}
 
 
 class ParseProbeJsonTest(unittest.TestCase):
@@ -382,17 +382,17 @@ class ParseProbeJsonTest(unittest.TestCase):
 
 class PeerCheckLogicTest(unittest.TestCase):
     def test_profiles_are_well_formed(self):
-        self.assertEqual(len(PROFILES), len(pqlitmus.SERVER_PEER_PROFILES), "duplicate id")
-        for prof in pqlitmus.SERVER_PEER_PROFILES:
+        self.assertEqual(len(PROFILES), len(pqassay.SERVER_PEER_PROFILES), "duplicate id")
+        for prof in pqassay.SERVER_PEER_PROFILES:
             self.assertIn(prof.expects, ("hybrid", "classical"))
-            self.assertIn(prof.image, pqlitmus.REFERENCE_IMAGES)
+            self.assertIn(prof.image, pqassay.REFERENCE_IMAGES)
             self.assertNotIn(prof.image, ("reference", "legacy"))
             self.assertTrue(prof.why)
         # The matrix must contain both kinds of client.
         self.assertEqual({p.expects for p in PROFILES.values()}, {"hybrid", "classical"})
 
     def check(self, profile_id, line):
-        return pqlitmus.check_peer(PROFILES[profile_id], peer_probe(line, profile_id))
+        return pqassay.check_peer(PROFILES[profile_id], peer_probe(line, profile_id))
 
     def test_hybrid_client_with_another_pq_group_warns(self):
         line = ('{"peer":"go1.27.5 crypto/tls","ok":true,"version":"TLSv1.3",'
@@ -426,21 +426,21 @@ class PeerCheckLogicTest(unittest.TestCase):
         self.assertEqual(result.id, "server.peer.rustls-classical")
 
 
-CLIENT_PROFILES = {prof.id: prof for prof in pqlitmus.CLIENT_PEER_PROFILES}
+CLIENT_PROFILES = {prof.id: prof for prof in pqassay.CLIENT_PEER_PROFILES}
 
 
 def client_peer_probe(server_output, app_exit, profile_id="go-default"):
-    p = pqlitmus.Probe(peer=profile_id, peer_args=[], role="client")
-    pqlitmus.fill_client_peer_probe(p, server_output, app_exit, "app output")
+    p = pqassay.Probe(peer=profile_id, peer_args=[], role="client")
+    pqassay.fill_client_peer_probe(p, server_output, app_exit, "app output")
     return p
 
 
 class ClientPeerMatrixTest(unittest.TestCase):
     def test_profiles_are_well_formed(self):
-        self.assertEqual(len(CLIENT_PROFILES), len(pqlitmus.CLIENT_PEER_PROFILES))
-        for prof in pqlitmus.CLIENT_PEER_PROFILES:
+        self.assertEqual(len(CLIENT_PROFILES), len(pqassay.CLIENT_PEER_PROFILES))
+        for prof in pqassay.CLIENT_PEER_PROFILES:
             self.assertIn(prof.expects, ("hybrid", "classical"))
-            self.assertIn(prof.image, pqlitmus.REFERENCE_IMAGES)
+            self.assertIn(prof.image, pqassay.REFERENCE_IMAGES)
             self.assertTrue(prof.why)
 
     def test_first_completed_handshake_is_judged(self):
@@ -465,32 +465,32 @@ class ClientPeerMatrixTest(unittest.TestCase):
         out = probe_outputs()
         hybrid = CLIENT_PROFILES["go-default"]
         classical = CLIENT_PROFILES["go-classical"]
-        ok = pqlitmus.check_peer(hybrid, client_peer_probe(out[0], 0))
+        ok = pqassay.check_peer(hybrid, client_peer_probe(out[0], 0))
         self.assertEqual((ok.id, ok.status), ("client.peer.go-default", "pass"))
         # Exit code 0 without a completed handshake is never trusted.
-        lying = pqlitmus.check_peer(classical, client_peer_probe(out[1], 0, "go-classical"))
+        lying = pqassay.check_peer(classical, client_peer_probe(out[1], 0, "go-classical"))
         self.assertEqual(lying.status, "fail")
         self.assertIn("exited 0", lying.summary)
-        locked_out = pqlitmus.check_peer(classical, client_peer_probe(out[1], 1, "go-classical"))
+        locked_out = pqassay.check_peer(classical, client_peer_probe(out[1], 1, "go-classical"))
         self.assertEqual(locked_out.status, "fail")
         self.assertIn("X25519MLKEM768:X25519:P-256", locked_out.details)  # client syntax
-        downgraded = pqlitmus.check_peer(hybrid, client_peer_probe(out[2], 0))
+        downgraded = pqassay.check_peer(hybrid, client_peer_probe(out[2], 0))
         self.assertEqual(downgraded.status, "fail")
 
 
 class ReferenceTagTest(unittest.TestCase):
     def test_tags_are_content_addressed(self):
         import re
-        for name in pqlitmus.REFERENCE_IMAGES:
-            tag = pqlitmus.reference_image_tag(name)
-            self.assertRegex(tag, r"^ghcr\.io/roei10101/pqlitmus/[a-z0-9.-]+:[0-9a-f]{16}$")
-            self.assertEqual(tag, pqlitmus.reference_image_tag(name))
-        self.assertNotEqual(pqlitmus.reference_image_tag("reference"),
-                            pqlitmus.reference_image_tag("legacy"))
+        for name in pqassay.REFERENCE_IMAGES:
+            tag = pqassay.reference_image_tag(name)
+            self.assertRegex(tag, r"^ghcr\.io/roei10101/pqassay/[a-z0-9.-]+:[0-9a-f]{16}$")
+            self.assertEqual(tag, pqassay.reference_image_tag(name))
+        self.assertNotEqual(pqassay.reference_image_tag("reference"),
+                            pqassay.reference_image_tag("legacy"))
 
     def test_targets_of_one_directory_get_distinct_names(self):
-        java21 = pqlitmus.reference_image_tag("java21")
-        java27 = pqlitmus.reference_image_tag("java27")
+        java21 = pqassay.reference_image_tag("java21")
+        java27 = pqassay.reference_image_tag("java27")
         self.assertNotEqual(java21, java27)
         # Same build directory, so the same content hash.
         self.assertEqual(java21.rsplit(":", 1)[1], java27.rsplit(":", 1)[1])
@@ -510,13 +510,13 @@ class ProbeRetryTest(unittest.TestCase):
                 return subprocess.CompletedProcess(args, 0, "", "")
             outcome = outcomes.pop(0)
             if outcome == "timeout":
-                raise pqlitmus.DockerTimeout("docker command timed out: docker run --rm ...")
+                raise pqassay.DockerTimeout("docker command timed out: docker run --rm ...")
             return subprocess.CompletedProcess(args, 0, outcome, "")
-        with mock.patch.object(pqlitmus, "docker", fake_docker), \
-                mock.patch.object(pqlitmus, "log", lambda m: None):
+        with mock.patch.object(pqassay, "docker", fake_docker), \
+                mock.patch.object(pqassay, "log", lambda m: None):
             try:
-                return pqlitmus.docker_run_probe("img", "-connect", "h:1", timeout=5), calls
-            except pqlitmus.DockerTimeout as exc:
+                return pqassay.docker_run_probe("img", "-connect", "h:1", timeout=5), calls
+            except pqassay.DockerTimeout as exc:
                 return exc, calls
 
     def test_first_attempt_succeeds(self):
@@ -534,7 +534,7 @@ class ProbeRetryTest(unittest.TestCase):
 
     def test_application_that_always_hangs_is_still_an_error(self):
         exc, calls = self.run_with(["timeout", "timeout"])
-        self.assertIsInstance(exc, pqlitmus.InfraError)
+        self.assertIsInstance(exc, pqassay.InfraError)
         self.assertEqual([c[0] for c in calls], ["run", "rm", "run", "rm"])
 
 
@@ -549,8 +549,8 @@ class OpensslVersionTest(unittest.TestCase):
             if args[0] == "run":
                 return subprocess.CompletedProcess(args, 0, "OpenSSL 3.5.10 1 Dec 2026\n", "")
             return subprocess.CompletedProcess(args, inspect_rc, label + "\n", "")
-        with mock.patch.object(pqlitmus, "docker", fake_docker):
-            return pqlitmus.openssl_version("img")
+        with mock.patch.object(pqassay, "docker", fake_docker):
+            return pqassay.openssl_version("img")
 
     def test_source_build_names_its_tag(self):
         self.assertEqual(self.version("openssl-3.5.10"),
@@ -562,21 +562,21 @@ class OpensslVersionTest(unittest.TestCase):
 
     def test_reference_dockerfile_pins_version_and_checksum(self):
         import re
-        text = (pqlitmus.REPO_ROOT / "reference" / "openssl-3.5" / "Dockerfile").read_text()
+        text = (pqassay.REPO_ROOT / "reference" / "openssl-3.5" / "Dockerfile").read_text()
         self.assertRegex(text, r"(?m)^ARG OPENSSL_VERSION=3\.5\.\d+$")
         self.assertRegex(text, r"(?m)^ARG OPENSSL_SHA256=[0-9a-f]{64}$")
         self.assertIn("ADD --checksum=sha256:${OPENSSL_SHA256}", text)
-        self.assertIn(f'{pqlitmus.UPSTREAM_TAG_LABEL}="openssl-${{OPENSSL_VERSION}}"', text)
+        self.assertIn(f'{pqassay.UPSTREAM_TAG_LABEL}="openssl-${{OPENSSL_VERSION}}"', text)
         self.assertTrue(re.search(r"enable-ssl-trace", text))
 
 
 class CompareBaseTest(unittest.TestCase):
     @staticmethod
     def result(**statuses):
-        checks = [pqlitmus.check_interop(ok_probe("X25519MLKEM768"))]
+        checks = [pqassay.check_interop(ok_probe("X25519MLKEM768"))]
         out = []
         for cid, status in statuses.items():
-            c = pqlitmus.asdict(checks[0])
+            c = pqassay.asdict(checks[0])
             c["id"], c["status"] = "server." + cid.replace("_", "-"), status
             out.append(c)
         overall = "fail" if any(c["status"] == "fail" for c in out) else "pass"
@@ -587,7 +587,7 @@ class CompareBaseTest(unittest.TestCase):
         head = self.result(interop="pass", fallback="fail", downgrade="fail",
                            keyshare_preference="warn")
         base = self.result(interop="fail", fallback="pass", downgrade="fail")
-        cmp = pqlitmus.compare_results(head, base)
+        cmp = pqassay.compare_results(head, base)
         changes = {k: v["change"] for k, v in cmp["changes"].items()}
         self.assertEqual(changes, {
             "server.interop": "fixed",
@@ -601,24 +601,24 @@ class CompareBaseTest(unittest.TestCase):
     def test_warning_is_not_a_failure(self):
         head = self.result(keyshare_preference="warn")
         base = self.result(keyshare_preference="pass")
-        cmp = pqlitmus.compare_results(head, base)
+        cmp = pqassay.compare_results(head, base)
         self.assertEqual(cmp["changes"]["server.keyshare-preference"]["change"], "unchanged")
 
     def test_base_error_disables_comparison(self):
         head = self.result(interop="pass")
-        cmp = pqlitmus.compare_results(head, {"overall": "error", "error": "no config"})
+        cmp = pqassay.compare_results(head, {"overall": "error", "error": "no config"})
         self.assertEqual(cmp["base_overall"], "error")
         self.assertEqual(cmp["changes"], {})
         head["comparison"] = cmp
-        report = pqlitmus.render_markdown(head)
+        report = pqassay.render_markdown(head)
         self.assertIn("not available", report)
         self.assertNotIn("Base branch |", report)
 
     def test_report_shows_base_column_and_headline(self):
         head = self.result(interop="pass", fallback="fail")
         base = self.result(interop="fail", fallback="pass")
-        head["comparison"] = pqlitmus.compare_results(head, base)
-        report = pqlitmus.render_markdown(head)
+        head["comparison"] = pqassay.compare_results(head, base)
+        report = pqassay.render_markdown(head)
         self.assertIn("this PR introduces 1 new failure(s), fixes 1 failure(s).", report)
         self.assertIn("| Check | Result | Base branch | What happened |", report)
         self.assertIn("(fixed by this PR)", report)
@@ -626,8 +626,8 @@ class CompareBaseTest(unittest.TestCase):
 
     def test_report_without_changes(self):
         head = self.result(interop="pass")
-        head["comparison"] = pqlitmus.compare_results(head, self.result(interop="pass"))
-        self.assertIn("no check changed its result", pqlitmus.render_markdown(head))
+        head["comparison"] = pqassay.compare_results(head, self.result(interop="pass"))
+        self.assertIn("no check changed its result", pqassay.render_markdown(head))
 
     def with_group(self, result, check_id, group, ok=True):
         for c in result["checks"]:
@@ -644,14 +644,14 @@ class CompareBaseTest(unittest.TestCase):
         for was, now, kind in cases:
             head = self.with_group(self.result(go_classical="pass"), "server.go-classical", now)
             base = self.with_group(self.result(go_classical="pass"), "server.go-classical", was)
-            entry = pqlitmus.compare_results(head, base)["changes"]["server.go-classical"]
+            entry = pqassay.compare_results(head, base)["changes"]["server.go-classical"]
             self.assertEqual((entry["change"], entry["group_change"], entry["base_group"],
                               entry["head_group"]), ("unchanged", kind, was, now))
 
     def test_failed_handshake_is_no_group_change(self):
         head = self.with_group(self.result(interop="fail"), "server.interop", "X25519", ok=False)
         base = self.result(interop="pass")
-        entry = pqlitmus.compare_results(head, base)["changes"]["server.interop"]
+        entry = pqassay.compare_results(head, base)["changes"]["server.interop"]
         self.assertEqual(entry["change"], "new-failure")
         self.assertNotIn("group_change", entry)
 
@@ -659,16 +659,16 @@ class CompareBaseTest(unittest.TestCase):
         head = self.with_group(self.result(go_classical="pass"), "server.go-classical", "X25519")
         base = self.with_group(self.result(go_classical="pass"), "server.go-classical",
                                "X25519MLKEM768")
-        head["comparison"] = pqlitmus.compare_results(head, base)
+        head["comparison"] = pqassay.compare_results(head, base)
         self.assertEqual(head["comparison"]["counts"]["now-classical"], 1)
-        report = pqlitmus.render_markdown(head)
+        report = pqassay.render_markdown(head)
         self.assertIn("moves 1 peer(s) from a post-quantum to a classical key exchange", report)
         self.assertIn("(now classical: `X25519`)", report)
         self.assertIn("✅ Pass, `X25519MLKEM768`", report)
 
     def test_group_names_cannot_inject_markdown(self):
-        self.assertEqual(pqlitmus._md_text("X25519 | [x](http://e)"), "`X25519xhttpe`")
-        self.assertEqual(pqlitmus._md_text("|||"), "?")
+        self.assertEqual(pqassay._md_text("X25519 | [x](http://e)"), "`X25519xhttpe`")
+        self.assertEqual(pqassay._md_text("|||"), "?")
 
 
 class ReferenceSourcesTest(unittest.TestCase):
@@ -689,15 +689,15 @@ class ReferenceSourcesTest(unittest.TestCase):
             if args[:2] == ("image", "inspect"):
                 return subprocess.CompletedProcess(args, inspect_rc, repo_digests + "\n", "")
             return subprocess.CompletedProcess(args, 0, "", "")
-        with mock.patch.object(pqlitmus, "docker", fake_docker), \
-                mock.patch.object(pqlitmus, "build_image") as build, \
-                mock.patch.dict(pqlitmus.REFERENCE_SOURCES, clear=True):
-            pqlitmus.ensure_reference_image("go-tls", "pqlitmus-test-go-tls", allow_pull=True)
+        with mock.patch.object(pqassay, "docker", fake_docker), \
+                mock.patch.object(pqassay, "build_image") as build, \
+                mock.patch.dict(pqassay.REFERENCE_SOURCES, clear=True):
+            pqassay.ensure_reference_image("go-tls", "pqassay-test-go-tls", allow_pull=True)
             self.built = build.called
-            return pqlitmus.REFERENCE_SOURCES["go-tls"]
+            return pqassay.REFERENCE_SOURCES["go-tls"]
 
     def test_pulled_image_records_its_registry_digest(self):
-        remote = pqlitmus.reference_image_tag("go-tls")
+        remote = pqassay.reference_image_tag("go-tls")
         repo = remote.rsplit(":", 1)[0]
         digests = json.dumps(["mirror.example/other@sha256:" + "cd" * 32,
                               f"{repo}@{self.DIGEST}"])
@@ -705,7 +705,7 @@ class ReferenceSourcesTest(unittest.TestCase):
         self.assertFalse(self.built)
 
     def test_pulled_image_without_digest_falls_back_to_the_tag(self):
-        remote = pqlitmus.reference_image_tag("go-tls")
+        remote = pqassay.reference_image_tag("go-tls")
         self.assertEqual(self.ensure(0, "[]"), remote)
         self.assertEqual(self.ensure(0, "not json"), remote)
         self.assertEqual(self.ensure(0, "", inspect_rc=1), remote)
@@ -718,9 +718,9 @@ class ReferenceSourcesTest(unittest.TestCase):
         result = {"overall": "pass", "checks": [], "scope": "test", "strict": False,
                   "environment": {"reference": "ref", "reference_images": {
                       "reference": "built locally from reference/openssl-3.5",
-                      "go-tls": f"ghcr.io/roei10101/pqlitmus/go-tls@{self.DIGEST}"}}}
-        report = pqlitmus.render_markdown(result)
-        self.assertIn(f"- Reference images: go-tls `ghcr.io/roei10101/pqlitmus/go-tls@{self.DIGEST}`, "
+                      "go-tls": f"ghcr.io/roei10101/pqassay/go-tls@{self.DIGEST}"}}}
+        report = pqassay.render_markdown(result)
+        self.assertIn(f"- Reference images: go-tls `ghcr.io/roei10101/pqassay/go-tls@{self.DIGEST}`, "
                       "reference `built locally from reference/openssl-3.5`", report)
 
 
@@ -731,11 +731,11 @@ class ReportEscapingTest(unittest.TestCase):
     def report_for(self, app_output):
         probe = failed_probe(role="client", peer="legacy", app_exit=0)
         probe.app_output = app_output
-        check = pqlitmus.asdict(pqlitmus.check_client_fallback(probe))
+        check = pqassay.asdict(pqassay.check_client_fallback(probe))
         result = {"overall": "fail", "checks": [check], "scope": "test", "strict": False,
                   "environment": {"reference": "ref", "legacy": "legacy"},
                   "config_hints": ["src/app.c:3: ```` sneaky"]}
-        return pqlitmus.render_markdown(result)
+        return pqassay.render_markdown(result)
 
     def test_untrusted_text_cannot_close_the_code_block(self):
         report = self.report_for(self.HOSTILE)
@@ -753,22 +753,22 @@ class ReportEscapingTest(unittest.TestCase):
         report = self.report_for(self.HOSTILE)
         self.assertNotIn("\x1b", report)
         self.assertIn("::error::fake @someone", report)
-        self.assertIn("A" * pqlitmus.MAX_LINE_CHARS + " [line truncated]", report)
-        self.assertNotIn("A" * (pqlitmus.MAX_LINE_CHARS + 1), report)
+        self.assertIn("A" * pqassay.MAX_LINE_CHARS + " [line truncated]", report)
+        self.assertNotIn("A" * (pqassay.MAX_LINE_CHARS + 1), report)
 
     def test_source_hints_are_fenced_too(self):
         report = self.report_for("")
         self.assertIn("`````\nsrc/app.c:3: ```` sneaky\n`````", report)
 
     def test_long_blocks_keep_the_tail(self):
-        block = pqlitmus.code_block([str(i) for i in range(100)])
+        block = pqassay.code_block([str(i) for i in range(100)])
         self.assertEqual(block[1], "[40 earlier lines omitted]")
         self.assertEqual(block[-2], "99")
 
     def test_error_report_is_fenced(self):
         result = {"overall": "error", "scope": "test", "checks": [],
                   "error": "error: docker build failed:\n```\n# pwned"}
-        report = pqlitmus.render_markdown(result)
+        report = pqassay.render_markdown(result)
         self.assertIn("````\nerror: docker build failed:\n```\n# pwned\n````", report)
 
 
@@ -784,32 +784,32 @@ class ReproduceCommandTest(unittest.TestCase):
                 os.environ[k] = v
 
     def test_default_points_at_main(self):
-        cmd = pqlitmus.reproduce_command(Path("examples/demo/pqlitmus.yml"))
-        self.assertIn(f"--branch main https://github.com/{pqlitmus.TOOL_REPOSITORY} ", cmd)
-        self.assertTrue(cmd.endswith("--config examples/demo/pqlitmus.yml"))
+        cmd = pqassay.reproduce_command(Path("examples/demo/pqassay.yml"))
+        self.assertIn(f"--branch main https://github.com/{pqassay.TOOL_REPOSITORY} ", cmd)
+        self.assertTrue(cmd.endswith("--config examples/demo/pqassay.yml"))
 
     def test_uses_the_action_ref_and_quotes_odd_paths(self):
-        os.environ["GITHUB_ACTION_REPOSITORY"] = "someone/pqlitmus"
+        os.environ["GITHUB_ACTION_REPOSITORY"] = "someone/pqassay"
         os.environ["GITHUB_ACTION_REF"] = "0123456789abcdef0123456789abcdef01234567"
-        cmd = pqlitmus.reproduce_command(Path("my dir/it's.yml"))
-        self.assertIn("git clone https://github.com/someone/pqlitmus /tmp/pqlitmus", cmd)
+        cmd = pqassay.reproduce_command(Path("my dir/it's.yml"))
+        self.assertIn("git clone https://github.com/someone/pqassay /tmp/pqassay", cmd)
         self.assertIn("checkout 0123456789abcdef0123456789abcdef01234567", cmd)
         self.assertTrue(cmd.endswith("--config 'my dir/it'\\''s.yml'"))
 
     def test_rejects_unsafe_values(self):
         os.environ["GITHUB_ACTION_REPOSITORY"] = "a/b; curl evil"
         os.environ["GITHUB_ACTION_REF"] = "v1 && rm -rf ~"
-        cmd = pqlitmus.reproduce_command(Path("pqlitmus.yml"))
+        cmd = pqassay.reproduce_command(Path("pqassay.yml"))
         self.assertNotIn("evil", cmd)
         self.assertNotIn("rm -rf", cmd)
         self.assertIn("--branch main", cmd)
 
     def test_report_includes_the_commands(self):
         result = {"overall": "error", "scope": "test", "checks": [], "error": "boom",
-                  "reproduce": pqlitmus.reproduce_command(Path("pqlitmus.yml"))}
-        report = pqlitmus.render_markdown(result)
+                  "reproduce": pqassay.reproduce_command(Path("pqassay.yml"))}
+        report = pqassay.render_markdown(result)
         self.assertIn("Run these checks on your machine", report)
-        self.assertIn("python3 /tmp/pqlitmus/checks/pqlitmus.py --config pqlitmus.yml", report)
+        self.assertIn("python3 /tmp/pqassay/checks/pqassay.py --config pqassay.yml", report)
 
 
 class ResultSchemaTest(unittest.TestCase):
@@ -819,21 +819,21 @@ class ResultSchemaTest(unittest.TestCase):
         self.validate = schema_check.validate
 
     def sample(self):
-        checks = [pqlitmus.check_interop(ok_probe("X25519MLKEM768")),
-                  pqlitmus.check_fallback(failed_probe("legacy")),
-                  pqlitmus.check_client_fallback(failed_probe("legacy", "client", app_exit=0))]
-        result = {"schema_version": pqlitmus.RESULT_SCHEMA_VERSION, "tool": "pqlitmus",
+        checks = [pqassay.check_interop(ok_probe("X25519MLKEM768")),
+                  pqassay.check_fallback(failed_probe("legacy")),
+                  pqassay.check_client_fallback(failed_probe("legacy", "client", app_exit=0))]
+        result = {"schema_version": pqassay.RESULT_SCHEMA_VERSION, "tool": "pqassay",
                   "overall": "fail", "scope": "test", "strict": False,
-                  "checks": [pqlitmus.asdict(c) for c in checks],
+                  "checks": [pqassay.asdict(c) for c in checks],
                   "environment": {"reference": "OpenSSL 3.5.5", "legacy": "OpenSSL 3.0.2",
                                   "peers": {}, "reference_images": {
                                       "reference": "built locally from reference/openssl-3.5",
-                                      "legacy": "ghcr.io/roei10101/pqlitmus/legacy@sha256:"
+                                      "legacy": "ghcr.io/roei10101/pqassay/legacy@sha256:"
                                                 + "ab" * 32}},
                   "config_hints": [], "app_log_tail": "",
-                  "reproduce": pqlitmus.reproduce_command(Path("pqlitmus.yml"))}
+                  "reproduce": pqassay.reproduce_command(Path("pqassay.yml"))}
         base = dict(result, checks=[dict(c, status="pass") for c in result["checks"]])
-        result["comparison"] = pqlitmus.compare_results(result, base)
+        result["comparison"] = pqassay.compare_results(result, base)
         return result
 
     def test_full_result_matches_schema(self):
@@ -843,14 +843,14 @@ class ResultSchemaTest(unittest.TestCase):
         import ssh_kex
         probe = ssh_kex.SshProbe(peer="openssh-10", peer_args=[])
         probe.server_kex = ["curve25519-sha256"]
-        check = pqlitmus.asdict(ssh_kex.check_ssh_interop(probe))
-        result = {"schema_version": 1, "tool": "pqlitmus", "overall": "fail",
+        check = pqassay.asdict(ssh_kex.check_ssh_interop(probe))
+        result = {"schema_version": 1, "tool": "pqassay", "overall": "fail",
                   "scope": "test", "checks": [check],
                   "environment": {"openssh-10": "OpenSSH_10.2p1"}}
         self.assertEqual(self.validate(json.loads(json.dumps(result))), [])
 
     def test_error_result_matches_schema(self):
-        result = {"schema_version": 1, "tool": "pqlitmus", "overall": "error",
+        result = {"schema_version": 1, "tool": "pqassay", "overall": "error",
                   "scope": "test", "error": "boom", "checks": []}
         self.assertEqual(self.validate(result), [])
 
@@ -866,47 +866,47 @@ class ResultSchemaTest(unittest.TestCase):
 class BuildRetryTest(unittest.TestCase):
     def setUp(self):
         self.calls = []
-        self.saved = (pqlitmus.docker, pqlitmus.MIRROR_SYNC_WAIT_S, pqlitmus.time.sleep)
-        pqlitmus.MIRROR_SYNC_WAIT_S = 0
-        pqlitmus.time.sleep = lambda s: None
+        self.saved = (pqassay.docker, pqassay.MIRROR_SYNC_WAIT_S, pqassay.time.sleep)
+        pqassay.MIRROR_SYNC_WAIT_S = 0
+        pqassay.time.sleep = lambda s: None
 
     def tearDown(self):
-        pqlitmus.docker, pqlitmus.MIRROR_SYNC_WAIT_S, pqlitmus.time.sleep = self.saved
+        pqassay.docker, pqassay.MIRROR_SYNC_WAIT_S, pqassay.time.sleep = self.saved
 
     def fake_docker(self, failures):
         def docker(*args, **kwargs):
             self.calls.append(args)
             if failures:
-                raise pqlitmus.InfraError(failures.pop(0))
-        pqlitmus.docker = docker
+                raise pqassay.InfraError(failures.pop(0))
+        pqassay.docker = docker
 
     def test_retries_a_mirror_sync(self):
         self.fake_docker(["docker build failed:\nFile has unexpected size (1 != 2). "
                           "Mirror sync in progress?"])
-        pqlitmus.build_image("t", Path("."))
+        pqassay.build_image("t", Path("."))
         self.assertEqual(len(self.calls), 2)
 
     def test_gives_up_after_the_retries(self):
         self.fake_docker(["Hash Sum mismatch"] * 5)
-        with self.assertRaises(pqlitmus.InfraError):
-            pqlitmus.build_image("t", Path("."))
-        self.assertEqual(len(self.calls), pqlitmus.MIRROR_SYNC_RETRIES + 1)
+        with self.assertRaises(pqassay.InfraError):
+            pqassay.build_image("t", Path("."))
+        self.assertEqual(len(self.calls), pqassay.MIRROR_SYNC_RETRIES + 1)
 
     def test_does_not_retry_a_real_build_error(self):
         self.fake_docker(["error: server.c:3: expected ';'"])
-        with self.assertRaises(pqlitmus.InfraError):
-            pqlitmus.build_image("t", Path("."))
+        with self.assertRaises(pqassay.InfraError):
+            pqassay.build_image("t", Path("."))
         self.assertEqual(len(self.calls), 1)
 
 
 class ConfigSchemaTest(unittest.TestCase):
-    """schema/pqlitmus.schema.json (for editors) must agree with the loader."""
+    """schema/pqassay.schema.json (for editors) must agree with the loader."""
 
     def setUp(self):
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import schema_check
         self.validate = schema_check.validate
-        self.schema = json.loads((ROOT / "schema" / "pqlitmus.schema.json").read_text())
+        self.schema = json.loads((ROOT / "schema" / "pqassay.schema.json").read_text())
 
     @staticmethod
     def typed(value):
@@ -918,16 +918,16 @@ class ConfigSchemaTest(unittest.TestCase):
         return int(value) if value.isdigit() else value
 
     def test_every_example_config_matches_the_schema(self):
-        configs = sorted((ROOT / "examples").glob("*/pqlitmus*.yml")) + [ROOT / "demo" / "pqlitmus.yml"]
+        configs = sorted((ROOT / "examples").glob("*/pqassay*.yml")) + [ROOT / "demo" / "pqassay.yml"]
         self.assertGreater(len(configs), 20)
         for config in configs:
-            data = self.typed(pqlitmus.parse_config_text(config.read_text()))
+            data = self.typed(pqassay.parse_config_text(config.read_text()))
             self.assertEqual(self.validate(data, self.schema), [], str(config))
 
     def test_schema_lists_the_same_keys_as_the_loader(self):
         props = self.schema["properties"]
-        self.assertEqual(set(props), pqlitmus.TOP_LEVEL_KEYS)
-        for role, keys in pqlitmus.ROLE_KEYS.items():
+        self.assertEqual(set(props), pqassay.TOP_LEVEL_KEYS)
+        for role, keys in pqassay.ROLE_KEYS.items():
             ref = props[role]["$ref"].rsplit("/", 1)[1]
             self.assertEqual(set(self.schema["$defs"][ref]["properties"]), keys, role)
 
@@ -950,10 +950,10 @@ class ConfigErrorMessageTest(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / "Dockerfile").write_text("FROM scratch\n")
-            path = Path(d) / "pqlitmus.yml"
+            path = Path(d) / "pqassay.yml"
             path.write_text(text)
-            with self.assertRaises(pqlitmus.ConfigError) as ctx:
-                pqlitmus.load_config(path)
+            with self.assertRaises(pqassay.ConfigError) as ctx:
+                pqassay.load_config(path)
             return str(ctx.exception)
 
     def test_duplicate_sections_are_rejected(self):
@@ -980,61 +980,61 @@ class ConfigErrorMessageTest(unittest.TestCase):
 
 class ConfigTest(unittest.TestCase):
     def test_valid(self):
-        data = pqlitmus.parse_config_text(
+        data = pqassay.parse_config_text(
             "# comment\nversion: 0\nserver:\n  dockerfile: Dockerfile  # c\n  port: '4433'\n")
         self.assertEqual(data, {"version": "0",
                                 "server": {"dockerfile": "Dockerfile", "port": "4433"}})
 
     def test_rejects_lists_and_deep_nesting(self):
-        with self.assertRaises(pqlitmus.ConfigError):
-            pqlitmus.parse_config_text("server:\n  - a\n")
-        with self.assertRaises(pqlitmus.ConfigError):
-            pqlitmus.parse_config_text("server:\n  a:\n    b: 1\n")
+        with self.assertRaises(pqassay.ConfigError):
+            pqassay.parse_config_text("server:\n  - a\n")
+        with self.assertRaises(pqassay.ConfigError):
+            pqassay.parse_config_text("server:\n  a:\n    b: 1\n")
 
     def test_load_examples(self):
-        cfg = pqlitmus.load_config(ROOT / "examples" / "good-migration" / "pqlitmus.yml")
+        cfg = pqassay.load_config(ROOT / "examples" / "good-migration" / "pqassay.yml")
         self.assertEqual(cfg.server.port, 4433)
         self.assertTrue(cfg.server.dockerfile.is_file())
         self.assertIsNone(cfg.client)
-        cfg = pqlitmus.load_config(ROOT / "examples" / "client-good-migration" / "pqlitmus.yml")
+        cfg = pqassay.load_config(ROOT / "examples" / "client-good-migration" / "pqassay.yml")
         self.assertIsNone(cfg.server)
         self.assertTrue(cfg.client.dockerfile.is_file())
 
     def test_requires_a_role(self):
         import tempfile
         with tempfile.TemporaryDirectory() as d:
-            path = Path(d) / "pqlitmus.yml"
+            path = Path(d) / "pqassay.yml"
             path.write_text("version: 0\nstrict: true\n")
-            with self.assertRaises(pqlitmus.ConfigError):
-                pqlitmus.load_config(path)
+            with self.assertRaises(pqassay.ConfigError):
+                pqassay.load_config(path)
 
     def test_strict_flag(self):
         import tempfile
         with tempfile.TemporaryDirectory() as d:
-            path = Path(d) / "pqlitmus.yml"
+            path = Path(d) / "pqassay.yml"
             (Path(d) / "Dockerfile").write_text("FROM scratch\n")
             path.write_text("version: 0\nserver:\n  port: 1\n")
-            self.assertFalse(pqlitmus.load_config(path).strict)
+            self.assertFalse(pqassay.load_config(path).strict)
             path.write_text("version: 0\nstrict: true\nserver:\n  port: 1\n")
-            self.assertTrue(pqlitmus.load_config(path).strict)
+            self.assertTrue(pqassay.load_config(path).strict)
             path.write_text("version: 0\nstrict: yes\nserver:\n  port: 1\n")
-            with self.assertRaises(pqlitmus.ConfigError):
-                pqlitmus.load_config(path)
+            with self.assertRaises(pqassay.ConfigError):
+                pqassay.load_config(path)
 
     def test_rejects_unknown_keys(self):
         import tempfile
         with tempfile.TemporaryDirectory() as d:
-            path = Path(d) / "pqlitmus.yml"
+            path = Path(d) / "pqassay.yml"
             path.write_text("version: 0\nserver:\n  port: 1\n  command: x\n")
-            with self.assertRaises(pqlitmus.ConfigError):
-                pqlitmus.load_config(path)
+            with self.assertRaises(pqassay.ConfigError):
+                pqassay.load_config(path)
             (Path(d) / "Dockerfile").write_text("FROM scratch\n")
             path.write_text("version: 0\nclient:\n  port: 1\n")
-            with self.assertRaises(pqlitmus.ConfigError):
-                pqlitmus.load_config(path)
+            with self.assertRaises(pqassay.ConfigError):
+                pqassay.load_config(path)
             path.write_text("version: 1\nserver:\n  port: 1\n")
-            with self.assertRaises(pqlitmus.ConfigError):
-                pqlitmus.load_config(path)
+            with self.assertRaises(pqassay.ConfigError):
+                pqassay.load_config(path)
 
 
 if __name__ == "__main__":
@@ -1042,25 +1042,25 @@ if __name__ == "__main__":
 
 
 class StartupTimeoutTest(unittest.TestCase):
-    """pqlitmus.yml "startup-timeout" for slow-starting servers."""
+    """pqassay.yml "startup-timeout" for slow-starting servers."""
 
     def config(self, text):
         import tempfile
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / "Dockerfile").write_text("FROM scratch\n")
-            path = Path(d) / "pqlitmus.yml"
+            path = Path(d) / "pqassay.yml"
             path.write_text(text)
-            return pqlitmus.load_config(path)
+            return pqassay.load_config(path)
 
     def error(self, text):
-        with self.assertRaises(pqlitmus.ConfigError) as ctx:
+        with self.assertRaises(pqassay.ConfigError) as ctx:
             self.config(text)
         return str(ctx.exception)
 
     def test_default_and_explicit_values(self):
         cfg = self.config("version: 0\nserver:\n  port: 1\nssh-server:\n  port: 2\n"
                           "  startup-timeout: 120\n")
-        self.assertEqual(cfg.server.startup_timeout, pqlitmus.READY_TIMEOUT_S)
+        self.assertEqual(cfg.server.startup_timeout, pqassay.READY_TIMEOUT_S)
         self.assertEqual(cfg.ssh_server.startup_timeout, 120)
         cfg = self.config("version: 0\nserver:\n  port: 1\n  startup-timeout: 600\n")
         self.assertEqual(cfg.server.startup_timeout, 600)
@@ -1084,13 +1084,13 @@ class StartupTimeoutTest(unittest.TestCase):
 
         def fake_docker(*args, **kwargs):
             return subprocess.CompletedProcess(args, 0, "true\n", "")
-        with mock.patch.object(pqlitmus, "docker", fake_docker):
-            with self.assertRaises(pqlitmus.InfraError) as ctx:
-                pqlitmus.wait_until_ready("net", "img", "app", "host", 8443, timeout_s=0)
+        with mock.patch.object(pqassay, "docker", fake_docker):
+            with self.assertRaises(pqassay.InfraError) as ctx:
+                pqassay.wait_until_ready("net", "img", "app", "host", 8443, timeout_s=0)
         self.assertEqual(str(ctx.exception),
                          "the application did not accept TCP connections on port 8443 within "
                          "0 seconds; if it needs longer to start, raise 'startup-timeout' in "
-                         "pqlitmus.yml")
+                         "pqassay.yml")
 
 
 class PolicyGroupTest(unittest.TestCase):
@@ -1099,28 +1099,28 @@ class PolicyGroupTest(unittest.TestCase):
     def test_config(self):
         import tempfile
         with tempfile.TemporaryDirectory() as d:
-            path = Path(d) / "pqlitmus.yml"
+            path = Path(d) / "pqassay.yml"
             (Path(d) / "Dockerfile").write_text("FROM scratch\n")
             path.write_text(f"version: 0\nserver:\n  port: 1\n  require-group: {self.REQ}\n"
                             f"client:\n  require-group: MLKEM1024\n")
-            cfg = pqlitmus.load_config(path)
+            cfg = pqassay.load_config(path)
             self.assertEqual(cfg.server.require_group, self.REQ)
             self.assertEqual(cfg.client.require_group, "MLKEM1024")
             path.write_text("version: 0\nserver:\n  port: 1\n  require-group: SecP384r1MLKEM768\n")
-            with self.assertRaises(pqlitmus.ConfigError) as ctx:
-                pqlitmus.load_config(path)
+            with self.assertRaises(pqassay.ConfigError) as ctx:
+                pqassay.load_config(path)
             self.assertIn("did you mean", str(ctx.exception))
             path.write_text("version: 0\nssh-server:\n  port: 1\n  require-group: MLKEM1024\n")
-            with self.assertRaises(pqlitmus.ConfigError):
-                pqlitmus.load_config(path)
+            with self.assertRaises(pqassay.ConfigError):
+                pqassay.load_config(path)
 
     def test_policy_offer(self):
-        self.assertEqual(pqlitmus.policy_offer(self.REQ),
+        self.assertEqual(pqassay.policy_offer(self.REQ),
                          "SecP384r1MLKEM1024:X25519MLKEM768:X25519")
-        self.assertEqual(pqlitmus.policy_offer("X25519MLKEM768"), "X25519MLKEM768:X25519")
+        self.assertEqual(pqassay.policy_offer("X25519MLKEM768"), "X25519MLKEM768:X25519")
 
     def test_server(self):
-        check = pqlitmus.check_policy_group
+        check = pqassay.check_policy_group
         good = ok_probe(self.REQ)
         self.assertEqual(check(self.REQ, good, ok_probe(self.REQ)).status, "pass")
         missing = check(self.REQ, failed_probe(), ok_probe("X25519MLKEM768"))
@@ -1134,7 +1134,7 @@ class PolicyGroupTest(unittest.TestCase):
         self.assertEqual(check(self.REQ, ok_probe(self.REQ, "TLSv1.2"), good).status, "fail")
 
     def test_client(self):
-        check = pqlitmus.check_client_policy_group
+        check = pqassay.check_client_policy_group
 
         def client(group, app_exit=0):
             p = ok_probe(group)
@@ -1154,10 +1154,10 @@ class PolicyGroupTest(unittest.TestCase):
                                client(self.REQ)).status, "fail")
 
     def test_peer_getting_the_policy_group_is_not_a_warning(self):
-        profile = pqlitmus.CLIENT_PEER_PROFILES[0]
+        profile = pqassay.CLIENT_PEER_PROFILES[0]
         probe = ok_probe(self.REQ, role="client", app_exit=0)
-        self.assertEqual(pqlitmus.check_peer(profile, probe).status, "warn")
-        check = pqlitmus.check_peer(profile, probe, self.REQ)
+        self.assertEqual(pqassay.check_peer(profile, probe).status, "warn")
+        check = pqassay.check_peer(profile, probe, self.REQ)
         self.assertEqual(check.status, "pass")
         self.assertIn("the group the policy requires", check.summary)
 
@@ -1173,8 +1173,8 @@ class HybridShareValidationTest(unittest.TestCase):
         return {"valid": valid or a("server_hello"), "bad-coefficient": a(bad), "short": a(short)}
 
     def check(self, answers, strict=False):
-        probe = pqlitmus.Probe(peer="go-hybrid-share", peer_args=[])
-        return pqlitmus.check_hybrid_share_validation(probe, answers, strict)
+        probe = pqassay.Probe(peer="go-hybrid-share", peer_args=[])
+        return pqassay.check_hybrid_share_validation(probe, answers, strict)
 
     def test_rejected(self):
         c = self.check(self.answers())
@@ -1205,13 +1205,13 @@ class ClientHybridShareTest(unittest.TestCase):
         return {"valid": a(valid), "short": a(short), "zero-x25519": a(zero)}
 
     def probe(self):
-        return pqlitmus.Probe(peer="go-hybrid-share", peer_args=[], role="client")
+        return pqassay.Probe(peer="go-hybrid-share", peer_args=[], role="client")
 
     def validation(self, answers, strict=False):
-        return pqlitmus.check_client_hybrid_share_validation(self.probe(), answers, strict)
+        return pqassay.check_client_hybrid_share_validation(self.probe(), answers, strict)
 
     def retry(self, answers, strict=False):
-        return pqlitmus.check_client_classical_retry(self.probe(), answers, strict)
+        return pqassay.check_client_classical_retry(self.probe(), answers, strict)
 
     def test_rejected(self):
         c = self.validation(self.answers())
@@ -1256,15 +1256,15 @@ class ClientHybridShareTest(unittest.TestCase):
 
 class RunDeadlineTest(unittest.TestCase):
     def test_tracks_and_forgets_named_resources(self):
-        live = pqlitmus._LIVE_RESOURCES
-        pqlitmus._track_resources(("network", "create", "--internal", "pqlitmus-t1"))
-        pqlitmus._track_resources(("run", "--detach", "--name", "pqlitmus-server-t1", "img"))
-        self.assertIn("pqlitmus-t1", live["network"])
-        self.assertIn("pqlitmus-server-t1", live["container"])
-        pqlitmus._track_resources(("rm", "--force", "pqlitmus-server-t1"))
-        pqlitmus._track_resources(("network", "rm", "pqlitmus-t1"))
-        self.assertNotIn("pqlitmus-t1", live["network"])
-        self.assertNotIn("pqlitmus-server-t1", live["container"])
+        live = pqassay._LIVE_RESOURCES
+        pqassay._track_resources(("network", "create", "--internal", "pqassay-t1"))
+        pqassay._track_resources(("run", "--detach", "--name", "pqassay-server-t1", "img"))
+        self.assertIn("pqassay-t1", live["network"])
+        self.assertIn("pqassay-server-t1", live["container"])
+        pqassay._track_resources(("rm", "--force", "pqassay-server-t1"))
+        pqassay._track_resources(("network", "rm", "pqassay-t1"))
+        self.assertNotIn("pqassay-t1", live["network"])
+        self.assertNotIn("pqassay-server-t1", live["container"])
 
     def test_deadline_writes_an_error_report_and_exits_2(self):
         import subprocess
@@ -1281,8 +1281,8 @@ class RunDeadlineTest(unittest.TestCase):
             env.pop("GITHUB_STEP_SUMMARY", None)
             started = time.monotonic()
             proc = subprocess.run(
-                [sys.executable, str(ROOT / "checks" / "pqlitmus.py"),
-                 "--config", str(ROOT / "examples" / "good-migration" / "pqlitmus.yml"),
+                [sys.executable, str(ROOT / "checks" / "pqassay.py"),
+                 "--config", str(ROOT / "examples" / "good-migration" / "pqassay.yml"),
                  "--timeout-minutes", "0.02", "--json-out", str(tmp / "r.json")],
                 cwd=ROOT, env=env, capture_output=True, text=True, timeout=60)
             self.assertLess(time.monotonic() - started, 20)

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Post the pqlitmus verdict on a pull request from a fork.
+"""Post the pqassay verdict on a pull request from a fork.
 
 A pull_request run for a fork gets a read-only token, so the action cannot
 comment there. With `comment: artifact` the action instead uploads the JSON
-result as the artifact "pqlitmus-result". A second workflow, triggered by
+result as the artifact "pqassay-result". A second workflow, triggered by
 workflow_run in the base repository with a write token, runs this script.
 
 Everything in the artifact comes from a run that the pull request controls,
@@ -38,7 +38,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import comment  # noqa: E402
 
-ARTIFACT_NAME = "pqlitmus-result"
+ARTIFACT_NAME = "pqassay-result"
 MAX_ARTIFACT_BYTES = 1_000_000
 MAX_MEMBER_BYTES = 512_000
 MAX_CHECKS = 100
@@ -46,7 +46,7 @@ CHECK_ID_RE = re.compile(r"[a-z][a-z0-9-]*(\.[a-z0-9][a-z0-9-]*){1,3}")
 SHA_RE = re.compile(r"[0-9a-f]{40}")
 OVERALL = {"pass": "✅ all required checks passed",
            "fail": "❌ the migration does not work as required",
-           "error": "⛔ pqlitmus could not run the checks; nothing was verified"}
+           "error": "⛔ pqassay could not run the checks; nothing was verified"}
 STATUS = {"pass": "✅ Pass", "fail": "❌ Fail", "warn": "⚠️ Warning"}
 
 
@@ -126,7 +126,7 @@ def checked_values(result: dict) -> tuple[str, list[tuple[str, str]]]:
 
 
 def render(overall: str, pairs: list[tuple[str, str]], run_url: str) -> str:
-    out = [comment.MARKER, "## pqlitmus: post-quantum migration check", "",
+    out = [comment.MARKER, "## pqassay: post-quantum migration check", "",
            f"**Result: {OVERALL[overall]}.**", ""]
     if pairs:
         out += ["| Check | Result |", "| --- | --- |"]
@@ -150,7 +150,7 @@ def download_zip(base: str, repo: str, artifact_id: int, token: str) -> bytes:
     which must be fetched without the token."""
     req = urllib.request.Request(
         f"{base}/repos/{repo}/actions/artifacts/{artifact_id}/zip",
-        headers={"Authorization": f"Bearer {token}", "User-Agent": "pqlitmus-action",
+        headers={"Authorization": f"Bearer {token}", "User-Agent": "pqassay-action",
                  "Accept": "application/vnd.github+json"})
     try:
         with _no_redirect_opener().open(req, timeout=30) as resp:
@@ -162,7 +162,7 @@ def download_zip(base: str, repo: str, artifact_id: int, token: str) -> bytes:
     if not location.startswith("https://"):
         raise Rejected("unexpected artifact download location")
     with urllib.request.urlopen(urllib.request.Request(
-            location, headers={"User-Agent": "pqlitmus-action"}), timeout=60) as resp:
+            location, headers={"User-Agent": "pqassay-action"}), timeout=60) as resp:
         return resp.read(MAX_ARTIFACT_BYTES + 1)
 
 
@@ -173,12 +173,12 @@ def main() -> int:
     run_id, head_sha = env.get("RUN_ID", ""), env.get("RUN_HEAD_SHA", "")
     run_url, event = env.get("RUN_URL", ""), env.get("RUN_EVENT", "")
     if event != "pull_request":
-        print(f"pqlitmus: the triggering run was a {event or 'unknown'} event, not a "
+        print(f"pqassay: the triggering run was a {event or 'unknown'} event, not a "
               "pull request; nothing to post")
         return 0
     if not (token and repo and run_id.isdigit() and SHA_RE.fullmatch(head_sha)
             and run_url.startswith("https://")):
-        print("::error::pqlitmus fork comment: missing or invalid workflow_run context")
+        print("::error::pqassay fork comment: missing or invalid workflow_run context")
         return 2
     try:
         artifacts = comment.api(
@@ -196,10 +196,10 @@ def main() -> int:
         overall, pairs = checked_values(result)
         comment.upsert_comment(base, repo, number, token, render(overall, pairs, run_url))
     except Rejected as exc:
-        print(f"::warning::pqlitmus fork comment not posted: {exc}")
+        print(f"::warning::pqassay fork comment not posted: {exc}")
         return 0
     except urllib.error.HTTPError as exc:
-        print(f"::error::pqlitmus fork comment: GitHub API error HTTP {exc.code}")
+        print(f"::error::pqassay fork comment: GitHub API error HTTP {exc.code}")
         return 1
     return 0
 

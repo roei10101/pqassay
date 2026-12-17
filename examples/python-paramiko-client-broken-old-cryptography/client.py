@@ -1,6 +1,6 @@
 """Minimal paramiko SSH client: connect, verify the host key, log in, run one command.
 
-pqlitmus passes the connection details in PQLITMUS_* environment variables.
+pqassay passes the connection details in PQASSAY_* environment variables.
 The exit status is 0 only when the login and the command succeeded, so a
 failed key exchange is never reported as success.
 
@@ -19,14 +19,14 @@ import paramiko
 
 def main() -> int:
     client = paramiko.SSHClient()
-    client.load_host_keys(os.environ["PQLITMUS_KNOWN_HOSTS"])
+    client.load_host_keys(os.environ["PQASSAY_KNOWN_HOSTS"])
     client.set_missing_host_key_policy(paramiko.RejectPolicy())
     try:
         client.connect(
-            os.environ["PQLITMUS_HOST"],
-            port=int(os.environ["PQLITMUS_PORT"]),
-            username=os.environ["PQLITMUS_SSH_USER"],
-            key_filename=os.environ["PQLITMUS_SSH_KEY"],
+            os.environ["PQASSAY_HOST"],
+            port=int(os.environ["PQASSAY_PORT"]),
+            username=os.environ["PQASSAY_SSH_USER"],
+            key_filename=os.environ["PQASSAY_SSH_KEY"],
             allow_agent=False,
             look_for_keys=False,
             timeout=10,

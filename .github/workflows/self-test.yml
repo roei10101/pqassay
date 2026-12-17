@@ -19,14 +19,14 @@ jobs:
       - name: Unit tests
         run: python3 -m unittest discover -s tests -v
       - name: Install the schema validator for the CBOM tests
-        # Only the tests need it; pqlitmus itself uses the standard library.
+        # Only the tests need it; pqassay itself uses the standard library.
         run: |
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet --require-hashes --only-binary :all: \
             -r tests/requirements-schema.txt
       - name: CBOM tests against the CycloneDX 1.7 schema
         env:
-          PQLITMUS_REQUIRE_JSONSCHEMA: "1"
+          PQASSAY_REQUIRE_JSONSCHEMA: "1"
         run: '"$RUNNER_TEMP/venv/bin/python" -m unittest discover -s tests -p test_cbom.py -v'
 
   examples-group:
@@ -47,10 +47,10 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet --require-hashes --only-binary :all: \
             -r tests/requirements-schema.txt
-      - name: Run pqlitmus against the ${{ matrix.group }} examples
+      - name: Run pqassay against the ${{ matrix.group }} examples
         # Each run's CBOM is validated against the CycloneDX 1.7 schema too.
         env:
-          PQLITMUS_REQUIRE_JSONSCHEMA: "1"
+          PQASSAY_REQUIRE_JSONSCHEMA: "1"
         run: '"$RUNNER_TEMP/venv/bin/python" tests/run_examples.py --group "${{ matrix.group }}"'
 
   mutants:
@@ -96,16 +96,16 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - id: pqlitmus
+      - id: pqassay
         uses: ./
         continue-on-error: true
         with:
-          config: examples/client-hostile-output/pqlitmus.yml
+          config: examples/client-hostile-output/pqassay.yml
           comment: "false"
       - name: Check that the injection had no effect
         env:
-          RESULT: ${{ steps.pqlitmus.outputs.result }}
-          REPORT: ${{ steps.pqlitmus.outputs.report-path }}
+          RESULT: ${{ steps.pqassay.outputs.result }}
+          REPORT: ${{ steps.pqassay.outputs.report-path }}
         run: |
           test "$RESULT" = fail || { echo "result was '$RESULT', expected fail"; exit 1; }
           python3 - "$REPORT" <<'PY'
@@ -130,17 +130,17 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - id: pqlitmus
+      - id: pqassay
         uses: ./
         with:
-          config: examples/kat-good/pqlitmus.yml
+          config: examples/kat-good/pqassay.yml
           comment: artifact
       - name: Check the uploaded files with the poster's own validation
         if: ${{ github.event.pull_request.number != '' }}
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          python3 - "$RUNNER_TEMP/pqlitmus-artifact" <<'PY'
+          python3 - "$RUNNER_TEMP/pqassay-artifact" <<'PY'
           import json, os, sys
           sys.path.insert(0, "checks")
           import fork_comment as fc

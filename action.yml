@@ -1,4 +1,4 @@
-name: pqlitmus
+name: pqassay
 # The Marketplace shows at most 125 characters of the description.
 description: >-
   Gate post-quantum migration PRs: TLS X25519MLKEM768 and SSH ML-KEM interop,
@@ -10,9 +10,9 @@ branding:
 
 inputs:
   config:
-    description: Path to pqlitmus.yml, relative to the repository root.
+    description: Path to pqassay.yml, relative to the repository root.
     required: false
-    default: pqlitmus.yml
+    default: pqassay.yml
   source:
     description: >-
       Secure mode. Directory with a separate checkout of the pull request's
@@ -32,7 +32,7 @@ inputs:
   comment:
     description: >-
       "true": post or update a report comment on the pull request. "false": no
-      comment. "artifact": upload the result as the artifact pqlitmus-result
+      comment. "artifact": upload the result as the artifact pqassay-result
       instead, for the fork comment workflow (fork-comment/action.yml) to post;
       use this with pull_request when pull requests come from forks.
     required: false
@@ -42,7 +42,7 @@ inputs:
       Stop the checks with an error report if they take longer than this, and
       remove the containers they started. "0" means no overall limit (every
       single build and probe is bounded anyway). Composite actions cannot set
-      timeout-minutes on their own steps, so this is enforced by pqlitmus.
+      timeout-minutes on their own steps, so this is enforced by pqassay.
     required: false
     default: "12"
   github-token:
@@ -72,26 +72,26 @@ runs:
   using: composite
   steps:
     - id: run
-      name: Run pqlitmus checks
+      name: Run pqassay checks
       shell: bash
       env:
-        PQLITMUS_CONFIG: ${{ inputs.config }}
-        PQLITMUS_SOURCE: ${{ inputs.source }}
-        PQLITMUS_COMPARE_BASE: ${{ inputs.compare-base }}
-        PQLITMUS_TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}
+        PQASSAY_CONFIG: ${{ inputs.config }}
+        PQASSAY_SOURCE: ${{ inputs.source }}
+        PQASSAY_COMPARE_BASE: ${{ inputs.compare-base }}
+        PQASSAY_TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}
       run: |
         set +e
-        out_dir="${RUNNER_TEMP}/pqlitmus"
+        out_dir="${RUNNER_TEMP}/pqassay"
         mkdir -p "$out_dir"
         # The token is deliberately not in this step's environment, and the
         # application under test only ever runs inside its own container.
         source_args=()
-        if [ -n "$PQLITMUS_SOURCE" ]; then
-          source_args=(--source "$PQLITMUS_SOURCE")
-          if [ "$PQLITMUS_COMPARE_BASE" = "true" ]; then
+        if [ -n "$PQASSAY_SOURCE" ]; then
+          source_args=(--source "$PQASSAY_SOURCE")
+          if [ "$PQASSAY_COMPARE_BASE" = "true" ]; then
             source_args+=(--compare-base)
           fi
-        elif [ "$PQLITMUS_COMPARE_BASE" = "true" ]; then
+        elif [ "$PQASSAY_COMPARE_BASE" = "true" ]; then
           echo "::warning::compare-base needs the source input (secure mode); skipping the comparison"
         fi
         # The log below contains text from the pull request (build output,
@@ -99,11 +99,11 @@ runs:
         # so a line such as "::set-output" or "::add-mask" from the PR is
         # shown as text instead of being run by the runner. The marker is
         # random, so the PR cannot print it to turn commands back on.
-        stop_marker="pqlitmus-$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
+        stop_marker="pqassay-$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
         echo "::stop-commands::${stop_marker}"
-        python3 "${GITHUB_ACTION_PATH}/checks/pqlitmus.py" \
-          --config "$PQLITMUS_CONFIG" "${source_args[@]}" \
-          --timeout-minutes "$PQLITMUS_TIMEOUT_MINUTES" \
+        python3 "${GITHUB_ACTION_PATH}/checks/pqassay.py" \
+          --config "$PQASSAY_CONFIG" "${source_args[@]}" \
+          --timeout-minutes "$PQASSAY_TIMEOUT_MINUTES" \
           --json-out "$out_dir/result.json" \
           --markdown-out "$out_dir/report.md" \
           --cbom-out "$out_dir/cbom.json"
@@ -123,7 +123,7 @@ runs:
         } >> "$GITHUB_OUTPUT"
 
     - name: Annotate configuration lines
-      # Runs with workflow commands on, so it prints only pqlitmus's own
+      # Runs with workflow commands on, so it prints only pqassay's own
       # message; file names from the pull request are escaped (annotate.py).
       if: ${{ steps.run.outputs.result == 'fail' }}
       shell: bash
@@ -148,7 +148,7 @@ runs:
         PR_NUMBER: ${{ github.event.pull_request.number }}
         RESULT_JSON: ${{ steps.run.outputs.json }}
       run: |
-        dir="${RUNNER_TEMP}/pqlitmus-artifact"
+        dir="${RUNNER_TEMP}/pqassay-artifact"
         mkdir -p "$dir"
         cp "$RESULT_JSON" "$dir/result.json"
         printf '{"number": %d}\n' "$PR_NUMBER" > "$dir/pr.json"
@@ -158,7 +158,7 @@ runs:
       if: ${{ steps.artifact.outputs.dir != '' }}
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        name: pqlitmus-result
+        name: pqassay-result
         path: ${{ steps.artifact.outputs.dir }}
         retention-days: 3
         if-no-files-found: error
@@ -170,6 +170,6 @@ runs:
         EXIT_CODE: ${{ steps.run.outputs.exit-code }}
       run: |
         if [ "$RESULT" != "pass" ]; then
-          echo "::error::pqlitmus result: $RESULT (see the report in the job summary)"
+          echo "::error::pqassay result: $RESULT (see the report in the job summary)"
           exit "$EXIT_CODE"
         fi

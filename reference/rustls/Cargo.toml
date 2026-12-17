@@ -3,7 +3,7 @@ name = "tls-probe"
 version = "0.1.0"
 edition = "2021"
 publish = false
-description = "pqlitmus reference peer: one TLS handshake with rustls, reported as JSON"
+description = "pqassay reference peer: one TLS handshake with rustls, reported as JSON"
 
 [dependencies]
 # Default features: the aws-lc-rs crypto provider, which implements

@@ -28,7 +28,7 @@ def check(cid, status, p):
 
 
 SERVER_RESULT = {
-    "schema_version": 1, "tool": "pqlitmus", "overall": "fail",
+    "schema_version": 1, "tool": "pqassay", "overall": "fail",
     "checks": [
         check("server.interop", "pass",
               probe("reference", "X25519MLKEM768", signature="ecdsa_secp256r1_sha256")),
@@ -49,7 +49,7 @@ SERVER_RESULT = {
 }
 
 CLIENT_SSH_RESULT = {
-    "schema_version": 1, "tool": "pqlitmus", "overall": "pass",
+    "schema_version": 1, "tool": "pqassay", "overall": "pass",
     "checks": [
         check("client.interop", "pass",
               probe("reference", "X25519MLKEM768", role="client",
@@ -91,10 +91,10 @@ class CbomContentTest(unittest.TestCase):
                                   "ellipticCurve": "other/Curve25519",
                                   "classicalSecurityLevel": 128,
                                   "nistQuantumSecurityLevel": 3})
-        self.assertEqual(props(comps["X25519MLKEM768"], "pqlitmus:negotiated-with"),
+        self.assertEqual(props(comps["X25519MLKEM768"], "pqassay:negotiated-with"),
                          ["server.interop (OpenSSL 3.5.10 1 Dec 2026 "
                           "(built from upstream tag openssl-3.5.10))"])
-        self.assertEqual(props(comps["secp256r1"], "pqlitmus:negotiated-with"),
+        self.assertEqual(props(comps["secp256r1"], "pqassay:negotiated-with"),
                          ["server.peer.go-nist-only (go1.27.5 crypto/tls)"])
         x25519 = comps["X25519"]["cryptoProperties"]["algorithmProperties"]
         self.assertEqual(x25519["nistQuantumSecurityLevel"], 0)
@@ -102,18 +102,18 @@ class CbomContentTest(unittest.TestCase):
     def test_accepted_but_not_negotiated(self):
         comps = by_name(build(SERVER_RESULT))
         nist = comps["SecP256r1MLKEM768"]
-        self.assertEqual(props(nist, "pqlitmus:accepted-in"), ["server.policy-group"])
-        self.assertEqual(props(nist, "pqlitmus:negotiated-with"), [])
+        self.assertEqual(props(nist, "pqassay:accepted-in"), ["server.policy-group"])
+        self.assertEqual(props(nist, "pqassay:negotiated-with"), [])
 
     def test_failed_handshakes_add_nothing(self):
         bom = build(SERVER_RESULT)
         protocol = by_name(bom)["TLS 1.3 (application as TLS server)"]
-        self.assertNotIn("server.peer.rustls-default", props(protocol, "pqlitmus:observed-in"))
+        self.assertNotIn("server.peer.rustls-default", props(protocol, "pqassay:observed-in"))
 
     def test_legacy_signature_merges_into_the_precise_scheme(self):
         comps = by_name(build(SERVER_RESULT))
         self.assertNotIn("ECDSA", comps)
-        self.assertEqual(props(comps["ecdsa_secp256r1_sha256"], "pqlitmus:signed-for"),
+        self.assertEqual(props(comps["ecdsa_secp256r1_sha256"], "pqassay:signed-for"),
                          ["server.interop (OpenSSL 3.5.10 1 Dec 2026 "
                           "(built from upstream tag openssl-3.5.10))",
                           "server.fallback (OpenSSL 3.0.2 15 Mar 2022)"])
@@ -132,16 +132,16 @@ class CbomContentTest(unittest.TestCase):
     def test_metadata_records_checks_and_peers(self):
         meta = build(SERVER_RESULT)["metadata"]
         values = {p["name"]: p["value"] for p in meta["properties"]}
-        self.assertEqual(values["pqlitmus:overall"], "fail")
-        self.assertEqual(values["pqlitmus:check:server.peer.rustls-default"], "fail")
-        self.assertEqual(values["pqlitmus:peer:server.peer.rustls-default"], "rustls 0.23.49")
+        self.assertEqual(values["pqassay:overall"], "fail")
+        self.assertEqual(values["pqassay:check:server.peer.rustls-default"], "fail")
+        self.assertEqual(values["pqassay:peer:server.peer.rustls-default"], "rustls 0.23.49")
         self.assertEqual(meta["component"]["name"], "acme/payments")
         self.assertEqual(meta["timestamp"], "2026-12-17T09:00:00Z")
 
     def test_client_offers_tls12_and_ssh(self):
         comps = by_name(build(CLIENT_SSH_RESULT))
         self.assertIn("TLS 1.2 (application as TLS client)", comps)
-        self.assertEqual(props(comps["secp256r1"], "pqlitmus:offered-in"), ["client.interop"])
+        self.assertEqual(props(comps["secp256r1"], "pqassay:offered-in"), ["client.interop"])
         unknown = comps["brainpoolP256r1"]["cryptoProperties"]["algorithmProperties"]
         self.assertEqual(unknown, {"primitive": "unknown"})
         ssh = comps["SSH 2.0 (application as SSH server)"]
@@ -167,7 +167,7 @@ class CbomContentTest(unittest.TestCase):
         # Only suites that passed count as verified functions.
         self.assertEqual(mlkem["cryptoProperties"]["algorithmProperties"]["cryptoFunctions"],
                          ["keygen"])
-        self.assertEqual(props(mlkem, "pqlitmus:known-answer-test"),
+        self.assertEqual(props(mlkem, "pqassay:known-answer-test"),
                          ["kat.mlkem768-keygen: pass (Wycheproof cb2308fa39a7)",
                           "kat.mlkem768-decaps: fail (Wycheproof cb2308fa39a7)"])
         self.assertIn("X25519 function", comps)
@@ -213,7 +213,7 @@ class CbomSchemaTest(unittest.TestCase):
         self.assertEqual(cbom_check.validate(json.loads(json.dumps(bom))), [])
 
 
-@unittest.skipUnless(os.environ.get("PQLITMUS_REQUIRE_JSONSCHEMA"), "only where CI requires it")
+@unittest.skipUnless(os.environ.get("PQASSAY_REQUIRE_JSONSCHEMA"), "only where CI requires it")
 class CbomCiTest(unittest.TestCase):
     def test_full_validation_runs_in_ci(self):
         self.assertTrue(cbom_check.full_validation_available())

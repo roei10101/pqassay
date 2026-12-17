@@ -11,11 +11,11 @@
 
 
 # Registry that serves the Docker official images. The digest pins make the
-# result identical whichever mirror is used; pqlitmus switches mirrors when
+# result identical whichever mirror is used; pqassay switches mirrors when
 # one is rate-limited.
-ARG PQLITMUS_BASE_REGISTRY=mirror.gcr.io/library
-FROM ${PQLITMUS_BASE_REGISTRY}/eclipse-temurin:27.0.1.1_4-jdk@sha256:aa7488aba88894cbf34bd8f278353741e7382aaa8e53599a21b74dde45bf5351 AS jdk27
-FROM ${PQLITMUS_BASE_REGISTRY}/eclipse-temurin:21.0.13.1_2-jdk@sha256:a23dfdaf46f0fed2a5332565fe504fc02cfe0149ca68f6a58722ab96020cf68d AS jdk21
+ARG PQASSAY_BASE_REGISTRY=mirror.gcr.io/library
+FROM ${PQASSAY_BASE_REGISTRY}/eclipse-temurin:27.0.1.1_4-jdk@sha256:aa7488aba88894cbf34bd8f278353741e7382aaa8e53599a21b74dde45bf5351 AS jdk27
+FROM ${PQASSAY_BASE_REGISTRY}/eclipse-temurin:21.0.13.1_2-jdk@sha256:a23dfdaf46f0fed2a5332565fe504fc02cfe0149ca68f6a58722ab96020cf68d AS jdk21
 
 FROM jdk27 AS probe
 COPY src/TlsProbe.java /src/
@@ -37,11 +37,11 @@ RUN java -version 2>&1 | grep -q '"21\.0\.13' \
 FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd AS java21
 COPY --from=runtime21 /runtime /opt/java
 COPY --from=probe /probe /opt/probe
-LABEL org.opencontainers.image.title="pqlitmus reference peer (Java 21 SunJSSE)"
+LABEL org.opencontainers.image.title="pqassay reference peer (Java 21 SunJSSE)"
 ENTRYPOINT ["/opt/java/bin/java", "-XX:TieredStopAtLevel=1", "-Xshare:auto", "-cp", "/opt/probe", "TlsProbe"]
 
 FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd AS java27
 COPY --from=runtime27 /runtime /opt/java
 COPY --from=probe /probe /opt/probe
-LABEL org.opencontainers.image.title="pqlitmus reference peer (Java 27 SunJSSE)"
+LABEL org.opencontainers.image.title="pqassay reference peer (Java 27 SunJSSE)"
 ENTRYPOINT ["/opt/java/bin/java", "-XX:TieredStopAtLevel=1", "-Xshare:auto", "-cp", "/opt/probe", "TlsProbe"]

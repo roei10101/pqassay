@@ -1,7 +1,7 @@
 // ssh-probe: one SSH key exchange with golang.org/x/crypto/ssh, reported as
 // JSON.
 //
-// This is a pqlitmus reference peer for the SSH checks, a second
+// This is a pqassay reference peer for the SSH checks, a second
 // implementation next to OpenSSH.
 //
 // Client mode (the default) connects once to the application under test,
@@ -13,7 +13,7 @@
 // "ok" is true only when the client reached user authentication, which it
 // can only do after the server answered the service request under the new
 // keys: the key exchange completed and both sides derived the same keys.
-// The server's host key is not verified: pqlitmus judges the key exchange.
+// The server's host key is not verified: pqassay judges the key exchange.
 //
 // Server mode (-serve) accepts one connection from the application under
 // test, lets it log in with public key authentication and answers every
@@ -70,7 +70,7 @@ func main() {
 	serve := flag.Bool("serve", false, "accept one connection instead of connecting")
 	hostKey := flag.String("hostkey", "", "server mode: host private key file")
 	authorized := flag.String("authorized", "", "server mode: authorized_keys file")
-	user := flag.String("user", "pqlitmus", "user name to log in as or to accept")
+	user := flag.String("user", "pqassay", "user name to log in as or to accept")
 	flag.Parse()
 	var methods []string
 	if *kex != "" {
@@ -171,7 +171,7 @@ func runServer(methods []string, port string, timeout time.Duration, hostKeyFile
 		return fail(err)
 	}
 	defer ln.Close()
-	// Readiness marker for pqlitmus, on stderr so stdout stays one JSON line.
+	// Readiness marker for pqassay, on stderr so stdout stays one JSON line.
 	fmt.Fprintf(os.Stderr, "ssh-probe: listening on port %s\n", port)
 	if tl, ok := ln.(*net.TCPListener); ok {
 		_ = tl.SetDeadline(time.Now().Add(timeout))

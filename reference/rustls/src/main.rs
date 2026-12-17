@@ -1,6 +1,6 @@
 //! tls-probe: TLS handshakes with rustls, reported as JSON.
 //!
-//! This is a pqlitmus reference peer with two modes, both using rustls'
+//! This is a pqassay reference peer with two modes, both using rustls'
 //! default configuration (aws-lc-rs provider) or the key exchange groups
 //! given by `-groups`:
 //!
@@ -17,7 +17,7 @@
 //!
 //! The exit status is 0 whenever a result was printed. In client mode the
 //! certificate is not verified, like `openssl s_client` without
-//! -verify_return_error: pqlitmus judges key exchange, not the certificate.
+//! -verify_return_error: pqassay judges key exchange, not the certificate.
 
 use std::io::Write;
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
@@ -290,7 +290,7 @@ fn describe_server(conn: &ServerConnection, outcome: &mut Outcome) {
 /// Behave like `openssl s_server -www` after the handshake: read the
 /// client's request (until a blank line, the end of the stream or a short
 /// timeout), answer with one line and close. Closing before the client has
-/// sent its request would make the client's write fail, which pqlitmus would
+/// sent its request would make the client's write fail, which pqassay would
 /// wrongly blame on the client.
 fn answer(conn: &mut ServerConnection, sock: &mut TcpStream) {
     use std::io::Read;
@@ -313,7 +313,7 @@ fn answer(conn: &mut ServerConnection, sock: &mut TcpStream) {
             Err(_) => break,
         }
     }
-    let _ = conn.writer().write_all(b"HTTP/1.0 200 OK\r\n\r\npqlitmus tls-probe\n");
+    let _ = conn.writer().write_all(b"HTTP/1.0 200 OK\r\n\r\npqassay tls-probe\n");
     conn.send_close_notify();
     let _ = conn.complete_io(sock);
 }

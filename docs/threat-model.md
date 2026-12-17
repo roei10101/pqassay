@@ -1,6 +1,6 @@
 # Threat model
 
-pqlitmus runs code from pull requests, and often from pull requests written
+pqassay runs code from pull requests, and often from pull requests written
 by people or agents you do not fully trust. This document lists what it
 protects, from whom, how, and where the protection ends. If you find a gap,
 please report it as described in [SECURITY.md](../SECURITY.md).
@@ -22,10 +22,10 @@ please report it as described in [SECURITY.md](../SECURITY.md).
 ## Adversary
 
 The author of the pull request under test. They control the code, the
-Dockerfiles and, in simple mode, the workflow files and `pqlitmus.yml` of the
+Dockerfiles and, in simple mode, the workflow files and `pqassay.yml` of the
 pull request. They do not control the base branch.
 
-## What pqlitmus does
+## What pqassay does
 
 ### The application under test
 
@@ -41,7 +41,7 @@ pull request. They do not control the base branch.
   system with a small `/tmp`, and limits on processes and memory.
 - Every Docker call has a timeout, so a hanging application cannot keep the
   job running indefinitely. The whole run also has a deadline (the
-  `timeout-minutes` input, 12 minutes by default): when it passes, pqlitmus
+  `timeout-minutes` input, 12 minutes by default): when it passes, pqassay
   writes an error report, removes the containers and networks it started
   and exits.
 
@@ -54,7 +54,7 @@ pull request. They do not control the base branch.
   out with `persist-credentials: false`, as every workflow in docs/usage.md
   does: otherwise `actions/checkout` stores the token in `.git/config`
   inside that directory, where a Dockerfile could copy it. Paths in
-  `pqlitmus.yml` must stay inside the repository, also after symlinks are
+  `pqassay.yml` must stay inside the repository, also after symlinks are
   followed, so a pull request cannot send other runner files as its build
   context.
 - What a build step can do with network access: reach the internet, for
@@ -65,7 +65,7 @@ pull request. They do not control the base branch.
 ### The workflow token and the verdict
 
 - In **secure mode** (`pull_request_target`), the workflow, the action and
-  `pqlitmus.yml` come from the base branch. The pull request's code is
+  `pqassay.yml` come from the base branch. The pull request's code is
   checked out into a separate directory with `persist-credentials: false`,
   and is used only as a Docker build context. The token is passed only to
   the step that writes the comment. The pull request therefore cannot change
@@ -86,7 +86,7 @@ pull request. They do not control the base branch.
   the text, with terminal control sequences removed and lines capped. They
   cannot add Markdown, HTML, links or images to the comment. Mentions inside
   code blocks do not notify anyone.
-- While pqlitmus runs, **workflow commands are turned off**
+- While pqassay runs, **workflow commands are turned off**
   (`::stop-commands::` with a random marker), so a pull request that prints
   `::set-output`, `::add-mask` or `::error` cannot drive the runner.
 - Names chosen by the application under test that appear outside code blocks
@@ -127,15 +127,15 @@ pull request. They do not control the base branch.
 - **Simple mode is bypassable** by design, as described above.
 - **Build steps have network access** (see above). If that is unacceptable
   for your repository, prebuild the application image in a trusted job and
-  point pqlitmus at it.
+  point pqassay at it.
 - **Docker itself is the isolation boundary.** A container escape through a
   kernel or Docker vulnerability would reach the runner. GitHub-hosted
   runners are single-use virtual machines, which limits the impact; on
-  self-hosted runners, run pqlitmus only on ephemeral machines.
+  self-hosted runners, run pqassay only on ephemeral machines.
 - **Resource use**: a pull request can make the job slow or large up to the
   limits of the runner and the timeouts. Set `timeout-minutes` on the job,
   a little above the action's own `timeout-minutes`, so the report is
   still written before the job is cancelled.
 - The reference peers are third-party software (OpenSSL, OpenSSH, Go,
-  rustls, Java, BoringSSL, Dropbear). pqlitmus pins their versions but does
+  rustls, Java, BoringSSL, Dropbear). pqassay pins their versions but does
   not audit them.

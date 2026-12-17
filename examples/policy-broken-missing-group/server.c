@@ -1,6 +1,6 @@
 /*
  * demo-tls-server: a minimal TLS server used as the application under test
- * in pqlitmus's examples.
+ * in pqassay's examples.
  *
  * It accepts connections forever, completes a TLS handshake, sends one line
  * and closes the connection. The only part that differs between the example
@@ -21,7 +21,7 @@
 
 /* ---- TLS key exchange configuration ------------------------------------ */
 /* Groups offered for the TLS 1.3 key exchange, in OpenSSL list syntax. */
-/* Broken for its policy: pqlitmus.yml requires SecP384r1MLKEM1024, but the
+/* Broken for its policy: pqassay.yml requires SecP384r1MLKEM1024, but the
  * migration only enabled X25519MLKEM768. Every default client is fine, so
  * nothing but the policy check notices. */
 #define TLS_GROUPS "X25519MLKEM768 / X25519:P-256"

@@ -14,7 +14,7 @@ RUN dotnet publish -c Release -o /out \
 FROM mcr.microsoft.com/dotnet/aspnet:10.0@sha256:58897b6b156e7c62003bc29d3c7f6d1f203e29d018fa30dbe7f2bc9d4bf3e065
 WORKDIR /app
 COPY --from=build /out/ /app/
-# The root file system is read-only under pqlitmus; .NET writes only to /tmp.
+# The root file system is read-only under pqassay; .NET writes only to /tmp.
 ENV HOME=/tmp DOTNET_CLI_TELEMETRY_OPTOUT=1 ASPNETCORE_URLS=
 USER app
 EXPOSE 8443

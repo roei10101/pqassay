@@ -1,7 +1,7 @@
 /*
  * tls-probe: TLS handshakes with BoringSSL, reported as JSON.
  *
- * This is a pqlitmus reference peer with two modes, both using BoringSSL's
+ * This is a pqassay reference peer with two modes, both using BoringSSL's
  * default configuration or the groups given by -groups (BoringSSL syntax,
  * e.g. "X25519:P-256:P-384"):
  *
@@ -19,7 +19,7 @@
  *
  * BoringSSL is the TLS library of Chrome and Android; its default groups and
  * key shares follow Chrome's. In client mode the certificate is not verified,
- * like `openssl s_client` without -verify_return_error: pqlitmus judges key
+ * like `openssl s_client` without -verify_return_error: pqassay judges key
  * exchange, not the certificate. The exit status is 0 whenever a result was
  * printed.
  */
@@ -205,7 +205,7 @@ done:
  * Behave like openssl s_server -www after the handshake: read the client's
  * request (until a blank line, the end of the stream or a short timeout),
  * answer with one line. Closing before the client has sent its request
- * would make the client's write fail, which pqlitmus would wrongly blame on
+ * would make the client's write fail, which pqassay would wrongly blame on
  * the client.
  */
 static void answer(SSL *ssl, int fd, const char *reply, size_t reply_len)
@@ -231,7 +231,7 @@ static void answer(SSL *ssl, int fd, const char *reply, size_t reply_len)
 
 static int run_server(void)
 {
-    static const char reply[] = "HTTP/1.0 200 OK\r\n\r\npqlitmus tls-probe\n";
+    static const char reply[] = "HTTP/1.0 200 OK\r\n\r\npqassay tls-probe\n";
     struct sockaddr_in addr;
     int one = 1, lfd;
     SSL_CTX *ctx = make_ctx(1);

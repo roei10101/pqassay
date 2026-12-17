@@ -1,7 +1,7 @@
 """SSH key exchange checks for the application as an SSH server or client.
 
 As a server, the application is started exactly like a TLS server (see
-pqlitmus.py) and real OpenSSH clients connect to it from reference images:
+pqassay.py) and real OpenSSH clients connect to it from reference images:
 
   * OpenSSH 10.2 (reference/openssh-10): mlkem768x25519-sha256 by default
   * OpenSSH 9.6 (reference/openssh-9.6): sntrup761x25519 by default, no ML-KEM
@@ -15,7 +15,7 @@ the negotiated algorithm. The clients never authenticate; the server is
 expected to refuse the login afterwards, which does not matter here.
 
 As a client, the application connects to a reference sshd (OpenSSH 10.2 or
-8.9) and must log in with a key pqlitmus provides. The verdict comes from
+8.9) and must log in with a key pqassay provides. The verdict comes from
 sshd's debug log: the key exchange counts as completed once sshd receives
 the first user authentication request, which is encrypted with the new keys.
 The application's exit code must agree with what sshd saw.
@@ -32,7 +32,7 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-import pqlitmus as core
+import pqassay as core
 
 MLKEM_KEX = "mlkem768x25519-sha256"
 NTRU_KEX = {"sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com"}
@@ -146,7 +146,7 @@ def run_ssh_probe(network: str, image: str, peer: str, host: str, port: int,
     proc = core.docker_run_probe(
         "--network", network, "--cap-drop", "ALL",
         "--security-opt", "no-new-privileges", image,
-        *CLIENT_OPTIONS, "-p", str(port), *peer_args, f"pqlitmus@{host}", "true",
+        *CLIENT_OPTIONS, "-p", str(port), *peer_args, f"pqassay@{host}", "true",
         timeout=core.PROBE_TIMEOUT_S, stdin="",
     )
     parse_ssh_client_log(proc.stdout + "\n" + proc.stderr, probe)
@@ -212,7 +212,7 @@ def check_ssh_fallback(p: SshProbe) -> core.CheckResult:
         status = "fail"
         summary = f"A client without PQC reported {p.group}."
         details = ("This should be impossible because the client did not offer it; please "
-                   "report it as a pqlitmus bug.")
+                   "report it as a pqassay bug.")
     else:
         status, summary, details = "pass", f"Connected with {p.group}.", ""
     return core.CheckResult("ssh-server.fallback", title, status, summary, details, asdict(p))
@@ -260,11 +260,11 @@ def check_ssh_ntru_clients(p: SshProbe, strict: bool = False) -> core.CheckResul
         status = "fail" if strict else "warn"
         summary = f"OpenSSH 9.6 fell back to {p.group}."
         if strict:
-            severity = ("This repository sets 'strict: true' in pqlitmus.yml, so this is "
+            severity = ("This repository sets 'strict: true' in pqassay.yml, so this is "
                         "reported as a failure.")
         else:
             severity = ("Dropping sntrup761 can be deliberate (it is not a NIST algorithm), so "
-                        "this is a warning. Set 'strict: true' in pqlitmus.yml to treat it as "
+                        "this is a warning. Set 'strict: true' in pqassay.yml to treat it as "
                         "a failure.")
         details = ("OpenSSH 9.0 to 9.8 support only the sntrup761x25519 hybrid. The server "
                    "does not offer it, so these clients, which include the default client of "
@@ -292,7 +292,7 @@ class SshPeerProfile:
     """
 
     id: str
-    image: str                  # key in pqlitmus.REFERENCE_IMAGES
+    image: str                  # key in pqassay.REFERENCE_IMAGES
     label: str
     expects: str                # "pq" or "classical"
     why: str
@@ -507,7 +507,7 @@ def check_ssh_peer(profile: SshPeerProfile, p: SshProbe) -> core.CheckResult:
         elif is_pq_kex(p.group):
             status = "fail"
             summary = f"Reported {p.group}, which it did not offer."
-            details = "This should be impossible; please report it as a pqlitmus bug. "
+            details = "This should be impossible; please report it as a pqassay bug. "
         else:
             status, summary, details = "pass", f"Connected with {p.group}.", ""
     if details:
@@ -527,8 +527,8 @@ def run_ssh_server_role(role: core.RoleConfig, peer_images: dict[str, str], app_
     peer_images maps each key of SSH_PEERS to a local image tag.
     """
     run_id = uuid.uuid4().hex[:12]
-    network = f"pqlitmus-{run_id}"
-    app = f"pqlitmus-ssh-app-{run_id}"
+    network = f"pqassay-{run_id}"
+    app = f"pqassay-ssh-app-{run_id}"
     host = "app-under-test"
     modern, ntru, legacy = (peer_images[k] for k in ("openssh-10", "openssh-9.6", "openssh-8.9"))
     # --internal: no route to the outside world, as for the TLS checks.
@@ -565,9 +565,9 @@ def run_ssh_server_role(role: core.RoleConfig, peer_images: dict[str, str], app_
 # Application as an SSH client
 # --------------------------------------------------------------------------
 
-SSH_SERVER_HOST = "pqlitmus-ssh-server"
+SSH_SERVER_HOST = "pqassay-ssh-server"
 SSH_SERVER_PORT = 2222
-SSH_SERVER_USER = "pqlitmus"  # created in the reference images (uid 10001)
+SSH_SERVER_USER = "pqassay"  # created in the reference images (uid 10001)
 CONNECTION_RE = re.compile(r"^Connection from \S+ port \d+")
 SERVER_ERROR_RE = re.compile(
     r"Unable to negotiate|no matching|incorrect signature|Corrupted MAC|"
@@ -646,19 +646,19 @@ def _ssh_client_outcome(p: SshProbe) -> tuple[str, str, str] | None:
     if p.handshake_ok and p.authenticated and p.app_exit not in (0, None):
         return ("fail", f"The login succeeded, but the application exited with code {p.app_exit}.",
                 "The reference server saw a completed key exchange and a successful login, yet "
-                "the application reported failure. pqlitmus requires exit code 0 after a "
+                "the application reported failure. pqassay requires exit code 0 after a "
                 "successful connection.")
     if p.app_exit == 0 and not (p.handshake_ok and p.authenticated):
         what = ("the key exchange completed but the login was refused" if p.handshake_ok
                 else "no key exchange completed")
         return ("fail", f"The application exited 0, but {what}.",
                 f"According to the reference server's log, {what}, so the application's "
-                "success cannot be true. pqlitmus does not trust an exit code alone: the "
+                "success cannot be true. pqassay does not trust an exit code alone: the "
                 "application must exit non-zero when it cannot connect.")
     if p.handshake_ok and not p.authenticated:
         return ("fail", "The key exchange completed, but the application did not log in.",
-                f"The application must log in as ${{PQLITMUS_SSH_USER}} with the key in "
-                "${PQLITMUS_SSH_KEY}. Check the user name, the key path and that the client "
+                f"The application must log in as ${{PQASSAY_SSH_USER}} with the key in "
+                "${PQASSAY_SSH_KEY}. Check the user name, the key path and that the client "
                 "offers the key.")
     return None
 
@@ -683,7 +683,7 @@ def check_ssh_client_interop(p: SshProbe) -> core.CheckResult:
                         "X25519 shared secrets, concatenated in that order, with SHA-256.")
     elif p.group != MLKEM_KEX:
         status, summary = "fail", f"Negotiated {p.group or 'an unknown method'}."
-        details = f"The server accepts only {MLKEM_KEX}; please report this as a pqlitmus bug."
+        details = f"The server accepts only {MLKEM_KEX}; please report this as a pqassay bug."
     else:
         status, summary, details = "pass", f"Connected with {MLKEM_KEX}.", ""
     return core.CheckResult("ssh-client.interop", title, status, summary, details, asdict(p))
@@ -703,7 +703,7 @@ def check_ssh_client_fallback(p: SshProbe) -> core.CheckResult:
                    "post-quantum ones in the client's list.")
     elif is_pq_kex(p.group):
         status, summary = "fail", f"Negotiated {p.group} with a server that does not offer it."
-        details = "This should be impossible; please report it as a pqlitmus bug."
+        details = "This should be impossible; please report it as a pqassay bug."
     else:
         status, summary, details = "pass", f"Connected with {p.group}.", ""
     return core.CheckResult("ssh-client.fallback", title, status, summary, details, asdict(p))
@@ -759,7 +759,7 @@ def make_ssh_keys(image: str, server_dir: Path, app_dir: Path) -> None:
         # which these are not.
         core.docker("run", "--rm", "--network", "none", "--volume", f"{directory}:/out",
                     "--entrypoint", "sh", image, "-c",
-                    f'ssh-keygen -q -t ed25519 -N "" -C pqlitmus -f "/out/{name}" '
+                    f'ssh-keygen -q -t ed25519 -N "" -C pqassay -f "/out/{name}" '
                     f'&& chown {owner} "/out/{name}" "/out/{name}.pub" '
                     f'&& chmod 0644 "/out/{name}"',
                     timeout=60)
@@ -779,7 +779,7 @@ def run_ssh_client_probe(image: str, peer: str, server_args: list[str],
     """
     probe = SshProbe(peer=peer, peer_args=server_args, role="ssh-client")
     run_id = uuid.uuid4().hex[:12]
-    name, network = f"pqlitmus-sshd-{run_id}", f"pqlitmus-{run_id}"
+    name, network = f"pqassay-sshd-{run_id}", f"pqassay-{run_id}"
     # --internal: no route to the outside world, as for the other roles.
     core.docker("network", "create", "--internal", network)
     try:
@@ -797,12 +797,12 @@ def _run_ssh_client_probe(network: str, name: str, image: str, server_args: list
     core.docker("run", "--detach", "--name", name, "--network", network,
                 "--network-alias", SSH_SERVER_HOST, "--user", "10001:10001",
                 "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-                "--read-only", "--tmpfs", "/tmp", "--volume", f"{server_dir}:/pqlitmus:ro",
+                "--read-only", "--tmpfs", "/tmp", "--volume", f"{server_dir}:/pqassay:ro",
                 "--entrypoint", "/usr/sbin/sshd", image,
                 "-D", "-e", "-p", str(SSH_SERVER_PORT),
-                "-h", "/pqlitmus/ssh_host_ed25519_key",
+                "-h", "/pqassay/ssh_host_ed25519_key",
                 "-o", "PidFile=none", "-o", "UsePAM=no", "-o", "StrictModes=no",
-                "-o", "AuthorizedKeysFile=/pqlitmus/authorized_keys",
+                "-o", "AuthorizedKeysFile=/pqassay/authorized_keys",
                 "-o", "PasswordAuthentication=no", "-o", "KbdInteractiveAuthentication=no",
                 "-o", "LogLevel=DEBUG2", *server_args,
                 timeout=60)
@@ -818,12 +818,12 @@ def run_ssh_client_app(network: str, app: str, app_image: str,
     try:
         proc = core.docker("run", "--rm", "--name", app, "--network", network,
                            *core._hardened_run_args(),
-                           "--env", f"PQLITMUS_HOST={SSH_SERVER_HOST}",
-                           "--env", f"PQLITMUS_PORT={SSH_SERVER_PORT}",
-                           "--env", f"PQLITMUS_SSH_USER={SSH_SERVER_USER}",
-                           "--env", "PQLITMUS_SSH_KEY=/pqlitmus/id_ed25519",
-                           "--env", "PQLITMUS_KNOWN_HOSTS=/pqlitmus/known_hosts",
-                           "--volume", f"{app_dir}:/pqlitmus:ro", app_image,
+                           "--env", f"PQASSAY_HOST={SSH_SERVER_HOST}",
+                           "--env", f"PQASSAY_PORT={SSH_SERVER_PORT}",
+                           "--env", f"PQASSAY_SSH_USER={SSH_SERVER_USER}",
+                           "--env", "PQASSAY_SSH_KEY=/pqassay/id_ed25519",
+                           "--env", "PQASSAY_KNOWN_HOSTS=/pqassay/known_hosts",
+                           "--volume", f"{app_dir}:/pqassay:ro", app_image,
                            timeout=core.PROBE_TIMEOUT_S, check=False)
         return proc.returncode, proc.stdout + proc.stderr
     except core.InfraError:
@@ -875,15 +875,15 @@ def run_ssh_client_peer_probe(image: str, profile: SshPeerProfile, app_image: st
     settings = " ".join(profile.args) or "default settings"
     probe.peer_desc = f"{profile.label} (`{settings}`)"
     run_id = uuid.uuid4().hex[:12]
-    name, network = f"pqlitmus-sshd-{run_id}", f"pqlitmus-{run_id}"
+    name, network = f"pqassay-sshd-{run_id}", f"pqassay-{run_id}"
     if profile.kind == "relay":
         # Dropbear listens on 2222 behind ssh-relay; it needs a writable /tmp
         # for its home directory and the converted host key.
         args, ready = ["--tmpfs", "/tmp", image, "server"], RELAY_READY
     else:
         args = [image, *profile.args, "-serve", "-port", str(SSH_SERVER_PORT),
-                "-hostkey", "/pqlitmus/ssh_host_ed25519_key",
-                "-authorized", "/pqlitmus/authorized_keys",
+                "-hostkey", "/pqassay/ssh_host_ed25519_key",
+                "-authorized", "/pqassay/authorized_keys",
                 "-user", SSH_SERVER_USER, "-timeout", f"{core.PROBE_TIMEOUT_S}s"]
         ready = GO_SERVER_READY
     core.docker("network", "create", "--internal", network)
@@ -891,7 +891,7 @@ def run_ssh_client_peer_probe(image: str, profile: SshPeerProfile, app_image: st
         core.docker("run", "--detach", "--name", name, "--network", network,
                     "--network-alias", SSH_SERVER_HOST, "--user", "10001:10001",
                     "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-                    "--read-only", "--volume", f"{server_dir}:/pqlitmus:ro", *args,
+                    "--read-only", "--volume", f"{server_dir}:/pqassay:ro", *args,
                     timeout=60)
         wait_for_sshd(name, ready)
         app_exit, app_output = run_ssh_client_app(network, f"{name}-app", app_image, app_dir)
@@ -1014,7 +1014,7 @@ def check_ssh_client_peer(profile: SshPeerProfile, p: SshProbe) -> core.CheckRes
         elif is_pq_kex(p.group):
             status = "fail"
             summary = f"Reported {p.group}, which the server did not offer."
-            details = "This should be impossible; please report it as a pqlitmus bug. "
+            details = "This should be impossible; please report it as a pqassay bug. "
         else:
             status, summary, details = "pass", f"Logged in after {p.group}.", ""
     if details and status == "fail":
@@ -1025,7 +1025,7 @@ def check_ssh_client_peer(profile: SshPeerProfile, p: SshProbe) -> core.CheckRes
 
 def run_ssh_client_role(peer_images: dict[str, str], app_image: str) -> list[core.CheckResult]:
     modern, legacy = peer_images["openssh-10"], peer_images["openssh-8.9"]
-    with tempfile.TemporaryDirectory(prefix="pqlitmus-ssh-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="pqassay-ssh-") as tmp:
         server_dir, app_dir = Path(tmp) / "server", Path(tmp) / "app"
         server_dir.mkdir()
         app_dir.mkdir()

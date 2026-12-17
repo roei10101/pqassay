@@ -1,4 +1,4 @@
-"""Minimal JSON Schema checker for the pqlitmus result schema.
+"""Minimal JSON Schema checker for the pqassay result schema.
 
 Supports only what the schemas in schema/ use (type, const, enum, pattern,
 minimum, maximum, required, properties, items, additionalProperties and

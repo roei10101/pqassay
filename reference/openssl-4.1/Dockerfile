@@ -11,10 +11,10 @@ ARG OPENSSL_VERSION=4.1.1
 ARG OPENSSL_SHA256=cb6a1080edd2f71fd0cf785d57df479fe67998aa166151f407cb50e50db8fc62
 
 # Registry that serves the Docker official images. The digest pin makes the
-# result identical whichever mirror is used; pqlitmus switches mirrors when
+# result identical whichever mirror is used; pqassay switches mirrors when
 # one is rate-limited.
-ARG PQLITMUS_BASE_REGISTRY=mirror.gcr.io/library
-FROM ${PQLITMUS_BASE_REGISTRY}/ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS build
+ARG PQASSAY_BASE_REGISTRY=mirror.gcr.io/library
+FROM ${PQASSAY_BASE_REGISTRY}/ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS build
 ARG OPENSSL_VERSION
 ARG OPENSSL_SHA256
 
@@ -42,10 +42,10 @@ RUN gcc -O2 -Wall -Wextra -Werror -I/opt/openssl/include -o /tls-probe /src/tls_
       /opt/openssl/lib/libssl.a /opt/openssl/lib/libcrypto.a -lpthread \
  && /tls-probe -connect 127.0.0.1:1 | grep -q "\"peer\":\"OpenSSL ${OPENSSL_VERSION}\""
 
-FROM ${PQLITMUS_BASE_REGISTRY}/ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+FROM ${PQASSAY_BASE_REGISTRY}/ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 ARG OPENSSL_VERSION
 COPY --from=build /tls-probe /usr/local/bin/tls-probe
 USER 65534:65534
-LABEL org.opencontainers.image.title="pqlitmus reference peer (OpenSSL ${OPENSSL_VERSION})" \
-      io.pqlitmus.upstream-tag="openssl-${OPENSSL_VERSION}"
+LABEL org.opencontainers.image.title="pqassay reference peer (OpenSSL ${OPENSSL_VERSION})" \
+      io.pqassay.upstream-tag="openssl-${OPENSSL_VERSION}"
 ENTRYPOINT ["/usr/local/bin/tls-probe"]

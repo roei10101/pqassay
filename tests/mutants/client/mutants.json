@@ -2,7 +2,7 @@
   "_comment": [
     "Mutation corpus for the TLS client checks (python3 tests/run_mutants.py --corpus client).",
     "Each mutant is examples/client-good-migration's client with one change.",
-    "breaks: which real servers the change hurts, worked out from how those servers behave, not from pqlitmus's output.",
+    "breaks: which real servers the change hurts, worked out from how those servers behave, not from pqassay's output.",
     "expect: pass (no check may fail) or fail (at least one check must fail).",
     "must_fail / must_warn: checks that must report exactly that; must_not_warn: checks that must not warn.",
     "Settings: groups (OpenSSL list syntax), min_proto and max_proto (OpenSSL constants), always_exit_zero (0 or 1)."
