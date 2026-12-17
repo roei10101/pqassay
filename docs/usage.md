@@ -14,6 +14,7 @@ server:
   port: 4433               # port the server listens on inside the container
   # require-group: SecP384r1MLKEM1024   # optional policy group (docs/checks.md)
   # require-signature: mldsa87           # optional ML-DSA signature policy
+  # client-certificate: required         # optional; mutual TLS (see below)
   # startup-timeout: 120   # optional; seconds to wait for the port (default 30)
 client:                    # optional; the client role
   dockerfile: Dockerfile.client
@@ -49,6 +50,21 @@ For completion and checking in editors that use the YAML language server
 ```yaml
 # yaml-language-server: $schema=https://raw.githubusercontent.com/roei10101/pqassay/main/schema/pqassay.schema.json
 ```
+
+With `client-certificate: required` (server role), pqassay tests a server
+that requires client certificates (mutual TLS). It creates throwaway client
+CAs for each run and starts the server with them:
+
+| Variable | Value |
+| --- | --- |
+| `PQASSAY_CLIENT_CA_FILE` | PEM file with the client CAs to trust (`/pqassay/client-ca.pem`): one P-256 CA and one ML-DSA-65 CA |
+
+Configure the server to trust exactly that file as its client CA list (for
+nginx: `ssl_client_certificate /pqassay/client-ca.pem;`). Every OpenSSL probe
+then presents a P-256 client certificate, two checks are added (see
+[checks.md](checks.md#mutual-tls-client-certificates-optional)), and the
+peer matrix keeps only the peers that can present a certificate (Go and
+OpenSSL 4.1).
 
 The client image is run
 once per check with these environment variables, and must connect once and

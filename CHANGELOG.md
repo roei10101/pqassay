@@ -9,6 +9,15 @@ section of a version as its release notes, so every release needs one.
 
 ### Added
 
+- Mutual TLS in the server role (`client-certificate: required`): the
+  application gets throwaway client CAs in `$PQASSAY_CLIENT_CA_FILE`, every
+  OpenSSL probe and the Go and OpenSSL 4.1 peers present a client
+  certificate, and two checks are added: `server.client-certificate-required`
+  (a client without a certificate must be refused, in the handshake or by a
+  different HTTP answer) and `server.mldsa-client-auth` (an ML-DSA-65 client
+  certificate should be accepted; warning, failure with `strict: true`).
+  New examples `nginx-mtls-good`, `nginx-mtls-broken-optional` and
+  `nginx-mtls-weak-no-mldsa`.
 - ML-DSA signature policy (`require-signature: mldsa44|mldsa65|mldsa87`) for
   the TLS server and client roles. Server: a client that offers the required
   scheme first must get it (`server.policy-signature`), and the report names
