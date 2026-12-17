@@ -13,6 +13,19 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels the run for its previous commit:
+# only the newest commit's result counts, and the old run only holds
+# runners that other runs are waiting for. Every other run (pushes to main,
+# the merge queue, the release workflow calling this one) gets a group of
+# its own, its run ID, so it is never cancelled, and is never replaced
+# while pending by a later run either, which a shared group would do even
+# without cancel-in-progress.
+concurrency:
+  group: >-
+    self-test-${{ github.event_name == 'pull_request'
+    && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   unit:
     runs-on: ubuntu-24.04
@@ -74,25 +87,10 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet --require-hashes --only-binary :all: \
             -r tests/requirements-schema.txt
-      # Example images are built with a BuildKit builder whose layers are
-      # kept in the GitHub Actions cache, one scope per example
-      # (tests/run_examples.py). Without it every run downloaded every
-      # example's dependencies again, and Maven Central started answering
-      # with 429 and "not found" under that load.
-      - id: buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-        with:
-          # Only the example builds use it (docker build --builder); every
-          # other build of the job stays on the default builder.
-          use: false
-      # The gha cache backend talks to the Actions cache service with the
-      # runner's own token, which steps only see when it is exported.
-      - uses: crazy-max/ghaction-github-runtime@878d8b7a6623bf7103d29f99dc61bf060c1253a5 # v4.1.0
       - name: Run pqassay against the ${{ matrix.group }} examples (shard ${{ matrix.shard }})
         # Each run's CBOM is validated against the CycloneDX 1.7 schema too.
         env:
           PQASSAY_REQUIRE_JSONSCHEMA: "1"
-          PQASSAY_TEST_BUILDER: ${{ steps.buildx.outputs.name }}
           GROUP: ${{ matrix.group }}
           SHARD: ${{ matrix.shard }}
         run: '"$RUNNER_TEMP/venv/bin/python" tests/run_examples.py --group "$GROUP" --shard "$SHARD"'
