@@ -7,6 +7,19 @@ section of a version as its release notes, so every release needs one.
 
 ## [Unreleased]
 
+### Added
+
+- ML-DSA signature policy (`require-signature: mldsa44|mldsa65|mldsa87`) for
+  the TLS server and client roles. Server: a client that offers the required
+  scheme first must get it (`server.policy-signature`), and the report names
+  the certificate's key and issuer algorithm. Client: the application must
+  verify a server whose CA and certificate both use it
+  (`client.policy-signature`). New example `client-mldsa-broken-sigalgs`.
+- The report explains why Go 1.27 clients cannot use a certificate signed
+  with ML-DSA (they leave ML-DSA out of `signature_algorithms_cert`).
+- The CBOM marks client-role signatures as verified (`pqassay:verified-in`)
+  rather than signed.
+
 ## [0.1.1] - 2026-12-17
 
 ### Added
