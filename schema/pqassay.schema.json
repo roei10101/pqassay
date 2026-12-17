@@ -97,6 +97,12 @@
           "const": "required",
           "description": "The server requires client certificates (mTLS). pqassay mounts a CA bundle at $PQASSAY_CLIENT_CA_FILE, which the server must trust for client certificates, and every reference client presents a certificate issued by it. Adds the checks server.client-certificate-required and server.mldsa-client-auth; the peer matrix is limited to the Go and OpenSSL 4.1 clients."
         },
+        "quic-port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "description": "UDP port of the server's QUIC (HTTP/3) listener inside its container, often the same number as port. Adds the QUIC checks server.quic-interop, server.quic-downgrade and server.quic-fallback."
+        },
         "startup-timeout": {"$ref": "#/$defs/startupTimeout"}
       }
     },

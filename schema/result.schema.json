@@ -164,6 +164,10 @@
                 "type": "string",
                 "description": "Server role, OpenSSL clients only: the server certificate's key type and its issuer's signature algorithm, e.g. \"ML-DSA-65 key, signed with ecdsa-with-SHA256\"."
               },
+              "initial_datagrams": {
+                "type": ["integer", "null"],
+                "description": "QUIC probes only: datagrams the client sent before the server's first one."
+              },
               "client_auth": {
                 "type": "string",
                 "description": "Client role, mTLS only: how the application authenticated to the reference server: its CertificateVerify scheme (e.g. mldsa65), \"no certificate\", or empty."
