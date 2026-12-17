@@ -30,6 +30,9 @@ First public version. Everything below is tested by an example in
   serve a classical certificate to clients that cannot verify ML-DSA.
 - Failed runs annotate the configuration lines the report points to, so
   they are marked in the pull request's "Files changed" view.
+- Invalid hybrid key shares: hand-built ClientHellos with an ML-KEM
+  encapsulation key that fails the FIPS 203 check, and with a share one
+  byte short, must end the handshake (warning; failure with `strict: true`).
 - Split ClientHello: a Go client sends its hybrid ClientHello in two TCP
   segments, catching servers and proxies that expect it from one read
   (the tldr.fail class of bugs, which hybrid ClientHellos of 1.5 KB and

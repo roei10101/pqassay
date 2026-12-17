@@ -176,7 +176,16 @@ func main() {
 	groups := flag.String("groups", "", "colon-separated groups to offer, in order (default: Go's defaults)")
 	timeout := flag.Duration("timeout", 10*time.Second, "connect and handshake timeout")
 	splitAt := flag.Int("split-first-write", 0, "client mode: send the ClientHello as two TCP segments, the first this many bytes")
+	share := flag.String("hybrid-share", "", "client mode: send one hand-built ClientHello with a valid, bad-coefficient or short X25519MLKEM768 share and report the answer (see hybridshare.go)")
 	flag.Parse()
+
+	if *share != "" {
+		name := *serverName
+		if name == "" {
+			name, _, _ = net.SplitHostPort(*connect)
+		}
+		os.Exit(runHybridShare(*connect, name, *share, *timeout))
+	}
 
 	if *accept != 0 {
 		var curves []tls.CurveID
