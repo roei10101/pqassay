@@ -335,6 +335,9 @@ class RoleConfig:
     # TLS server role only: UDP port of the application's QUIC (HTTP/3)
     # listener, pqassay.yml "quic-port"; often the same number as port.
     quic_port: int | None = None
+    # TLS client role only: the application is a QUIC (HTTP/3) client,
+    # pqassay.yml "quic: true".
+    quic: bool = False
     # Server roles only: seconds to wait for the application to accept TCP
     # connections after its container starts (pqassay.yml "startup-timeout").
     startup_timeout: int = READY_TIMEOUT_S
@@ -476,6 +479,13 @@ def _load_role(base: Path, root: Path, name: str, section: object,
         if not 1 <= quic_port <= 65535:
             raise ConfigError(f"'{name}.quic-port' must be a UDP port between 1 and 65535, "
                               f"got {raw!r}")
+    quic_raw = str(section.get("quic", "false")).lower()
+    if quic_raw not in ("true", "false"):
+        raise ConfigError(f"'{name}.quic' must be true or false")
+    quic = quic_raw == "true"
+    if quic and (require_group or require_signature or client_certificate):
+        raise ConfigError(f"'{name}.quic: true' cannot be combined with require-group, "
+                          "require-signature or client-certificate yet")
     startup_timeout = READY_TIMEOUT_S
     if "startup-timeout" in section:
         raw = section["startup-timeout"]
@@ -490,7 +500,7 @@ def _load_role(base: Path, root: Path, name: str, section: object,
     return RoleConfig(dockerfile=dockerfile, context=context, port=port,
                       require_group=require_group, require_signature=require_signature,
                       client_certificate=client_certificate == "required",
-                      quic_port=quic_port, startup_timeout=startup_timeout)
+                      quic_port=quic_port, quic=quic, startup_timeout=startup_timeout)
 
 
 TOP_LEVEL_KEYS = {"version", "server", "client", "ssh-server", "ssh-client", "kat", "strict"}
@@ -498,7 +508,7 @@ TOP_LEVEL_KEYS = {"version", "server", "client", "ssh-server", "ssh-client", "ka
 ROLE_KEYS = {"server": {"dockerfile", "context", "port", "require-group", "require-signature",
                         "startup-timeout", "client-certificate", "quic-port"},
              "client": {"dockerfile", "context", "require-group", "require-signature",
-                        "client-certificate"},
+                        "client-certificate", "quic"},
              "ssh-server": {"dockerfile", "context", "port", "startup-timeout"},
              "ssh-client": {"dockerfile", "context"},
              "kat": {"dockerfile", "context"}}
@@ -3019,6 +3029,110 @@ def run_client_role(ref_image: str, legacy_image: str, app_image: str,
     return checks
 
 
+# QUIC client role (pqassay.yml client "quic: true"): quic-go HTTP/3
+# servers, one per probe, with these -groups (None: Go's defaults, which
+# offer X25519MLKEM768 first and keep the classical groups).
+QUIC_CLIENT_PROBES = (("quic-interop", HYBRID_GROUP),
+                      ("quic-fallback", "X25519:secp256r1"),
+                      ("quic-downgrade", None))
+
+
+def run_quic_client_probe(app_image: str, groups: str | None, server_dir: Path,
+                          ca_dir: Path) -> Probe:
+    """Start a quic-go HTTP/3 server, let the application connect once and
+    read the server's JSON line for the first QUIC connection."""
+    args = ["-groups", groups] if groups else []
+    probe = Probe(peer="quic-go-server", peer_args=args, role="client")
+    probe.peer_desc = ("quic-go HTTP/3 server" + (f" accepting only {groups.replace(':', ', ')}"
+                                                   if groups else ", default settings"))
+    run_id = uuid.uuid4().hex[:12]
+    network, name = f"pqassay-{run_id}", f"pqassay-server-{run_id}"
+    docker("network", "create", "--internal", network)
+    try:
+        docker("run", "--detach", "--name", name, "--network", network,
+               "--network-alias", SERVER_HOST, "--cap-drop", "ALL",
+               "--security-opt", "no-new-privileges", "--read-only",
+               "--volume", f"{server_dir}:/pqassay:ro", peer_image_tag("quic-go"),
+               "-accept", str(SERVER_PORT), "-cert", "/pqassay/cert.pem",
+               "-key", "/pqassay/key.pem", *args, timeout=60)
+        wait_for_listening_server(name)
+        app_exit, app_output = run_client_app(network, app_image, ca_dir)
+        logs = docker("logs", name, check=False)
+    finally:
+        docker("rm", "--force", name, check=False)
+        docker("network", "rm", network, check=False)
+    probe.app_exit = app_exit
+    probe.app_output = "\n".join(app_output.strip().splitlines()[-25:])
+    lines = [ln for ln in logs.stdout.splitlines() if ln.startswith("{")]
+    if lines:
+        parse_probe_json(lines[0], probe)
+        probe.raw_tail = "\n".join(lines[:5] + logs.stderr.strip().splitlines()[-10:])
+        if len(lines) > 1:
+            groups_seen = []
+            for ln in lines[1:]:
+                try:
+                    groups_seen.append(json.loads(ln).get("group") or "unknown")
+                except json.JSONDecodeError:
+                    pass
+            probe.other_groups = groups_seen
+    else:
+        probe.errors.append("the server saw no completed QUIC handshake from the application")
+        probe.raw_tail = logs.stderr.strip()[-2000:]
+    return probe
+
+
+def check_quic_client(check: str, groups: str | None, p: Probe) -> CheckResult:
+    """Judge one QUIC client-role probe (see QUIC_CLIENT_PROBES)."""
+    titles = {"quic-interop": f"Client: QUIC (HTTP/3) interoperability ({HYBRID_GROUP} only)",
+              "quic-fallback": "Client: QUIC (HTTP/3) server without PQC",
+              "quic-downgrade": "Client: QUIC (HTTP/3) default server gets the hybrid group"}
+    common = _client_outcome(p)
+    if common:
+        status, summary, details = common
+    elif not p.handshake_ok:
+        status = "fail"
+        summary = f"Could not connect to a {p.peer_desc[0].lower() + p.peer_desc[1:]}."
+        details = {
+            "quic-interop": f"The application does not offer {HYBRID_GROUP} over QUIC. With "
+                            "quic-go, leave tls.Config.CurvePreferences unset (Go 1.24 or "
+                            "later) or put tls.X25519MLKEM768 in it.",
+            "quic-fallback": "The application offers no classical group over QUIC, so it "
+                             "cannot reach HTTP/3 servers that have not migrated.",
+            "quic-downgrade": "The application could not connect to a default quic-go server.",
+        }[check] + (f" {p.errors[0][0].upper()}{p.errors[0][1:]}." if p.errors else "")
+    elif check == "quic-fallback":
+        status, summary, details = ("pass", f"Connected over QUIC with {p.group}"
+                                    + (" after a HelloRetryRequest." if p.hello_retry_request
+                                       else "."), "")
+    elif _is_hybrid(p.group):
+        status, summary, details = "pass", f"QUIC handshake completed with {HYBRID_GROUP}.", ""
+    else:
+        status = "fail"
+        summary = f"Negotiated {p.group or 'an unknown group'} over QUIC, not {HYBRID_GROUP}."
+        details = ("A default quic-go server, which supports the hybrid group, got a classical "
+                   "group: the application does not offer the hybrid group over QUIC.")
+    return CheckResult(f"client.{check}", titles[check], status, summary, details, asdict(p))
+
+
+def run_quic_client_role(app_image: str, ref_image: str) -> list[CheckResult]:
+    """The application as a QUIC (HTTP/3) client: it connects once per probe
+    to a quic-go HTTP/3 server ($PQASSAY_HOST, UDP $PQASSAY_PORT) that
+    trusts the throwaway CA in $PQASSAY_CA_FILE."""
+    with tempfile.TemporaryDirectory(prefix="pqassay-") as tmp:
+        server_dir, ca_dir = Path(tmp) / "server", Path(tmp) / "ca"
+        server_dir.mkdir()
+        ca_dir.mkdir()
+        make_server_certificate(ref_image, server_dir, ca_dir)
+        started = time.monotonic()
+        with ThreadPoolExecutor(max_workers=len(QUIC_CLIENT_PROBES)) as pool:
+            probes = list(pool.map(
+                lambda c: run_quic_client_probe(app_image, c[1], server_dir, ca_dir),
+                QUIC_CLIENT_PROBES))
+        log(f"client role: QUIC probes finished in {time.monotonic() - started:.1f}s")
+    return [check_quic_client(check, groups, p)
+            for (check, groups), p in zip(QUIC_CLIENT_PROBES, probes)]
+
+
 def ssh_peer_images(prefix: str) -> dict[str, str]:
     """Local tags of the SSH reference clients, e.g. pqassay/ssh:openssh-10."""
     return {name: f"{prefix}:{name}" for name in SSH_PEER_NAMES}
@@ -3044,7 +3158,8 @@ def required_reference_images(cfg: Config) -> list[str]:
     profiles = (SERVER_PEER_PROFILES if cfg.server is not None else []) + \
         (CLIENT_PEER_PROFILES if cfg.client is not None else [])
     names += sorted({prof.image for prof in profiles})
-    if cfg.server is not None and cfg.server.quic_port:
+    if (cfg.server is not None and cfg.server.quic_port) or (cfg.client is not None
+                                                              and cfg.client.quic):
         names += sorted({prof.image for prof in QUIC_PEER_PROFILES})
     if cfg.ssh_server is not None or cfg.ssh_client is not None:
         names += list(SSH_PEER_NAMES)
@@ -3085,7 +3200,10 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                                                  app_images["server"], cfg.strict)
         checks += server_checks
         roles.append("server")
-    if cfg.client is not None:
+    if cfg.client is not None and cfg.client.quic:
+        checks += run_quic_client_role(app_images["client"], ref_image)
+        roles.append("client")
+    elif cfg.client is not None:
         checks += run_client_role(ref_image, legacy_image, app_images["client"],
                                   cfg.client.require_group, cfg.strict,
                                   cfg.client.require_signature,

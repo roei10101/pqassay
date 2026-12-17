@@ -1666,6 +1666,50 @@ Received Frame: Handshake done
             path.write_text("version: 0\nserver:\n  port: 443\n  quic-port: 443\n")
             self.assertIn("quic-go", pqassay.required_reference_images(pqassay.load_config(path)))
 
+    def test_client_config(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "Dockerfile").write_text("FROM scratch\n")
+            path = Path(d) / "pqassay.yml"
+            path.write_text("version: 0\nclient:\n  quic: true\n")
+            cfg = pqassay.load_config(path)
+            self.assertTrue(cfg.client.quic)
+            self.assertIn("quic-go", pqassay.required_reference_images(cfg))
+            for extra in ("require-group: X25519MLKEM768", "client-certificate: required"):
+                path.write_text(f"version: 0\nclient:\n  quic: true\n  {extra}\n")
+                with self.assertRaises(pqassay.ConfigError):
+                    pqassay.load_config(path)
+            path.write_text("version: 0\nclient:\n  quic: yes\n")
+            with self.assertRaises(pqassay.ConfigError):
+                pqassay.load_config(path)
+
+    def quic_client(self, ok, group, app_exit, hrr=False, errors=()):
+        p = pqassay.Probe(peer="quic-go-server", peer_args=[], role="client", handshake_ok=ok,
+                          group=group, app_exit=app_exit, hello_retry_request=hrr,
+                          errors=list(errors))
+        p.peer_desc = "quic-go HTTP/3 server accepting only X25519MLKEM768"
+        return p
+
+    def test_client_checks(self):
+        c = pqassay.check_quic_client("quic-interop", "X25519MLKEM768",
+                                      self.quic_client(True, "X25519MLKEM768", 0))
+        self.assertEqual((c.id, c.status), ("client.quic-interop", "pass"))
+        c = pqassay.check_quic_client("quic-interop", "X25519MLKEM768", self.quic_client(
+            False, None, 1, errors=["the server saw no completed QUIC handshake"]))
+        self.assertEqual(c.status, "fail")
+        self.assertIn("CurvePreferences", c.details)
+        self.assertIn("The server saw no completed QUIC handshake.", c.details)
+        c = pqassay.check_quic_client("quic-downgrade", None, self.quic_client(True, "X25519", 0))
+        self.assertEqual(c.status, "fail")
+        c = pqassay.check_quic_client("quic-fallback", "X25519:secp256r1",
+                                      self.quic_client(True, "X25519", 0, hrr=True))
+        self.assertEqual(c.summary, "Connected over QUIC with X25519 after a HelloRetryRequest.")
+        # The exit code must agree with the handshake.
+        c = pqassay.check_quic_client("quic-interop", "X25519MLKEM768",
+                                      self.quic_client(False, None, 0))
+        self.assertEqual(c.status, "fail")
+        self.assertIn("exited 0", c.summary)
+
     def test_no_answer(self):
         p = self.parse("Sent TLS Record\n    ClientHello, Length=1426\nSent Datagram\n")
         self.assertFalse(p.handshake_ok)
