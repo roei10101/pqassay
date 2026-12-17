@@ -9,6 +9,12 @@ section of a version as its release notes, so every release needs one.
 
 ### Added
 
+- Known-answer tests of the hybrid combiners (`kat:` harness, issue #38):
+  TLS `X25519MLKEM768` and SSH `mlkem768x25519-sha256`, client and server
+  side. 47 vectors each, with every expected value from OpenSSL 3.5's own
+  hybrid KEM (`tools/gen_combiner_vectors.py`). The broken examples
+  `kat-broken-combiner-order` and `kat-broken-ssh-sha3` fail them.
+
 - MCP server (`mcp-server/pqassay_mcp.py`): AI coding agents run the full
   check matrix from their editor before opening a pull request. Tools
   `pqassay_check`, `pqassay_explain` and `pqassay_check_endpoint`; paths are

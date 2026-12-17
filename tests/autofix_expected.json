@@ -321,6 +321,16 @@
         ]
       }
     ],
+    "openresty-broken-ecdh-curve": [
+      {
+        "path": "examples/openresty-broken-ecdh-curve/nginx.conf",
+        "line": 22,
+        "template": "nginx-ssl-ecdh-curve",
+        "new": [
+          "        ssl_ecdh_curve \"X25519MLKEM768 / X25519:prime256v1:secp384r1\";"
+        ]
+      }
+    ],
     "go-net-http-broken-curve-preferences": [
       {
         "path": "examples/go-net-http-broken-curve-preferences/main.go",
@@ -328,6 +338,16 @@
         "template": "go-curve-preferences",
         "new": [
           "\t\t\tCurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.CurveP256, tls.X25519},"
+        ]
+      }
+    ],
+    "python-client-broken-bookworm": [
+      {
+        "path": "examples/python-client-broken-bookworm/Dockerfile",
+        "line": 7,
+        "template": "image-debian-trixie",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/python:3.15-slim-trixie@sha256:<new digest>"
         ]
       }
     ],
@@ -361,6 +381,16 @@
         ]
       }
     ],
+    "php-client-broken-bookworm": [
+      {
+        "path": "examples/php-client-broken-bookworm/Dockerfile",
+        "line": 6,
+        "template": "image-debian-trixie",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/php:8.5-cli-trixie@sha256:<new digest>"
+        ]
+      }
+    ],
     "ruby-puma-broken-bookworm": [
       {
         "path": "examples/ruby-puma-broken-bookworm/Dockerfile",
@@ -373,6 +403,16 @@
       {
         "path": "examples/ruby-puma-broken-bookworm/Dockerfile",
         "line": 20,
+        "template": "image-debian-trixie",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/ruby:4.0-slim-trixie@sha256:<new digest>"
+        ]
+      }
+    ],
+    "ruby-client-broken-bookworm": [
+      {
+        "path": "examples/ruby-client-broken-bookworm/Dockerfile",
+        "line": 5,
         "template": "image-debian-trixie",
         "new": [
           "FROM ${PQASSAY_BASE_REGISTRY}/ruby:4.0-slim-trixie@sha256:<new digest>"
@@ -442,6 +482,16 @@
           "        - X25519MLKEM768",
           "        - X25519",
           "        - CurveP256"
+        ]
+      }
+    ],
+    "java-client-broken-java21": [
+      {
+        "path": "examples/java-client-broken-java21/Dockerfile",
+        "line": 11,
+        "template": "image-temurin-25",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/eclipse-temurin:25-jre@sha256:<new digest>"
         ]
       }
     ],
