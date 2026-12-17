@@ -53,7 +53,8 @@ def parse_ref(ref: str) -> ImageRef | None:
 
 
 # --------------------------------------------------------------------------
-# Upgrade templates: (image name without registry, tag) -> new tag or None
+# Upgrade templates: (image name without registry, tag, whether the FROM
+# line starts the final stage) -> new tag or None
 # --------------------------------------------------------------------------
 
 def _repository(name: str) -> str:
@@ -68,7 +69,7 @@ def _repository(name: str) -> str:
 BUNDLES_OPENSSL = {"openresty"}
 
 
-def debian_trixie(name: str, tag: str) -> str | None:
+def debian_trixie(name: str, tag: str, final: bool = True) -> str | None:
     """Debian 12 "bookworm" tags of the Docker official images (php, ruby,
     python, node, ...) -> Debian 13 "trixie": OpenSSL 3.0 -> 3.5."""
     if name in BUNDLES_OPENSSL:
@@ -79,9 +80,36 @@ def debian_trixie(name: str, tag: str) -> str | None:
     return "-".join("trixie" if p == "bookworm" else p for p in parts)
 
 
+# First Temurin release with X25519MLKEM768 enabled by default (JDK 25.0.5;
+# 25.0.1-25.0.4 and 21 do not have it).
+TEMURIN_HYBRID = (25, 0, 5)
+TEMURIN_TAG_RE = re.compile(r"^(?P<version>\d+(?:\.\d+)*(?:_\d+)?)(?P<rest>-.*)?$")
+
+
+def _java_version(version: str) -> tuple[int, ...]:
+    return tuple(int(p) for p in re.split(r"[._]", version)[:3])
+
+
+def temurin_25(name: str, tag: str, final: bool = True) -> str | None:
+    """eclipse-temurin before 25.0.5 -> the 25 line of the same variant
+    (jre/jdk, OS). Also the JDK inside maven and gradle tags, but only for
+    the final stage, which is what runs: a build stage's JDK does not
+    change the application's TLS, and upgrading it could break the build."""
+    if name == "eclipse-temurin":
+        m = TEMURIN_TAG_RE.match(tag)
+        if not m or _java_version(m.group("version")) >= TEMURIN_HYBRID:
+            return None
+        return "25" + (m.group("rest") or "")
+    if name in ("maven", "gradle") and final:
+        m = re.search(r"(?<![\w.])(?:eclipse-temurin-|jdk-?)(?P<major>\d+)(?![\w.])", tag)
+        if m and int(m.group("major")) < 25:
+            return tag[:m.start("major")] + "25" + tag[m.end("major"):]
+    return None
+
+
 @dataclass(frozen=True)
 class Upgrade:
-    upgrade: Callable[[str, str], "str | None"]
+    upgrade: Callable[[str, str, bool], "str | None"]
     explanation: str
 
 
@@ -91,6 +119,11 @@ UPGRADES: dict[str, Upgrade] = {
         "Debian bookworm images ship OpenSSL 3.0, which has no post-quantum groups. The "
         "trixie variant of the same image ships OpenSSL 3.5, which offers X25519MLKEM768 by "
         "default."),
+    "image-temurin-25": Upgrade(
+        temurin_25,
+        "Java's TLS stack (JSSE) enables X25519MLKEM768 by default from JDK 25.0.5; JDK 21 "
+        "and earlier 25 releases do not offer it. This moves the image to the Temurin 25 "
+        "line of the same variant."),
 }
 
 
@@ -98,15 +131,17 @@ def find_upgrades(lines: list[str]) -> list[tuple[int, str, str, str, ImageRef]]
     """(line index, template id, new line, explanation, new image) for each
     FROM line of a Dockerfile that a template upgrades."""
     out = []
+    from_lines = [i for i, line in enumerate(lines) if FROM_RE.match(line)]
     for i, line in enumerate(lines):
         m = FROM_RE.match(line)
         if not m:
             continue
+        final = i == from_lines[-1]
         ref = parse_ref(m.group("ref"))
         if ref is None or ref.tag is None:
             continue
         for template, up in UPGRADES.items():
-            new_tag = up.upgrade(_repository(ref.name), ref.tag)
+            new_tag = up.upgrade(_repository(ref.name), ref.tag, final)
             if new_tag and new_tag != ref.tag:
                 new = ImageRef(ref.name, new_tag, DIGEST_PLACEHOLDER if ref.digest else None)
                 out.append((i, template, f"{m.group('pre')}{new.text()}{m.group('post')}",

@@ -27,7 +27,8 @@
     "kat-broken-seed-order": "none",
     "bun-broken-ecdh-curve": "verified",
     "php-apache-broken-bookworm": "verified",
-    "ruby-puma-broken-bookworm": "verified"
+    "ruby-puma-broken-bookworm": "verified",
+    "kotlin-spring-boot-broken-java21": "verified"
   },
   "changes": {
     "baseline": [
@@ -484,6 +485,16 @@
         ]
       }
     ],
+    "java-client-broken-java21": [
+      {
+        "path": "examples/java-client-broken-java21/Dockerfile",
+        "line": 11,
+        "template": "image-temurin-25",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/eclipse-temurin:25-jre@sha256:<new digest>"
+        ]
+      }
+    ],
     "java-https-broken-named-groups": [
       {
         "path": "examples/java-https-broken-named-groups/Dockerfile",
@@ -491,6 +502,16 @@
         "template": "java-named-groups",
         "new": [
           "ENTRYPOINT [\"java\", \"-XX:TieredStopAtLevel=1\", \"-Djdk.tls.namedGroups=X25519MLKEM768,x25519,secp256r1,secp384r1\", \"-cp\", \"/app\", \"Server\"]"
+        ]
+      }
+    ],
+    "kotlin-spring-boot-broken-java21": [
+      {
+        "path": "examples/kotlin-spring-boot-broken-java21/Dockerfile",
+        "line": 30,
+        "template": "image-temurin-25",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/eclipse-temurin:25-jre@sha256:<new digest>"
         ]
       }
     ],

@@ -331,6 +331,20 @@ class ImageBumpTest(unittest.TestCase):
         # OpenResty bundles its own OpenSSL; trixie would change nothing.
         self.assertIsNone(f("openresty", "1.31.9.1-2-bookworm"))
 
+    def test_temurin_25(self):
+        f = image_bump.temurin_25
+        self.assertEqual(f("eclipse-temurin", "21.0.13.1_2-jre"), "25-jre")
+        self.assertEqual(f("eclipse-temurin", "25.0.1_8-jdk-noble"), "25-jdk-noble")
+        self.assertEqual(f("eclipse-temurin", "17"), "25")
+        self.assertIsNone(f("eclipse-temurin", "25.0.5.1_2-jre"))
+        self.assertIsNone(f("eclipse-temurin", "27.0.1.1_4-jdk"))
+        self.assertIsNone(f("eclipse-temurin", "latest"))
+        self.assertEqual(f("maven", "3.10.3-eclipse-temurin-21"), "3.10.3-eclipse-temurin-25")
+        self.assertEqual(f("gradle", "9.1-jdk21"), "9.1-jdk25")
+        # A build stage's JDK is left alone: only the final stage runs.
+        self.assertIsNone(f("maven", "3.10.3-eclipse-temurin-21", False))
+        self.assertIsNone(f("maven", "3.10.3-eclipse-temurin-27"))
+
     def test_image_digest_is_the_hash_of_the_manifest_bytes(self):
         raw = b'{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json"}'
         done = mock.Mock(returncode=0, stdout=raw)

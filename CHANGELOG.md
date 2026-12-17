@@ -72,6 +72,8 @@ section of a version as its release notes, so every release needs one.
 - Verified fixes can upgrade a base image: Debian bookworm tags become
   trixie (OpenSSL 3.0 to 3.5), keeping digest pins with the new tag's
   digest. Configuration changes are tried first.
+- Verified fixes upgrade Eclipse Temurin images before 25.0.5 (no
+  X25519MLKEM768 by default) to the Temurin 25 line of the same variant.
 
 ### Fixed
 
