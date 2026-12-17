@@ -24,6 +24,7 @@ sys.path.insert(0, str(ROOT / "checks"))
 import pqassay  # noqa: E402
 import schema_check  # noqa: E402  (tests/ is on sys.path as the script directory)
 import cbom_check  # noqa: E402
+import sarif_check  # noqa: E402
 REF = "pqassay/reference:openssl-3.5"
 LEGACY = "pqassay/legacy:openssl-3.0"
 SSH_PREFIX = "pqassay/ssh"
@@ -127,6 +128,7 @@ def main(argv=None):
             name = config_key(config)
             out = Path(tmp) / f"{name.replace('/', '_')}.json"
             cbom_out = out.with_suffix(".cbom.json")
+            sarif_out = out.with_suffix(".sarif")
             run_started = time.monotonic()
             proc = subprocess.run(
                 [sys.executable, str(RUNNER), "--no-build",
@@ -134,7 +136,8 @@ def main(argv=None):
                  "--ref-image", REF, "--legacy-image", LEGACY,
                  "--ssh-image-prefix", SSH_PREFIX,
                  "--app-image", f"pqassay-example/{config.parent.name}",
-                 "--json-out", str(out), "--cbom-out", str(cbom_out)],
+                 "--json-out", str(out), "--cbom-out", str(cbom_out),
+                 "--sarif-out", str(sarif_out)],
                 capture_output=True, text=True)
             result = json.loads(out.read_text())
             got = {c["id"]: c["status"] for c in result["checks"]}
@@ -142,6 +145,8 @@ def main(argv=None):
             schema_errors = schema_check.validate(result)
             schema_errors += [f"CBOM {e}" for e in cbom_check.validate(
                 json.loads(cbom_out.read_text()))]
+            schema_errors += [f"SARIF {e}" for e in sarif_check.validate(
+                json.loads(sarif_out.read_text()))]
             ok = proc.returncode == want["exit"] and got == want["checks"] and not schema_errors
             lines = [f"{'ok  ' if ok else 'FAIL'} {name} ({time.monotonic() - run_started:.0f}s): "
                      f"exit={proc.returncode} {got}"]
