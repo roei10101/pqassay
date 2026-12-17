@@ -143,6 +143,9 @@ The full list is in [docs/checks.md](docs/checks.md#known-limitations).
 - [docs/usage.md](docs/usage.md): configuration, workflows (secure, simple,
   forks), pinning, outputs, reference images
 - [docs/examples.md](docs/examples.md): every example and its expected result
+- [docs/compliance.md](docs/compliance.md): the checks mapped to CNSA 2.0,
+  OMB M-26-15, NIST, RFC 10024/10042, the EU roadmap and the UK NCSC
+  timelines, as a report for auditors (Markdown, HTML, PDF)
 - [docs/quickstart.md](docs/quickstart.md): nginx in five minutes
 - [CHANGELOG.md](CHANGELOG.md)
 
