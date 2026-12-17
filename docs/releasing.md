@@ -63,6 +63,12 @@ Still open, each Roei's decision:
   that one name rather than the individual jobs: their names change with
   the example shards, and a new job is covered as soon as it is added to
   that job's `needs` (a unit test enforces it).
+- What a run tests depends on its event (`tests/select_examples.py`). Pull
+  requests run the unit tests plus only the end-to-end jobs their change can
+  affect: none for documentation, only the changed examples for a change to
+  examples, everything for any other change. The merge queue, pushes to
+  `main` and the release workflow always run the full set, so nothing lands
+  on `main` without every example passing.
 
 ## What users should pin
 
