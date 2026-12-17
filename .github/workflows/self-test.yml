@@ -360,3 +360,36 @@ jobs:
           assert "server.hybrid-share-validation" not in checks, checks
           print(f"monitor mode ok: {len(checks)} checks, overall {result['overall']}")
           PY
+
+  action-prebuilt-image:
+    # image: in pqassay.yml. The image is built in an earlier step, as a user
+    # with their own build would do, and pqassay must test exactly that
+    # image: broken-no-fallback, so server.fallback must fail.
+    needs: changes
+    if: ${{ needs.changes.outputs.e2e == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build the application image outside pqassay
+        run: docker build --quiet --tag pqassay-selftest/prebuilt:broken-no-fallback examples/broken-no-fallback
+      - id: pqassay
+        uses: ./
+        continue-on-error: true
+        with:
+          config: tests/fixtures/prebuilt-image/pqassay.yml
+          comment: "false"
+      - name: Check that the prebuilt image was tested
+        env:
+          RESULT: ${{ steps.pqassay.outputs.result }}
+          RESULT_JSON: ${{ steps.pqassay.outputs.json-path }}
+        run: |
+          test "$RESULT" = fail || { echo "result was '$RESULT', expected fail"; exit 1; }
+          python3 - "$RESULT_JSON" <<'PY'
+          import json, sys
+          result = json.load(open(sys.argv[1], encoding="utf-8"))
+          checks = {c["id"]: c["status"] for c in result["checks"]}
+          assert checks.get("server.interop") == "pass", checks
+          assert checks.get("server.fallback") == "fail", checks
+          print("prebuilt image tested:", checks["server.fallback"])
+          PY
