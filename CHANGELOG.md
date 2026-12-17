@@ -7,6 +7,12 @@ section of a version as its release notes, so every release needs one.
 
 ## [Unreleased]
 
+### Added
+
+- gRPC examples: `python-grpc-good` (grpcio 1.86.1: hybrid by default, with
+  a key-share warning) and `python-grpc-broken-1.82` (grpcio 1.82 and older
+  accept only P-256), and a gRPC row in the support matrix.
+
 ## [0.1.1] - 2026-12-17
 
 ### Added
