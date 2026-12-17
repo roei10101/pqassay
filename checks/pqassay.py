@@ -2603,6 +2603,12 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
     checks: list[CheckResult] = []
     app_log = ""
     roles = []
+    control_summary = None
+    if cfg.server is not None or cfg.endpoint is not None:
+        # Prove that the clients answer correctly on this machine before
+        # they judge the application (raises ControlError otherwise).
+        import controls  # imported here: it imports this module
+        control_summary = controls.run_controls(ref_image, legacy_image)
     if cfg.server is not None:
         server_checks, app_log = run_server_role(cfg.server, ref_image, legacy_image,
                                                  app_images["server"], cfg.strict)
@@ -2620,6 +2626,8 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
     if tls:
         environment["reference"] = openssl_version(ref_image)
         environment["legacy"] = openssl_version(legacy_image)
+    if control_summary:
+        environment["controls"] = control_summary
     # As reported by each peer matrix client or server itself.
     peers = {c.id: c.probe["peer_version"] for c in checks
              if ".peer." in c.id and c.probe["peer_version"]}
@@ -3060,7 +3068,7 @@ def render_markdown(result: dict) -> str:
     labels = {"reference": "Reference TLS peer", "legacy": "Legacy TLS peer",
               "openssh-10": "SSH client", "openssh-9.6": "SSH client",
               "openssh-8.9": "SSH client", "kat_vectors": "Known-answer test vectors",
-              "pqassay": "pqassay version"}
+              "pqassay": "pqassay version", "controls": "Known-answer controls"}
     out += ["<details><summary>How this was tested</summary>", ""]
     for key, value in env.items():
         if key == "peers":
@@ -3241,7 +3249,8 @@ def main(argv: list[str] | None = None) -> int:
             result["comparison"] = compare_results(
                 result, run_base_checks(args, run_tag))
     except (ConfigError, InfraError) as exc:
-        kind = "configuration error" if isinstance(exc, ConfigError) else "error"
+        kind = ("configuration error" if isinstance(exc, ConfigError)
+                else getattr(exc, "kind", "error"))
         result = {"schema_version": RESULT_SCHEMA_VERSION, "tool": "pqassay",
                   "overall": "error",
                   "scope": "MVP 0",
