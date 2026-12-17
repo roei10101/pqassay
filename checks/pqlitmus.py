@@ -1679,6 +1679,7 @@ def compare_results(head: dict, base: dict) -> dict:
         return {"base_overall": "error", "error": base.get("error", "unknown error"),
                 "changes": {}, "counts": {}}
     base_status = {c["id"]: c["status"] for c in base.get("checks", [])}
+    base_probe = {c["id"]: c.get("probe") for c in base.get("checks", [])}
     changes: dict[str, dict] = {}
     counts: dict[str, int] = {}
     for check in head.get("checks", []):
@@ -1694,9 +1695,42 @@ def compare_results(head: dict, base: dict) -> dict:
             change = "still-failing"
         else:
             change = "unchanged"
-        changes[check["id"]] = {"base": before, "change": change}
+        entry = {"base": before, "change": change}
+        group_change = _group_change(base_probe.get(check["id"]), check.get("probe"))
+        if group_change:
+            entry.update(group_change)
+            kind = group_change["group_change"]
+            counts[kind] = counts.get(kind, 0) + 1
+        changes[check["id"]] = entry
         counts[change] = counts.get(change, 0) + 1
     return {"base_overall": base.get("overall"), "changes": changes, "counts": counts}
+
+
+def is_post_quantum_name(name: str | None) -> bool:
+    """True for a TLS group or SSH key exchange method with ML-KEM or NTRU Prime."""
+    return bool(name) and any(k in name.lower() for k in ("mlkem", "sntrup"))
+
+
+def _group_change(before: dict | None, now: dict | None) -> dict | None:
+    """How the negotiated group (or SSH method) of one peer changed, if it did.
+
+    Only handshakes that completed on both sides count: a handshake that
+    stopped working is already a status change. "now-classical" is the
+    regression a reviewer must see even where every check still passes;
+    "now-post-quantum" is what a migration is for.
+    """
+    if not before or not now or not before.get("handshake_ok") or not now.get("handshake_ok"):
+        return None
+    was, is_ = before.get("group"), now.get("group")
+    if not was or not is_ or was == is_:
+        return None
+    if is_post_quantum_name(was) and not is_post_quantum_name(is_):
+        kind = "now-classical"
+    elif is_post_quantum_name(is_) and not is_post_quantum_name(was):
+        kind = "now-post-quantum"
+    else:
+        kind = "group-changed"
+    return {"group_change": kind, "base_group": was, "head_group": is_}
 
 
 # --------------------------------------------------------------------------
@@ -1707,6 +1741,15 @@ ICONS = {"pass": "✅ Pass", "fail": "❌ Fail", "warn": "⚠️ Warning", "erro
 
 
 CHANGE_NOTES = {"new-failure": " (new in this PR)", "fixed": " (fixed by this PR)"}
+GROUP_CHANGE_NOTES = {"now-classical": " (now classical: {})",
+                      "now-post-quantum": " (now post-quantum: {})",
+                      "group-changed": " (now {})"}
+
+
+def _md_text(name: str) -> str:
+    """A group or method name for a table cell: plain name characters only."""
+    clean = re.sub(r"[^A-Za-z0-9@._+-]", "", str(name))[:80]
+    return f"`{clean}`" if clean else "?"
 
 
 def _comparison_headline(comparison: dict) -> str:
@@ -1722,7 +1765,16 @@ def _comparison_headline(comparison: dict) -> str:
     if counts.get("still-failing"):
         parts.append(f"leaves {counts['still-failing']} failure(s) that already exist "
                      "on the base branch")
+    if counts.get("now-classical"):
+        parts.append(f"moves {counts['now-classical']} peer(s) from a post-quantum to a "
+                     "classical key exchange")
+    if counts.get("now-post-quantum"):
+        parts.append(f"moves {counts['now-post-quantum']} peer(s) to a post-quantum key "
+                     "exchange")
     if not parts:
+        if counts.get("group-changed"):
+            return ("Compared with the base branch: no check changed its result; "
+                    f"{counts['group-changed']} peer(s) now agree on a different group.")
         return "Compared with the base branch: no check changed its result."
     return "Compared with the base branch, this PR " + ", ".join(parts) + "."
 
@@ -1847,6 +1899,11 @@ def render_markdown(result: dict) -> str:
             entry = changes.get(c["id"], {})
             before = ICONS.get(entry.get("base"), "not run")
             note = CHANGE_NOTES.get(entry.get("change"), "")
+            if entry.get("group_change"):
+                # Group names come from the reference peers' own output.
+                before += f", {_md_text(entry['base_group'])}"
+                note += GROUP_CHANGE_NOTES[entry["group_change"]].format(
+                    _md_text(entry["head_group"]))
             out.append(f"| {c['title']} | {ICONS[c['status']]}{note} | {before} | "
                        f"{c['summary']} |")
     else:

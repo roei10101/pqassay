@@ -54,7 +54,8 @@ First public version. Everything below is tested by an example in
   and `json-path` outputs.
 - Secure mode for `pull_request_target`: workflow, action and configuration
   come from the base branch; the pull request's code is only a build context.
-- Optional comparison with the base branch (`compare-base`).
+- Optional comparison with the base branch (`compare-base`): new and fixed
+  failures, and peers that now agree on a classical (or post-quantum) group.
 - The application runs in a container with no network access beyond the
   reference peers, no capabilities, a read-only root file system and no
   secrets. Output from the pull request cannot inject Markdown into the

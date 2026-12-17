@@ -377,7 +377,11 @@ the same checks on it and compare:
 The report then opens with a line such as "Compared with the base branch, this
 PR introduces 1 new failure(s), fixes 2 failure(s)" and adds a Base branch
 column to the table. Failures that already exist on the base branch are listed
-as such, so a reviewer can tell a regression from an old problem. The pass or
+as such, so a reviewer can tell a regression from an old problem. Where a
+peer still connects but agrees on a different group or SSH method than on
+the base branch, the row says so, for example "✅ Pass (now classical:
+`X25519`)" next to "✅ Pass, `X25519MLKEM768`", and the opening line counts
+the peers the PR moves from post-quantum to classical (or the other way). The pass or
 fail result still depends only on the pull request's own checks, and if the
 base branch cannot be checked (for example, it has no `pqlitmus.yml` yet) the
 comparison is left out. This roughly doubles the run time. The base revision is
