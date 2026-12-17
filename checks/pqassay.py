@@ -2608,6 +2608,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--markdown-out", type=Path, help="write the Markdown report here")
     ap.add_argument("--cbom-out", type=Path,
                     help="write a CycloneDX 1.7 CBOM of the cryptography observed here")
+    ap.add_argument("--evidence-out", type=Path,
+                    help="write an evidence pack for auditors into this directory "
+                         "(evidence.md, result, report, CBOM, run metadata, SHA256SUMS)")
     ap.add_argument("--ref-image", default="pqassay/reference:openssl-3.5")
     ap.add_argument("--legacy-image", default="pqassay/legacy:openssl-3.0")
     ap.add_argument("--app-image", default=None,
@@ -2716,12 +2719,17 @@ def write_outputs(args: argparse.Namespace, result: dict) -> None:
         args.json_out.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     if args.markdown_out:
         args.markdown_out.write_text(markdown, encoding="utf-8")
-    if args.cbom_out:
+    cbom_doc = None
+    if args.cbom_out or args.evidence_out:
         import cbom  # checks/ is on sys.path when run as a script
         application = os.environ.get("GITHUB_REPOSITORY") or \
             args.config.resolve().parent.name
-        args.cbom_out.write_text(json.dumps(cbom.build_cbom(result, application), indent=2)
-                                 + "\n", encoding="utf-8")
+        cbom_doc = cbom.build_cbom(result, application)
+    if args.cbom_out:
+        args.cbom_out.write_text(json.dumps(cbom_doc, indent=2) + "\n", encoding="utf-8")
+    if args.evidence_out:
+        import evidence
+        evidence.write_pack(args.evidence_out, result, markdown, cbom_doc, dict(os.environ))
     sys.stdout.write(markdown)
     sys.stdout.flush()
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
