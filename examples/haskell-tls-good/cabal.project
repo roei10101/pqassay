@@ -1,0 +1,3 @@
+packages: .
+-- Pin Hackage to a fixed snapshot so the build resolves the same versions.
+index-state: hackage.haskell.org 2026-12-15T00:00:00Z
