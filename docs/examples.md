@@ -4,6 +4,11 @@ Every check ships with a broken example that it must catch. The self-test
 workflow fails if any example's result differs from
 [`tests/expected.json`](../tests/expected.json).
 
+A failing example must also list the fix pqassay proposes for it in
+[`tests/autofix_expected.json`](../tests/autofix_expected.json). After adding
+or changing a failing example, run `python3 tests/update_autofix_expected.py`
+and review the diff: it is the change pqassay will suggest to users.
+
 | Example | Server groups (OpenSSL syntax) | Expected |
 | --- | --- | --- |
 | `baseline` | `X25519:P-256` (before migration) | interop and downgrade fail |
