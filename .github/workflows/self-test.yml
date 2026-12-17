@@ -68,15 +68,26 @@ jobs:
     # Every example must produce exactly the result in tests/expected.json:
     # each broken example must be caught by the check it exists for. One job
     # per role, in parallel; each pulls only the peers its examples use.
+    # The TLS server role has by far the most examples (one per language and
+    # server), so it is split into shards; alone it took about 9 minutes and
+    # was the critical path of the whole workflow.
     needs: changes
     if: ${{ needs.changes.outputs.e2e == 'true' }}
-    name: examples (${{ matrix.group }})
+    name: examples (${{ matrix.group }} ${{ matrix.shard }})
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        group: [tls-server, tls-client, ssh-server, ssh-client, kat]
+        include:
+          - {group: tls-server, shard: 1/4}
+          - {group: tls-server, shard: 2/4}
+          - {group: tls-server, shard: 3/4}
+          - {group: tls-server, shard: 4/4}
+          - {group: tls-client, shard: 1/1}
+          - {group: ssh-server, shard: 1/1}
+          - {group: ssh-client, shard: 1/1}
+          - {group: kat, shard: 1/1}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install the schema validator for the CBOMs
@@ -84,11 +95,13 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet --require-hashes --only-binary :all: \
             -r tests/requirements-schema.txt
-      - name: Run pqassay against the ${{ matrix.group }} examples
+      - name: Run pqassay against the ${{ matrix.group }} examples (shard ${{ matrix.shard }})
         # Each run's CBOM is validated against the CycloneDX 1.7 schema too.
         env:
           PQASSAY_REQUIRE_JSONSCHEMA: "1"
-        run: '"$RUNNER_TEMP/venv/bin/python" tests/run_examples.py --group "${{ matrix.group }}"'
+          GROUP: ${{ matrix.group }}
+          SHARD: ${{ matrix.shard }}
+        run: '"$RUNNER_TEMP/venv/bin/python" tests/run_examples.py --group "$GROUP" --shard "$SHARD"'
 
   mutants:
     # The mutation corpora: variants of the good server (30) and the good
