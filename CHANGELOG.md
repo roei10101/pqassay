@@ -16,6 +16,11 @@ section of a version as its release notes, so every release needs one.
   (`server.peer.quic-go-default`, `server.peer.quic-go-classical`) joins the
   peer matrix for the QUIC port. New example configs
   `caddy-good/pqassay.quic.yml` and `caddy-broken-curves/pqassay.quic.yml`.
+- The application as a QUIC (HTTP/3) client (`quic: true` in the client
+  section): it connects to quic-go HTTP/3 servers; checks
+  `client.quic-interop`, `client.quic-fallback` and `client.quic-downgrade`.
+  New examples `quic-go-client-good` and
+  `quic-go-client-broken-curve-preferences`.
 - Mutual TLS in the server role (`client-certificate: required`): the
   application gets throwaway client CAs in `$PQASSAY_CLIENT_CA_FILE`, every
   OpenSSL probe and the Go and OpenSSL 4.1 peers present a client

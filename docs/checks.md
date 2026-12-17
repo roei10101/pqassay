@@ -107,7 +107,24 @@ Two quic-go HTTP/3 clients (quic-go 0.66 on Go 1.27.5, `reference/quic-go`)
 join the peer matrix for the QUIC port: one with Go's defaults, which offer
 `X25519MLKEM768`, and one with only X25519, P-256 and P-384. They are left
 out in mutual TLS mode, as they cannot present a client certificate. Not
-covered yet: quiche and browser QUIC stacks. `caddy-broken-curves/pqassay.quic.yml`
+covered yet: quiche and browser QUIC stacks.
+
+For an application that is a QUIC (HTTP/3) client, set `quic: true` in the
+`client:` section. The application then connects to a quic-go HTTP/3
+server instead of the OpenSSL TCP servers, with the same environment
+(`$PQASSAY_HOST`, `$PQASSAY_PORT` as a UDP port, `$PQASSAY_CA_FILE`), and
+must exit 0 only if the request succeeded:
+
+| Check | Reference server | Passes when |
+| --- | --- | --- |
+| Client: QUIC interoperability | quic-go accepting only `X25519MLKEM768` | the application connects |
+| Client: QUIC server without PQC | quic-go accepting only X25519 and P-256 | the application connects |
+| Client: QUIC default server gets the hybrid group | quic-go with Go's defaults | the connection uses `X25519MLKEM768` |
+
+The quic-go server reports the group of each QUIC connection it accepts.
+`quic: true` cannot be combined with `require-group`, `require-signature`
+or `client-certificate` yet. Examples: `quic-go-client-good` and
+`quic-go-client-broken-curve-preferences`. `caddy-broken-curves/pqassay.quic.yml`
 fails the QUIC checks as it fails the TCP ones.
 
 ### Mutual TLS: client certificates (optional)
