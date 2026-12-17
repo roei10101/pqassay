@@ -82,3 +82,34 @@ jobs:
           assert "## Injected heading" not in outside, "injected text escaped a block"
           print(f"report escaping ok ({len(blocks)} fenced blocks)")
           PY
+
+  action-artifact:
+    # comment: artifact must upload the result for the fork comment
+    # workflow (on pull requests; on pushes the upload is skipped), and the
+    # fork comment poster must accept what it uploads.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - id: pqlitmus
+        uses: ./
+        with:
+          config: examples/kat-good/pqlitmus.yml
+          comment: artifact
+      - name: Check the uploaded files with the poster's own validation
+        if: ${{ github.event.pull_request.number != '' }}
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          python3 - "$RUNNER_TEMP/pqlitmus-artifact" <<'PY'
+          import json, os, sys
+          sys.path.insert(0, "checks")
+          import fork_comment as fc
+          d = sys.argv[1]
+          result = json.load(open(f"{d}/result.json"))
+          pr = json.load(open(f"{d}/pr.json"))
+          assert fc.pr_number(pr) == int(os.environ["PR_NUMBER"])
+          overall, pairs = fc.checked_values(result)
+          assert overall == "pass" and pairs, (overall, pairs)
+          print(fc.render(overall, pairs, "https://example.invalid/run"))
+          PY

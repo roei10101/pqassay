@@ -1,0 +1,32 @@
+name: pqlitmus fork comment
+description: >-
+  Post the pqlitmus verdict on pull requests from forks, from a workflow_run
+  workflow, without running any code from the pull request.
+author: roei10101
+branding:
+  icon: shield
+  color: blue
+
+# Use in a workflow triggered by workflow_run of the workflow that runs
+# pqlitmus with `comment: artifact`. See "Pull requests from forks" in the
+# README. This action needs no checkout: it reads only the artifact and the
+# GitHub API.
+
+inputs:
+  github-token:
+    description: Token with pull-requests write and actions read permission.
+    required: false
+    default: ${{ github.token }}
+
+runs:
+  using: composite
+  steps:
+    - name: Post the verdict on the pull request
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        RUN_ID: ${{ github.event.workflow_run.id }}
+        RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        RUN_URL: ${{ github.event.workflow_run.html_url }}
+        RUN_EVENT: ${{ github.event.workflow_run.event }}
+      run: python3 "${GITHUB_ACTION_PATH}/../checks/fork_comment.py"

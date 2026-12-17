@@ -35,6 +35,33 @@ def api(method, url, token, body=None):
         return json.loads(resp.read() or b"null")
 
 
+def find_comment(base, repo, pr, token):
+    """The earlier pqlitmus comment on the pull request, or None."""
+    page = 1
+    while True:
+        comments = api("GET", f"{base}/repos/{repo}/issues/{pr}/comments"
+                              f"?per_page=100&page={page}", token)
+        if not comments:
+            return None
+        for c in comments:
+            if c.get("body", "").startswith((MARKER, *LEGACY_MARKERS)):
+                return c
+        page += 1
+
+
+def upsert_comment(base, repo, pr, token, body):
+    """Edit the pull request's pqlitmus comment, or create it. Returns its URL."""
+    existing = find_comment(base, repo, pr, token)
+    if existing:
+        api("PATCH", f"{base}/repos/{repo}/issues/comments/{existing['id']}",
+            token, {"body": body})
+        print(f"pqlitmus: updated comment {existing['html_url']}")
+        return existing["html_url"]
+    created = api("POST", f"{base}/repos/{repo}/issues/{pr}/comments", token, {"body": body})
+    print(f"pqlitmus: created comment {created['html_url']}")
+    return created["html_url"]
+
+
 def main():
     if len(sys.argv) != 2:
         print("usage: comment.py REPORT.md", file=sys.stderr)
@@ -49,28 +76,12 @@ def main():
         return 0
 
     try:
-        existing = None
-        page = 1
-        while existing is None:
-            comments = api("GET", f"{base}/repos/{repo}/issues/{pr}/comments"
-                                  f"?per_page=100&page={page}", token)
-            if not comments:
-                break
-            existing = next((c for c in comments
-                             if c.get("body", "").startswith((MARKER, *LEGACY_MARKERS))), None)
-            page += 1
-        if existing:
-            api("PATCH", f"{base}/repos/{repo}/issues/comments/{existing['id']}",
-                token, {"body": body})
-            print(f"pqlitmus: updated comment {existing['html_url']}")
-        else:
-            created = api("POST", f"{base}/repos/{repo}/issues/{pr}/comments",
-                          token, {"body": body})
-            print(f"pqlitmus: created comment {created['html_url']}")
+        upsert_comment(base, repo, pr, token, body)
     except urllib.error.HTTPError as exc:
         print(f"::warning::pqlitmus could not write the PR comment (HTTP {exc.code}). "
               "Pull requests from forks get a read-only token; the report is in the "
-              "job summary instead.")
+              "job summary instead. To comment on them, see the fork comment "
+              "workflow in the README.")
     except urllib.error.URLError as exc:
         print(f"::warning::pqlitmus could not reach the GitHub API: {exc.reason}")
     return 0
