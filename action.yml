@@ -62,6 +62,11 @@ outputs:
   json-path:
     description: Path of the JSON result.
     value: ${{ steps.run.outputs.json }}
+  cbom-path:
+    description: >-
+      Path of a CycloneDX 1.7 CBOM listing the cryptography observed in the
+      handshakes (protocols, key exchange groups, signatures) and what tested it.
+    value: ${{ steps.run.outputs.cbom }}
 
 runs:
   using: composite
@@ -100,7 +105,8 @@ runs:
           --config "$PQLITMUS_CONFIG" "${source_args[@]}" \
           --timeout-minutes "$PQLITMUS_TIMEOUT_MINUTES" \
           --json-out "$out_dir/result.json" \
-          --markdown-out "$out_dir/report.md"
+          --markdown-out "$out_dir/report.md" \
+          --cbom-out "$out_dir/cbom.json"
         code=$?
         echo "::${stop_marker}::"
         case "$code" in
@@ -113,6 +119,7 @@ runs:
           echo "exit-code=$code"
           echo "report=$out_dir/report.md"
           echo "json=$out_dir/result.json"
+          echo "cbom=$out_dir/cbom.json"
         } >> "$GITHUB_OUTPUT"
 
     - name: Annotate configuration lines

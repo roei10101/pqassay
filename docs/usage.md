@@ -251,11 +251,52 @@ can rerun a failing check on their own machine.
 ## Outputs
 
 The action sets `result` (`pass`, `fail` or `error`), `report-path` (the
-Markdown report, also written to the job summary) and `json-path`. The JSON
+Markdown report, also written to the job summary), `json-path` and
+`cbom-path` (see [CBOM](#cbom)). The JSON
 follows [`schema/result.schema.json`](../schema/result.schema.json) and carries
 `schema_version`. The version only changes when a field is removed or changes
 meaning, so tools can rely on it. Check ids such as `server.interop` and
 `client.fallback` are stable.
+
+### CBOM
+
+`cbom-path` points to a [CycloneDX 1.7](https://cyclonedx.org/docs/1.7/json/)
+CBOM (cryptography bill of materials) of what the run observed:
+
+- one `protocol` component per protocol, version and role (for example
+  "TLS 1.3 (application as TLS server)"), with its cipher suites and groups;
+- one `algorithm` component per key exchange group or SSH method the
+  application negotiated, offered or accepted, and per signature scheme its
+  server signed with, with the primitive, family, parameter set, curve and
+  NIST post-quantum security category (0 for classical algorithms);
+- with a `kat:` section, one `algorithm` component per algorithm the
+  known-answer tests exercised (for example ML-KEM-768), listing only the
+  functions whose suite passed and the result of every suite;
+- evidence for each one as properties: `pqlitmus:negotiated-with` names the
+  check and the peer and its version, `pqlitmus:offered-in` and
+  `pqlitmus:accepted-in` the check that saw it offered or accepted, and
+  `pqlitmus:known-answer-test` the suite, its status and the vector set;
+- in `metadata.properties`, the status of every check and the version of
+  every peer.
+
+It describes behaviour seen in handshakes with the reference peers, not every
+algorithm in your code: something the application supports but never used
+or offered in a test does not appear. It is meant as evidence for a
+cryptographic inventory (for example the one OMB M-26-15 asks agencies to
+keep), to merge with an inventory from source or binary scanning. Upload it
+with the rest of the run:
+
+```yaml
+      - id: pqlitmus
+        uses: roei10101/pqlitmus@main   # no release tag exists yet
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: pqlitmus-cbom
+          path: ${{ steps.pqlitmus.outputs.cbom-path }}
+```
+
+Locally: `python3 checks/pqlitmus.py --config pqlitmus.yml --cbom-out cbom.json`.
 
 When the result is `fail`, the action also adds a warning annotation to each
 line the report lists under "Where to look" (lines that look like key

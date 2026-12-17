@@ -506,6 +506,10 @@ def load_config(path: Path, source_root: Path | None = None) -> Config:
 DOCKER_DEFAULT_TIMEOUT_S = 300
 
 
+class DockerTimeout(InfraError):
+    """A docker command ran past its timeout."""
+
+
 # Named containers and networks this process created and has not removed
 # yet, so that the run deadline (see main) can clean them up.
 _LIVE_RESOURCES: dict[str, set[str]] = {"container": set(), "network": set()}
@@ -550,12 +554,39 @@ def docker(*args: str, timeout: float | None = None, check: bool = True,
     except FileNotFoundError:
         raise InfraError("the docker CLI is not installed") from None
     except subprocess.TimeoutExpired as exc:
-        raise InfraError(f"docker command timed out: {' '.join(cmd[:4])} ...") from exc
+        raise DockerTimeout(f"docker command timed out: {' '.join(cmd[:4])} ...") from exc
     if check and proc.returncode != 0:
         tail = (proc.stderr + proc.stdout).strip().splitlines()[-60:]
         raise InfraError(f"docker {args[0]} failed:\n" + "\n".join(tail))
     return proc
 
+
+PROBE_ATTEMPTS = 2
+
+
+def docker_run_probe(*args: str, timeout: float, stdin: str | None = None
+                     ) -> subprocess.CompletedProcess:
+    """`docker run --rm ARGS` for one probe container, retried once if it
+    times out. On shared CI runners a single handshake occasionally stalls
+    for the whole timeout (seen with a cold JVM under load); a second
+    attempt tells such a stall from an application that always hangs, which
+    still ends in DockerTimeout. The container gets a name so that a
+    timed-out one is removed instead of left running."""
+    for attempt in range(1, PROBE_ATTEMPTS + 1):
+        name = f"pqlitmus-probe-{uuid.uuid4().hex[:12]}"
+        try:
+            proc = docker("run", "--rm", "--name", name, *args, timeout=timeout,
+                          check=False, stdin=stdin)
+            # --rm removed it; stop tracking it for the run-deadline cleanup.
+            with _LIVE_LOCK:
+                _LIVE_RESOURCES["container"].discard(name)
+            return proc
+        except DockerTimeout:
+            docker("rm", "--force", name, timeout=30, check=False)
+            if attempt == PROBE_ATTEMPTS:
+                raise
+            log(f"a probe did not finish within {timeout:.0f}s; retrying it once")
+    raise AssertionError("unreachable")
 
 def log(message: str) -> None:
     """Progress output for CI logs; the report itself goes to stdout."""
@@ -760,12 +791,12 @@ def parse_s_client(output: str, probe: Probe) -> None:
 def run_probe(network: str, image: str, peer: str, host: str, port: int,
               client_args: list[str]) -> Probe:
     probe = Probe(peer=peer, peer_args=client_args)
-    proc = docker(
-        "run", "--rm", "-i", "--network", network, "--cap-drop", "ALL",
+    proc = docker_run_probe(
+        "-i", "--network", network, "--cap-drop", "ALL",
         "--security-opt", "no-new-privileges", image,
         "s_client", "-connect", f"{host}:{port}", "-servername", host,
         *client_args,
-        timeout=PROBE_TIMEOUT_S, check=False, stdin="",
+        timeout=PROBE_TIMEOUT_S, stdin="",
     )
     parse_s_client(proc.stdout + "\n" + proc.stderr, probe)
     return probe
@@ -809,12 +840,12 @@ def run_peer_probe(network: str, profile: PeerProfile, host: str, port: int) -> 
     settings = " ".join([*profile.env, *profile.args]) or "default settings"
     probe.peer_desc = f"{profile.label} (`{settings}`)"
     env_args = [arg for pair in profile.env for arg in ("--env", pair)]
-    proc = docker(
-        "run", "--rm", "--network", network, "--cap-drop", "ALL",
+    proc = docker_run_probe(
+        "--network", network, "--cap-drop", "ALL",
         "--security-opt", "no-new-privileges", "--read-only", "--tmpfs", "/tmp",
         *env_args, peer_image_tag(profile.image),
         "-connect", f"{host}:{port}", "-servername", host, *profile.args,
-        timeout=PROBE_TIMEOUT_S, check=False,
+        timeout=PROBE_TIMEOUT_S,
     )
     parse_probe_json(proc.stdout + "\n" + proc.stderr, probe)
     return probe
@@ -1265,11 +1296,11 @@ def run_hybrid_share_probes(network: str, host: str, port: int) -> tuple[Probe, 
     shares (reference/go-tls/hybridshare.go). Returns the probe for the
     report and the parsed answer per mode."""
     def one(mode: str) -> tuple[str, dict, str]:
-        proc = docker("run", "--rm", "--network", network, "--cap-drop", "ALL",
-                      "--security-opt", "no-new-privileges", "--read-only",
-                      peer_image_tag("go-tls"), "-connect", f"{host}:{port}",
-                      "-servername", host, "-hybrid-share", mode,
-                      timeout=PROBE_TIMEOUT_S, check=False)
+        proc = docker_run_probe("--network", network, "--cap-drop", "ALL",
+                                "--security-opt", "no-new-privileges", "--read-only",
+                                peer_image_tag("go-tls"), "-connect", f"{host}:{port}",
+                                "-servername", host, "-hybrid-share", mode,
+                                timeout=PROBE_TIMEOUT_S)
         out = proc.stdout + proc.stderr
         line = next((ln for ln in reversed(out.splitlines()) if ln.startswith("{")), "")
         try:
@@ -2505,6 +2536,8 @@ def main(argv: list[str] | None = None) -> int:
                          "current directory) and report what the pull request changed")
     ap.add_argument("--json-out", type=Path, help="write the JSON result here")
     ap.add_argument("--markdown-out", type=Path, help="write the Markdown report here")
+    ap.add_argument("--cbom-out", type=Path,
+                    help="write a CycloneDX 1.7 CBOM of the cryptography observed here")
     ap.add_argument("--ref-image", default="pqlitmus/reference:openssl-3.5")
     ap.add_argument("--legacy-image", default="pqlitmus/legacy:openssl-3.0")
     ap.add_argument("--app-image", default=None,
@@ -2613,6 +2646,12 @@ def write_outputs(args: argparse.Namespace, result: dict) -> None:
         args.json_out.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     if args.markdown_out:
         args.markdown_out.write_text(markdown, encoding="utf-8")
+    if args.cbom_out:
+        import cbom  # checks/ is on sys.path when run as a script
+        application = os.environ.get("GITHUB_REPOSITORY") or \
+            args.config.resolve().parent.name
+        args.cbom_out.write_text(json.dumps(cbom.build_cbom(result, application), indent=2)
+                                 + "\n", encoding="utf-8")
     sys.stdout.write(markdown)
     sys.stdout.flush()
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
