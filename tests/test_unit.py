@@ -901,6 +901,25 @@ class BuildRetryTest(unittest.TestCase):
             pqassay.build_image("t", Path("."))
         self.assertEqual(len(self.calls), pqassay.MIRROR_SYNC_RETRIES + 1)
 
+    def test_retries_a_crashed_build_step_once(self):
+        crash = ('docker build failed:\n#12 ERROR: process "/bin/sh -c swift build" '
+                 'did not complete successfully: exit code: 139')
+        self.fake_docker([crash])
+        pqassay.build_image("t", Path("."))
+        self.assertEqual(len(self.calls), 2)
+        self.calls.clear()
+        self.fake_docker([crash, crash, crash])
+        with self.assertRaises(pqassay.InfraError):
+            pqassay.build_image("t", Path("."))
+        self.assertEqual(len(self.calls), 1 + pqassay.BUILD_CRASH_RETRIES)
+
+    def test_does_not_retry_a_failing_build_step(self):
+        self.fake_docker(['process "/bin/sh -c make" did not complete successfully: '
+                          'exit code: 2'])
+        with self.assertRaises(pqassay.InfraError):
+            pqassay.build_image("t", Path("."))
+        self.assertEqual(len(self.calls), 1)
+
     def test_does_not_retry_a_real_build_error(self):
         self.fake_docker(["error: server.c:3: expected ';'"])
         with self.assertRaises(pqassay.InfraError):

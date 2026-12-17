@@ -735,19 +735,33 @@ MIRROR_SYNC_RE = re.compile(
 MIRROR_SYNC_RETRIES = 2
 MIRROR_SYNC_WAIT_S = 30
 
+# A build step killed by SIGSEGV (exit code 139). Compilers and package
+# managers occasionally crash on a loaded CI runner (swift-package crashed in
+# libdispatch while two Swift images built side by side); a real build error
+# exits with its own code. One retry tells the two apart.
+BUILD_CRASH_RE = re.compile(r"did not complete successfully: exit code: 139\b")
+BUILD_CRASH_RETRIES = 1
+
 
 def build_image(tag: str, context: Path, dockerfile: Path | None = None,
                 target: str | None = None, build_args: dict[str, str] | None = None) -> None:
-    """docker build, retrying on registry errors and package mirror syncs."""
-    for sync_attempt in range(MIRROR_SYNC_RETRIES + 1):
+    """docker build, retrying on registry errors, package mirror syncs and a
+    crashed build step."""
+    sync_retries = crash_retries = 0
+    while True:
         try:
             return _build_image_once(tag, context, dockerfile, target, build_args)
         except InfraError as exc:
-            if sync_attempt == MIRROR_SYNC_RETRIES or not MIRROR_SYNC_RE.search(str(exc)):
+            if MIRROR_SYNC_RE.search(str(exc)) and sync_retries < MIRROR_SYNC_RETRIES:
+                sync_retries += 1
+                log(f"a package mirror was mid-sync while building {tag}; retrying in "
+                    f"{MIRROR_SYNC_WAIT_S}s ({sync_retries + 1}/{MIRROR_SYNC_RETRIES + 1})")
+                time.sleep(MIRROR_SYNC_WAIT_S)
+            elif BUILD_CRASH_RE.search(str(exc)) and crash_retries < BUILD_CRASH_RETRIES:
+                crash_retries += 1
+                log(f"a build step crashed (SIGSEGV) while building {tag}; retrying once")
+            else:
                 raise
-            log(f"a package mirror was mid-sync while building {tag}; retrying in "
-                f"{MIRROR_SYNC_WAIT_S}s ({sync_attempt + 2}/{MIRROR_SYNC_RETRIES + 1})")
-            time.sleep(MIRROR_SYNC_WAIT_S)
 
 
 def _build_image_once(tag: str, context: Path, dockerfile: Path | None,

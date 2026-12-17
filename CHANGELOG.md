@@ -51,6 +51,9 @@ section of a version as its release notes, so every release needs one.
 - The evidence pack recorded no pqassay version when run from the action
   (the runner leaves the action ref empty in composite actions); it now
   uses the action path like the report does.
+- A build step that crashes with SIGSEGV (exit code 139) is retried once.
+  The Swift toolchain occasionally crashed this way on loaded CI runners,
+  which turned a correct migration into an error report.
 
 ## [0.1.1] - 2026-12-17
 
