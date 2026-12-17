@@ -182,6 +182,18 @@ class TemplateTest(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertEqual(self.changes(name, line + "\n"), [])
 
+    def test_nginx_ssl_protocols(self):
+        [c] = self.changes("nginx.conf", "    ssl_protocols TLSv1.2;\n")
+        self.assertEqual(c.template, "nginx-ssl-protocols")
+        self.assertEqual(c.new, ["    ssl_protocols TLSv1.2 TLSv1.3;"])
+        [c] = self.changes("site.conf", "ssl_protocols TLSv1 TLSv1.1 TLSv1.2; # legacy\n")
+        self.assertEqual(c.new, ["ssl_protocols TLSv1 TLSv1.1 TLSv1.2 TLSv1.3; # legacy"])
+        # TLS 1.3 already allowed, a variable, or a comment: left alone.
+        for line in ("ssl_protocols TLSv1.2 TLSv1.3;", "ssl_protocols TLSv1.3;",
+                     "ssl_protocols $protocols;", "# ssl_protocols TLSv1.2;"):
+            with self.subTest(line=line):
+                self.assertEqual(self.changes("nginx.conf", line + "\n"), [])
+
     def test_haproxy_bind_line(self):
         [c] = self.changes("haproxy.cfg", "    bind :443 ssl crt /x.pem curves X25519:P-256 alpn h2\n")
         self.assertEqual(c.new, ["    bind :443 ssl crt /x.pem curves X25519MLKEM768/X25519:P-256 alpn h2"])
