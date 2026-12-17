@@ -29,7 +29,7 @@ workflow fails if any example's result differs from
 | `broken-clienthello-one-read` | `X25519MLKEM768 / X25519:P-256`, but the server peeks at the ClientHello once and rejects it if the record is incomplete | every OpenSSL check passes; only the Go client that splits its ClientHello fails |
 
 nginx (Ubuntu 26.04 package, system OpenSSL 3.5), configured with
-`ssl_ecdh_curve`:
+`ssl_ecdh_curve` (or, in the last two rows, another way to set the groups):
 
 | Example | `ssl_ecdh_curve` | Expected |
 | --- | --- | --- |
@@ -40,6 +40,8 @@ nginx (Ubuntu 26.04 package, system OpenSSL 3.5), configured with
 | `nginx-mtls-good` | as `nginx-good-migration`, plus `ssl_verify_client on` with `$PQASSAY_CLIENT_CA_FILE` (`client-certificate: required`) | all pass, including both mutual TLS checks |
 | `nginx-mtls-broken-optional` | `ssl_verify_client optional` | fails: clients without a certificate are let in |
 | `nginx-mtls-weak-no-mldsa` | `ssl_verify_client on`, plus `ssl_conf_command ClientSignatureAlgorithms` without ML-DSA | passes with a warning: ML-DSA client certificates are refused (fails with `pqassay.strict.yml`) |
+| `nginx-broken-conf-command` | no `ssl_ecdh_curve`, but `ssl_conf_command Groups X25519:prime256v1` | interop and downgrade fail |
+| `openssl-cnf-broken-groups` | no `ssl_ecdh_curve`; an `openssl.cnf` (via `OPENSSL_CONF`) whose `system_default` section sets `Groups = X25519:prime256v1:secp384r1` | interop and downgrade fail |
 
 Other TLS-terminating proxies and web servers, each with its defaults and
 the setting that most often undoes the migration:
@@ -56,6 +58,8 @@ the setting that most often undoes the migration:
 | `traefik-good` | Traefik 3.8, no `curvePreferences`: Go's defaults apply | all pass |
 | `traefik-broken-curve-preferences` | `curvePreferences: [CurveP256, X25519]` | interop and downgrade fail |
 | `traefik-broken-pq-only` | `minVersion: VersionTLS13` and `curvePreferences: [X25519MLKEM768]`, which is what Traefik's own start-up warning recommends | fallback fails: clients without post-quantum support are locked out |
+| `openresty-good` | OpenResty 1.31 (`content_by_lua_block`), no `ssl_ecdh_curve`: OpenResty bundles its own OpenSSL (3.5.10 here; 3.5.4 in 1.27.1.2-9), whatever the distribution | all pass |
+| `openresty-broken-ecdh-curve` | `ssl_ecdh_curve X25519:prime256v1:secp384r1` | interop and downgrade fail |
 
 Client role:
 
@@ -113,15 +117,23 @@ the migration goes wrong in that stack (summary per stack in
 | --- | --- | --- |
 | `go-net-http-good` | Go 1.27 `net/http` server, default `tls.Config` | all pass |
 | `go-net-http-broken-curve-preferences` | Go, `CurvePreferences: []tls.CurveID{tls.CurveP256, tls.X25519}` left over from older hardening | interop and downgrade fail |
+| `cpp-asio-good` | C++ on Boost.Asio (`asio::ssl`, Ubuntu 26.04 packages, OpenSSL 3.5), no groups call | all pass |
+| `cpp-asio-broken-groups` | the same service with `SSL_CTX_set1_groups_list(ctx.native_handle(), "X25519:P-256:P-384")` | interop and downgrade fail |
 | `python-ssl-good` | Python 3.15 `ssl` server, default groups | all pass |
 | `python-ssl-broken-ecdh-curve` | Python, `ctx.set_ecdh_curve("prime256v1")` | interop and downgrade fail |
+| `perl-io-socket-ssl-good` | Perl 5.40 `IO::Socket::SSL` server on Ubuntu 26.04 (OpenSSL 3.5), no `SSL_ecdh_curve` | all pass |
+| `perl-io-socket-ssl-broken-ecdh-curve` | the same Perl server with `SSL_ecdh_curve => 'X25519:prime256v1:secp384r1'` | interop and downgrade fail |
 | `python-grpc-good` | Python gRPC service on grpcio 1.86.1, default `grpc.ssl_server_credentials` | passes with a key-share warning: gRPC core puts all groups in one list, so a client that sends an X25519 key share gets X25519 |
 | `python-grpc-broken-1.82` | the same service on grpcio 1.82.0 | interop and downgrade fail: up to 1.82, gRPC core accepts only P-256 |
 | `php-apache-good` | PHP 8.5 with mod_php on Apache httpd 2.4 (`php:8.5-apache-trixie`, system OpenSSL 3.5), no `SSLOpenSSLConfCmd Curves` line | all pass |
 | `php-apache-broken-bookworm` | the same PHP service on the `php:8.5-apache-bookworm` tag (Debian 12, OpenSSL 3.0): code, PHP version and Apache configuration are unchanged | interop and downgrade fail |
 | `php-apache-broken-curves` | the trixie image with a pre-PQC hardening line, `SSLOpenSSLConfCmd Curves X25519:prime256v1:secp384r1` | interop and downgrade fail |
+| `php-client-good` | PHP 8.5 `stream_socket_client("tls://...")` on the trixie image (OpenSSL 3.5.10) | all pass |
+| `php-client-broken-bookworm` | the same PHP client on `php:8.5-cli-bookworm` (OpenSSL 3.0.22, no post-quantum groups) | interop and downgrade fail |
 | `ruby-puma-good` | Ruby 4.0 Rack app on Puma 8.2 terminating TLS itself (`ruby:4.0-trixie`/`4.0-slim-trixie`, OpenSSL 3.5); Puma has no group setting, so OpenSSL's defaults apply | all pass |
 | `ruby-puma-broken-bookworm` | the same app and `Gemfile.lock` on the `ruby:4.0-bookworm` images (OpenSSL 3.0) | interop and downgrade fail |
+| `ruby-client-good` | Ruby 4.0 `OpenSSL::SSL::SSLSocket` on `ruby:4.0-slim` (trixie, OpenSSL 3.5.9) | all pass |
+| `ruby-client-broken-bookworm` | the same Ruby client on `ruby:4.0-slim-bookworm` (OpenSSL 3.0.22, no post-quantum groups) | interop and downgrade fail |
 | `elixir-ssl-good` | Elixir 1.20 on Erlang/OTP 29 (ssl 11.8) `:ssl` server, default groups; Phoenix (Bandit or Cowboy) passes the same options to `:ssl` | passes with a key-share preference warning: OTP accepts a client's first `X25519` key share instead of asking for the hybrid |
 | `elixir-ssl-broken-otp28` | the same server on OTP 28.5 (ssl 11.6): `x25519mlkem768` is implemented and enabled but ranked last | downgrade fails; a client offering only the hybrid connects, but OpenSSL, Go, Java 27, BoringSSL and rustls clients get a classical group |
 | `elixir-ssl-broken-supported-groups` | OTP 29 with `supported_groups: [:x25519, :secp256r1, :secp384r1]` | interop and downgrade fail |
@@ -129,10 +141,16 @@ the migration goes wrong in that stack (summary per stack in
 | `node-https-broken-ecdh-curve` | Node.js, `ecdhCurve: "X25519:prime256v1:secp384r1"` (a pre-PQC hardening line) | interop and downgrade fail |
 | `node-tls-client-good` | Node.js 24 `tls.connect`, default `ecdhCurve` | all pass |
 | `node-tls-client-broken-ecdh-curve` | Node.js client, `ecdhCurve: "X25519:prime256v1:secp384r1"` | interop and downgrade fail |
+| `python-client-good` | Python 3.15 client on the `ssl` module (what requests, httpx, urllib3 and aiohttp use), `python:3.15-slim` (trixie, OpenSSL 3.5) | all pass |
+| `python-client-broken-bookworm` | the same client on `python:3.15-slim-bookworm` (OpenSSL 3.0) | interop and downgrade fail |
+| `curl-client-good` | curl 8.18 on Ubuntu 26.04 (OpenSSL 3.5), default groups | all pass |
+| `curl-client-broken-ubuntu24` | the same curl call on Ubuntu 24.04 (OpenSSL 3.0, no post-quantum groups) | interop and downgrade fail |
 | `deno-good` | Deno 2.9 `Deno.serve` (rustls); Deno has no group setting and offers `X25519MLKEM768` from 2.4.2 | passes with a key-share preference warning: Deno accepts a client's first `X25519` key share |
 | `deno-broken-2.4.1` | the same server on Deno 2.4.1, the last release without the hybrid (2.0.6 to 2.4.1 checked) | interop and downgrade fail |
 | `bun-good` | Bun 1.4 `Bun.serve` (BoringSSL); hybrid by default from Bun 1.4.1 (1.4.0 and 1.3 have none) | all pass |
 | `bun-broken-ecdh-curve` | a Node.js `https` server with `ecdhCurve: "X25519:prime256v1:secp384r1"` run on Bun 1.4, which honours the option (Deno ignores it) | interop and downgrade fail |
+| `dart-io-good` | Dart 3.14 `HttpServer.bindSecure` (BoringSSL inside the Dart VM; no group setting exists) | passes with a key-share preference warning: Dart accepts a client's first `X25519` key share |
+| `dart-io-broken-3.13.6` | the same service built with Dart 3.13.6: hybrid support arrived in 3.13.7 (none in 3.6, 3.9, 3.11, 3.12 or 3.13.0 to 3.13.6) | interop and downgrade fail |
 | `swift-nio-good` | Swift 6.4 on SwiftNIO 2.106 with swift-nio-ssl 2.39 (bundled BoringSSL), `curves` unset | all pass |
 | `swift-nio-broken-curves` | the same binary with `curves` set to `x25519, secp256r1, secp384r1` from the service's configuration | interop and downgrade fail |
 | `rust-rustls-server-good` | rustls 0.23.49 server with the default aws-lc-rs provider | all pass |
@@ -141,8 +159,12 @@ the migration goes wrong in that stack (summary per stack in
 | `rust-rustls-client-broken-ring` | the same client with the ring provider | interop and downgrade fail |
 | `dotnet-kestrel-good` | ASP.NET Core 10 Kestrel on the `aspnet:10.0-resolute` image (Ubuntu 26.04, system OpenSSL 3.5) | all pass |
 | `dotnet-kestrel-broken-default-tag` | the same code on `aspnet:10.0`, the default tag (Ubuntu 24.04, OpenSSL 3.0): .NET on Linux uses the system OpenSSL | interop and downgrade fail |
+| `dotnet-client-good` | .NET 10 TLS client (`SslStream`, as used by `HttpClient` and gRPC) on `runtime:10.0-resolute` (OpenSSL 3.5) | all pass |
+| `dotnet-client-broken-default-tag` | the same client on `runtime:10.0`, the default tag (Ubuntu 24.04, OpenSSL 3.0) | interop and downgrade fail |
 | `java-https-good` | Java 27 `HttpsServer`, default SunJSSE groups | passes with a key-share preference warning: SunJSSE accepts a client's first `X25519` key share instead of asking for the hybrid; also warns on invalid hybrid shares (SunJSSE answers a share one byte short with a ServerHello) |
 | `java-https-broken-named-groups` | Java, `-Djdk.tls.namedGroups=x25519,secp256r1,secp384r1` | interop and downgrade fail |
+| `java-client-good` | Java TLS client (SunJSSE defaults, as used by `java.net.http.HttpClient`, Apache HttpClient and OkHttp) on Java 25.0.5 LTS | all pass |
+| `java-client-broken-java21` | the same class on Java 21.0.13 LTS (no post-quantum groups) | interop and downgrade fail |
 | `kotlin-spring-boot-good` | Kotlin 2.5 + Spring Boot 4.2 (embedded Tomcat 11, SunJSSE) on Java 25.0.5 LTS: SunJSSE offers `X25519MLKEM768` by default from 25.0.5 (October 2026) and Java 27 | passes with the SunJSSE key-share preference and invalid-share warnings |
 | `kotlin-spring-boot-broken-java21` | the same jar on Java 21.0.13 LTS (no post-quantum groups in SunJSSE; 25.0.4 has none either) | interop and downgrade fail |
 | `kotlin-spring-boot-good-java25-openssl` | the same service with Tomcat terminating TLS through OpenSSL 3.5 (`tomcat-coyote-ffm`, Java 22+), independent of SunJSSE | all pass, without the SunJSSE warnings |
@@ -154,9 +176,11 @@ each):
 
 | Example | Bug | Expected |
 | --- | --- | --- |
-| `kat-good` | none (Go standard library; ML-KEM-512 unsupported) | all 1655 vectors pass |
+| `kat-good` | none (Go standard library; ML-KEM-512 unsupported) | all 1749 vectors pass, the hybrid combiners included |
 | `kat-good-openssl` | none (C on OpenSSL 3.5.5, all three ML-KEM sizes) | all 2216 vectors pass |
 | `kat-broken-openssl-fixed-param-set` | the C wrapper always uses ML-KEM-768, whatever size is asked for | every ML-KEM-512 and ML-KEM-1024 check fails; ML-KEM-768 passes |
 | `kat-broken-seed-order` | ML-KEM seed read as z ‖ d instead of d ‖ z | key generation and decapsulation fail |
 | `kat-broken-no-modulus-check` | encapsulation keys reduced mod q instead of rejected | encapsulation fails (112 invalid keys accepted) |
 | `kat-broken-x25519-byte-order` | X25519 public keys read big-endian | X25519 fails |
+| `kat-broken-combiner-order` | TLS hybrid secret as X25519 ‖ ML-KEM instead of ML-KEM ‖ X25519 | both `X25519MLKEM768` combiner checks fail |
+| `kat-broken-ssh-sha3` | SSH hybrid secret hashed with SHA3-256 instead of SHA-256 | both `mlkem768x25519-sha256` combiner checks fail |

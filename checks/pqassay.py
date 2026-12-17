@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""pqassay MVP 0: TLS 1.3 X25519MLKEM768 migration checks.
+"""pqassay: post-quantum (ML-KEM hybrid) migration checks for TLS and SSH.
 
 Builds the application under test from its pqassay.yml, starts it in an
 isolated Docker network and runs TLS handshakes against it from reference
@@ -297,6 +297,7 @@ HINT_FILE_NAMES = {"Dockerfile", "sshd_config", "ssh_config", "Caddyfile"}
 HINT_FILE_SUFFIXES = {
     ".c", ".h", ".cc", ".cpp", ".hpp", ".go", ".rs", ".py", ".java", ".kt",
     ".js", ".mjs", ".cjs", ".ts", ".rb", ".php", ".cs", ".ex", ".exs", ".erl",
+    ".pl", ".pm",
     ".conf", ".cnf", ".cfg", ".ini",
     ".yml", ".yaml", ".toml", ".json", ".sh", ".env",
 }
@@ -762,23 +763,41 @@ MIRROR_SYNC_RE = re.compile(
 MIRROR_SYNC_RETRIES = 2
 MIRROR_SYNC_WAIT_S = 30
 
+# A build step killed by SIGSEGV (exit code 139). Compilers and package
+# managers occasionally crash on a loaded CI runner (swift-package crashed in
+# libdispatch while two Swift images built side by side); a real build error
+# exits with its own code. One retry tells the two apart.
+BUILD_CRASH_RE = re.compile(r"did not complete successfully: exit code: 139\b")
+BUILD_CRASH_RETRIES = 1
+
 
 def build_image(tag: str, context: Path, dockerfile: Path | None = None,
-                target: str | None = None, build_args: dict[str, str] | None = None) -> None:
-    """docker build, retrying on registry errors and package mirror syncs."""
-    for sync_attempt in range(MIRROR_SYNC_RETRIES + 1):
+                target: str | None = None, build_args: dict[str, str] | None = None,
+                build_contexts: dict[str, Path] | None = None) -> None:
+    """docker build, retrying on registry errors, package mirror syncs and a
+    crashed build step. build_contexts are named contexts (docker build
+    --build-context NAME=DIR); one with a stage's name replaces that stage."""
+    sync_retries = crash_retries = 0
+    while True:
         try:
-            return _build_image_once(tag, context, dockerfile, target, build_args)
+            return _build_image_once(tag, context, dockerfile, target, build_args,
+                                     build_contexts)
         except InfraError as exc:
-            if sync_attempt == MIRROR_SYNC_RETRIES or not MIRROR_SYNC_RE.search(str(exc)):
+            if MIRROR_SYNC_RE.search(str(exc)) and sync_retries < MIRROR_SYNC_RETRIES:
+                sync_retries += 1
+                log(f"a package mirror was mid-sync while building {tag}; retrying in "
+                    f"{MIRROR_SYNC_WAIT_S}s ({sync_retries + 1}/{MIRROR_SYNC_RETRIES + 1})")
+                time.sleep(MIRROR_SYNC_WAIT_S)
+            elif BUILD_CRASH_RE.search(str(exc)) and crash_retries < BUILD_CRASH_RETRIES:
+                crash_retries += 1
+                log(f"a build step crashed (SIGSEGV) while building {tag}; retrying once")
+            else:
                 raise
-            log(f"a package mirror was mid-sync while building {tag}; retrying in "
-                f"{MIRROR_SYNC_WAIT_S}s ({sync_attempt + 2}/{MIRROR_SYNC_RETRIES + 1})")
-            time.sleep(MIRROR_SYNC_WAIT_S)
 
 
 def _build_image_once(tag: str, context: Path, dockerfile: Path | None,
-                      target: str | None, build_args: dict[str, str] | None = None) -> None:
+                      target: str | None, build_args: dict[str, str] | None = None,
+                      build_contexts: dict[str, Path] | None = None) -> None:
     """docker build, retrying with another base registry on registry errors."""
     started = time.monotonic()
     log(f"building {tag} from {context}")
@@ -792,6 +811,8 @@ def _build_image_once(tag: str, context: Path, dockerfile: Path | None,
             args += ["--target", target]
         for key, value in (build_args or {}).items():
             args += ["--build-arg", f"{key}={value}"]
+        for name, path in (build_contexts or {}).items():
+            args += ["--build-context", f"{name}={path}"]
         args.append(str(context))
         try:
             docker(*args, timeout=900)
@@ -1368,7 +1389,7 @@ def check_fallback(p: Probe) -> CheckResult:
     elif p.protocol != "TLSv1.3":
         status = "warn"
         summary = f"Legacy client connected, but with {p.protocol} and {p.group or 'an unknown group'}."
-        details = ("The fallback works, but not over TLS 1.3. MVP 0 only covers TLS 1.3, so this "
+        details = ("The fallback works, but not over TLS 1.3. pqassay only judges TLS 1.3, so this "
                    "result is reported without being judged.")
     elif p.group not in CLASSICAL_GROUPS:
         status = "warn"
@@ -2360,7 +2381,7 @@ def check_peer(profile: PeerProfile, p: Probe, policy_group: str | None = None) 
         elif p.protocol != "TLSv1.3":
             status = "warn"
             summary = f"Connected, but with {p.protocol}."
-            details = ("The fallback works, but not over TLS 1.3. MVP 0 only covers TLS 1.3, "
+            details = ("The fallback works, but not over TLS 1.3. pqassay only judges TLS 1.3, "
                        "so this result is reported without being judged.")
         elif p.group not in CLASSICAL_GROUPS:
             status = "warn"
@@ -2428,7 +2449,7 @@ def check_client_fallback(p: Probe) -> CheckResult:
     elif p.protocol != "TLSv1.3":
         with_group = f" ({p.group})" if p.group else ""
         status, summary = "warn", f"Connected, but with {p.protocol}{with_group}."
-        details = "The fallback works, but not over TLS 1.3, which is all MVP 0 judges."
+        details = "The fallback works, but not over TLS 1.3, which is all pqassay judges."
     elif p.group not in CLASSICAL_GROUPS:
         status, summary = "warn", f"Connected with an unrecognised group ({p.group})."
         details = "The handshake succeeded, but pqassay does not recognise the reported group."
@@ -2922,12 +2943,18 @@ def make_server_certificate(ref_image: str, server_dir: Path, ca_dir: Path,
                   "--volume", f"{tmp}:/ca", "--volume", f"{server_dir}:/out", ref_image]
         docker(*run_as, "req", "-x509", "-newkey", *key,
                "-nodes", "-keyout", "/ca/ca-key.pem", "-out", "/ca/ca.pem", "-days", "2",
-               "-subj", "/CN=pqassay throwaway test CA", timeout=60)
+               "-subj", "/CN=pqassay throwaway test CA",
+               # Python 3.13+ verifies with VERIFY_X509_STRICT by default,
+               # which rejects a CA certificate without a key usage
+               # extension ("CA cert does not include key usage extension").
+               "-addext", "basicConstraints=critical,CA:TRUE",
+               "-addext", "keyUsage=critical,keyCertSign,cRLSign", timeout=60)
         docker(*run_as, "req", "-x509", "-CA", "/ca/ca.pem", "-CAkey", "/ca/ca-key.pem",
                "-newkey", *key, "-nodes",
                "-keyout", "/out/key.pem", "-out", "/out/cert.pem", "-days", "2",
                "-subj", f"/CN={SERVER_HOST}", "-addext", f"subjectAltName=DNS:{SERVER_HOST}",
                "-addext", "basicConstraints=critical,CA:FALSE",
+               "-addext", "keyUsage=critical,digitalSignature",
                "-addext", "extendedKeyUsage=serverAuth", timeout=60)
         (ca_dir / "ca.pem").write_bytes((Path(tmp) / "ca.pem").read_bytes())
     (server_dir / "key.pem").chmod(0o644)  # read by the peer containers' own users
@@ -3116,7 +3143,10 @@ def required_reference_images(cfg: Config) -> list[str]:
 
 def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                app_images: dict[str, str], build: bool, allow_pull: bool = True,
-               ssh_images: dict[str, str] | None = None) -> dict:
+               ssh_images: dict[str, str] | None = None, ensure_peers: bool = True) -> dict:
+    """Build the application images, run every configured check and return the
+    result. ensure_peers=False builds only the application images and uses
+    reference images already present (the verification run of autofix.py)."""
     tls = cfg.server is not None or cfg.client is not None or cfg.endpoint is not None
     ssh_images = ssh_images or ssh_peer_images("pqassay/ssh")
     if build:
@@ -3131,9 +3161,10 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                 tasks.append((build_image, app_images[role_name], role.context,
                               role.dockerfile))
         local_tags = {"reference": ref_image, "legacy": legacy_image, **ssh_images}
-        for name in required_reference_images(cfg):
-            tasks.append((ensure_reference_image, name,
-                          local_tags.get(name) or peer_image_tag(name), allow_pull))
+        if ensure_peers:
+            for name in required_reference_images(cfg):
+                tasks.append((ensure_reference_image, name,
+                              local_tags.get(name) or peer_image_tag(name), allow_pull))
         _run_side_by_side(tasks)
         used_images = {name: REFERENCE_SOURCES[name] for name in required_reference_images(cfg)
                        if name in REFERENCE_SOURCES}
@@ -3193,8 +3224,9 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                      + " and ".join(ssh_roles))
     if cfg.kat is not None:
         import kat  # imported here: it imports this module
-        checks += kat.run_kat(app_images["kat"])
-        environment["kat_vectors"] = f"Wycheproof {kat.WYCHEPROOF_COMMIT[:12]}"
+        kat_checks = kat.run_kat(app_images["kat"])
+        checks += kat_checks
+        environment["kat_vectors"] = kat.vectors_label(kat_checks)
         scope.append("known-answer tests of ML-KEM-768 and X25519")
     if used_images:
         environment["reference_images"] = used_images
@@ -3217,7 +3249,7 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
     return {
         "schema_version": RESULT_SCHEMA_VERSION,
         "tool": "pqassay",
-        "scope": "MVP 0: " + "; ".join(scope),
+        "scope": "; ".join(scope),
         "strict": cfg.strict,
         "overall": "fail" if "fail" in statuses else "pass",
         "checks": [asdict(c) for c in checks],
@@ -3523,9 +3555,10 @@ def render_markdown(result: dict) -> str:
     comparison = result.get("comparison")
     if comparison and overall != "error":
         out += [_comparison_headline(comparison), ""]
-    out.append(f"Scope: {result['scope']}."
-               + (" Strict mode is on." if result.get("strict") else ""))
-    out.append("")
+    if result.get("scope"):
+        out.append(f"Scope: {result['scope']}."
+                   + (" Strict mode is on." if result.get("strict") else ""))
+        out.append("")
 
     if overall == "error":
         out += [*code_block(result.get("error", "unknown error")), ""]
@@ -3597,6 +3630,9 @@ def render_markdown(result: dict) -> str:
                 "this list may be incomplete or include unrelated lines):", ""]
         out += code_block(result["config_hints"])
         out += [""]
+    if problems:
+        import autofix  # imported here: it imports this module
+        out += autofix.render(result.get("fixes"))
 
     env = result["environment"]
     labels = {"reference": "Reference TLS peer", "legacy": "Legacy TLS peer",
@@ -3652,6 +3688,62 @@ def run_base_checks(args: argparse.Namespace, run_tag: str) -> dict:
         return {"overall": "error", "error": str(exc)}
 
 
+def image_digest(ref: str) -> str | None:
+    """The registry digest (sha256:...) of an image tag, without pulling it.
+    For multi-platform images this is the digest of the index, the value a
+    Dockerfile pins. None if the registry cannot be asked.
+
+    The digest is computed from the manifest's exact bytes, as the registry
+    does (a digest is the SHA-256 of the manifest), so nothing depends on
+    the wording of a CLI's output. `imagetools inspect --raw` fetches only
+    the top manifest, which keeps within registry rate limits.
+    """
+    try:
+        proc = subprocess.run(["docker", "buildx", "imagetools", "inspect", "--raw", ref],
+                              capture_output=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0 or not proc.stdout:
+        return None
+    try:
+        manifest = json.loads(proc.stdout)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return None
+    if not isinstance(manifest, dict) or manifest.get("schemaVersion") != 2:
+        return None
+    return "sha256:" + hashlib.sha256(proc.stdout).hexdigest()
+
+
+def suggest_fixes(args: argparse.Namespace, cfg: Config, result: dict, run_tag: str,
+                  started: float, head_run_s: float) -> dict:
+    """Propose and verify a configuration fix (autofix.py). Never raises
+    ConfigError or InfraError: a fix that cannot be verified is reported as such.
+
+    The changed application is always built, also with --no-build (which
+    only means the images of the unchanged application already exist); the
+    reference images are the ones this run already used."""
+    import autofix  # imported here: it imports this module
+    log("looking for a verified configuration fix")
+
+    def run_fixed(fixed_cfg: Config, suffix: str) -> dict:
+        tags = {role: f"pqassay/app-under-test:{suffix}-{role}-{run_tag}"
+                for role in ("server", "client", "ssh-server", "ssh-client", "kat")}
+        return run_checks(fixed_cfg, args.ref_image, args.legacy_image, tags, build=True,
+                          allow_pull=not args.no_pull,
+                          ssh_images=ssh_peer_images(args.ssh_image_prefix),
+                          ensure_peers=False)
+
+    def time_left() -> float | None:
+        if not args.timeout_minutes:
+            return None
+        return args.timeout_minutes * 60 - (time.monotonic() - started)
+
+    fixes = autofix.propose(cfg, result, run_fixed, time_left, head_run_s,
+                            resolve_digest=image_digest)
+    log(f"fix: {fixes['status']}")
+    return fixes
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--config", default="pqassay.yml", type=Path,
@@ -3701,6 +3793,10 @@ def main(argv: list[str] | None = None) -> int:
                     help="always build the reference images instead of pulling prebuilt ones")
     ap.add_argument("--print-reference-tags", action="store_true",
                     help="print the registry tags of the reference images and exit")
+    ap.add_argument("--suggest-fixes", action="store_true",
+                    help="when checks fail, look for a key exchange setting to change, verify "
+                         "the change by rebuilding and re-running every check, and put the "
+                         "verified patch in the report (see checks/autofix.py)")
     ap.add_argument("--timeout-minutes", type=float, default=0,
                     help="stop with an error report if the whole run takes longer "
                          "(default: no limit; every single step is bounded anyway)")
@@ -3732,6 +3828,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.timeout_minutes < 0:
         ap.error("--timeout-minutes must not be negative")
     run_tag = uuid.uuid4().hex[:12]
+    started = time.monotonic()
     deadline = None
     if args.timeout_minutes:
         deadline = threading.Timer(args.timeout_minutes * 60, _deadline_reached, (args,))
@@ -3778,15 +3875,19 @@ def main(argv: list[str] | None = None) -> int:
                              "kat": kat_image},
                             build=not args.no_build, allow_pull=not args.no_pull,
                             ssh_images=ssh_peer_images(args.ssh_image_prefix))
+        head_run_s = time.monotonic() - started
         code = 0 if result["overall"] == "pass" else 1
         if args.compare_base:
             result["comparison"] = compare_results(
                 result, run_base_checks(args, run_tag))
+        # A live endpoint (monitor mode) has no source to change.
+        if args.suggest_fixes and code == 1 and cfg.endpoint is None:
+            result["fixes"] = suggest_fixes(args, cfg, result, run_tag, started, head_run_s)
     except (ConfigError, InfraError) as exc:
         kind = "configuration error" if isinstance(exc, ConfigError) else "error"
         result = {"schema_version": RESULT_SCHEMA_VERSION, "tool": "pqassay",
                   "overall": "error",
-                  "scope": "MVP 0",
+                  "scope": "",
                   "error": f"{kind}: {exc}", "checks": []}
         code = 2
         if args.endpoint:
@@ -3857,7 +3958,7 @@ def _deadline_reached(args: argparse.Namespace) -> None:
     log(f"the run exceeded --timeout-minutes {args.timeout_minutes:g}; stopping")
     remove_live_resources()
     result = {"schema_version": RESULT_SCHEMA_VERSION, "tool": "pqassay",
-              "overall": "error", "scope": "MVP 0", "checks": [],
+              "overall": "error", "scope": "", "checks": [],
               "error": (f"error: the run did not finish within {args.timeout_minutes:g} "
                         "minutes (timeout-minutes) and was stopped. This usually means a "
                         "slow image build or a hanging application; the log above shows "
