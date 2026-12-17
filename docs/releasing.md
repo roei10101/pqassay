@@ -57,6 +57,18 @@ Still open, each Roei's decision:
 - Settings > General > Releases: turn on immutable releases, so a published
   release and its tag cannot be changed afterwards.
 - The GHCR packages under `pqassay/` must be public.
+- The ruleset for `main` uses the merge queue and requires the single
+  status check `required checks` (job `required` of the self-test
+  workflow), which passes only when every self-test job passed. Require
+  that one name rather than the individual jobs: their names change with
+  the example shards, and a new job is covered as soon as it is added to
+  that job's `needs` (a unit test enforces it).
+- What a run tests depends on its event (`tests/select_examples.py`). Pull
+  requests run the unit tests plus only the end-to-end jobs their change can
+  affect: none for documentation, only the changed examples for a change to
+  examples, everything for any other change. The merge queue, pushes to
+  `main` and the release workflow always run the full set, so nothing lands
+  on `main` without every example passing.
 
 ## What users should pin
 
