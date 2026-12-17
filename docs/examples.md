@@ -129,6 +129,8 @@ the migration goes wrong in that stack (summary per stack in
 | `deno-broken-2.4.1` | the same server on Deno 2.4.1, the last release without the hybrid (2.0.6 to 2.4.1 checked) | interop and downgrade fail |
 | `bun-good` | Bun 1.4 `Bun.serve` (BoringSSL); hybrid by default from Bun 1.4.1 (1.4.0 and 1.3 have none) | all pass |
 | `bun-broken-ecdh-curve` | a Node.js `https` server with `ecdhCurve: "X25519:prime256v1:secp384r1"` run on Bun 1.4, which honours the option (Deno ignores it) | interop and downgrade fail |
+| `dart-io-good` | Dart 3.14 `HttpServer.bindSecure` (BoringSSL inside the Dart VM; no group setting exists) | passes with a key-share preference warning: Dart accepts a client's first `X25519` key share |
+| `dart-io-broken-3.13.6` | the same service built with Dart 3.13.6: hybrid support arrived in 3.13.7 (none in 3.6, 3.9, 3.11, 3.12 or 3.13.0 to 3.13.6) | interop and downgrade fail |
 | `swift-nio-good` | Swift 6.4 on SwiftNIO 2.106 with swift-nio-ssl 2.39 (bundled BoringSSL), `curves` unset | all pass |
 | `swift-nio-broken-curves` | the same binary with `curves` set to `x25519, secp256r1, secp384r1` from the service's configuration | interop and downgrade fail |
 | `rust-rustls-server-good` | rustls 0.23.49 server with the default aws-lc-rs provider | all pass |
