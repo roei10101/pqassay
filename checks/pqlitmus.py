@@ -30,6 +30,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -505,8 +506,41 @@ def load_config(path: Path, source_root: Path | None = None) -> Config:
 DOCKER_DEFAULT_TIMEOUT_S = 300
 
 
+# Named containers and networks this process created and has not removed
+# yet, so that the run deadline (see main) can clean them up.
+_LIVE_RESOURCES: dict[str, set[str]] = {"container": set(), "network": set()}
+_LIVE_LOCK = threading.Lock()
+
+
+def _track_resources(args: tuple[str, ...]) -> None:
+    with _LIVE_LOCK:
+        if args[:1] == ("run",) and "--name" in args:
+            _LIVE_RESOURCES["container"].add(args[args.index("--name") + 1])
+        elif args[:2] == ("network", "create"):
+            _LIVE_RESOURCES["network"].add(args[-1])
+        elif args[:2] == ("rm", "--force"):
+            _LIVE_RESOURCES["container"].difference_update(args[2:])
+        elif args[:2] == ("network", "rm"):
+            _LIVE_RESOURCES["network"].difference_update(args[2:])
+
+
+def remove_live_resources() -> None:
+    """Best effort: remove the containers and networks still running."""
+    with _LIVE_LOCK:
+        containers = sorted(_LIVE_RESOURCES["container"])
+        networks = sorted(_LIVE_RESOURCES["network"])
+    for kind, names, rm in (("container", containers, ["rm", "--force"]),
+                            ("network", networks, ["network", "rm"])):
+        if names:
+            try:
+                subprocess.run(["docker", *rm, *names], capture_output=True, timeout=60)
+            except (OSError, subprocess.TimeoutExpired):
+                log(f"could not remove {kind}s {', '.join(names)}")
+
+
 def docker(*args: str, timeout: float | None = None, check: bool = True,
            stdin: str | None = None) -> subprocess.CompletedProcess:
+    _track_resources(args)
     cmd = ["docker", *args]
     if timeout is None:
         timeout = DOCKER_DEFAULT_TIMEOUT_S
@@ -2477,6 +2511,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="always build the reference images instead of pulling prebuilt ones")
     ap.add_argument("--print-reference-tags", action="store_true",
                     help="print the registry tags of the reference images and exit")
+    ap.add_argument("--timeout-minutes", type=float, default=0,
+                    help="stop with an error report if the whole run takes longer "
+                         "(default: no limit; every single step is bounded anyway)")
     args = ap.parse_args(argv)
 
     if args.print_reference_tags:
@@ -2489,7 +2526,14 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("--no-build requires --app-image")
     if args.compare_base and (args.source is None or args.no_build):
         ap.error("--compare-base requires --source and cannot be used with --no-build")
+    if args.timeout_minutes < 0:
+        ap.error("--timeout-minutes must not be negative")
     run_tag = uuid.uuid4().hex[:12]
+    deadline = None
+    if args.timeout_minutes:
+        deadline = threading.Timer(args.timeout_minutes * 60, _deadline_reached, (args,))
+        deadline.daemon = True
+        deadline.start()
     try:
         cfg = load_config(args.config, args.source)
         server_image = args.app_image or f"pqlitmus/app-under-test:server-{run_tag}"
@@ -2536,6 +2580,19 @@ def main(argv: list[str] | None = None) -> int:
                   "error": f"{kind}: {exc}", "checks": []}
         code = 2
 
+    with _OUTPUT_LOCK:
+        if deadline is not None:
+            deadline.cancel()
+        write_outputs(args, result)
+    return code
+
+
+# Held while the outputs are written, so a run that finishes just as its
+# deadline passes writes exactly one report.
+_OUTPUT_LOCK = threading.Lock()
+
+
+def write_outputs(args: argparse.Namespace, result: dict) -> None:
     result["reproduce"] = reproduce_command(args.config)
     markdown = render_markdown(result)
     if args.json_out:
@@ -2543,11 +2600,34 @@ def main(argv: list[str] | None = None) -> int:
     if args.markdown_out:
         args.markdown_out.write_text(markdown, encoding="utf-8")
     sys.stdout.write(markdown)
+    sys.stdout.flush()
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary_path:
         with open(summary_path, "a", encoding="utf-8") as fh:
             fh.write(markdown)
-    return code
+
+
+def _deadline_reached(args: argparse.Namespace) -> None:
+    """Timer thread: the whole run took longer than --timeout-minutes.
+
+    Writes an error report, removes the containers and networks this run
+    started and ends the process with exit code 2 (error), without waiting
+    for the docker commands still in flight.
+    """
+    if not _OUTPUT_LOCK.acquire(blocking=False):
+        return  # the run finished and is writing its own report
+    log(f"the run exceeded --timeout-minutes {args.timeout_minutes:g}; stopping")
+    remove_live_resources()
+    result = {"schema_version": RESULT_SCHEMA_VERSION, "tool": "pqlitmus",
+              "overall": "error", "scope": "MVP 0", "checks": [],
+              "error": (f"error: the run did not finish within {args.timeout_minutes:g} "
+                        "minutes (timeout-minutes) and was stopped. This usually means a "
+                        "slow image build or a hanging application; the log above shows "
+                        "the last step that ran.")}
+    try:
+        write_outputs(args, result)
+    finally:
+        os._exit(2)
 
 
 if __name__ == "__main__":
