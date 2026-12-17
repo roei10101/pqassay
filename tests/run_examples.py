@@ -121,7 +121,11 @@ def main(argv=None):
     ap.add_argument("--shard", default="1/1", metavar="I/N",
                     help="run only the I-th of N equal parts of the selected examples, "
                          "so a large group can be split across CI jobs (default: 1/1)")
+    ap.add_argument("--only", default="", metavar="NAME[,NAME...]",
+                    help="run only these examples (directory names under examples/); "
+                         "the self-test uses it on pull requests that change only examples")
     args = ap.parse_args(argv)
+    only = {name for name in args.only.split(",") if name}
     try:
         shard, shards = parse_shard(args.shard)
     except ValueError as exc:
@@ -143,9 +147,16 @@ def main(argv=None):
         return 1
     if args.group != "all":
         configs = [c for c in configs if GROUPS[args.group] in config_sections(c)]
+    if only:
+        unknown = only - {c.parent.name for c in configs}
+        if unknown:
+            print(f"--only names examples with no config in group {args.group}: {sorted(unknown)}")
+            return 1
+        configs = [c for c in configs if c.parent.name in only]
     configs = select_shard(configs, shard, shards)
     examples = sorted({c.parent.name for c in configs})
-    say(f"group {args.group}, shard {shard}/{shards}: {len(configs)} configs, "
+    say(f"group {args.group}, shard {shard}/{shards}"
+        f"{', only ' + ','.join(sorted(only)) if only else ''}: {len(configs)} configs, "
         f"{len(examples)} example images")
 
     started = time.monotonic()
