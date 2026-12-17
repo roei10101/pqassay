@@ -79,6 +79,45 @@ jobs:
       - id: select
         run: python3 tests/select_examples.py
 
+  maven-repo:
+    # The Maven dependencies of the Spring Boot examples, kept in the
+    # Actions cache as one entry (a local Maven repository, about 320 MB)
+    # and handed to their builds (tests/maven_repo.py). Without it every run
+    # downloaded them from Maven Central, which answers 429 under that load.
+    # The key changes only when an example's pom.xml does; a new key starts
+    # from the previous repository, so only new artifacts are downloaded.
+    # Filling the cache is best effort: when it fails, the builds download
+    # what they need themselves.
+    needs: changes
+    if: ${{ needs.changes.outputs.scope != 'none' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: lookup
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/maven-repo
+          key: maven-repo-v1-${{ hashFiles('examples/*/pom.xml') }}
+          lookup-only: true
+      - if: ${{ steps.lookup.outputs.cache-hit != 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/maven-repo
+          key: maven-repo-v1-${{ hashFiles('examples/*/pom.xml') }}
+          restore-keys: maven-repo-v1-
+      - id: fill
+        if: ${{ steps.lookup.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        run: python3 tests/maven_repo.py "$RUNNER_TEMP/maven-repo"
+      - if: ${{ steps.lookup.outputs.cache-hit != 'true' && steps.fill.outcome == 'success' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/maven-repo
+          key: maven-repo-v1-${{ hashFiles('examples/*/pom.xml') }}
+      - if: ${{ steps.fill.outcome == 'failure' }}
+        run: echo "::warning::could not fill the Maven repository; the example builds will download from Maven Central"
+
   examples-group:
     # Every example must produce exactly the result in tests/expected.json:
     # each broken example must be caught by the check it exists for. One job
@@ -87,8 +126,8 @@ jobs:
     # server), so the full run splits it into shards; alone it took about
     # 9 minutes and was the critical path of the whole workflow. The matrix
     # comes from tests/select_examples.py (FULL_MATRIX for a full run).
-    needs: changes
-    if: ${{ needs.changes.outputs.scope != 'none' }}
+    needs: [changes, maven-repo]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.scope != 'none' }}
     name: examples (${{ matrix.group }} ${{ matrix.shard }})
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -102,6 +141,15 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet --require-hashes --only-binary :all: \
             -r tests/requirements-schema.txt
+      # The Maven examples are TLS servers (tests/test_maven_repo.py checks
+      # that), so only those jobs need the repository.
+      - id: maven-repo
+        if: ${{ matrix.group == 'tls-server' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/maven-repo
+          key: maven-repo-v1-${{ hashFiles('examples/*/pom.xml') }}
+          restore-keys: maven-repo-v1-
       - name: Run pqassay against the ${{ matrix.group }} examples (shard ${{ matrix.shard }})
         # Each run's CBOM is validated against the CycloneDX 1.7 schema too.
         env:
@@ -109,6 +157,8 @@ jobs:
           GROUP: ${{ matrix.group }}
           SHARD: ${{ matrix.shard }}
           ONLY: ${{ matrix.only }}
+          # Set only when a repository was restored.
+          PQASSAY_TEST_MAVEN_REPO: ${{ steps.maven-repo.outputs.cache-matched-key && format('{0}/maven-repo', runner.temp) || '' }}
         run: >-
           "$RUNNER_TEMP/venv/bin/python" tests/run_examples.py
           --group "$GROUP" --shard "$SHARD" --only "$ONLY"
@@ -428,6 +478,7 @@ jobs:
     needs:
       - unit
       - changes
+      - maven-repo
       - examples-group
       - examples
       - mutants
@@ -450,7 +501,7 @@ jobs:
           selected = needs["changes"].get("outputs", {})
           may_skip = {"action-code-scanning"}
           if selected.get("scope") == "none":
-              may_skip.add("examples-group")
+              may_skip |= {"maven-repo", "examples-group"}
           if selected.get("core") == "false":
               may_skip |= {"mutants", "action-hostile-output", "action-code-scanning",
                            "action-artifact", "action-compliance", "action-monitor"}

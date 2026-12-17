@@ -44,11 +44,22 @@ def parallel(func, items):
         return list(pool.map(func, items))
 
 
+# A local Maven repository for the examples with a maven-repo stage
+# (tests/maven_repo.py); the self-test keeps it in the Actions cache.
+MAVEN_REPO = os.environ.get("PQASSAY_TEST_MAVEN_REPO", "")
+
+
+def build_contexts():
+    """Named build contexts for the example builds. A context that a
+    Dockerfile does not use is ignored."""
+    return {"maven-repo": Path(MAVEN_REPO)} if MAVEN_REPO else {}
+
+
 def build(tag, context):
     # Same build path as the runner: retries other base-image registries on
     # registry errors and prints the build log on failure.
     try:
-        pqassay.build_image(tag, context)
+        pqassay.build_image(tag, context, build_contexts=build_contexts())
         return None
     except pqassay.InfraError as exc:
         return f"docker build failed for {tag}:\n{exc}"
