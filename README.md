@@ -384,8 +384,57 @@ jobs:
 This is the usual setup and needs no extra care, but the pull request controls
 the workflow file and `pqlitmus.yml`, so it can change or skip the gate, and
 pull requests from forks get a read-only token, so no comment is posted (the
-report is still in the job summary). Use it when every pull request author is
-trusted.
+report is still in the job summary; the next section shows how to comment
+anyway). Use it when every pull request author is trusted.
+
+### Pull requests from forks in simple mode
+
+A `pull_request` run for a fork gets a read-only token, so it cannot
+comment. Two workflows solve that without giving the fork's code a write
+token: the first runs the checks and uploads the result, the second runs in
+your repository's context and posts it.
+
+```yaml
+# .github/workflows/pqlitmus.yml
+name: pqlitmus
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  pqlitmus:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: roei10101/pqlitmus@main
+        with:
+          comment: artifact
+```
+
+```yaml
+# .github/workflows/pqlitmus-comment.yml
+name: pqlitmus comment
+on:
+  workflow_run:
+    workflows: [pqlitmus]
+    types: [completed]
+permissions:
+  actions: read
+  pull-requests: write
+jobs:
+  comment:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: roei10101/pqlitmus/fork-comment@main
+```
+
+The second workflow never checks out or runs code from the pull request, and
+trusts nothing in the uploaded result: it posts only if the pull request's
+head is the commit the run tested, and the comment holds only the overall
+result and each check's id and status, which are validated against fixed
+values. The explanations stay in the first run's job summary, which the
+comment links to. Like the rest of simple mode, the pull request can still
+change the first workflow and so its own result; use secure mode when that
+matters.
 
 ### Pinning the version
 
@@ -565,9 +614,10 @@ each):
 - For TLS 1.2 handshakes in the client role, the group is not reported.
 - The reference peer is the Ubuntu 26.04 OpenSSL package, not a build from an
   upstream release.
-- In simple mode, pull requests from forks get no comment (secure mode
-  comments on them). Secure mode has not yet been exercised on a real fork
-  pull request.
+- In simple mode, pull requests from forks get a comment only through the
+  fork comment workflow, and that comment shows results without the
+  explanations. Neither secure mode nor the fork comment workflow has been
+  exercised on a real fork pull request yet.
 - BoringSSL has no releases; the peer is a pinned commit of its main branch.
 - ML-DSA certificates are checked in the server role only, and only for the
   handshake signature: the reference clients do not validate certificate
