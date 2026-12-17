@@ -16,6 +16,8 @@ TYPES = {"object": dict, "array": list, "string": str, "boolean": bool, "null": 
 def _type_ok(value, name):
     if name == "integer":
         return isinstance(value, int) and not isinstance(value, bool)
+    if name == "number":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
     return isinstance(value, TYPES[name])
 
 
