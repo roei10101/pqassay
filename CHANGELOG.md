@@ -78,6 +78,9 @@ section of a version as its release notes, so every release needs one.
   `go-net-http-broken-max-tls12`.
 - Verified fixes for Python `ssl` `maximum_version` below TLS 1.3. Example
   `python-ssl-broken-max-tls12`.
+- Verified fixes for Apache `SSLProtocol` without TLSv1.3 (adds
+  `+TLSv1.3` last, following mod_ssl's left-to-right rules). Example
+  `php-apache-broken-tls12`.
 
 ### Fixed
 
