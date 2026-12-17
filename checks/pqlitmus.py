@@ -2457,6 +2457,8 @@ def main(argv: list[str] | None = None) -> int:
                          "current directory) and report what the pull request changed")
     ap.add_argument("--json-out", type=Path, help="write the JSON result here")
     ap.add_argument("--markdown-out", type=Path, help="write the Markdown report here")
+    ap.add_argument("--cbom-out", type=Path,
+                    help="write a CycloneDX 1.7 CBOM of the cryptography observed here")
     ap.add_argument("--ref-image", default="pqlitmus/reference:openssl-3.5")
     ap.add_argument("--legacy-image", default="pqlitmus/legacy:openssl-3.0")
     ap.add_argument("--app-image", default=None,
@@ -2542,6 +2544,12 @@ def main(argv: list[str] | None = None) -> int:
         args.json_out.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     if args.markdown_out:
         args.markdown_out.write_text(markdown, encoding="utf-8")
+    if args.cbom_out:
+        import cbom  # checks/ is on sys.path when run as a script
+        application = os.environ.get("GITHUB_REPOSITORY") or \
+            args.config.resolve().parent.name
+        args.cbom_out.write_text(json.dumps(cbom.build_cbom(result, application), indent=2)
+                                 + "\n", encoding="utf-8")
     sys.stdout.write(markdown)
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary_path:
