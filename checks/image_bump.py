@@ -130,6 +130,30 @@ def envoy_1_40(name: str, tag: str, final: bool = True) -> str | None:
     return f"{m.group('flavour')}v1.{ENVOY_HYBRID_MINOR}-latest"
 
 
+DOTNET_RUNTIME_IMAGES = {"aspnet", "runtime", "runtime-deps"}
+DOTNET_TAG_RE = re.compile(
+    r"^(?P<version>10\.0(?:\.\d+)?)"
+    r"(?:-(?P<os>noble|jammy|bookworm-slim|trixie-slim|azurelinux3\.0))?"
+    r"(?P<chiseled>-chiseled(?:-extra)?)?$")
+
+
+def dotnet_resolute(name: str, tag: str, final: bool = True) -> str | None:
+    """.NET on Linux uses the system OpenSSL. The 10.0 runtime images
+    default to Ubuntu 24.04 (OpenSSL 3.0); the -resolute tags are Ubuntu
+    26.04 (OpenSSL 3.5). Older .NET versions have no resolute images,
+    Alpine tags are left alone (their packages differ, and Alpine 3.22+
+    already ships OpenSSL 3.5), and so is the SDK image unless it is the
+    final stage."""
+    if name not in DOTNET_RUNTIME_IMAGES and not (name == "sdk" and final):
+        return None
+    m = DOTNET_TAG_RE.match(tag)
+    if not m:
+        return None
+    if m.group("chiseled") and m.group("os") not in (None, "noble", "jammy"):
+        return None  # chiseled images exist only for Ubuntu
+    return "10.0-resolute" + (m.group("chiseled") or "")
+
+
 @dataclass(frozen=True)
 class Upgrade:
     upgrade: Callable[[str, str, bool], "str | None"]
@@ -158,6 +182,11 @@ UPGRADES: dict[str, Upgrade] = {
         "implements X25519MLKEM768; 1.40 adds the hybrid group to the defaults. This moves "
         "the image to the latest 1.40 release. Check the Envoy release notes for other "
         "changes between the two versions."),
+    "image-dotnet-resolute": Upgrade(
+        dotnet_resolute,
+        ".NET on Linux uses the system OpenSSL. The default .NET 10 images are Ubuntu 24.04 "
+        "(OpenSSL 3.0, no post-quantum groups); the -resolute images are Ubuntu 26.04 with "
+        "OpenSSL 3.5, which offers X25519MLKEM768 by default."),
 }
 
 
