@@ -3,6 +3,7 @@
   "verify": {
     "nginx-broken-old-curves": "verified",
     "nginx-broken-conf-command": "verified",
+    "openresty-broken-ecdh-curve": "verified",
     "openssl-cnf-broken-groups": "verified",
     "php-apache-broken-curves": "verified",
     "haproxy-broken-curves": "verified",
