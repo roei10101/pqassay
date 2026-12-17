@@ -15,13 +15,30 @@ exactly those of the Action at the same commit.
 
 | Tool | What it does |
 | --- | --- |
-| `pqassay_check(config="pqassay.yml", timeout_minutes=15)` | Builds the application described by the pqassay.yml and runs every configured check against it. Returns the overall result, each failed or warned check with what happened, the configuration lines to look at, and the path of the full Markdown report. |
+| `pqassay_check(config="pqassay.yml", timeout_minutes=15, suggest_fixes=true)` | Builds the application described by the pqassay.yml and runs every configured check against it. Returns the overall result, each failed or warned check with what happened, the configuration lines to look at, the path of the full Markdown report and, when checks failed, a `fix` (see below). |
 | `pqassay_explain(check_id)` | From the last run: what one check tested, the peer, the negotiated group, the errors and a link to the check's documentation. |
 | `pqassay_check_endpoint(endpoint, timeout_minutes=15)` | The TLS server checks against a live endpoint (`host[:port]`), as in [monitor mode](monitoring.md). |
 
 Every answer ends with a `next_step` that tells the agent to change the
 application's TLS or SSH configuration, not pqassay.yml, to make a check
 pass.
+
+### Verified fixes
+
+When checks fail, `pqassay_check` also runs pqassay's
+[verified fixes](usage.md#verified-fixes): it rewrites the key exchange configuration lines
+it knows (nginx, Apache, HAProxy, Caddy, Envoy, Go, Node, Python, Java,
+Erlang, OpenSSL, OpenSSH), applies the change to a copy of the workspace,
+rebuilds the application and runs every check again. `fix.status` is
+`verified` only if the run then passed and no check got worse; only then does
+the answer carry `fix.patch` and `fix.patch_path`, a file for `git apply`
+from the workspace root, and `next_step` tells the agent to review and apply
+it and run `pqassay_check` again. Any other status (`not-verified`,
+`skipped`, `none`) comes without a patch, and the agent fixes the failures
+itself. Nothing is written to the workspace by the server.
+
+Verifying a fix builds and checks the application a second time, so a
+failing run takes about twice as long. Pass `suggest_fixes=false` to skip it.
 
 ## Setup
 
@@ -101,6 +118,4 @@ the Action's run is the gate.
 
 ## Limits
 
-- Verified fixes (suggested configuration changes that pqassay rebuilt and
-  re-checked) are not offered by the server yet.
 - The server checks one workspace per process: start one per project.

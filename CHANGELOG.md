@@ -9,6 +9,9 @@ section of a version as its release notes, so every release needs one.
 
 ### Added
 
+- MCP server: `pqassay_check` returns pqassay's verified fix when checks
+  fail (`suggest_fixes`, on by default): the patch, written to a file for
+  `git apply`, only when every check passed with it applied.
 - Known-answer tests of the hybrid combiners (`kat:` harness, issue #38):
   TLS `X25519MLKEM768` and SSH `mlkem768x25519-sha256`, client and server
   side. 47 vectors each, with every expected value from OpenSSL 3.5's own
