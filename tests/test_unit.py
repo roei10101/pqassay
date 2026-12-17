@@ -901,6 +901,25 @@ class BuildRetryTest(unittest.TestCase):
             pqassay.build_image("t", Path("."))
         self.assertEqual(len(self.calls), pqassay.MIRROR_SYNC_RETRIES + 1)
 
+    def test_retries_a_crashed_build_step_once(self):
+        crash = ('docker build failed:\n#12 ERROR: process "/bin/sh -c swift build" '
+                 'did not complete successfully: exit code: 139')
+        self.fake_docker([crash])
+        pqassay.build_image("t", Path("."))
+        self.assertEqual(len(self.calls), 2)
+        self.calls.clear()
+        self.fake_docker([crash, crash, crash])
+        with self.assertRaises(pqassay.InfraError):
+            pqassay.build_image("t", Path("."))
+        self.assertEqual(len(self.calls), 1 + pqassay.BUILD_CRASH_RETRIES)
+
+    def test_does_not_retry_a_failing_build_step(self):
+        self.fake_docker(['process "/bin/sh -c make" did not complete successfully: '
+                          'exit code: 2'])
+        with self.assertRaises(pqassay.InfraError):
+            pqassay.build_image("t", Path("."))
+        self.assertEqual(len(self.calls), 1)
+
     def test_does_not_retry_a_real_build_error(self):
         self.fake_docker(["error: server.c:3: expected ';'"])
         with self.assertRaises(pqassay.InfraError):
@@ -980,7 +999,7 @@ class ConfigErrorMessageTest(unittest.TestCase):
     def test_suggests_the_closest_section_key(self):
         msg = self.load("version: 0\nserver:\n  prot: 4433\n")
         self.assertIn("unknown keys in 'server': 'prot' (did you mean 'port'?)", msg)
-        self.assertIn("Allowed: context, dockerfile, port", msg)
+        self.assertIn("Allowed: context, dockerfile, max-handshake-bytes", msg)
 
     def test_client_has_no_port(self):
         msg = self.load("version: 0\nclient:\n  port: 4433\n")
@@ -1418,6 +1437,115 @@ class ToolVersionTest(unittest.TestCase):
                 ("/r/_actions/a/b/x;rm", "local checkout")):
             with mock.patch.dict(os.environ, {**env, "GITHUB_ACTION_PATH": path}):
                 self.assertEqual(pqassay.tool_version(), want, path)
+
+
+class PerformanceBudgetTest(unittest.TestCase):
+    """pqassay.yml max-handshake-bytes / max-handshake-ms and server.performance."""
+
+    config = StartupTimeoutTest.config
+    error = StartupTimeoutTest.error
+
+    def downgrade(self, size=1857):
+        p = probe_from_fixture("s_client-3.5-hybrid-ok.txt")
+        p.handshake_bytes_read = size
+        return p
+
+    def test_byte_counts_only_for_completed_handshakes(self):
+        p = probe_from_fixture("s_client-3.5-hybrid-ok.txt")
+        self.assertEqual((p.handshake_bytes_read, p.handshake_bytes_written), (1857, 1567))
+        p = probe_from_fixture("s_client-3.0-handshake-failure.txt", peer="legacy")
+        self.assertIsNone(p.handshake_bytes_read)
+
+    def test_config(self):
+        cfg = self.config("version: 0\nserver:\n  port: 1\n")
+        self.assertIsNone(cfg.server.max_handshake_bytes)
+        self.assertIsNone(cfg.server.max_handshake_ms)
+        cfg = self.config("version: 0\nserver:\n  port: 1\n  max-handshake-bytes: 14000\n"
+                          "  max-handshake-ms: 2.5\n")
+        self.assertEqual(cfg.server.max_handshake_bytes, 14000)
+        self.assertEqual(cfg.server.max_handshake_ms, 2.5)
+        self.assertIn("must be a whole number",
+                      self.error("version: 0\nserver:\n  port: 1\n  max-handshake-bytes: 1.5\n"))
+        self.assertIn("between 500 and",
+                      self.error("version: 0\nserver:\n  port: 1\n  max-handshake-bytes: 10\n"))
+        self.assertIn("must be a number",
+                      self.error("version: 0\nserver:\n  port: 1\n  max-handshake-ms: fast\n"))
+        self.assertIn("unknown keys in 'client'",
+                      self.error("version: 0\nclient:\n  max-handshake-ms: 5\n"))
+
+    def test_size_within_and_over_budget(self):
+        c = pqassay.check_performance(self.downgrade(10219), 14000, None, None, None)
+        self.assertEqual(c.status, "pass")
+        self.assertIn("10,219 bytes", c.details)
+        self.assertNotIn("congestion window", c.details)
+        c = pqassay.check_performance(self.downgrade(15792), 14000, None, None, None)
+        self.assertEqual(c.status, "fail")
+        self.assertIn("15,792 bytes is over the budget of 14,000 bytes", c.summary)
+        self.assertIn("congestion window", c.details)
+        self.assertEqual(c.probe["performance"]["handshake_bytes"], 15792)
+
+    def test_time_budget_uses_the_measurement(self):
+        timing = {"ok": True, "median_ms": 1.4, "p95_ms": 1.9, "handshakes": 50,
+                  "group": "X25519MLKEM768"}
+        classical = {"ok": True, "median_ms": 1.1}
+        c = pqassay.check_performance(self.downgrade(), None, 50, timing, classical)
+        self.assertEqual(c.status, "pass")
+        self.assertIn("Median full handshake 1.4 ms", c.details)
+        self.assertIn("classical X25519 only: 1.1 ms", c.details)
+        self.assertIn("compare them between runs", c.details)
+        c = pqassay.check_performance(self.downgrade(), None, 1, timing, classical)
+        self.assertEqual(c.status, "fail")
+        self.assertIn("1.4 ms is over the budget of 1 ms", c.summary)
+
+    def test_unmeasurable_budget_warns(self):
+        c = pqassay.check_performance(self.downgrade(), None, 50,
+                                      {"ok": False, "error": "remote error: tls: handshake failure"},
+                                      None)
+        self.assertEqual(c.status, "warn")
+        self.assertIn("handshake failure", c.summary)
+        failed = probe_from_fixture("s_client-3.0-handshake-failure.txt", peer="legacy")
+        c = pqassay.check_performance(failed, 14000, None, None, None)
+        self.assertEqual(c.status, "warn")
+
+    def test_slow_first_run_is_measured_again(self):
+        from unittest import mock
+        runs = iter([{"ok": True, "median_ms": 90.0}, {"ok": True, "median_ms": 3.0},
+                     {"ok": True, "median_ms": 2.0}])
+        with mock.patch.object(pqassay, "run_bench_probe", lambda *a: next(runs)):
+            timing, classical = pqassay.measure_handshake_time("net", "host", 1, 50)
+        self.assertEqual(timing["median_ms"], 3.0)
+        self.assertEqual(timing["runs"], 2)
+        self.assertEqual(classical["median_ms"], 2.0)
+        runs = iter([{"ok": True, "median_ms": 3.0}, {"ok": True, "median_ms": 2.0}])
+        with mock.patch.object(pqassay, "run_bench_probe", lambda *a: next(runs)):
+            timing, classical = pqassay.measure_handshake_time("net", "host", 1, 50)
+        self.assertNotIn("runs", timing)  # within budget: measured once
+        self.assertEqual(classical["median_ms"], 2.0)
+        with mock.patch.object(pqassay, "run_bench_probe",
+                               lambda *a: {"ok": False, "error": "x"}):
+            timing, classical = pqassay.measure_handshake_time("net", "host", 1, 50)
+        self.assertFalse(timing["ok"])
+        self.assertIsNone(classical)
+
+
+class HandshakeSizeComparisonTest(unittest.TestCase):
+    def result(self, size):
+        probe = {"peer": "reference", "role": "server", "handshake_ok": True,
+                 "handshake_bytes_read": size}
+        return {"overall": "pass", "checks": [{"id": "server.downgrade", "status": "pass",
+                                               "probe": probe}]}
+
+    def test_reports_a_real_change_only(self):
+        comp = pqassay.compare_results(self.result(15792), self.result(10219))
+        self.assertEqual(comp["handshake_bytes"], {"base": 10219, "now": 15792})
+        self.assertIn("grows the server's handshake from 10,219 to 15,792 bytes",
+                      pqassay._comparison_headline(comp))
+        comp = pqassay.compare_results(self.result(10300), self.result(10219))
+        self.assertNotIn("handshake_bytes", comp)
+        comp = pqassay.compare_results(self.result(None), self.result(10219))
+        self.assertNotIn("handshake_bytes", comp)
+        self.assertEqual(pqassay._comparison_headline(comp),
+                         "Compared with the base branch: no check changed its result.")
 
 
 class DocsVersionTest(unittest.TestCase):

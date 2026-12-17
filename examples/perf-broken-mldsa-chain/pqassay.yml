@@ -1,0 +1,10 @@
+# pqassay configuration (format version 0).
+# Paths are relative to the directory of this file.
+version: 0
+server:
+  dockerfile: Dockerfile
+  context: .
+  port: 4433
+  # Keep the server's handshake flight inside one TCP initial congestion
+  # window (about 14.6 KB), so clients finish in one round trip.
+  max-handshake-bytes: 14000
