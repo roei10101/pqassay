@@ -953,8 +953,21 @@ def parse_server_trace(trace: str) -> list[dict]:
             elif direction == "Received" and message == "Finished" and handshakes:
                 handshakes[-1]["completed"] = True
             continue
+        if handshakes and direction == "Sent" and message == "ServerKeyExchange":
+            # TLS 1.2 and older: the (EC)DHE group is named here, not in a
+            # key_share. Finite-field DHE without a named group stays None.
+            m = re.search(r"^\s+named_curve: (.+?) \(\d+\)\s*$", line)
+            if m:
+                name = m.group(1).strip()
+                handshakes[-1]["group"] = TRACE_GROUP_NAMES.get(
+                    name, re.sub(r" \(P-\d+\)$", "", name))
+            continue
         if not handshakes or direction != "Sent" or message != "ServerHello":
             continue
+        m = re.search(r"^\s+server_version=0x30([0-3]) ", line)
+        if m:
+            handshakes[-1]["legacy_version"] = f"TLSv1.{int(m.group(1)) - 1}" \
+                if m.group(1) != "0" else "SSLv3"
         # A HelloRetryRequest is traced as a ServerHello whose key_share holds
         # only the 2-byte group id, without a key.
         if re.search(r"extension_type=key_share\(51\), length=2\s*$", line):
@@ -968,6 +981,11 @@ def parse_server_trace(trace: str) -> list[dict]:
     for h in handshakes:
         h["offered"] = h["offered"] or h.pop("offered_next", [])
         h.pop("offered_next", None)
+        # ServerHello.server_version is 0x0303 in TLS 1.3 too (the real
+        # version is in supported_versions), so it only counts without it.
+        legacy = h.pop("legacy_version", None)
+        if not h["tls13"] and legacy:
+            h["version"] = legacy
     return handshakes
 
 
@@ -981,7 +999,7 @@ def fill_client_probe(probe: Probe, trace: str, app_exit: int, app_output: str) 
     if completed:
         first = completed[0]
         probe.handshake_ok = True
-        probe.protocol = "TLSv1.3" if first["tls13"] else "TLSv1.2 or older"
+        probe.protocol = "TLSv1.3" if first["tls13"] else first.get("version", "TLSv1.2 or older")
         probe.group = first["group"]
         probe.other_groups = [h["group"] or "unknown" for h in completed[1:]]
     elif handshakes:
@@ -1647,7 +1665,8 @@ def check_client_fallback(p: Probe) -> CheckResult:
                    f"are unreachable. Keep classical groups after {HYBRID_GROUP} in the client's "
                    f"list, e.g. \"{HYBRID_GROUP}:X25519:P-256\".")
     elif p.protocol != "TLSv1.3":
-        status, summary = "warn", f"Connected, but with {p.protocol}."
+        with_group = f" ({p.group})" if p.group else ""
+        status, summary = "warn", f"Connected, but with {p.protocol}{with_group}."
         details = "The fallback works, but not over TLS 1.3, which is all MVP 0 judges."
     elif p.group not in CLASSICAL_GROUPS:
         status, summary = "warn", f"Connected with an unrecognised group ({p.group})."

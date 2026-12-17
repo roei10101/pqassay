@@ -122,6 +122,20 @@ class ParseServerTraceTest(unittest.TestCase):
         self.assertEqual(handshakes[0]["group"], "secp384r1")
         self.assertIn(handshakes[0]["group"], pqlitmus.CLASSICAL_GROUPS)
 
+    def test_tls12_reports_version_and_named_curve(self):
+        # s_client -tls1_2 -groups P-256 against the 3.5 reference server: the
+        # group is in the ServerKeyExchange, not in a key_share.
+        self.assertEqual(self.parse("s_server-3.5-tls12-p256.txt"),
+                         [{"group": "secp256r1", "tls13": False, "completed": True,
+                           "offered": ["secp256r1"], "version": "TLSv1.2"}])
+        p = pqlitmus.Probe(peer="legacy", peer_args=[], role="client")
+        pqlitmus.fill_client_probe(
+            p, (FIXTURES / "s_server-3.5-tls12-p256.txt").read_text(), 0, "")
+        self.assertEqual((p.protocol, p.group), ("TLSv1.2", "secp256r1"))
+        check = pqlitmus.check_client_fallback(p)
+        self.assertEqual(check.status, "warn")
+        self.assertEqual(check.summary, "Connected, but with TLSv1.2 (secp256r1).")
+
     def test_no_shared_group(self):
         self.assertEqual(self.parse("s_server-3.0-no-shared-group.txt"),
                          [{"group": None, "tls13": False, "completed": False,
