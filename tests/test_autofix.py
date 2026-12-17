@@ -355,6 +355,15 @@ class ImageBumpTest(unittest.TestCase):
         self.assertIsNone(f("erlang", "29.1"))
         self.assertIsNone(f("erlang", "latest"))
 
+    def test_envoy_1_40(self):
+        f = image_bump.envoy_1_40
+        self.assertEqual(f("envoy", "v1.39.6"), "v1.40-latest")
+        self.assertEqual(f("envoy", "distroless-v1.39-latest"), "distroless-v1.40-latest")
+        self.assertEqual(f("envoy", "contrib-v1.38.2"), "contrib-v1.40-latest")
+        self.assertIsNone(f("envoy", "v1.40.2"))
+        self.assertIsNone(f("envoy", "dev-0123abc"))
+        self.assertIsNone(f("nginx", "v1.39.6"))
+
     def test_image_digest_is_the_hash_of_the_manifest_bytes(self):
         raw = b'{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json"}'
         done = mock.Mock(returncode=0, stdout=raw)

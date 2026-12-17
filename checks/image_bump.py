@@ -123,6 +123,21 @@ def otp_29(name: str, tag: str, final: bool = True) -> str | None:
     return None
 
 
+# First Envoy minor release whose default ecdh_curves include X25519MLKEM768.
+ENVOY_HYBRID_MINOR = 40
+
+
+def envoy_1_40(name: str, tag: str, final: bool = True) -> str | None:
+    """envoyproxy/envoy before 1.40 ("v1.39.6", "distroless-v1.39-latest",
+    "contrib-v1.38.2") -> the 1.40 release line of the same flavour."""
+    if name != "envoy":
+        return None
+    m = re.match(r"^(?P<flavour>(?:[a-z]+-)*)v1\.(?P<minor>\d+)(?:\.\d+|-latest)$", tag)
+    if not m or int(m.group("minor")) >= ENVOY_HYBRID_MINOR:
+        return None
+    return f"{m.group('flavour')}v1.{ENVOY_HYBRID_MINOR}-latest"
+
+
 @dataclass(frozen=True)
 class Upgrade:
     upgrade: Callable[[str, str, bool], "str | None"]
@@ -145,6 +160,12 @@ UPGRADES: dict[str, Upgrade] = {
         "Erlang/OTP 28 implements x25519mlkem768 but lists it last among its default groups, "
         "so a client that also offers X25519 gets X25519, and earlier releases lack it. OTP "
         "29 prefers the hybrid group. This moves the image to OTP 29."),
+    "image-envoy-1.40": Upgrade(
+        envoy_1_40,
+        "Envoy before 1.40 defaults to X25519 and P-256 only, although its BoringSSL "
+        "implements X25519MLKEM768; 1.40 adds the hybrid group to the defaults. This moves "
+        "the image to the latest 1.40 release. Check the Envoy release notes for other "
+        "changes between the two versions."),
 }
 
 

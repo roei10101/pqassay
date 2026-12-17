@@ -76,6 +76,8 @@ section of a version as its release notes, so every release needs one.
   X25519MLKEM768 by default) to the Temurin 25 line of the same variant.
 - Verified fixes upgrade Erlang/OTP before 29 (OTP 28 lists
   x25519mlkem768 last) to OTP 29 in the `elixir` and `erlang` images.
+- Verified fixes upgrade Envoy before 1.40 (X25519 and P-256 only by
+  default) to the 1.40 release line of the same image flavour.
 
 ### Fixed
 
