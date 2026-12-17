@@ -42,6 +42,21 @@ jobs:
             -r mcp-server/requirements-ci.txt
           "$RUNNER_TEMP/mcp-venv/bin/python" -m unittest discover -s tests -p test_mcp.py -v
 
+  combiner-vectors:
+    # The hybrid combiner vectors are generated, not copied: rebuild the
+    # OpenSSL reference program and regenerate them, and fail if the vendored
+    # files differ by one byte (tools/gen_combiner_vectors.py).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Regenerate the combiner vectors
+        run: python3 tools/gen_combiner_vectors.py
+      - name: Compare with the vendored files
+        run: git diff --exit-code -- kat/vectors/combiner
+
   examples-group:
     # Every example must produce exactly the result in tests/expected.json:
     # each broken example must be caught by the check it exists for. One job
