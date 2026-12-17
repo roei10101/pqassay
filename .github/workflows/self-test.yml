@@ -18,6 +18,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Unit tests
         run: python3 -m unittest discover -s tests -v
+      - name: Install the schema validator for the CBOM tests
+        # Only the tests need it; pqlitmus itself uses the standard library.
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet --require-hashes --only-binary :all: \
+            -r tests/requirements-schema.txt
+      - name: CBOM tests against the CycloneDX 1.7 schema
+        env:
+          PQLITMUS_REQUIRE_JSONSCHEMA: "1"
+        run: '"$RUNNER_TEMP/venv/bin/python" -m unittest discover -s tests -p test_cbom.py -v'
 
   examples-group:
     # Every example must produce exactly the result in tests/expected.json:
@@ -32,8 +42,16 @@ jobs:
         group: [tls-server, tls-client, ssh-server, ssh-client, kat]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install the schema validator for the CBOMs
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet --require-hashes --only-binary :all: \
+            -r tests/requirements-schema.txt
       - name: Run pqlitmus against the ${{ matrix.group }} examples
-        run: python3 tests/run_examples.py --group "${{ matrix.group }}"
+        # Each run's CBOM is validated against the CycloneDX 1.7 schema too.
+        env:
+          PQLITMUS_REQUIRE_JSONSCHEMA: "1"
+        run: '"$RUNNER_TEMP/venv/bin/python" tests/run_examples.py --group "${{ matrix.group }}"'
 
   mutants:
     # The mutation corpora: variants of the good server (30) and the good
