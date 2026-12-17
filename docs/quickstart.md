@@ -21,7 +21,7 @@ complete nginx image that meets these points.
 ## 2. Add `pqlitmus.yml` next to the Dockerfile
 
 ```yaml
-# yaml-language-server: $schema=https://raw.githubusercontent.com/roei10101/pqproof/main/schema/pqlitmus.schema.json
+# yaml-language-server: $schema=https://raw.githubusercontent.com/roei10101/pqlitmus/main/schema/pqlitmus.schema.json
 version: 0
 server:
   dockerfile: Dockerfile
@@ -34,7 +34,7 @@ server:
 You need Docker and Python 3.10 or later:
 
 ```sh
-git clone --depth 1 https://github.com/roei10101/pqproof /tmp/pqlitmus
+git clone --depth 1 https://github.com/roei10101/pqlitmus /tmp/pqlitmus
 python3 /tmp/pqlitmus/checks/pqlitmus.py --config pqlitmus.yml
 ```
 

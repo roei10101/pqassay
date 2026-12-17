@@ -2086,7 +2086,7 @@ def _kex_list(names: list) -> str:
     return ",".join(re.sub(r"[^A-Za-z0-9@._+-]", "?", str(name))[:100] for name in names[:40])
 
 
-TOOL_REPOSITORY = "roei10101/pqproof"
+TOOL_REPOSITORY = "roei10101/pqlitmus"
 # Version of the JSON result format (schema/result.schema.json). Bump only
 # when a field is removed or changes meaning.
 RESULT_SCHEMA_VERSION = 1

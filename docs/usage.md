@@ -39,7 +39,7 @@ For completion and checking in editors that use the YAML language server
 (VS Code, JetBrains, Neovim), start the file with:
 
 ```yaml
-# yaml-language-server: $schema=https://raw.githubusercontent.com/roei10101/pqproof/main/schema/pqlitmus.schema.json
+# yaml-language-server: $schema=https://raw.githubusercontent.com/roei10101/pqlitmus/main/schema/pqlitmus.schema.json
 ```
 
 The client image is run

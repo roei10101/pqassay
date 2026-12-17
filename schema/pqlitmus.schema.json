@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://raw.githubusercontent.com/roei10101/pqproof/main/schema/pqlitmus.schema.json",
+  "$id": "https://raw.githubusercontent.com/roei10101/pqlitmus/main/schema/pqlitmus.schema.json",
   "title": "pqlitmus.yml",
   "description": "Configuration of the pqlitmus post-quantum migration checks, format version 0. Paths are relative to the directory of this file.",
   "type": "object",

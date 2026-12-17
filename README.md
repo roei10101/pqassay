@@ -77,7 +77,7 @@ locally.
 3. Try it locally (Docker and Python 3.10+):
 
    ```sh
-   git clone --depth 1 https://github.com/roei10101/pqproof /tmp/pqlitmus
+   git clone --depth 1 https://github.com/roei10101/pqlitmus /tmp/pqlitmus
    python3 /tmp/pqlitmus/checks/pqlitmus.py --config pqlitmus.yml
    ```
 
