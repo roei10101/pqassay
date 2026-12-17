@@ -2597,7 +2597,25 @@ def compare_results(head: dict, base: dict) -> dict:
             counts[kind] = counts.get(kind, 0) + 1
         changes[check["id"]] = entry
         counts[change] = counts.get(change, 0) + 1
-    return {"base_overall": base.get("overall"), "changes": changes, "counts": counts}
+    comparison = {"base_overall": base.get("overall"), "changes": changes, "counts": counts}
+    size = _handshake_size_change(base_probe.get("server.downgrade"),
+                                  next((c.get("probe") for c in head.get("checks", [])
+                                        if c["id"] == "server.downgrade"), None))
+    if size:
+        comparison["handshake_bytes"] = size
+    return comparison
+
+
+def _handshake_size_change(before: dict | None, now: dict | None) -> dict | None:
+    """The server's handshake size (OpenSSL 3.5 default client) on the base
+    branch and now, when it changed by at least 10% and 500 bytes."""
+    b = (before or {}).get("handshake_bytes_read")
+    n = (now or {}).get("handshake_bytes_read")
+    if not isinstance(b, int) or not isinstance(n, int):
+        return None
+    if abs(n - b) < max(500, b // 10):
+        return None
+    return {"base": b, "now": n}
 
 
 def is_post_quantum_name(name: str | None) -> bool:
@@ -2668,9 +2686,20 @@ def _comparison_headline(comparison: dict) -> str:
     if not parts:
         if counts.get("group-changed"):
             return ("Compared with the base branch: no check changed its result; "
-                    f"{counts['group-changed']} peer(s) now agree on a different group.")
-        return "Compared with the base branch: no check changed its result."
-    return "Compared with the base branch, this PR " + ", ".join(parts) + "."
+                    f"{counts['group-changed']} peer(s) now agree on a different group."
+                    + _size_note(comparison))
+        return "Compared with the base branch: no check changed its result." + _size_note(comparison)
+    return ("Compared with the base branch, this PR " + ", ".join(parts) + "."
+            + _size_note(comparison))
+
+
+def _size_note(comparison: dict) -> str:
+    size = comparison.get("handshake_bytes")
+    if not size:
+        return ""
+    verb = "grows" if size["now"] > size["base"] else "shrinks"
+    return (f" It {verb} the server's handshake from {size['base']:,} to {size['now']:,} "
+            "bytes (OpenSSL 3.5 client, default settings).")
 
 
 # Text from the application under test (its output, build log and source

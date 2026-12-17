@@ -17,7 +17,8 @@ section of a version as its release notes, so every release needs one.
   comparison. New Go peer mode `-bench N`. Examples
   `perf-good-mldsa-leaf`, `perf-broken-mldsa-chain`,
   `perf-broken-slow-handshake`. OpenSSL probes now record the handshake byte
-  counts in the result.
+  counts in the result, and `compare-base` reports when a pull request
+  changes the server's handshake size by 10% and 500 bytes or more.
 - SARIF 2.1.0 output (`--sarif-out`, action output `sarif-path`) and the
   action input `code-scanning`, which uploads failed and warned checks to
   GitHub code scanning as alerts on the configuration lines. In secure mode

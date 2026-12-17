@@ -1509,6 +1509,26 @@ class PerformanceBudgetTest(unittest.TestCase):
         self.assertIsNone(classical)
 
 
+class HandshakeSizeComparisonTest(unittest.TestCase):
+    def result(self, size):
+        probe = {"peer": "reference", "role": "server", "handshake_ok": True,
+                 "handshake_bytes_read": size}
+        return {"overall": "pass", "checks": [{"id": "server.downgrade", "status": "pass",
+                                               "probe": probe}]}
+
+    def test_reports_a_real_change_only(self):
+        comp = pqassay.compare_results(self.result(15792), self.result(10219))
+        self.assertEqual(comp["handshake_bytes"], {"base": 10219, "now": 15792})
+        self.assertIn("grows the server's handshake from 10,219 to 15,792 bytes",
+                      pqassay._comparison_headline(comp))
+        comp = pqassay.compare_results(self.result(10300), self.result(10219))
+        self.assertNotIn("handshake_bytes", comp)
+        comp = pqassay.compare_results(self.result(None), self.result(10219))
+        self.assertNotIn("handshake_bytes", comp)
+        self.assertEqual(pqassay._comparison_headline(comp),
+                         "Compared with the base branch: no check changed its result.")
+
+
 class DocsVersionTest(unittest.TestCase):
     def test_clone_commands_use_the_latest_release(self):
         import re

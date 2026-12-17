@@ -201,6 +201,10 @@ server:
   come from the CI machine and a local Docker network: compare them between
   runs, not with production latency.
 
+With `compare-base` (secure mode), the report also says when a pull request
+changes the server's handshake size by at least 10% and 500 bytes, with or
+without a budget.
+
 A budget that cannot be measured is a warning, for example a time budget for
 a server the Go client cannot connect to (Go 1.27 does not accept ML-DSA
 certificates, so give such a server a classical certificate too). Examples:
