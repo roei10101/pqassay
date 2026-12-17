@@ -322,6 +322,10 @@ class RoleConfig:
     # Server roles only: seconds to wait for the application to accept TCP
     # connections after its container starts (pqassay.yml "startup-timeout").
     startup_timeout: int = READY_TIMEOUT_S
+    # Server role only: performance budget (pqassay.yml "max-handshake-bytes"
+    # and "max-handshake-ms"), see check_performance.
+    max_handshake_bytes: int | None = None
+    max_handshake_ms: float | None = None
 
 
 @dataclass
@@ -450,13 +454,31 @@ def _load_role(base: Path, root: Path, name: str, section: object,
         if not 1 <= startup_timeout <= MAX_STARTUP_TIMEOUT_S:
             raise ConfigError(f"'{name}.startup-timeout' must be between 1 and "
                               f"{MAX_STARTUP_TIMEOUT_S} seconds, got {startup_timeout}")
+    max_bytes = _budget(section, name, "max-handshake-bytes", int, 500, 1_000_000)
+    max_ms = _budget(section, name, "max-handshake-ms", float, 0.1, 60_000)
     return RoleConfig(dockerfile=dockerfile, context=context, port=port,
-                      require_group=require_group, startup_timeout=startup_timeout)
+                      require_group=require_group, startup_timeout=startup_timeout,
+                      max_handshake_bytes=max_bytes, max_handshake_ms=max_ms)
+
+
+def _budget(section: dict, role: str, key: str, kind: type, low: float, high: float):
+    if key not in section:
+        return None
+    raw = section[key]
+    try:
+        value = kind(raw)
+    except ValueError:
+        what = "a whole number" if kind is int else "a number"
+        raise ConfigError(f"'{role}.{key}' must be {what}, got {raw!r}") from None
+    if not low <= value <= high:
+        raise ConfigError(f"'{role}.{key}' must be between {low:g} and {high:g}, got {raw}")
+    return value
 
 
 TOP_LEVEL_KEYS = {"version", "server", "client", "ssh-server", "ssh-client", "kat", "strict"}
 # Keys of each section; schema/pqassay.schema.json must list the same.
-ROLE_KEYS = {"server": {"dockerfile", "context", "port", "require-group", "startup-timeout"},
+ROLE_KEYS = {"server": {"dockerfile", "context", "port", "require-group", "startup-timeout",
+                        "max-handshake-bytes", "max-handshake-ms"},
              "client": {"dockerfile", "context", "require-group"},
              "ssh-server": {"dockerfile", "context", "port", "startup-timeout"},
              "ssh-client": {"dockerfile", "context"},
@@ -789,6 +811,10 @@ class Probe:
     # "go1.27.5 crypto/tls", and whether a HelloRetryRequest was needed.
     peer_version: str = ""
     hello_retry_request: bool = False
+    # OpenSSL s_client only: bytes the client read and wrote up to the end of
+    # a successful handshake ("SSL handshake has read N bytes and written M").
+    handshake_bytes_read: int | None = None
+    handshake_bytes_written: int | None = None
 
     def __post_init__(self) -> None:
         if self.peer_desc or self.peer not in ("reference", "legacy"):
@@ -825,6 +851,10 @@ def parse_s_client(output: str, probe: Probe) -> None:
         if m:
             probe.group = m.group(2) if m.group(1) in ("ECDH", "DH") and m.group(2) \
                 else m.group(1)
+    m = re.search(r"^SSL handshake has read (\d+) bytes and written (\d+) bytes", output, re.M)
+    if m and probe.handshake_ok:
+        probe.handshake_bytes_read = int(m.group(1))
+        probe.handshake_bytes_written = int(m.group(2))
     for line in output.splitlines():
         if re.search(r":error:|alert|handshake failure|connect:errno", line):
             probe.errors.append(line.strip())
@@ -1379,6 +1409,129 @@ def run_hybrid_share_probes(network: str, host: str, port: int) -> tuple[Probe, 
     answers = {mode: data for mode, data, _ in results}
     probe.peer_version = answers.get("valid", {}).get("peer", "")
     return probe, answers
+
+
+# Full handshakes per timing run of the performance budget (bench.go).
+BENCH_HANDSHAKES = 50
+# TCP initial congestion window of most servers (RFC 6928: 10 segments of
+# about 1460 bytes). A server flight larger than this needs an extra round
+# trip before the client can finish the handshake.
+INITCWND_BYTES = 14600
+
+
+def run_bench_probe(network: str, host: str, port: int, groups: str | None = None) -> dict:
+    """BENCH_HANDSHAKES full handshakes from the Go peer (reference/go-tls/
+    bench.go): median and p95 time, group and byte counts, as a dict."""
+    extra = ["-groups", groups] if groups else []
+    proc = docker_run_probe("--network", network, "--cap-drop", "ALL",
+                            "--security-opt", "no-new-privileges", "--read-only",
+                            peer_image_tag("go-tls"), "-connect", f"{host}:{port}",
+                            "-servername", host, "-bench", str(BENCH_HANDSHAKES), *extra,
+                            timeout=PROBE_TIMEOUT_S + BENCH_HANDSHAKES)
+    out = proc.stdout + proc.stderr
+    line = next((ln for ln in reversed(out.splitlines()) if ln.startswith("{")), "")
+    try:
+        data = json.loads(line) if line else {}
+    except json.JSONDecodeError:
+        data = {}
+    if not isinstance(data, dict) or "ok" not in data:
+        data = {"ok": False, "error": _clean_line(out.strip().splitlines()[-1]) if out.strip()
+                else "the Go probe printed no result"}
+    return data
+
+
+def measure_handshake_time(network: str, host: str, port: int,
+                           budget_ms: float) -> tuple[dict, dict | None]:
+    """Timing for the performance budget: the default (hybrid) handshake,
+    measured a second time when the first run is over budget, so that one
+    noisy moment on a shared CI machine does not fail the check (the faster
+    run counts), and a classical X25519 run for comparison."""
+    timing = run_bench_probe(network, host, port)
+    if not timing.get("ok"):
+        return timing, None
+    if timing.get("median_ms", 0) > budget_ms:
+        again = run_bench_probe(network, host, port)
+        if again.get("ok") and again.get("median_ms", float("inf")) < timing["median_ms"]:
+            timing = again
+        timing = dict(timing, runs=2)
+    classical = run_bench_probe(network, host, port, "X25519")
+    return timing, classical if classical.get("ok") else None
+
+
+def _fmt_bytes(n: int) -> str:
+    return f"{n:,} bytes"
+
+
+def check_performance(downgrade: Probe, max_bytes: int | None, max_ms: float | None,
+                      timing: dict | None, classical: dict | None) -> CheckResult:
+    """The application's handshake against the budget in pqassay.yml.
+
+    Size: what an OpenSSL 3.5 client with default settings (hybrid key
+    exchange, ML-DSA accepted) reads during the handshake, i.e. the server's
+    whole flight: ServerHello with the 1,120-byte hybrid share, certificate
+    chain and CertificateVerify. Time: median of full handshakes from a Go
+    client, TCP connect included, on the test machine.
+    """
+    title = "Server: Handshake size and time within the budget"
+    facts, problems, unmeasured = [], [], []
+    perf: dict = {"max_handshake_bytes": max_bytes, "max_handshake_ms": max_ms,
+                  "handshake_bytes": downgrade.handshake_bytes_read}
+    if max_bytes is not None:
+        size = downgrade.handshake_bytes_read
+        if size is None:
+            unmeasured.append("the handshake size (the OpenSSL 3.5 client did not complete "
+                              "a handshake)")
+        else:
+            sig = f", signed with {downgrade.signature}" if downgrade.signature else ""
+            facts.append(f"The server sent {_fmt_bytes(size)} during the handshake "
+                         f"({downgrade.group or 'unknown group'}{sig}); budget "
+                         f"{_fmt_bytes(max_bytes)}.")
+            if size > max_bytes:
+                problems.append(f"handshake size {_fmt_bytes(size)} is over the budget of "
+                                f"{_fmt_bytes(max_bytes)}")
+            if size > INITCWND_BYTES:
+                facts.append(f"That is more than a typical TCP initial congestion window "
+                             f"(about {_fmt_bytes(INITCWND_BYTES)}), so clients wait an extra "
+                             "round trip before they can finish the handshake.")
+    if max_ms is not None:
+        if not timing or not timing.get("ok"):
+            reason = (timing or {}).get("error") or "no result"
+            unmeasured.append(f"the handshake time (the Go client could not connect: {reason})")
+        else:
+            perf.update({k: timing.get(k) for k in ("median_ms", "p95_ms", "handshakes", "group")})
+            line = (f"Median full handshake {timing['median_ms']:.1f} ms (95th percentile "
+                    f"{timing['p95_ms']:.1f} ms) over {timing['handshakes']} handshakes with "
+                    f"{timing.get('group') or 'the default group'}; budget {max_ms:g} ms.")
+            if classical:
+                perf["classical_median_ms"] = classical.get("median_ms")
+                line += (f" With classical X25519 only: {classical['median_ms']:.1f} ms.")
+            facts.append(line)
+            if timing["median_ms"] > max_ms:
+                problems.append(f"median handshake time {timing['median_ms']:.1f} ms is over "
+                                f"the budget of {max_ms:g} ms")
+    probe = asdict(downgrade)
+    probe["performance"] = perf
+    note = ("Times are measured on the machine that runs pqassay, over a local Docker "
+            "network, so compare them between runs, not with production latency.")
+    if problems:
+        summary = "Over budget: " + "; ".join(problems) + "."
+        details = " ".join(facts)
+        if any("size" in p for p in problems):
+            details += (" Large handshakes usually come from the certificate chain: ML-DSA "
+                        "public keys and signatures are kilobytes each. Consider an ML-DSA-44 "
+                        "or classical chain for the parts clients do not need to be "
+                        "post-quantum yet, or fewer intermediate certificates (certificate "
+                        "compression does not help much: ML-DSA keys and signatures look "
+                        "random).")
+        if any("time" in p for p in problems):
+            details += " " + note
+        return CheckResult("server.performance", title, "fail", summary, details.strip(), probe)
+    if unmeasured:
+        summary = "Could not measure " + _join(unmeasured) + "."
+        return CheckResult("server.performance", title, "warn", summary,
+                           " ".join(facts + [note if max_ms is not None else ""]).strip(), probe)
+    return CheckResult("server.performance", title, "pass", "Within the budget.",
+                       " ".join(facts + ([note] if max_ms is not None else [])), probe)
 
 
 def _share_answer(data: dict) -> str:
@@ -1972,6 +2125,13 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
                 lambda prof: run_peer_probe(network, prof, host, role.port),
                 SERVER_PEER_PROFILES))
         log(f"server role: peer matrix finished in {time.monotonic() - started:.1f}s")
+        # Timed after everything else, so no other probe competes for the CPU.
+        timing = (None, None)
+        if role.max_handshake_ms is not None:
+            started = time.monotonic()
+            timing = measure_handshake_time(network, host, role.port,
+                                            role.max_handshake_ms)
+            log(f"server role: handshake timing finished in {time.monotonic() - started:.1f}s")
         app_logs = docker("logs", "--tail", "50", app, check=False)
     finally:
         docker("rm", "--force", app, check=False)
@@ -1988,6 +2148,9 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
         checks.append(check_policy_group(role.require_group, *policy))
     if cert_fallback is not None:
         checks.append(check_cert_fallback(cert_fallback, downgrade.signature))
+    if role.max_handshake_bytes is not None or role.max_handshake_ms is not None:
+        checks.append(check_performance(downgrade, role.max_handshake_bytes,
+                                        role.max_handshake_ms, *timing))
     checks += [check_peer(prof, probe, role.require_group)
                for prof, probe in zip(SERVER_PEER_PROFILES, peer_probes)]
     if cert_fallback is not None and not cert_fallback.handshake_ok:

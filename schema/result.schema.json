@@ -208,6 +208,24 @@
               },
               "failed": {
                 "type": "integer"
+              },
+              "handshake_bytes_read": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "description": "OpenSSL s_client probes only: bytes the client read during a successful handshake (the server's handshake flight)."
+              },
+              "handshake_bytes_written": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "description": "OpenSSL s_client probes only: bytes the client wrote during a successful handshake."
+              },
+              "performance": {
+                "type": "object",
+                "description": "server.performance only: the budget from pqassay.yml and what was measured (handshake_bytes, median_ms, p95_ms, handshakes, group, classical_median_ms)."
               }
             }
           }

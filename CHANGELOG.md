@@ -9,6 +9,15 @@ section of a version as its release notes, so every release needs one.
 
 ### Added
 
+- Performance budget for the TLS server role: `max-handshake-bytes` and
+  `max-handshake-ms` in `server:` turn on the check `server.performance`.
+  Size is what an OpenSSL 3.5 client reads during the handshake (the
+  server's whole flight, ML-DSA chains included); time is the median of 50
+  full handshakes from a Go client, with the classical X25519 time for
+  comparison. New Go peer mode `-bench N`. Examples
+  `perf-good-mldsa-leaf`, `perf-broken-mldsa-chain`,
+  `perf-broken-slow-handshake`. OpenSSL probes now record the handshake byte
+  counts in the result.
 - SARIF 2.1.0 output (`--sarif-out`, action output `sarif-path`) and the
   action input `code-scanning`, which uploads failed and warned checks to
   GitHub code scanning as alerts on the configuration lines. In secure mode
