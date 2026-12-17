@@ -1,0 +1,210 @@
+Using default temp DH parameters
+ACCEPT
+Received Record
+Header:
+  Version = TLS 1.0 (0x301)
+  Content Type = Handshake (22)
+  Length = 290
+    ClientHello, Length=286
+      client_version=0x303 (TLS 1.2)
+      Random:
+        gmt_unix_time=0x10FE001B
+        random_bytes (len=28): 926A15119A82E68DEABAAABE2BBB4F21F823578BD07B0584AD345EB3
+      session_id (len=32): DA5E7DDB2964B9EC13F9AEC6A7AD77594795103F88722566DB8D558D91E593D0
+      cipher_suites (len=20)
+        {0x13, 0x02} TLS_AES_256_GCM_SHA384
+        {0x13, 0x01} TLS_AES_128_GCM_SHA256
+        {0x13, 0x03} TLS_CHACHA20_POLY1305_SHA256
+        {0xC0, 0x2C} TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384
+        {0xC0, 0x2B} TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
+        {0xCC, 0xA9} TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256
+        {0xC0, 0x30} TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
+        {0xC0, 0x2F} TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
+        {0xCC, 0xA8} TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256
+        {0x00, 0xFF} TLS_EMPTY_RENEGOTIATION_INFO_SCSV
+      compression_methods (len=1)
+        No Compression (0x00)
+      extensions, length = 193
+        extension_type=ec_point_formats(11), length=2
+          uncompressed (0)
+        extension_type=signature_algorithms(13), length=20
+          ecdsa_secp384r1_sha384 (0x0503)
+          ecdsa_secp256r1_sha256 (0x0403)
+          ed25519 (0x0807)
+          rsa_pss_rsae_sha512 (0x0806)
+          rsa_pss_rsae_sha384 (0x0805)
+          rsa_pss_rsae_sha256 (0x0804)
+          rsa_pkcs1_sha512 (0x0601)
+          rsa_pkcs1_sha384 (0x0501)
+          rsa_pkcs1_sha256 (0x0401)
+        extension_type=status_request(5), length=5
+          0000 - 01 00 00 00 00                                 .....
+        extension_type=key_share(51), length=103
+            NamedGroup: secp384r1 (P-384) (24)
+            key_exchange:  (len=97): 0487484795E3A3EA6580A4F6B7F2CB52711E172FE6638032095D69CB1B2C80E729F63A2AB012ADA0757C26E5E4B4EDF2BFF3F2C368DF540453F23CD628F067D0B4EAF323F020E8D34B696F8A511F708ABACF2F1A818107EFE10614058AD3C9E8FA
+        extension_type=psk_key_exchange_modes(45), length=2
+          psk_dhe_ke (1)
+        extension_type=session_ticket(35), length=0
+        extension_type=extended_master_secret(23), length=0
+        extension_type=server_name(0), length=8
+          0000 - 00 06 00 00 03 73 72 76-                       .....srv
+        extension_type=supported_groups(10), length=8
+          secp384r1 (P-384) (24)
+          ecdh_x25519 (29)
+          secp256r1 (P-256) (23)
+        extension_type=supported_versions(43), length=5
+          TLS 1.3 (772)
+          TLS 1.2 (771)
+
+Sent Record
+Header:
+  Version = TLS 1.2 (0x303)
+  Content Type = Handshake (22)
+  Length = 187
+    ServerHello, Length=183
+      server_version=0x303 (TLS 1.2)
+      Random:
+        gmt_unix_time=0x09007A93
+        random_bytes (len=28): 603153AD201143FD2A19D82895F9A620F9B96760E8D849C1E988A6B8
+      session_id (len=32): DA5E7DDB2964B9EC13F9AEC6A7AD77594795103F88722566DB8D558D91E593D0
+      cipher_suite {0x13, 0x02} TLS_AES_256_GCM_SHA384
+      compression_method: No Compression (0x00)
+      extensions, length = 111
+        extension_type=supported_versions(43), length=2
+            TLS 1.3 (772)
+        extension_type=key_share(51), length=101
+            NamedGroup: secp384r1 (P-384) (24)
+            key_exchange:  (len=97): 044BEA783D0495EB89A21CE698E88B7303D0C148F67696CFF0461B8E1DD067F60D3C002F98753772D175E83932ED8A235AF4DD584FF90D43E7248D90B0A2F5E0746AE1534F34A1778F1BB50A8ADDACAA780DFEBB0C48E3447714901AD060F82245
+
+Sent Record
+Header:
+  Version = TLS 1.2 (0x303)
+  Content Type = ChangeCipherSpec (20)
+  Length = 1
+    change_cipher_spec (1)
+
+Sent Record
+Header:
+  Version = TLS 1.2 (0x303)
+  Content Type = ApplicationData (23)
+  Length = 49
+  Inner Content Type = Handshake (22)
+    EncryptedExtensions, Length=28
+      extensions, length = 26
+        extension_type=supported_groups(10), length=22
+          ecdh_x25519 (29)
+          secp256r1 (P-256) (23)
+          ecdh_x448 (30)
+          secp521r1 (P-521) (25)
+          secp384r1 (P-384) (24)
+          ffdhe2048 (256)
+          ffdhe3072 (257)
+          ffdhe4096 (258)
+          ffdhe6144 (259)
+          ffdhe8192 (260)
+
+Sent Record
+Header:
+  Version = TLS 1.2 (0x303)
+  Content Type = ApplicationData (23)
+  Length = 415
+  Inner Content Type = Handshake (22)
+    Certificate, Length=394
+      context (len=0): 
+      certificate_list, length=390
+        ASN.1Cert, length=385
+------details-----
+Certificate:
+    Data:
+        Version: 3 (0x2)
+        Serial Number:
+            28:4e:e5:0c:70:54:43:89:e5:6f:98:08:05:70:a2:7d:9b:3f:6b:29
+        Signature Algorithm: ecdsa-with-SHA256
+        Issuer: CN = srv
+        Validity
+            Not Before: Dec 17 09:04:31 2026 GMT
+            Not After : Dec 19 09:04:31 2026 GMT
+        Subject: CN = srv
+        Subject Public Key Info:
+            Public Key Algorithm: id-ecPublicKey
+                Public-Key: (256 bit)
+                pub:
+                    04:49:27:0e:a8:85:c7:aa:5a:ab:00:bc:62:81:79:
+                    7c:7e:d3:09:94:7c:3f:b5:59:97:19:4b:d3:b3:54:
+                    7b:b7:11:bf:9a:fc:ef:c0:e4:cc:e0:ff:dc:6c:dc:
+                    dc:2d:73:4c:d5:01:45:ed:e0:fb:f8:26:4a:d3:19:
+                    70:b0:14:e3:c1
+                ASN1 OID: prime256v1
+                NIST CURVE: P-256
+        X509v3 extensions:
+            X509v3 Subject Key Identifier: 
+                2C:61:FB:C9:99:7E:71:E5:E1:02:2D:CD:03:76:79:18:54:4E:C5:20
+            X509v3 Authority Key Identifier: 
+                2C:61:FB:C9:99:7E:71:E5:E1:02:2D:CD:03:76:79:18:54:4E:C5:20
+            X509v3 Subject Alternative Name: 
+                DNS:srv
+            X509v3 Basic Constraints: critical
+                CA:FALSE
+    Signature Algorithm: ecdsa-with-SHA256
+    Signature Value:
+        30:44:02:20:21:87:1e:38:40:3d:78:91:44:f1:87:e2:c6:5b:
+        0a:77:60:ff:4b:13:a2:13:5c:13:b2:36:9c:28:2f:14:0e:d9:
+        02:20:1f:7c:35:c3:63:20:de:44:c4:e5:80:36:ef:ed:56:da:
+        05:33:f5:ce:22:cd:91:1f:59:a4:8c:bb:dd:cb:e9:38
+-----BEGIN CERTIFICATE-----
+MIIBfTCCASSgAwIBAgIUKE7lDHBUQ4nlb5gIBXCifZs/aykwCgYIKoZIzj0EAwIw
+DjEMMAoGA1UEAwwDc3J2MB4XDTI2MTIxNzA5MDQzMVoXDTI2MTIxOTA5MDQzMVow
+DjEMMAoGA1UEAwwDc3J2MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAESScOqIXH
+qlqrALxigXl8ftMJlHw/tVmXGUvTs1R7txG/mvzvwOTM4P/cbNzcLXNM1QFF7eD7
++CZK0xlwsBTjwaNgMF4wHQYDVR0OBBYEFCxh+8mZfnHl4QItzQN2eRhUTsUgMB8G
+A1UdIwQYMBaAFCxh+8mZfnHl4QItzQN2eRhUTsUgMA4GA1UdEQQHMAWCA3NydjAM
+BgNVHRMBAf8EAjAAMAoGCCqGSM49BAMCA0cAMEQCICGHHjhAPXiRRPGH4sZbCndg
+/0sTohNcE7I2nCgvFA7ZAiAffDXDYyDeRMTlgDbv7VbaBTP1ziLNkR9ZpIy73cvp
+OA==
+-----END CERTIFICATE-----
+------------------
+        No extensions
+
+Sent Record
+Header:
+  Version = TLS 1.2 (0x303)
+  Content Type = ApplicationData (23)
+  Length = 96
+  Inner Content Type = Handshake (22)
+    CertificateVerify, Length=75
+      Signature Algorithm: ecdsa_secp256r1_sha256 (0x0403)
+      Signature (len=71): 304502210085B5565EBD4DF490F8C4259E1AC45EE55A00F1CD23FAA8A99BA3B8C1CDC2ED570220730BAEF5FB9C92F9B5EA60D302CD425286A7D184A2C955EB1B05BA810C130D96
+
+Sent Record
+Header:
+  Version = TLS 1.2 (0x303)
+  Content Type = ApplicationData (23)
+  Length = 69
+  Inner Content Type = Handshake (22)
+    Finished, Length=48
+      verify_data (len=48): C667ACE01EC7E7074AEDCF7A49C924494F51A4C44EF55E752E99A5AA731EDBA18192DA59D7CEF9D62446399D9615660A
+
+Received Record
+Header:
+  Version = TLS 1.2 (0x303)
+  Content Type = ChangeCipherSpec (20)
+  Length = 1
+Received Record
+Header:
+  Version = TLS 1.2 (0x303)
+  Content Type = ApplicationData (23)
+  Length = 69
+  Inner Content Type = Handshake (22)
+    Finished, Length=48
+      verify_data (len=48): B698049CBE33C0C9EA4C80297620DB55349688BDFC4DB428E3569491C3180DC84B36B00131BED106217E09C9E456FC24
+
+Sent Record
+Header:
+  Version = TLS 1.2 (0x303)
+  Content Type = ApplicationData (23)
+  Length = 250
+  Inner Content Type = Handshake (22)
+    NewSessionTicket, Length=229
+        ticket_lifetime_hint=7200
+        ticket_age_add=3951814735
+        ticket_nonce (len=8): 0000000000000000
