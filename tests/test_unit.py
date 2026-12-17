@@ -657,6 +657,59 @@ class CompareBaseTest(unittest.TestCase):
         self.assertEqual(pqlitmus._md_text("|||"), "?")
 
 
+class ReferenceSourcesTest(unittest.TestCase):
+    """The run records where each reference image came from."""
+
+    DIGEST = "sha256:" + "ab" * 32
+
+    def ensure(self, pull_rc: int, repo_digests: str, inspect_rc: int = 0) -> str:
+        import subprocess
+        from unittest import mock
+
+        calls = []
+
+        def fake_docker(*args, **kwargs):
+            calls.append(args)
+            if args[0] == "pull":
+                return subprocess.CompletedProcess(args, pull_rc, "", "")
+            if args[:2] == ("image", "inspect"):
+                return subprocess.CompletedProcess(args, inspect_rc, repo_digests + "\n", "")
+            return subprocess.CompletedProcess(args, 0, "", "")
+        with mock.patch.object(pqlitmus, "docker", fake_docker), \
+                mock.patch.object(pqlitmus, "build_image") as build, \
+                mock.patch.dict(pqlitmus.REFERENCE_SOURCES, clear=True):
+            pqlitmus.ensure_reference_image("go-tls", "pqlitmus-test-go-tls", allow_pull=True)
+            self.built = build.called
+            return pqlitmus.REFERENCE_SOURCES["go-tls"]
+
+    def test_pulled_image_records_its_registry_digest(self):
+        remote = pqlitmus.reference_image_tag("go-tls")
+        repo = remote.rsplit(":", 1)[0]
+        digests = json.dumps(["mirror.example/other@sha256:" + "cd" * 32,
+                              f"{repo}@{self.DIGEST}"])
+        self.assertEqual(self.ensure(0, digests), f"{repo}@{self.DIGEST}")
+        self.assertFalse(self.built)
+
+    def test_pulled_image_without_digest_falls_back_to_the_tag(self):
+        remote = pqlitmus.reference_image_tag("go-tls")
+        self.assertEqual(self.ensure(0, "[]"), remote)
+        self.assertEqual(self.ensure(0, "not json"), remote)
+        self.assertEqual(self.ensure(0, "", inspect_rc=1), remote)
+
+    def test_missing_prebuilt_image_is_built_locally(self):
+        self.assertEqual(self.ensure(1, ""), "built locally from reference/go-tls")
+        self.assertTrue(self.built)
+
+    def test_report_lists_reference_images(self):
+        result = {"overall": "pass", "checks": [], "scope": "test", "strict": False,
+                  "environment": {"reference": "ref", "reference_images": {
+                      "reference": "built locally from reference/openssl-3.5",
+                      "go-tls": f"ghcr.io/roei10101/pqlitmus/go-tls@{self.DIGEST}"}}}
+        report = pqlitmus.render_markdown(result)
+        self.assertIn(f"- Reference images: go-tls `ghcr.io/roei10101/pqlitmus/go-tls@{self.DIGEST}`, "
+                      "reference `built locally from reference/openssl-3.5`", report)
+
+
 class ReportEscapingTest(unittest.TestCase):
     HOSTILE = ("normal line\n```\n## Injected heading\n</details><img src=x onerror=alert(1)>\n"
                "\x1b[31m::error::fake\x1b[0m @someone\n" + "A" * 5000)
@@ -759,7 +812,10 @@ class ResultSchemaTest(unittest.TestCase):
                   "overall": "fail", "scope": "test", "strict": False,
                   "checks": [pqlitmus.asdict(c) for c in checks],
                   "environment": {"reference": "OpenSSL 3.5.5", "legacy": "OpenSSL 3.0.2",
-                                  "peers": {}},
+                                  "peers": {}, "reference_images": {
+                                      "reference": "built locally from reference/openssl-3.5",
+                                      "legacy": "ghcr.io/roei10101/pqlitmus/legacy@sha256:"
+                                                + "ab" * 32}},
                   "config_hints": [], "app_log_tail": "",
                   "reproduce": pqlitmus.reproduce_command(Path("pqlitmus.yml"))}
         base = dict(result, checks=[dict(c, status="pass") for c in result["checks"]])
