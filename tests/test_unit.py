@@ -1085,3 +1085,42 @@ class ClientHybridShareTest(unittest.TestCase):
         # A retry after the share was accepted is not a fallback from a rejection.
         self.assertEqual(self.retry(self.answers(short="waiting", zero="waiting",
                                                  retries=["no_hybrid_share"])).status, "pass")
+
+
+class RunDeadlineTest(unittest.TestCase):
+    def test_tracks_and_forgets_named_resources(self):
+        live = pqlitmus._LIVE_RESOURCES
+        pqlitmus._track_resources(("network", "create", "--internal", "pqlitmus-t1"))
+        pqlitmus._track_resources(("run", "--detach", "--name", "pqlitmus-server-t1", "img"))
+        self.assertIn("pqlitmus-t1", live["network"])
+        self.assertIn("pqlitmus-server-t1", live["container"])
+        pqlitmus._track_resources(("rm", "--force", "pqlitmus-server-t1"))
+        pqlitmus._track_resources(("network", "rm", "pqlitmus-t1"))
+        self.assertNotIn("pqlitmus-t1", live["network"])
+        self.assertNotIn("pqlitmus-server-t1", live["container"])
+
+    def test_deadline_writes_an_error_report_and_exits_2(self):
+        import subprocess
+        import tempfile
+        import time
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            # A docker CLI whose builds hang and whose clean-up calls are logged.
+            fake = tmp / "docker"
+            fake.write_text('#!/bin/sh\necho "$@" >> "$(dirname "$0")/calls"\n'
+                            'case "$1" in rm|network) exit 0 ;; esac\nexec sleep 30\n')
+            fake.chmod(0o755)
+            env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}")
+            env.pop("GITHUB_STEP_SUMMARY", None)
+            started = time.monotonic()
+            proc = subprocess.run(
+                [sys.executable, str(ROOT / "checks" / "pqlitmus.py"),
+                 "--config", str(ROOT / "examples" / "good-migration" / "pqlitmus.yml"),
+                 "--timeout-minutes", "0.02", "--json-out", str(tmp / "r.json")],
+                cwd=ROOT, env=env, capture_output=True, text=True, timeout=60)
+            self.assertLess(time.monotonic() - started, 20)
+            self.assertEqual(proc.returncode, 2, proc.stderr)
+            result = json.loads((tmp / "r.json").read_text())
+            self.assertEqual(result["overall"], "error")
+            self.assertIn("did not finish within 0.02 minutes", result["error"])
+            self.assertIn("did not finish", proc.stdout)

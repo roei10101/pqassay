@@ -40,7 +40,10 @@ pull request. They do not control the base branch.
 - It runs with `--cap-drop ALL`, `no-new-privileges`, a read-only root file
   system with a small `/tmp`, and limits on processes and memory.
 - Every Docker call has a timeout, so a hanging application cannot keep the
-  job running indefinitely.
+  job running indefinitely. The whole run also has a deadline (the
+  `timeout-minutes` input, 12 minutes by default): when it passes, pqlitmus
+  writes an error report, removes the containers and networks it started
+  and exits.
 
 ### The build
 
@@ -124,7 +127,9 @@ pull request. They do not control the base branch.
   runners are single-use virtual machines, which limits the impact; on
   self-hosted runners, run pqlitmus only on ephemeral machines.
 - **Resource use**: a pull request can make the job slow or large up to the
-  limits of the runner and the timeouts. Set `timeout-minutes` on the job.
+  limits of the runner and the timeouts. Set `timeout-minutes` on the job,
+  a little above the action's own `timeout-minutes`, so the report is
+  still written before the job is cancelled.
 - The reference peers are third-party software (OpenSSL, OpenSSH, Go,
   rustls, Java, BoringSSL, Dropbear). pqlitmus pins their versions but does
   not audit them.

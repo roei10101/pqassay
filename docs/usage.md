@@ -110,7 +110,18 @@ pqlitmus rejects a build context or Dockerfile that resolves (after following
 symlinks) outside the pull request checkout, and the source-line hints ignore
 symlinks.
 
-### Show what the pull request changed
+### Time limit
+
+Composite actions cannot put `timeout-minutes` on their own steps, so
+pqlitmus enforces a deadline for the whole run itself: the `timeout-minutes`
+input, 12 minutes by default (`"0"` turns it off). When it passes, pqlitmus
+writes an error report (also as the PR comment), removes the containers and
+networks it started and fails the step. Keep the job's own `timeout-minutes`
+a few minutes higher, as in the examples above (15), so the report is
+written before GitHub cancels the job. A typical run takes 2 to 6 minutes,
+most of it building the application's image.
+
+## Show what the pull request changed
 
 In secure mode the base revision is already checked out, so pqlitmus can run
 the same checks on it and compare:
