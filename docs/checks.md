@@ -83,8 +83,8 @@ required group passes instead of warning.
 A server that works with OpenSSL can still fail real clients: TLS stacks
 differ in the groups they implement, the key shares they send first and how
 they handle a HelloRetryRequest. One reference client is not enough to gate a
-migration ([arXiv 2609.07849](https://arxiv.org/abs/2609.07849)), so the
-server is also tested against these clients, one report row each:
+migration, so the server is also tested against these clients, one report row
+each:
 
 | Client | Version | Must get | Why it is in the matrix |
 | --- | --- | --- | --- |

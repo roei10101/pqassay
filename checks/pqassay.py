@@ -140,10 +140,10 @@ class PeerProfile:
 
 
 # The server-role peer matrix. A single reference client cannot soundly
-# gate a migration (see arXiv 2609.07849): TLS stacks differ in the groups
-# they implement, the key shares they send first and how they handle a
-# HelloRetryRequest. Each profile below is here because it behaves
-# differently from the OpenSSL peers in at least one of these ways.
+# gate a migration: TLS stacks differ in the groups they implement, the key
+# shares they send first and how they handle a HelloRetryRequest. Each
+# profile below is here because it behaves differently from the OpenSSL
+# peers in at least one of these ways.
 SERVER_PEER_PROFILES = [
     PeerProfile(
         id="go-default", image="go-tls", expects="hybrid",
