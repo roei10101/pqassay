@@ -233,6 +233,54 @@ jobs:
           set -e
           test "$code" = 1 || { echo "a wrong signer repository gave exit code $code, expected 1"; exit 1; }
 
+  reusable-signed:
+    # The reusable workflow must run the gate and sign the pack, so that the
+    # certificate names .github/workflows/pqassay.yml (checked by the next
+    # job). Forks get no OIDC token, so same-repository runs only.
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/pqassay.yml
+    with:
+      config: examples/kat-good/pqassay.yml
+      comment: "false"
+      evidence-artifact-name: pqassay-reusable-evidence
+      evidence-retention-days: 7
+
+  reusable-signed-verify:
+    needs: reusable-signed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pqassay-reusable-evidence
+          path: ${{ runner.temp }}/pack
+      - name: Verify that pqassay's workflow signed the pack
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACK: ${{ runner.temp }}/pack
+          RESULT: ${{ needs.reusable-signed.outputs.result }}
+        run: |
+          test "$RESULT" = pass
+          gh attestation trusted-root > "$RUNNER_TEMP/trusted_root.jsonl"
+          env -u GH_TOKEN python3 checks/attestation.py verify "$PACK" \
+            --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/pqassay.yml" \
+            --trusted-root "$RUNNER_TEMP/trusted_root.jsonl"
+          # The caller (this self-test workflow) did not sign it.
+          set +e
+          env -u GH_TOKEN python3 checks/attestation.py verify "$PACK" \
+            --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/self-test.yml" \
+            --trusted-root "$RUNNER_TEMP/trusted_root.jsonl"
+          code=$?
+          set -e
+          test "$code" = 1 || { echo "caller workflow as signer gave exit code $code, expected 1"; exit 1; }
+
   action-artifact:
     # comment: artifact must upload the result for the fork comment
     # workflow (on pull requests; on pushes the upload is skipped), and the
