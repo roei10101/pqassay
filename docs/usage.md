@@ -259,7 +259,8 @@ can rerun a failing check on their own machine.
 
 The action sets `result` (`pass`, `fail` or `error`), `report-path` (the
 Markdown report, also written to the job summary), `json-path` and
-`cbom-path` (see [CBOM](#cbom)). The JSON
+`cbom-path` (see [CBOM](#cbom)) and `evidence-path` (see
+[Evidence pack](#evidence-pack)). The JSON
 follows [`schema/result.schema.json`](../schema/result.schema.json) and carries
 `schema_version`. The version only changes when a field is removed or changes
 meaning, so tools can rely on it. Check ids such as `server.interop` and
@@ -304,6 +305,38 @@ with the rest of the run:
 ```
 
 Locally: `python3 checks/pqassay.py --config pqassay.yml --cbom-out cbom.json`.
+
+### Evidence pack
+
+For auditors and compliance reviews, every run also writes an evidence pack
+to the directory in `evidence-path`. With `evidence: "true"` the action
+uploads it as a workflow artifact (`pqassay-evidence` unless
+`evidence-artifact-name` says otherwise, kept for `evidence-retention-days`,
+default 90):
+
+```yaml
+      - uses: roei10101/pqassay@main   # no release tag exists yet
+        with:
+          evidence: "true"
+```
+
+| File | Content |
+| --- | --- |
+| `evidence.md` | The record: result, scope, date, repository, commit, workflow run and pqassay version; every check with its requirement, result and observation; the reference peers and their versions and image digests; the cryptographic inventory that was observed; what the run does not show; SHA-256 of the other files |
+| `result.json` | The full result ([schema](../schema/result.schema.json)) |
+| `report.md` | The report posted on the pull request |
+| `cbom.json` | The [CBOM](#cbom) |
+| `run.json` | When and where the run happened (time, repository, commit, ref, event, workflow run URL, runner OS, pqassay repository and ref) |
+| `SHA256SUMS` | Checksums of all of the above; check with `sha256sum -c SHA256SUMS` |
+
+`evidence.md` contains only text pqassay wrote; output of the application
+under test stays in `result.json` and `report.md`. The checksums show that
+the files belong together and were not edited after the run; they are not
+signed, so on their own they do not prove which run produced them. The
+workflow run URL and GitHub's artifact retention do. Runs outside GitHub
+Actions record only the time.
+
+Locally: `python3 checks/pqassay.py --config pqassay.yml --evidence-out evidence/`.
 
 When the result is `fail`, the action also adds a warning annotation to each
 line the report lists under "Where to look" (lines that look like key

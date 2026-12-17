@@ -125,7 +125,8 @@ jobs:
   action-artifact:
     # comment: artifact must upload the result for the fork comment
     # workflow (on pull requests; on pushes the upload is skipped), and the
-    # fork comment poster must accept what it uploads.
+    # fork comment poster must accept what it uploads. The same run uploads
+    # the evidence pack, whose checksums and commit must be right.
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -135,6 +136,17 @@ jobs:
         with:
           config: examples/kat-good/pqassay.yml
           comment: artifact
+          evidence: "true"
+          evidence-retention-days: "1"
+      - name: Check the evidence pack
+        env:
+          EVIDENCE: ${{ steps.pqassay.outputs.evidence-path }}
+        run: |
+          cd "$EVIDENCE"
+          sha256sum -c SHA256SUMS
+          grep -q "^| Result | All required checks passed |$" evidence.md
+          grep -q "^| Commit | $GITHUB_SHA |$" evidence.md
+          python3 -c "import json; r = json.load(open('run.json')); assert r['commit'] == '$GITHUB_SHA', r"
       - name: Check the uploaded files with the poster's own validation
         if: ${{ github.event.pull_request.number != '' }}
         env:
