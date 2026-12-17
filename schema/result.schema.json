@@ -216,7 +216,7 @@
     },
     "environment": {
       "type": "object",
-      "description": "Versions of the peers that were used, keyed by peer id (reference, legacy, openssh-10, ...). peers holds the TLS peer matrix, ssh_peers the SSH peer matrix.",
+      "description": "Versions of the peers that were used, keyed by peer id (reference, legacy, openssh-10, ...). peers holds the TLS peer matrix, ssh_peers the SSH peer matrix, reference_images the source of each reference image.",
       "properties": {
         "peers": {
           "type": "object",
@@ -226,6 +226,13 @@
         },
         "ssh_peers": {
           "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "reference_images": {
+          "type": "object",
+          "description": "Where each reference image came from: the registry digest (name@sha256:...) when pulled, or the build directory when built locally. Absent with --no-build.",
           "additionalProperties": {
             "type": "string"
           }

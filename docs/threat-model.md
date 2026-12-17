@@ -99,6 +99,12 @@ pull request. They do not control the base branch.
   and published to GHCR under a tag that is a hash of their build files. A
   run uses a prebuilt image only if its tag matches the files it would build
   from, and otherwise builds it locally.
+- The tag ties an image to its build files, but not to who pushed it. Each
+  image the publish workflow pushes therefore gets a signed build provenance
+  attestation (`gh attestation verify`, see
+  [usage.md](usage.md#reference-images)), and the report records the exact
+  digest of every pulled image, so a verdict can be traced to the binaries
+  that produced it. The run itself does not verify attestations yet.
 - Base images are pinned by digest.
 
 ### Third-party actions
