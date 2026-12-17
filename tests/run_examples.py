@@ -67,6 +67,10 @@ GROUPS = {"tls-server": "server", "tls-client": "client",
           "ssh-server": "ssh-server", "ssh-client": "ssh-client", "kat": "kat"}
 
 
+def upstream_tag(config):
+    return f"pqassay-example/{config_key(config).replace('/', '-').lower()}-upstream"
+
+
 def config_sections(config):
     return set(pqassay.parse_config_text(config.read_text()))
 
@@ -117,6 +121,20 @@ def main(argv=None):
     say(f"reference images ready in {time.monotonic() - started:.0f}s")
     errors += [e for e in parallel(lambda name: build(f"pqassay-example/{name}",
                                                       ROOT / "examples" / name), examples) if e]
+    # The application behind a reverse proxy (upstream:), one image per config.
+    upstreams = {config: pqassay.load_config(config).upstream for config in configs}
+    upstreams = {c: u for c, u in upstreams.items() if u is not None}
+
+    def build_upstream(item):
+        config, upstream = item
+        try:
+            pqassay.build_image(upstream_tag(config), upstream.role.context,
+                                upstream.role.dockerfile)
+            return None
+        except pqassay.InfraError as exc:
+            return f"docker build failed for {upstream_tag(config)}:\n{exc}"
+
+    errors += [e for e in parallel(build_upstream, list(upstreams.items())) if e]
     if errors:
         for err in errors:
             say(err)
@@ -137,7 +155,9 @@ def main(argv=None):
                  "--ssh-image-prefix", SSH_PREFIX,
                  "--app-image", f"pqassay-example/{config.parent.name}",
                  "--json-out", str(out), "--cbom-out", str(cbom_out),
-                 "--sarif-out", str(sarif_out)],
+                 "--sarif-out", str(sarif_out),
+                 *(["--upstream-app-image", upstream_tag(config)]
+                   if config in upstreams else [])],
                 capture_output=True, text=True)
             result = json.loads(out.read_text())
             got = {c["id"]: c["status"] for c in result["checks"]}
