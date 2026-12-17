@@ -49,6 +49,15 @@
       "type": "string",
       "description": "Docker build context directory. Default: the directory of this file."
     },
+    "image": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._/:@-]*$",
+      "description": "A prebuilt image to test instead of building one, e.g. registry.example.com/app:pr-42 or app@sha256:.... It must be on the runner's Docker daemon or pullable from its registry. Cannot be combined with dockerfile or context."
+    },
+    "imageOrBuild": {
+      "description": "image cannot be combined with dockerfile or context",
+      "anyOf": [{"required": ["image", "dockerfile"]}, {"required": ["image", "context"]}]
+    },
     "requireGroup": {
       "enum": ["X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024", "MLKEM768", "MLKEM1024"],
       "description": "Optional policy: a post-quantum group the application must accept and use whenever the peer leaves the choice to it, for example SecP384r1MLKEM1024 for a CNSA 2.0-style policy. Adds the check <role>.policy-group."
@@ -61,11 +70,13 @@
     },
     "serverRole": {
       "type": "object",
+      "not": {"$ref": "#/$defs/imageOrBuild"},
       "required": ["port"],
       "additionalProperties": false,
       "properties": {
         "dockerfile": {"$ref": "#/$defs/dockerfile"},
         "context": {"$ref": "#/$defs/context"},
+        "image": {"$ref": "#/$defs/image"},
         "port": {
           "type": "integer",
           "minimum": 1,
@@ -77,19 +88,23 @@
     },
     "clientRole": {
       "type": "object",
+      "not": {"$ref": "#/$defs/imageOrBuild"},
       "additionalProperties": false,
       "properties": {
         "dockerfile": {"$ref": "#/$defs/dockerfile"},
-        "context": {"$ref": "#/$defs/context"}
+        "context": {"$ref": "#/$defs/context"},
+        "image": {"$ref": "#/$defs/image"}
       }
     },
     "tlsServerRole": {
       "type": "object",
+      "not": {"$ref": "#/$defs/imageOrBuild"},
       "required": ["port"],
       "additionalProperties": false,
       "properties": {
         "dockerfile": {"$ref": "#/$defs/dockerfile"},
         "context": {"$ref": "#/$defs/context"},
+        "image": {"$ref": "#/$defs/image"},
         "port": {"$ref": "#/$defs/serverRole/properties/port"},
         "require-group": {"$ref": "#/$defs/requireGroup"},
         "startup-timeout": {"$ref": "#/$defs/startupTimeout"},
@@ -121,10 +136,12 @@
     },
     "tlsClientRole": {
       "type": "object",
+      "not": {"$ref": "#/$defs/imageOrBuild"},
       "additionalProperties": false,
       "properties": {
         "dockerfile": {"$ref": "#/$defs/dockerfile"},
         "context": {"$ref": "#/$defs/context"},
+        "image": {"$ref": "#/$defs/image"},
         "require-group": {"$ref": "#/$defs/requireGroup"}
       }
     }
