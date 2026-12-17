@@ -7,6 +7,8 @@ section of a version as its release notes, so every release needs one.
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-17
+
 ### Added
 
 - Known-answer tests of the hybrid combiners (`kat:` harness, issue #38):
@@ -79,6 +81,21 @@ section of a version as its release notes, so every release needs one.
 - Verified fixes upgrade Envoy before 1.40 (X25519 and P-256 only by
   default) to the 1.40 release line of the same image flavour.
 
+- Offline verifier for evidence packs: `python3 checks/attestation.py
+  verify PACK` checks that every file matches `SHA256SUMS` and, for a signed
+  pack, the in-toto statement and its signature, and says which layers it
+  could check.
+- Examples for more languages and servers, each a good and a broken
+  variant: Swift (SwiftNIO), C++ (Boost.Asio), Dart, Perl, OpenResty,
+  Elixir/Erlang, Deno, Bun, Ruby (Puma), Kotlin/Spring Boot, HAProxy,
+  Envoy, Caddy and Traefik servers; curl, Python, PHP, Ruby, Java and .NET
+  clients. docs/support-matrix.md lists what each needs.
+
+### Changed
+
+- Reports no longer prefix the scope with the internal milestone name
+  ("MVP 0"); a report without a scope leaves the Scope line out.
+
 ### Fixed
 
 - The evidence pack recorded no pqassay version when run from the action
@@ -94,6 +111,14 @@ section of a version as its release notes, so every release needs one.
 - A comment that someone else started with pqassay's marker can no longer
   keep the report off a pull request: comments written by a bot are updated
   first, and one the token cannot edit is skipped.
+- The Java peers (`java27-default`, `java21-default`) sent a
+  `user_canceled` alert before `close_notify`, so curl-based clients failed
+  both Java peer checks although the handshake succeeded. They now send
+  only `close_notify`.
+- Every Python 3.13+ client on the standard `ssl` module failed the client
+  checks with "CA cert does not include key usage extension": pqassay's
+  test CA now has the key usage extensions that strict verification
+  requires.
 
 ## [0.1.1] - 2026-12-17
 
