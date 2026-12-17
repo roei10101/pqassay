@@ -4,11 +4,27 @@ on:
   push:
     branches: [main]
   pull_request:
+  # The merge queue runs the self-test on the queued merge before it lands
+  # on main; the required check is the "required checks" job below.
+  merge_group:
   # The release workflow runs the full self-test before it releases.
   workflow_call:
 
 permissions:
   contents: read
+
+# A new push to a pull request cancels the run for its previous commit:
+# only the newest commit's result counts, and the old run only holds
+# runners that other runs are waiting for. Every other run (pushes to main,
+# the merge queue, the release workflow calling this one) gets a group of
+# its own, its run ID, so it is never cancelled, and is never replaced
+# while pending by a later run either, which a shared group would do even
+# without cancel-in-progress.
+concurrency:
+  group: >-
+    self-test-${{ github.event_name == 'pull_request'
+    && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   unit:
@@ -42,28 +58,82 @@ jobs:
             -r mcp-server/requirements-ci.txt
           "$RUNNER_TEMP/mcp-venv/bin/python" -m unittest discover -s tests -p test_mcp.py -v
 
+  changes:
+    # Which end-to-end jobs this run needs (tests/select_examples.py). A
+    # pull request that changes only documentation runs none; one that
+    # changes only examples runs those examples; anything else runs all.
+    # Pushes to main, the merge queue and the release workflow always run
+    # everything, so every change is fully tested before it lands on main.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      scope: ${{ steps.select.outputs.scope }}
+      matrix: ${{ steps.select.outputs.matrix }}
+      core: ${{ steps.select.outputs.core }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The pull request's merge commit and its first parent, the base.
+          fetch-depth: 2
+          persist-credentials: false
+      - id: select
+        run: python3 tests/select_examples.py
+
+  maven-repo:
+    # The Maven dependencies of the Spring Boot examples, kept in the
+    # Actions cache as one entry (a local Maven repository, about 320 MB)
+    # and handed to their builds (tests/maven_repo.py). Without it every run
+    # downloaded them from Maven Central, which answers 429 under that load.
+    # The key changes only when an example's pom.xml does; a new key starts
+    # from the previous repository, so only new artifacts are downloaded.
+    # Filling the cache is best effort: when it fails, the builds download
+    # what they need themselves.
+    needs: changes
+    if: ${{ needs.changes.outputs.scope != 'none' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: lookup
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/maven-repo
+          key: maven-repo-v1-${{ hashFiles('examples/*/pom.xml') }}
+          lookup-only: true
+      - if: ${{ steps.lookup.outputs.cache-hit != 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/maven-repo
+          key: maven-repo-v1-${{ hashFiles('examples/*/pom.xml') }}
+          restore-keys: maven-repo-v1-
+      - id: fill
+        if: ${{ steps.lookup.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        run: python3 tests/maven_repo.py "$RUNNER_TEMP/maven-repo"
+      - if: ${{ steps.lookup.outputs.cache-hit != 'true' && steps.fill.outcome == 'success' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/maven-repo
+          key: maven-repo-v1-${{ hashFiles('examples/*/pom.xml') }}
+      - if: ${{ steps.fill.outcome == 'failure' }}
+        run: echo "::warning::could not fill the Maven repository; the example builds will download from Maven Central"
+
   examples-group:
     # Every example must produce exactly the result in tests/expected.json:
     # each broken example must be caught by the check it exists for. One job
     # per role, in parallel; each pulls only the peers its examples use.
     # The TLS server role has by far the most examples (one per language and
-    # server), so it is split into shards; alone it took about 9 minutes and
-    # was the critical path of the whole workflow.
+    # server), so the full run splits it into shards; alone it took about
+    # 9 minutes and was the critical path of the whole workflow. The matrix
+    # comes from tests/select_examples.py (FULL_MATRIX for a full run).
+    needs: [changes, maven-repo]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.scope != 'none' }}
     name: examples (${{ matrix.group }} ${{ matrix.shard }})
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - {group: tls-server, shard: 1/4}
-          - {group: tls-server, shard: 2/4}
-          - {group: tls-server, shard: 3/4}
-          - {group: tls-server, shard: 4/4}
-          - {group: tls-client, shard: 1/1}
-          - {group: ssh-server, shard: 1/1}
-          - {group: ssh-client, shard: 1/1}
-          - {group: kat, shard: 1/1}
+      matrix: ${{ fromJSON(needs.changes.outputs.matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install the schema validator for the CBOMs
@@ -71,19 +141,35 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet --require-hashes --only-binary :all: \
             -r tests/requirements-schema.txt
+      # The Maven examples are TLS servers (tests/test_maven_repo.py checks
+      # that), so only those jobs need the repository.
+      - id: maven-repo
+        if: ${{ matrix.group == 'tls-server' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/maven-repo
+          key: maven-repo-v1-${{ hashFiles('examples/*/pom.xml') }}
+          restore-keys: maven-repo-v1-
       - name: Run pqassay against the ${{ matrix.group }} examples (shard ${{ matrix.shard }})
         # Each run's CBOM is validated against the CycloneDX 1.7 schema too.
         env:
           PQASSAY_REQUIRE_JSONSCHEMA: "1"
           GROUP: ${{ matrix.group }}
           SHARD: ${{ matrix.shard }}
-        run: '"$RUNNER_TEMP/venv/bin/python" tests/run_examples.py --group "$GROUP" --shard "$SHARD"'
+          ONLY: ${{ matrix.only }}
+          # Set only when a repository was restored.
+          PQASSAY_TEST_MAVEN_REPO: ${{ steps.maven-repo.outputs.cache-matched-key && format('{0}/maven-repo', runner.temp) || '' }}
+        run: >-
+          "$RUNNER_TEMP/venv/bin/python" tests/run_examples.py
+          --group "$GROUP" --shard "$SHARD" --only "$ONLY"
 
   mutants:
     # The mutation corpora: variants of the good server (30) and the good
     # client (22), each with one key exchange setting changed. Every variant
     # that breaks a real peer must fail, and every harmless one must pass
     # (tests/mutants/).
+    needs: changes
+    if: ${{ needs.changes.outputs.core == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
@@ -101,23 +187,34 @@ jobs:
         run: cat "$RUNNER_TEMP/mutants.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
 
   examples:
-    # A single check that branch protection and the release workflow can
-    # rely on: it passes only if every group passed.
-    needs: examples-group
+    # A single check that the release workflow can rely on: it passes only
+    # if every group passed, or if the groups were skipped on purpose for a
+    # documentation-only pull request.
+    needs: [changes, examples-group]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
       - name: Check that every group passed
         env:
+          CHANGES: ${{ needs.changes.result }}
+          SCOPE: ${{ needs.changes.outputs.scope }}
           RESULT: ${{ needs.examples-group.result }}
-        run: test "$RESULT" = success
+        run: |
+          test "$CHANGES" = success || { echo "the change selection failed"; exit 1; }
+          if [ "$SCOPE" = none ] && [ "$RESULT" = skipped ]; then
+            echo "documentation-only change: examples skipped"
+            exit 0
+          fi
+          test "$RESULT" = success
 
   action-hostile-output:
     # Runs the action itself on an application whose output tries to break
     # out of the report's code block and to issue workflow commands
     # (::set-output result=pass, ::error). The result must still be "fail"
     # and the injected text must stay inside a code block.
+    needs: changes
+    if: ${{ needs.changes.outputs.core == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -155,7 +252,8 @@ jobs:
     # example would show up as alerts of the repository itself. The example
     # only produces a warning, which does not fail the pull request's code
     # scanning check.
-    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+    needs: changes
+    if: ${{ needs.changes.outputs.core == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -208,6 +306,8 @@ jobs:
     # workflow (on pull requests; on pushes the upload is skipped), and the
     # fork comment poster must accept what it uploads. The same run uploads
     # the evidence pack, whose checksums and commit must be right.
+    needs: changes
+    if: ${{ needs.changes.outputs.core == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -251,6 +351,8 @@ jobs:
     # (require-group SecP384r1MLKEM1024) with every framework. The report
     # must be in the evidence pack and its checksums, the PDF must print on
     # the runner, and the key statuses must be what the mapping promises.
+    needs: changes
+    if: ${{ needs.changes.outputs.core == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -299,6 +401,8 @@ jobs:
     # through the Docker bridge gateway, the way they reach a host on the
     # internet. The good server must pass and the one without a classical
     # fallback must fail on exactly that.
+    needs: changes
+    if: ${{ needs.changes.outputs.core == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -366,7 +470,7 @@ jobs:
     # with their own build would do, and pqassay must test exactly that
     # image: broken-no-fallback, so server.fallback must fail.
     needs: changes
-    if: ${{ needs.changes.outputs.e2e == 'true' }}
+    if: ${{ needs.changes.outputs.core == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -392,4 +496,54 @@ jobs:
           assert checks.get("server.interop") == "pass", checks
           assert checks.get("server.fallback") == "fail", checks
           print("prebuilt image tested:", checks["server.fallback"])
+          PY
+
+  required:
+    # The one check that branch protection and the merge queue require. It
+    # passes only if every job of this workflow passed or was skipped on
+    # purpose: on a pull request, tests/select_examples.py (the changes job)
+    # decides which end-to-end jobs run, and action-code-scanning runs on
+    # pull requests from this repository only (merge queue runs and forks
+    # cannot upload to code scanning). Pushes to main and the merge queue
+    # run everything. Adding a job to this workflow means adding it to needs
+    # here; tests/test_workflows.py checks that.
+    name: required checks
+    needs:
+      - unit
+      - changes
+      - maven-repo
+      - examples-group
+      - examples
+      - mutants
+      - action-hostile-output
+      - action-code-scanning
+      - action-artifact
+      - action-compliance
+      - action-monitor
+      - action-prebuilt-image
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Check that every job passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+          needs = json.loads(os.environ["NEEDS"])
+          selected = needs["changes"].get("outputs", {})
+          may_skip = {"action-code-scanning"}
+          if selected.get("scope") == "none":
+              may_skip |= {"maven-repo", "examples-group"}
+          if selected.get("core") == "false":
+              may_skip |= {"mutants", "action-hostile-output", "action-code-scanning",
+                           "action-artifact", "action-compliance", "action-monitor",
+                           "action-prebuilt-image"}
+          bad = {job: r["result"] for job, r in needs.items()
+                 if r["result"] != "success"
+                 and not (r["result"] == "skipped" and job in may_skip)}
+          for job, result in sorted(bad.items()):
+              print(f"{job}: {result}")
+          sys.exit(1 if bad else 0)
           PY
