@@ -56,6 +56,41 @@ Type `https://github.com/roei10101/pqassay/blob/main/docs/signed-evidence.md#pre
 | `checks` | every check id and its status (`pass`, `warn`, `fail`) |
 | `repository`, `commit`, `ref`, `run_url`, `generated_at` | as in `run.json` |
 
+## Strongest: the reusable workflow
+
+Call pqassay's reusable workflow instead of the action. Its steps run the
+gate and sign the pack, and the signing certificate then names
+`roei10101/pqassay/.github/workflows/pqassay.yml@<ref>` instead of your
+workflow. Your workflow can choose the inputs, but cannot change what the
+signed steps do:
+
+```yaml
+name: pqassay
+on: pull_request_target      # secure mode; pull_request also works
+jobs:
+  pqassay:
+    permissions:
+      contents: read
+      pull-requests: write   # PR comment
+      id-token: write        # signing
+      attestations: write    # signing
+    uses: roei10101/pqassay/.github/workflows/pqassay.yml@v0
+    with:
+      config: pqassay.yml
+      compliance: all        # optional
+```
+
+The workflow checks out pqassay at exactly its own commit and runs the
+action from there. On `pull_request_target` it uses secure mode on its own
+(base revision for `pqassay.yml`, the pull request only as the build
+context). `evidence` and `sign` default to `true`; the other inputs match
+the action's. Verify with
+`--signer-workflow roei10101/pqassay/.github/workflows/pqassay.yml`, and
+check that the predicate's `tool_ref` (or the certificate's signer ref,
+which the verifier prints) is a release you trust. The reusable workflow
+needs the `job.workflow_sha` context, which GitHub Enterprise Server does
+not have.
+
 ## Verify a pack
 
 Download the evidence artifact, then:
@@ -111,15 +146,13 @@ A verified pack shows:
 
 It does not show:
 
-- **That pqassay ran unmodified.** The signer is the repository's workflow,
-  not pqassay. Anyone who can change that workflow can make it sign
-  whatever it likes, for example by replacing the action with a script that
-  writes a passing result. Pin `--signer-workflow` to a workflow file on a
-  protected branch, require reviews for changes to `.github/workflows/`,
-  and check that the predicate's `tool_repository` and `tool_ref` name a
-  pqassay release. (A reusable workflow published by pqassay, so that the
-  certificate names pqassay's own workflow, would close this gap; it is not
-  implemented yet.)
+- **That pqassay ran unmodified, when you use the action directly.** The
+  signer is then the repository's own workflow, so anyone who can change
+  that workflow can make it sign whatever it likes, for example by
+  replacing the action with a script that writes a passing result. Use the
+  reusable workflow (below) to close this gap; otherwise pin
+  `--signer-workflow` to a workflow file on a protected branch and require
+  reviews for changes to `.github/workflows/`.
 - **Which pull request code was tested in secure mode.** With
   `pull_request_target` the run, and so the certificate, belongs to the
   base branch commit; the pull request's code is the `source` checkout.

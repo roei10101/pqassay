@@ -16,6 +16,10 @@ section of a version as its release notes, so every release needs one.
   `attestation.sigstore.json`. `checks/attestation.py verify` checks
   integrity, the signed statement and, with `gh`, the signature, offline
   with `--trusted-root`. Trust model in `docs/signed-evidence.md`.
+- Reusable workflow `.github/workflows/pqassay.yml`: runs the gate with
+  pqassay's own steps (secure mode on `pull_request_target`) and signs the
+  pack, so the signing certificate names pqassay's workflow rather than the
+  caller's, and a verifier can require it with `--signer-workflow`.
 
 - docs/ai-agents.md: gating post-quantum migrations written by AI coding
   agents (required check in secure mode, CODEOWNERS on the gate, an
