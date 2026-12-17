@@ -94,6 +94,12 @@ First public version. Everything below is tested by an example in
   SSH methods and signatures negotiated, offered or accepted, with their
   post-quantum security category and the check and peer that saw each one.
   Every example's CBOM is validated against the official schema in CI.
+- Evidence pack for auditors (`--evidence-out`, action inputs `evidence`,
+  `evidence-artifact-name` and `evidence-retention-days`, output
+  `evidence-path`): an evidence record with the commit, workflow run, pqassay
+  version, every check, the peers and their image digests, the observed
+  cryptographic inventory and the run's limits, next to the result, report,
+  CBOM and run metadata, with SHA-256 checksums.
 - Versioned JSON result (`schema/result.schema.json`) and a JSON Schema for
   `pqassay.yml` for editor completion; duplicate and misspelled keys are
   errors.
