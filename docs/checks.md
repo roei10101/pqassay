@@ -284,7 +284,8 @@ or SSH key exchange configuration.
   2025.89 and 2020.81 (both roles) and PuTTY 0.83, of the libssh peer, and the peer matrix decision logic.
 - Known-answer test logic (expected values, rejections, missing and
   unsupported answers) and the checksum pinning of the vector files.
-- End-to-end runs of every example against OpenSSL 3.5.5 (Ubuntu 26.04),
+- End-to-end runs of every example against OpenSSL 3.5.10 (built from the
+  upstream release),
   OpenSSL 3.0.2 (Ubuntu 22.04), the peer matrix (Go 1.27.5, rustls 0.23.49,
   Java 27.0.1, Java 21.0.13, BoringSSL 7ed38a89a1a4), and OpenSSH 10.2p1,
   9.6p1 and 8.9p1 (Ubuntu 26.04, 24.04, 22.04), Go `x/crypto/ssh` v0.62.0
@@ -305,8 +306,6 @@ or SSH key exchange configuration.
   OpenSSH, Go `x/crypto/ssh`, Dropbear, PuTTY (client only) and libssh as
   reference implementations.
 - For TLS 1.2 handshakes in the client role, the group is not reported.
-- The reference peer is the Ubuntu 26.04 OpenSSL package, not a build from an
-  upstream release.
 - In simple mode, pull requests from forks get a comment only through the
   fork comment workflow, and that comment shows results without the
   explanations. Neither secure mode nor the fork comment workflow has been

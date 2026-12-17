@@ -474,6 +474,38 @@ class ReferenceTagTest(unittest.TestCase):
         self.assertEqual(java21.rsplit(":", 1)[1], java27.rsplit(":", 1)[1])
 
 
+class OpensslVersionTest(unittest.TestCase):
+    """openssl_version adds the upstream tag label of source-built images."""
+
+    def version(self, label: str, inspect_rc: int = 0) -> str:
+        import subprocess
+        from unittest import mock
+
+        def fake_docker(*args, **kwargs):
+            if args[0] == "run":
+                return subprocess.CompletedProcess(args, 0, "OpenSSL 3.5.10 1 Dec 2026\n", "")
+            return subprocess.CompletedProcess(args, inspect_rc, label + "\n", "")
+        with mock.patch.object(pqlitmus, "docker", fake_docker):
+            return pqlitmus.openssl_version("img")
+
+    def test_source_build_names_its_tag(self):
+        self.assertEqual(self.version("openssl-3.5.10"),
+                         "OpenSSL 3.5.10 1 Dec 2026 (built from upstream tag openssl-3.5.10)")
+
+    def test_package_build_has_no_tag(self):
+        self.assertEqual(self.version("<no value>"), "OpenSSL 3.5.10 1 Dec 2026")
+        self.assertEqual(self.version("", inspect_rc=1), "OpenSSL 3.5.10 1 Dec 2026")
+
+    def test_reference_dockerfile_pins_version_and_checksum(self):
+        import re
+        text = (pqlitmus.REPO_ROOT / "reference" / "openssl-3.5" / "Dockerfile").read_text()
+        self.assertRegex(text, r"(?m)^ARG OPENSSL_VERSION=3\.5\.\d+$")
+        self.assertRegex(text, r"(?m)^ARG OPENSSL_SHA256=[0-9a-f]{64}$")
+        self.assertIn("ADD --checksum=sha256:${OPENSSL_SHA256}", text)
+        self.assertIn(f'{pqlitmus.UPSTREAM_TAG_LABEL}="openssl-${{OPENSSL_VERSION}}"', text)
+        self.assertTrue(re.search(r"enable-ssl-trace", text))
+
+
 class CompareBaseTest(unittest.TestCase):
     @staticmethod
     def result(**statuses):
@@ -953,3 +985,36 @@ class PolicyGroupTest(unittest.TestCase):
         check = pqlitmus.check_peer(profile, probe, self.REQ)
         self.assertEqual(check.status, "pass")
         self.assertIn("the group the policy requires", check.summary)
+
+
+class HybridShareValidationTest(unittest.TestCase):
+    def answers(self, bad="alert", short="alert", valid=None):
+        def a(resp):
+            if resp == "alert":
+                return {"response": "alert", "alert": "illegal_parameter"}
+            if resp == "server_hello":
+                return {"response": "server_hello", "group": "X25519MLKEM768"}
+            return {"response": resp}
+        return {"valid": valid or a("server_hello"), "bad-coefficient": a(bad), "short": a(short)}
+
+    def check(self, answers, strict=False):
+        probe = pqlitmus.Probe(peer="go-hybrid-share", peer_args=[])
+        return pqlitmus.check_hybrid_share_validation(probe, answers, strict)
+
+    def test_rejected(self):
+        c = self.check(self.answers())
+        self.assertEqual(c.status, "pass")
+        self.assertIn("bad-coefficient: alert illegal_parameter", c.summary)
+        self.assertEqual(self.check(self.answers(bad="closed")).status, "pass")
+
+    def test_accepted_short_share_warns_or_fails_with_strict(self):
+        c = self.check(self.answers(short="server_hello"))
+        self.assertEqual(c.status, "warn")
+        self.assertIn("(short)", c.summary)
+        self.assertIn("one byte too short", c.details)
+        self.assertEqual(self.check(self.answers(short="server_hello"), strict=True).status, "fail")
+
+    def test_inconclusive_without_a_working_control(self):
+        c = self.check(self.answers(valid={"response": "alert", "alert": "decode_error"}))
+        self.assertEqual(c.status, "warn")
+        self.assertIn("Inconclusive", c.summary)
