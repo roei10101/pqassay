@@ -328,6 +328,20 @@ class ImageBumpTest(unittest.TestCase):
         self.assertIsNone(f("php", "8.5-apache"))
         self.assertIsNone(f("x", "notbookwormish"))
 
+    def test_temurin_25(self):
+        f = image_bump.temurin_25
+        self.assertEqual(f("eclipse-temurin", "21.0.13.1_2-jre"), "25-jre")
+        self.assertEqual(f("eclipse-temurin", "25.0.1_8-jdk-noble"), "25-jdk-noble")
+        self.assertEqual(f("eclipse-temurin", "17"), "25")
+        self.assertIsNone(f("eclipse-temurin", "25.0.5.1_2-jre"))
+        self.assertIsNone(f("eclipse-temurin", "27.0.1.1_4-jdk"))
+        self.assertIsNone(f("eclipse-temurin", "latest"))
+        self.assertEqual(f("maven", "3.10.3-eclipse-temurin-21"), "3.10.3-eclipse-temurin-25")
+        self.assertEqual(f("gradle", "9.1-jdk21"), "9.1-jdk25")
+        # A build stage's JDK is left alone: only the final stage runs.
+        self.assertIsNone(f("maven", "3.10.3-eclipse-temurin-21", False))
+        self.assertIsNone(f("maven", "3.10.3-eclipse-temurin-27"))
+
     def test_from_lines(self):
         lines = ["ARG REG=mirror.gcr.io/library",
                  f"FROM --platform=linux/amd64 ${{REG}}/php:8.5-bookworm@{self.PINNED} AS base",
