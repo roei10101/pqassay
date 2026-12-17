@@ -22,6 +22,7 @@ Application as a server:
 | Classic fallback | OpenSSL 3.0 client (no PQC) | TLS 1.3 handshake completes with a classical group |
 | No downgrade | OpenSSL 3.5 client, default settings | the negotiated group is `X25519MLKEM768` |
 | Key-share preference (warning; failure with `strict: true`) | OpenSSL 3.5 client listing `X25519` first but supporting `X25519MLKEM768` | the server still selects `X25519MLKEM768` |
+| Rejects invalid hybrid key shares (warning; failure with `strict: true`; only if interoperability passes) | hand-built ClientHellos offering only `X25519MLKEM768`: a valid share (control), an ML-KEM key with a coefficient of 4095, and a share one byte short | the server answers both invalid shares with an alert |
 
 When the interoperability check fails, pqlitmus also offers each other
 post-quantum group OpenSSL 3.5 implements (`SecP256r1MLKEM768`,
@@ -89,6 +90,7 @@ server is also tested against these clients, one report row each:
 | Go `crypto/tls`, default settings | Go 1.27.5 | `X25519MLKEM768` over TLS 1.3 | hybrid by default since Go 1.24; much API and service traffic is Go |
 | Go `crypto/tls`, `GODEBUG=tlsmlkem=0` | Go 1.27.5 | a classical group over TLS 1.3 | a Go program that has not migrated; Go implements only X25519 and P-256/384/521 and sends a P-384 key share first |
 | Go `crypto/tls`, `secp256r1:secp384r1` only | Go 1.27.5 | a classical group over TLS 1.3 | clients in FIPS mode and many embedded stacks offer only NIST curves (X25519 was not FIPS-approved before SP 800-186), so a server whose only classical group is X25519 locks them out |
+| Go `crypto/tls`, ClientHello sent as two TCP segments (200 bytes, then the rest after 200 ms) | Go 1.27.5 | `X25519MLKEM768` over TLS 1.3 | a hybrid ClientHello is about 1.2 to 1.6 KB, so on real networks it can arrive in several reads; a server or middlebox that expects it in one read breaks only for post-quantum clients |
 | rustls, default settings (aws-lc-rs) | rustls 0.23.49 | `X25519MLKEM768` over TLS 1.3 | sends a key share for the hybrid group only, so the server's HelloRetryRequest path is exercised |
 | rustls, `X25519:secp256r1:secp384r1` | rustls 0.23.49 | a classical group over TLS 1.3 | a rustls program that has not migrated; no X448 or ffdhe groups |
 | Java (SunJSSE), default settings | Java 27.0.1 | `X25519MLKEM768` over TLS 1.3 | hybrid first by default since Java 27 (JEP 527) |
@@ -133,11 +135,39 @@ Application as a client:
 | Interoperability | OpenSSL 3.5 server accepting only `X25519MLKEM768` | the client completes a TLS 1.3 handshake with `X25519MLKEM768` |
 | Classic fallback | OpenSSL 3.0 server (no PQC) | the client completes a TLS 1.3 handshake with a classical group |
 | Prefers the hybrid group | OpenSSL 3.5 server supporting both, following the client's preference | the negotiated group is `X25519MLKEM768` |
+| Rejects invalid hybrid key shares (warning; failure with `strict: true`) | hand-built ServerHellos selecting `X25519MLKEM768`: a valid share (control), a share one byte short, and an all-zero X25519 key | the client aborts after both invalid shares |
+| No classical retry (warning; failure with `strict: true`) | the same ServerHellos | after rejecting an invalid share, the client does not connect again without offering `X25519MLKEM768` |
 
 For the client role, the group and the completion of the handshake are read
 from the reference server's protocol trace (`openssl s_server -trace`). The
 client's exit code must agree with it: a client that exits 0 without a
 completed handshake fails, so swallowed errors are caught.
+
+### Invalid hybrid key shares
+
+Real peers never send an invalid share, so these probes are built byte by
+byte (`reference/go-tls/hybridshare.go` and `servershare.go`). RFC 8446
+(sections 4.2.8 and 7.4.2) and the hybrid ML-KEM specification require the
+receiver to abort with an alert; FIPS 203 (section 7.2) requires the check
+on the ML-KEM encapsulation key. A valid share is sent first as a control:
+if the application rejects that too, the result is inconclusive (a warning)
+rather than a pass or a failure.
+
+- Server role: the server gets an encapsulation key with one coefficient
+  of 4095 and a share of 1215 instead of 1216 bytes. OpenSSL 3.5, Go 1.27
+  and BoringSSL answer both with `illegal_parameter`. Java 27.0.1
+  (SunJSSE) rejects the bad coefficient but answers the short share with a
+  ServerHello for `X25519MLKEM768`, so the Java server example warns.
+- Client role: the client gets a ciphertext of 1119 instead of 1120 bytes
+  and an all-zero X25519 key, which makes the X25519 shared secret all
+  zeros. OpenSSL 3.5, Go 1.27, Java 27, BoringSSL and wolfSSL 5.9.4 all
+  abort. These checks run only when the client's first ClientHello carries
+  an `X25519MLKEM768` key share; a client that lists `X25519` first sends no
+  hybrid share and the checks are left out.
+- Classical retry (client role): if the client rejects the invalid share
+  and then connects again offering only classical groups, anyone on the
+  network path can get a classical key exchange by breaking the first
+  handshake. Retrying with `X25519MLKEM768` still offered is fine.
 
 Application as an SSH server:
 
