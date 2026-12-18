@@ -25,6 +25,7 @@ Application as a server:
 | Rejects invalid hybrid key shares (warning; failure with `strict: true`; only if interoperability passes) | hand-built ClientHellos offering only `X25519MLKEM768`: a valid share (control), an ML-KEM key with a coefficient of 4095, and a share one byte short | the server answers both invalid shares with an alert |
 | Fresh key exchange on every connection (warning; failure with `strict: true`; only if interoperability passes) | two OpenSSL 3.5 connections: the second resumes the first's session ticket and also allows resumption without a key exchange (`psk_ke`) | a resumed connection still runs a key exchange, and the server's ephemeral X25519 share differs between the connections |
 | Proxy forwarding (only with an `upstream:` section, see [Behind a reverse proxy](#behind-a-reverse-proxy-optional)) | OpenSSL 3.5 client offering only `X25519MLKEM768`, sending one HTTP/1.1 request | the proxy answers with something other than a gateway error (502, 503, 504) |
+| Proxy upstream group (only with `upstream:`; warning, failure with `strict: true`) | OpenSSL 3.5 server with default groups in the application's place | the proxy's ClientHello to the application offers a post-quantum group |
 
 When the interoperability check fails, pqassay also offers each other
 post-quantum group OpenSSL 3.5 implements (`SecP256r1MLKEM768`,
@@ -209,6 +210,17 @@ from the reference server's protocol trace (`openssl s_server -trace`). The
 client's exit code must agree with it: a client that exits 0 without a
 completed handshake fails, so swallowed errors are caught.
 
+A HelloRetryRequest is named in the result in both roles: a check that passes
+only after one says "after a HelloRetryRequest (one extra round trip)" and
+explains why the first ClientHello was not enough. The client-role hybrid
+preference check also tells two causes of a classical result apart: a group
+list with a classical group first, and a list with `X25519MLKEM768` first
+whose first ClientHello still carries only a classical key share (OpenSSL
+`X25519MLKEM768:*X25519:P-256`). Servers that follow the client's order and
+avoid the extra round trip, such as an OpenSSL server with one tuple or a
+Java 27 server, accept that classical share (example:
+`client-broken-classical-keyshare`).
+
 ### Session resumption and key share freshness
 
 The other checks each make one connection. This one makes two from one
@@ -309,9 +321,29 @@ hybrid TLS 1.3 handshake through it:
   handshake.
 
 The request is plain HTTP/1.1, so proxies for other protocols (gRPC, raw TCP)
-are not supported yet. The check does not look at which group the proxy and
-the application agree on, only whether the request gets through. Examples:
-`proxy-good` and `proxy-broken-upstream-groups`.
+are not supported yet.
+
+`server.proxy-forwarding` only shows that requests get through. To see what
+the proxy itself offers on the second leg, pqassay then starts the proxy a
+second time, with an OpenSSL 3.5 `s_server -trace` (default groups,
+`X25519MLKEM768` preferred) in the application's place under the same name
+and port, and sends one more request. `server.proxy-upstream-group` reads the
+proxy's ClientHello from the trace:
+
+- **Pass**: the proxy offered a post-quantum group (the report names it and
+  the group they agreed on).
+- **Warning** (failure with `strict: true`): it offered only classical
+  groups, so traffic behind the proxy can be recorded now and decrypted
+  later; or it sent plain HTTP instead of TLS, which can be fine when the
+  proxy and the application share a host or a trusted network.
+- **Warning, also with `strict: true`**: no connection reached the reference
+  server, so there is nothing to judge (for example `path` is routed
+  elsewhere).
+
+The reference server's certificate is a throwaway one for `host`: a proxy
+that verifies its upstream's certificate rejects it, but its ClientHello,
+and so the result, comes before that. Examples: `proxy-good`,
+`proxy-broken-upstream-groups` and `proxy-weak-upstream-classical`.
 
 ### STARTTLS servers (optional)
 
@@ -529,8 +561,17 @@ client that offers only `X25519MLKEM768` must fail. If any control gives
 another answer, the run stops as inconclusive (`overall: error`, the error
 starts with `inconclusive:` and lists the controls that failed) instead of
 passing or failing the application. The report lists the controls under "How
-this was tested". The servers that test the application as a client are not
-controlled yet.
+this was tested".
+
+The servers that test the application as a client (the interoperability,
+fallback and hybrid preference servers, and every server of the peer matrix)
+are controlled the same way. Two OpenSSL clients connect to each of them: an
+OpenSSL 3.5 client that offers only `X25519MLKEM768`, which must get it from
+every server that supports it and fail elsewhere, and an OpenSSL 3.0 client,
+which must get a classical group from every server that accepts one. What
+the server reports about each connection is read exactly as it is read for
+the application, and must agree both with the known answer and with what the
+control client itself saw.
 
 Tests of pqassay itself:
 

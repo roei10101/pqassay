@@ -105,7 +105,18 @@ class ParseServerTraceTest(unittest.TestCase):
     def test_hybrid_after_hello_retry_request_is_one_handshake(self):
         self.assertEqual(self.parse("s_server-3.5-hybrid-after-hrr.txt"),
                          [{"group": "X25519MLKEM768", "tls13": True, "completed": True,
-                           "offered": ["X25519", "X25519MLKEM768"]}])
+                           "offered": ["X25519", "X25519MLKEM768"],
+                           "hello_retry_request": True}])
+
+    def test_hello_retry_request_reaches_the_client_probe(self):
+        p = pqassay.Probe(peer="reference", peer_args=[], role="client")
+        pqassay.fill_client_probe(
+            p, (FIXTURES / "s_server-3.5-hybrid-after-hrr.txt").read_text(), 0, "")
+        self.assertTrue(p.hello_retry_request)
+        p = pqassay.Probe(peer="legacy", peer_args=[], role="client")
+        pqassay.fill_client_probe(
+            p, (FIXTURES / "s_server-3.0-classic-ok.txt").read_text(), 0, "")
+        self.assertFalse(p.hello_retry_request)
 
     def test_classical_on_3_0(self):
         self.assertEqual(self.parse("s_server-3.0-classic-ok.txt"),
@@ -165,6 +176,19 @@ class ParseServerTraceTest(unittest.TestCase):
         self.assertIn("does not offer X25519MLKEM768", check.summary)
         p.offered_groups = ["X25519", "X25519MLKEM768"]
         self.assertIn("both sides support", pqassay.check_client_downgrade(p).summary)
+        self.assertIn("lists a classical group before",
+                      pqassay.check_client_downgrade(p).details)
+
+    def test_client_downgrade_names_a_classical_key_share(self):
+        # Hybrid first in supported_groups, classical result without a
+        # HelloRetryRequest: the first ClientHello had only a classical share.
+        p = pqassay.Probe(peer="reference", peer_args=[], role="client", handshake_ok=True,
+                           protocol="TLSv1.3", group="X25519", app_exit=0,
+                           offered_groups=["X25519MLKEM768", "X25519", "secp256r1"])
+        check = pqassay.check_client_downgrade(p)
+        self.assertEqual(check.status, "fail")
+        self.assertIn("key share only for a classical group", check.details)
+        self.assertNotIn("lists a classical group before", check.details)
 
     def test_exit_code_alone_is_not_trusted(self):
         p = pqassay.Probe(peer="legacy", peer_args=[], role="client")
@@ -1414,6 +1438,38 @@ class PolicyGroupTest(unittest.TestCase):
         self.assertIn("the group the policy requires", check.summary)
 
 
+SERVER_PEER_PROFILES_BY_ID = {prof.id: prof for prof in pqassay.SERVER_PEER_PROFILES}
+
+
+class HelloRetryRequestNamingTest(unittest.TestCase):
+    """A result reached only after a HelloRetryRequest says so."""
+
+    def hrr_probe(self, role):
+        p = ok_probe("X25519MLKEM768", role=role, app_exit=0 if role == "client" else None)
+        p.hello_retry_request = True
+        return p
+
+    def test_client_interop_and_downgrade_name_the_extra_round_trip(self):
+        for check_fn in (pqassay.check_client_interop, pqassay.check_client_downgrade):
+            check = check_fn(self.hrr_probe("client"))
+            self.assertEqual(check.status, "pass")
+            self.assertIn("after a HelloRetryRequest (one extra round trip)", check.summary)
+            self.assertIn("RFC 8446, section 4.1.4", check.details)
+            plain = check_fn(ok_probe("X25519MLKEM768", role="client", app_exit=0))
+            self.assertNotIn("HelloRetryRequest", plain.summary)
+            self.assertEqual(plain.details, "")
+
+    def test_peer_matrix_names_the_extra_round_trip_per_role(self):
+        server = pqassay.check_peer(SERVER_PEER_PROFILES_BY_ID["go-default"],
+                                    self.hrr_probe("server"))
+        client = pqassay.check_peer(CLIENT_PROFILES["go-default"], self.hrr_probe("client"))
+        for check in (server, client):
+            self.assertEqual(check.status, "pass")
+            self.assertIn("after a HelloRetryRequest (one extra round trip)", check.summary)
+        self.assertIn("first group tuple", server.details)
+        self.assertIn("first ClientHello", client.details)
+
+
 class HybridShareValidationTest(unittest.TestCase):
     def answers(self, bad="alert", short="alert", valid=None):
         def a(resp):
@@ -1619,7 +1675,8 @@ class RunDeadlineTest(unittest.TestCase):
             # A docker CLI whose builds hang and whose clean-up calls are logged.
             fake = tmp / "docker"
             fake.write_text('#!/bin/sh\necho "$@" >> "$(dirname "$0")/calls"\n'
-                            'case "$1" in rm|network) exit 0 ;; esac\nexec sleep 30\n')
+                            'case "$1" in rm|network) exit 0 ;; version) echo 29.0; exit 0 ;; esac\n'
+                            'exec sleep 30\n')
             fake.chmod(0o755)
             env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}")
             env.pop("GITHUB_STEP_SUMMARY", None)
@@ -1635,6 +1692,38 @@ class RunDeadlineTest(unittest.TestCase):
             self.assertEqual(result["overall"], "error")
             self.assertIn("did not finish within 0.02 minutes", result["error"])
             self.assertIn("did not finish", proc.stdout)
+
+
+class DockerPreflightTest(unittest.TestCase):
+    def run_with(self, outcome):
+        import subprocess
+        from unittest import mock
+
+        def fake_run(cmd, **kwargs):
+            if isinstance(outcome, Exception):
+                raise outcome
+            return subprocess.CompletedProcess(cmd, outcome[0], outcome[1], outcome[2])
+        with mock.patch.object(pqassay.subprocess, "run", fake_run):
+            pqassay.check_docker()
+
+    def test_a_running_daemon_passes(self):
+        self.run_with((0, "29.0.1\n", ""))
+
+    def test_no_cli(self):
+        with self.assertRaisesRegex(pqassay.InfraError, "Docker is not installed"):
+            self.run_with(FileNotFoundError("docker"))
+
+    def test_daemon_not_running(self):
+        stderr = ("Client: Docker Engine\nCannot connect to the Docker daemon at "
+                  "unix:///var/run/docker.sock. Is the docker daemon running?\n")
+        with self.assertRaisesRegex(pqassay.InfraError,
+                                    "cannot reach the Docker daemon.*Is the docker daemon running"):
+            self.run_with((1, "", stderr))
+
+    def test_daemon_hangs(self):
+        import subprocess
+        with self.assertRaisesRegex(pqassay.InfraError, "did not answer"):
+            self.run_with(subprocess.TimeoutExpired("docker", 30))
 
 
 class ToolVersionTest(unittest.TestCase):
@@ -1928,6 +2017,51 @@ class ProxyForwardingTest(unittest.TestCase):
         self.assertEqual(pqassay.upstream_log_lines("\n".join(lines)), lines[-3:])
         self.assertEqual(pqassay.upstream_log_lines("nothing relevant"), [])
         self.assertTrue(pqassay.upstream_log_lines("upstream " + "x" * 1000)[0].endswith(" ..."))
+
+
+class ProxyUpstreamGroupTest(unittest.TestCase):
+    """server.proxy-upstream-group, from s_server traces recorded behind nginx
+    (examples/proxy-*): what the proxy offers the application."""
+
+    upstream = ProxyForwardingTest.upstream
+    config = ProxyForwardingTest.config
+    server = ProxyForwardingTest.server
+
+    def check(self, fixture, strict=False):
+        trace = (FIXTURES / fixture).read_text() if fixture else ""
+        return pqassay.check_proxy_upstream_group(trace, self.upstream(), strict)
+
+    def test_hybrid_upstream_passes(self):
+        c = self.check("s_server-3.5-proxy-upstream-hybrid.txt")
+        self.assertEqual((c.id, c.status), ("server.proxy-upstream-group", "pass"))
+        self.assertIn("offered X25519MLKEM768", c.summary)
+        self.assertIn("agreed on X25519MLKEM768", c.summary)
+        self.assertEqual(c.probe["offered_groups"][:2], ["X25519MLKEM768", "X25519"])
+        self.assertEqual(c.probe["role"], "client")
+
+    def test_classical_upstream_warns_and_fails_when_strict(self):
+        c = self.check("s_server-3.5-proxy-upstream-classical.txt")
+        self.assertEqual(c.status, "warn")
+        self.assertIn("only classical groups", c.summary)
+        self.assertIn("X25519 and secp256r1", c.summary)
+        self.assertEqual(c.probe["group"], "X25519")
+        self.assertEqual(self.check("s_server-3.5-proxy-upstream-classical.txt",
+                                    strict=True).status, "fail")
+
+    def test_plain_http_upstream_is_named(self):
+        c = self.check("s_server-3.5-proxy-upstream-plain-http.txt")
+        self.assertEqual(c.status, "warn")
+        self.assertIn("plain HTTP", c.summary)
+        self.assertTrue(c.probe["errors"])
+        self.assertEqual(self.check("s_server-3.5-proxy-upstream-plain-http.txt",
+                                    strict=True).status, "fail")
+
+    def test_no_connection_is_a_warning_even_when_strict(self):
+        # Nothing to judge: the proxy never connected upstream.
+        for strict in (False, True):
+            c = self.check(None, strict)
+            self.assertEqual(c.status, "warn")
+            self.assertIn("did not open a connection", c.summary)
 
 
 class HandshakeSizeComparisonTest(unittest.TestCase):
