@@ -44,6 +44,8 @@ jobs:
             echo "::error::CHANGELOG.md has no '## [$version] - YYYY-MM-DD' section"
             exit 1
           fi
+          # Every changelog fragment must be in that section already.
+          python3 tools/changelog.py check --released || exit 1
           # TOOL_VERSION, the README and the docs must name this version,
           # or users are told to run an older one.
           python3 tools/check_version.py "$version" || exit 1
@@ -65,6 +67,13 @@ jobs:
   self-test:
     needs: verify
     uses: ./.github/workflows/self-test.yml
+    # A called workflow gets at most what its caller grants, and GitHub refuses
+    # to start the run at all if one of its jobs asks for more (v0.1.2 did not
+    # start). self-test's code scanning job declares security-events: write; it
+    # is skipped on tags, but the permission must still be granted.
+    permissions:
+      contents: read
+      security-events: write
 
   release:
     needs: [verify, self-test]
