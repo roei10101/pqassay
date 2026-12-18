@@ -1930,6 +1930,51 @@ class ProxyForwardingTest(unittest.TestCase):
         self.assertTrue(pqassay.upstream_log_lines("upstream " + "x" * 1000)[0].endswith(" ..."))
 
 
+class ProxyUpstreamGroupTest(unittest.TestCase):
+    """server.proxy-upstream-group, from s_server traces recorded behind nginx
+    (examples/proxy-*): what the proxy offers the application."""
+
+    upstream = ProxyForwardingTest.upstream
+    config = ProxyForwardingTest.config
+    server = ProxyForwardingTest.server
+
+    def check(self, fixture, strict=False):
+        trace = (FIXTURES / fixture).read_text() if fixture else ""
+        return pqassay.check_proxy_upstream_group(trace, self.upstream(), strict)
+
+    def test_hybrid_upstream_passes(self):
+        c = self.check("s_server-3.5-proxy-upstream-hybrid.txt")
+        self.assertEqual((c.id, c.status), ("server.proxy-upstream-group", "pass"))
+        self.assertIn("offered X25519MLKEM768", c.summary)
+        self.assertIn("agreed on X25519MLKEM768", c.summary)
+        self.assertEqual(c.probe["offered_groups"][:2], ["X25519MLKEM768", "X25519"])
+        self.assertEqual(c.probe["role"], "client")
+
+    def test_classical_upstream_warns_and_fails_when_strict(self):
+        c = self.check("s_server-3.5-proxy-upstream-classical.txt")
+        self.assertEqual(c.status, "warn")
+        self.assertIn("only classical groups", c.summary)
+        self.assertIn("X25519 and secp256r1", c.summary)
+        self.assertEqual(c.probe["group"], "X25519")
+        self.assertEqual(self.check("s_server-3.5-proxy-upstream-classical.txt",
+                                    strict=True).status, "fail")
+
+    def test_plain_http_upstream_is_named(self):
+        c = self.check("s_server-3.5-proxy-upstream-plain-http.txt")
+        self.assertEqual(c.status, "warn")
+        self.assertIn("plain HTTP", c.summary)
+        self.assertTrue(c.probe["errors"])
+        self.assertEqual(self.check("s_server-3.5-proxy-upstream-plain-http.txt",
+                                    strict=True).status, "fail")
+
+    def test_no_connection_is_a_warning_even_when_strict(self):
+        # Nothing to judge: the proxy never connected upstream.
+        for strict in (False, True):
+            c = self.check(None, strict)
+            self.assertEqual(c.status, "warn")
+            self.assertIn("did not open a connection", c.summary)
+
+
 class HandshakeSizeComparisonTest(unittest.TestCase):
     def result(self, size):
         probe = {"peer": "reference", "role": "server", "handshake_ok": True,

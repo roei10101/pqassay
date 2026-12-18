@@ -2674,7 +2674,110 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
         docker("rm", "--force", app, *([behind] if upstream is not None else []),
                check=False)
         docker("network", "rm", network, check=False)
+    if upstream is not None:
+        trace = run_proxy_upstream_probe(role, upstream, ref_image, app_image)
+        checks.append(check_proxy_upstream_group(trace, upstream, strict))
     return checks, log_text
+
+
+def run_proxy_upstream_probe(role: RoleConfig, upstream: UpstreamConfig, ref_image: str,
+                             proxy_image: str) -> str:
+    """The proxy again, this time with OpenSSL 3.5 `s_server -trace` in the
+    application's place, under the same name and port. One request through
+    the proxy makes it connect upstream; returns the reference server's trace,
+    which shows what the proxy offered (or that it did not speak TLS)."""
+    run_id = uuid.uuid4().hex[:12]
+    # A network of its own: Docker's DNS could otherwise still resolve the
+    # upstream name to the application's removed container for a moment.
+    network = f"pqassay-{run_id}"
+    proxy, reference = f"pqassay-app-{run_id}", f"pqassay-upstream-{run_id}"
+    with tempfile.TemporaryDirectory(prefix="pqassay-") as tmp:
+        server_dir, ca_dir = Path(tmp) / "server", Path(tmp) / "ca"
+        server_dir.mkdir()
+        ca_dir.mkdir()
+        make_server_certificate(ref_image, server_dir, ca_dir, host=upstream.host)
+        docker("network", "create", "--internal", network)
+        try:
+            docker("run", "--detach", "--name", reference, "--network", network,
+                   "--network-alias", upstream.host, "--cap-drop", "ALL",
+                   "--security-opt", "no-new-privileges",
+                   "--volume", f"{server_dir}:/pqassay:ro",
+                   # Unbuffered, so the whole trace reaches the logs.
+                   "--entrypoint", "stdbuf", ref_image, "-o0", "-e0", "openssl",
+                   "s_server", "-accept", str(upstream.role.port), "-www", "-trace",
+                   "-cert", "/pqassay/cert.pem", "-key", "/pqassay/key.pem", timeout=60)
+            wait_for_listening_server(reference)
+            docker("run", "--detach", "--name", proxy, "--network", network,
+                   "--network-alias", "app-under-test", *_hardened_run_args(), proxy_image,
+                   timeout=120)
+            wait_until_ready(network, ref_image, proxy, "app-under-test", role.port,
+                             role.startup_timeout)
+            run_forwarding_probe(network, ref_image, "app-under-test", role.port,
+                                 upstream.path)
+            logs = docker("logs", reference, check=False)
+            return logs.stdout + logs.stderr
+        finally:
+            docker("rm", "--force", proxy, reference, check=False)
+            docker("network", "rm", network, check=False)
+
+
+def check_proxy_upstream_group(trace: str, upstream: UpstreamConfig,
+                               strict: bool = False) -> CheckResult:
+    title = "Server: Proxy uses a post-quantum group towards the application"
+    target = f"{upstream.host}:{upstream.role.port}"
+    handshakes = parse_server_trace(trace)
+    offered = handshakes[0]["offered"] if handshakes else []
+    negotiated = handshakes[0]["group"] if handshakes else None
+    first = handshakes[0] if handshakes else {}
+    # On this leg the proxy is the TLS client, so the probe is a client one.
+    p = Probe(peer="reference", peer_args=[], role="client",
+              handshake_ok=bool(first.get("completed")), group=negotiated,
+              protocol=("TLSv1.3" if first.get("tls13") else first.get("version")),
+              offered_groups=offered,
+              peer_desc="OpenSSL 3.5 `s_server -trace` in place of the application",
+              raw_tail="\n".join(trace.strip().splitlines()[-25:]))
+    p.errors = [line.strip() for line in trace.splitlines() if ":error:" in line]
+    probe = asdict(p)
+    weak = "fail" if strict else "warn"
+    severity = ("This repository sets 'strict: true' in pqassay.yml, so this is a failure."
+                if strict else "Requests still work, so this is a warning; set 'strict: true' "
+                "in pqassay.yml to treat it as a failure.")
+    how = (f"pqassay started the proxy again with an OpenSSL 3.5 server in place of the "
+           f"application ({target}, default groups, {HYBRID_GROUP} preferred) and sent one "
+           "request through it.")
+    if any(_is_pq(g) for g in offered):
+        got = f"; they agreed on {negotiated}" if negotiated else ""
+        return CheckResult(
+            "server.proxy-upstream-group", title, "pass",
+            f"The proxy offered {_join([g for g in offered if _is_pq(g)])} to the "
+            f"application{got}.", how, probe)
+    if offered:
+        return CheckResult(
+            "server.proxy-upstream-group", title, weak,
+            f"The proxy offered only classical groups to the application "
+            f"({_join(offered)}), so the connection behind it has no post-quantum key "
+            "exchange.",
+            how + " Its ClientHello listed no post-quantum group: traffic between the "
+            "proxy and the application can be recorded now and decrypted later, even "
+            "though clients reach the proxy with the hybrid group. Look at the proxy's "
+            "upstream TLS settings (nginx proxy_ssl_conf_command Groups, HAProxy curves "
+            "on the server line, Envoy upstream ecdh_curves) and at the TLS library it "
+            "uses. " + severity, probe)
+    if re.search(r":http request:", trace):
+        return CheckResult(
+            "server.proxy-upstream-group", title, weak,
+            "The proxy sends requests to the application as plain HTTP, without TLS.",
+            how + " The server received an HTTP request instead of a TLS ClientHello. "
+            "That is common when the proxy and the application share a host or a "
+            "trusted network; otherwise the connection behind the proxy has no "
+            "protection at all, post-quantum or classical. " + severity, probe)
+    return CheckResult(
+        "server.proxy-upstream-group", title, "warn",
+        "The proxy did not open a connection to the application during the probe, so "
+        "its upstream groups are unknown.",
+        how + " The reference server received no ClientHello. The proxy may route this "
+        f"path ({upstream.path}) elsewhere, or reach the application under another "
+        "name than 'upstream.host'.", probe)
 
 
 # Status line of an HTTP/1.x response: s_client prints what it received
@@ -3097,7 +3200,8 @@ def run_client_share_probe(mode: str, app_image: str, ca_dir: Path) -> tuple[str
     return mode, data, app_exit, (output.stdout + output.stderr).strip()
 
 
-def make_server_certificate(ref_image: str, server_dir: Path, ca_dir: Path) -> None:
+def make_server_certificate(ref_image: str, server_dir: Path, ca_dir: Path,
+                            host: str = SERVER_HOST) -> None:
     """Create a throwaway P-256 CA and a server certificate it signed.
 
     The client trusts the CA (ca_dir/ca.pem); the reference servers use the
@@ -3121,7 +3225,7 @@ def make_server_certificate(ref_image: str, server_dir: Path, ca_dir: Path) -> N
         docker(*run_as, "req", "-x509", "-CA", "/ca/ca.pem", "-CAkey", "/ca/ca-key.pem",
                "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
                "-keyout", "/out/key.pem", "-out", "/out/cert.pem", "-days", "2",
-               "-subj", f"/CN={SERVER_HOST}", "-addext", f"subjectAltName=DNS:{SERVER_HOST}",
+               "-subj", f"/CN={host}", "-addext", f"subjectAltName=DNS:{host}",
                "-addext", "basicConstraints=critical,CA:FALSE",
                "-addext", "keyUsage=critical,digitalSignature",
                "-addext", "extendedKeyUsage=serverAuth", timeout=60)

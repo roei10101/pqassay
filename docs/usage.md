@@ -49,8 +49,10 @@ such as a JVM or one that loads data first. The checks themselves start only
 once the port accepts connections, so a higher value costs nothing when the
 server is quick.
 `upstream` (needs `server`) is the application behind a TLS-terminating
-reverse proxy; the server role then builds the proxy, and the check
-`server.proxy-forwarding` sends a request through it; see
+reverse proxy; the server role then builds the proxy, the check
+`server.proxy-forwarding` sends a request through it, and
+`server.proxy-upstream-group` reads which groups the proxy offers the
+application; see
 [Behind a reverse proxy](checks.md#behind-a-reverse-proxy-optional).
 `starttls` (TLS server role only) is for servers that do not speak TLS from
 the first byte but upgrade inside their own protocol; see
