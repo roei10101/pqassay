@@ -325,7 +325,7 @@ class ImageBumpTest(unittest.TestCase):
     def test_debian_trixie(self):
         f = image_bump.debian_trixie
         self.assertEqual(f("ruby", "4.0-slim-bookworm"), "4.0-slim-trixie")
-        self.assertEqual(f("node", "24-bookworm-slim"), "24-trixie-slim")
+        self.assertEqual(f("python", "3.15-slim-bookworm"), "3.15-slim-trixie")
         self.assertIsNone(f("php", "8.5-apache"))
         self.assertIsNone(f("x", "notbookwormish"))
         # OpenResty bundles its own OpenSSL; trixie would change nothing.
@@ -384,6 +384,18 @@ class ImageBumpTest(unittest.TestCase):
         self.assertIsNone(f("deno", "2.4.2"))
         self.assertIsNone(f("deno", "latest"))
         self.assertIsNone(f("node", "2.4.1"))
+
+    def test_node_lts(self):
+        f = image_bump.node_lts
+        self.assertEqual(f("node", "20-bookworm-slim"), "24-bookworm-slim")
+        self.assertEqual(f("node", "18.20.4-alpine3.20"), "24-alpine")
+        self.assertEqual(f("node", "20"), "24")
+        self.assertIsNone(f("node", "22-slim"))
+        self.assertIsNone(f("node", "lts-iron"))
+        # Node bundles OpenSSL: a newer Debian under it changes nothing.
+        self.assertIsNone(image_bump.debian_trixie("node", "24-bookworm-slim"))
+        [(_, template, new, _, _)] = image_bump.find_upgrades(["FROM node:20-bookworm-slim"])
+        self.assertEqual((template, new), ("image-node-lts", "FROM node:24-bookworm-slim"))
 
     def test_image_digest_is_the_hash_of_the_manifest_bytes(self):
         raw = b'{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json"}'

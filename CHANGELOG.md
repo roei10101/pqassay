@@ -7,8 +7,6 @@ section of a version as its release notes, so every release needs one.
 
 ## [Unreleased]
 
-## [0.1.2] - 2026-12-17
-
 ### Added
 
 - Known-answer controls before every TLS server run (server role and monitor
@@ -20,6 +18,41 @@ section of a version as its release notes, so every release needs one.
   known answer connect to every server that tests the application as a
   client, and the server's report must agree with the known answer and with
   the control client's own view.
+- STARTTLS servers: `starttls: postgres` in the `server:` section makes
+  every OpenSSL probe upgrade the connection first (PostgreSQL's
+  `SSLRequest`). The peer matrix, invalid key share probes and handshake
+  time budget are left out over STARTTLS, and the report's scope says so.
+  Examples `postgres-good`, `postgres-broken-groups` (PostgreSQL 18,
+  `ssl_groups`) and `postgres-broken-17` (PostgreSQL 17 takes a single
+  curve, so it cannot offer the hybrid group even on OpenSSL 3.5).
+- Verified fixes upgrade Node.js before 22 (bundled OpenSSL 3.0) to Node 24
+  LTS. New example `node-https-broken-node20`.
+
+### Changed
+
+- When a docker command times out (a stalled image build, for example), the
+  error now ends with the last 40 lines the command wrote, so it shows the
+  step that stalled. It used to say only that the command timed out.
+- When a client application never sends a ClientHello to the reference
+  server (it timed out or exited first), the client checks now say so,
+  instead of saying that it does not offer X25519MLKEM768. The result
+  records the count in `probe.client_hellos`.
+
+### Fixed
+
+- A client application that ran past the probe timeout kept running after
+  pqassay stopped waiting for it; its container is now removed.
+- Waiting for a server application to accept connections no longer aborts
+  the run (exit 2) when one readiness attempt stalls for 20 s on a loaded
+  machine. A stalled attempt now counts as "not ready yet" and is removed,
+  and the wait goes on until the start-up timeout.
+
+## [0.1.3] - 2026-12-18
+
+0.1.2 was tagged but never released: the release workflow failed to start
+(see Fixed below). 0.1.3 is the first release with these changes.
+
+### Added
 
 - Known-answer tests of the hybrid combiners (`kat:` harness, issue #38):
   TLS `X25519MLKEM768` and SSH `mlkem768x25519-sha256`, client and server
@@ -95,7 +128,6 @@ section of a version as its release notes, so every release needs one.
   offers X25519MLKEM768.
 - Verified fixes move Deno before 2.4.2 (no post-quantum key exchange, no
   setting for it) to the current Deno image of the same flavour.
-
 - Offline verifier for evidence packs: `python3 checks/attestation.py
   verify PACK` checks that every file matches `SHA256SUMS` and, for a signed
   pack, the in-toto statement and its signature, and says which layers it
@@ -134,6 +166,14 @@ section of a version as its release notes, so every release needs one.
   checks with "CA cert does not include key usage extension": pqassay's
   test CA now has the key usage extensions that strict verification
   requires.
+- The release workflow did not start for v0.1.2 (startup_failure): it calls
+  self-test.yml, whose code scanning job asks for `security-events: write`,
+  which the calling job did not grant. The job now grants it, and a test
+  checks that every caller grants what the workflows it calls ask for.
+
+## [0.1.2] - 2026-12-17
+
+Tagged, not released; its changes are in 0.1.3.
 
 ## [0.1.1] - 2026-12-17
 
