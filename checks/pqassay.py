@@ -627,6 +627,12 @@ def load_config(path: Path, source_root: Path | None = None) -> Config:
 # Every docker call is bounded, so nothing the application does can keep a
 # job running indefinitely; calls that need longer pass their own timeout.
 DOCKER_DEFAULT_TIMEOUT_S = 300
+# One docker build (base image pulls included). The slowest example builds
+# take about six minutes on a GitHub-hosted runner.
+BUILD_TIMEOUT_S = 900
+# Lines of a timed-out command's output to keep in the error, so that it
+# shows where the command stopped.
+TIMEOUT_TAIL_LINES = 40
 
 
 class DockerTimeout(InfraError):
@@ -677,11 +683,27 @@ def docker(*args: str, timeout: float | None = None, check: bool = True,
     except FileNotFoundError:
         raise InfraError("the docker CLI is not installed") from None
     except subprocess.TimeoutExpired as exc:
-        raise DockerTimeout(f"docker command timed out: {' '.join(cmd[:4])} ...") from exc
+        message = f"docker command timed out after {timeout:g}s: {' '.join(cmd[:4])} ..."
+        tail = _partial_output_tail(exc)
+        if tail:
+            message += "\nlast output before the timeout:\n" + tail
+        raise DockerTimeout(message) from exc
     if check and proc.returncode != 0:
         tail = (proc.stderr + proc.stdout).strip().splitlines()[-60:]
         raise InfraError(f"docker {args[0]} failed:\n" + "\n".join(tail))
     return proc
+
+
+def _partial_output_tail(exc: subprocess.TimeoutExpired) -> str:
+    """The last TIMEOUT_TAIL_LINES lines a timed-out command wrote, stderr
+    first (docker build writes its progress there)."""
+    parts = []
+    for stream in (exc.stderr, exc.stdout):
+        if isinstance(stream, bytes):
+            stream = stream.decode(errors="replace")
+        if stream:
+            parts.append(stream)
+    return "\n".join("\n".join(parts).strip().splitlines()[-TIMEOUT_TAIL_LINES:])
 
 
 PROBE_ATTEMPTS = 2
@@ -788,7 +810,7 @@ def _build_image_once(tag: str, context: Path, dockerfile: Path | None,
             args += ["--build-context", f"{name}={path}"]
         args.append(str(context))
         try:
-            docker(*args, timeout=900)
+            docker(*args, timeout=BUILD_TIMEOUT_S)
         except InfraError as exc:
             if attempt == len(attempts) or not REGISTRY_ERROR_RE.search(str(exc)):
                 raise
