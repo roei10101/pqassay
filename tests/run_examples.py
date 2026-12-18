@@ -44,11 +44,22 @@ def parallel(func, items):
         return list(pool.map(func, items))
 
 
+# A local Maven repository for the examples with a maven-repo stage
+# (tests/maven_repo.py); the self-test keeps it in the Actions cache.
+MAVEN_REPO = os.environ.get("PQASSAY_TEST_MAVEN_REPO", "")
+
+
+def build_contexts():
+    """Named build contexts for the example builds. A context that a
+    Dockerfile does not use is ignored."""
+    return {"maven-repo": Path(MAVEN_REPO)} if MAVEN_REPO else {}
+
+
 def build(tag, context):
     # Same build path as the runner: retries other base-image registries on
     # registry errors and prints the build log on failure.
     try:
-        pqassay.build_image(tag, context)
+        pqassay.build_image(tag, context, build_contexts=build_contexts())
         return None
     except pqassay.InfraError as exc:
         return f"docker build failed for {tag}:\n{exc}"
@@ -90,18 +101,30 @@ def select_shard(configs, index, count):
 
 
 MISMATCH_DETAIL_CHARS = 2000
+# Lines of the application's output shown for a mismatched check.
+MISMATCH_APP_LINES = 10
 
 
 def mismatch_details(result, want):
     """What pqassay said about each check whose status differs from the
-    expected one, so a red CI log shows why (a peer's error, the
-    application's output) without rerunning the example."""
+    expected one, with the probe's errors, the application's exit code and
+    the end of its output, so a red CI log shows why without rerunning the
+    example."""
     lines = []
     for check in result.get("checks", []):
         if want.get(check["id"]) == check["status"]:
             continue
-        text = "\n".join(part for part in (check.get("summary", ""), check.get("details", ""))
-                         if part).strip()
+        probe = check.get("probe") or {}
+        evidence = []
+        if probe.get("errors"):
+            evidence.append("errors: " + "; ".join(probe["errors"][:5]))
+        if probe.get("app_exit") is not None:
+            evidence.append(f"application exit code: {probe['app_exit']}")
+        if probe.get("app_output"):
+            evidence.append("application output:\n"
+                            + "\n".join(probe["app_output"].splitlines()[-MISMATCH_APP_LINES:]))
+        text = "\n".join(part for part in (check.get("summary", ""), check.get("details", ""),
+                                            *evidence) if part).strip()
         if len(text) > MISMATCH_DETAIL_CHARS:
             text = text[:MISMATCH_DETAIL_CHARS] + " ..."
         lines.append(f"     {check['id']} is {check['status']}, expected "
@@ -121,7 +144,11 @@ def main(argv=None):
     ap.add_argument("--shard", default="1/1", metavar="I/N",
                     help="run only the I-th of N equal parts of the selected examples, "
                          "so a large group can be split across CI jobs (default: 1/1)")
+    ap.add_argument("--only", default="", metavar="NAME[,NAME...]",
+                    help="run only these examples (directory names under examples/); "
+                         "the self-test uses it on pull requests that change only examples")
     args = ap.parse_args(argv)
+    only = {name for name in args.only.split(",") if name}
     try:
         shard, shards = parse_shard(args.shard)
     except ValueError as exc:
@@ -143,9 +170,16 @@ def main(argv=None):
         return 1
     if args.group != "all":
         configs = [c for c in configs if GROUPS[args.group] in config_sections(c)]
+    if only:
+        unknown = only - {c.parent.name for c in configs}
+        if unknown:
+            print(f"--only names examples with no config in group {args.group}: {sorted(unknown)}")
+            return 1
+        configs = [c for c in configs if c.parent.name in only]
     configs = select_shard(configs, shard, shards)
     examples = sorted({c.parent.name for c in configs})
-    say(f"group {args.group}, shard {shard}/{shards}: {len(configs)} configs, "
+    say(f"group {args.group}, shard {shard}/{shards}"
+        f"{', only ' + ','.join(sorted(only)) if only else ''}: {len(configs)} configs, "
         f"{len(examples)} example images")
 
     started = time.monotonic()
