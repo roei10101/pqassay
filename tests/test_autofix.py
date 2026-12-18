@@ -171,6 +171,22 @@ class TemplateTest(unittest.TestCase):
         [c] = self.changes("server.c", '#define TLS_GROUPS "X25519:P-256"\n')
         self.assertEqual(c.new, ['#define TLS_GROUPS "X25519MLKEM768 / X25519:P-256"'])
 
+    def test_openssl_max_proto_version(self):
+        for old in ("TLS1_2_VERSION", "TLS1_1_VERSION", "TLS1_VERSION"):
+            with self.subTest(old=old):
+                [c] = self.changes("server.c", f"    || !SSL_CTX_set_max_proto_version(ctx, {old})\n")
+                self.assertEqual(c.template, "openssl-max-proto-version")
+                self.assertEqual(c.new, ["    || !SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION)"])
+        [c] = self.changes("conn.cpp", "SSL_set_max_proto_version(ssl.get(), TLS1_2_VERSION);\n")
+        self.assertEqual(c.new, ["SSL_set_max_proto_version(ssl.get(), TLS1_3_VERSION);"])
+        # The minimum, TLS 1.3 already, "highest" (0) and other languages: left alone.
+        for name, line in (("server.c", "SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);"),
+                           ("server.c", "SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION);"),
+                           ("server.c", "SSL_CTX_set_max_proto_version(ctx, 0);"),
+                           ("server.py", "SSL_CTX_set_max_proto_version(ctx, TLS1_2_VERSION)")):
+            with self.subTest(line=line):
+                self.assertEqual(self.changes(name, line + "\n"), [])
+
     def test_haproxy_bind_line(self):
         [c] = self.changes("haproxy.cfg", "    bind :443 ssl crt /x.pem curves X25519:P-256 alpn h2\n")
         self.assertEqual(c.new, ["    bind :443 ssl crt /x.pem curves X25519MLKEM768/X25519:P-256 alpn h2"])
@@ -287,8 +303,9 @@ class ProposeTest(InRepo):
         self.fail("verification must not run")
 
     def test_nothing_to_change_and_not_needed(self):
-        cfg = example_config("broken-tls12-only")
-        fixes = autofix.propose(cfg, failed_result(EXAMPLES["broken-tls12-only"]["checks"]),
+        # The certificate, not a key exchange setting, is what fails here.
+        cfg = example_config("broken-mldsa-only")
+        fixes = autofix.propose(cfg, failed_result(EXAMPLES["broken-mldsa-only"]["checks"]),
                                 self.fail_if_called)
         self.assertEqual(fixes["status"], "none")
         self.assertEqual(autofix.propose(self.cfg, {"overall": "pass", "checks": []},

@@ -150,9 +150,10 @@ It does not show:
   signer is then the repository's own workflow, so anyone who can change
   that workflow can make it sign whatever it likes, for example by
   replacing the action with a script that writes a passing result. Use the
-  reusable workflow (below) to close this gap; otherwise pin
-  `--signer-workflow` to a workflow file on a protected branch and require
-  reviews for changes to `.github/workflows/`.
+  reusable workflow (above) to close this gap. Otherwise pin
+  `--signer-workflow` to a workflow file on a protected branch, require
+  reviews for changes to `.github/workflows/`, and check that the
+  predicate's `tool_repository` and `tool_ref` name a pqassay release.
 - **Which pull request code was tested in secure mode.** With
   `pull_request_target` the run, and so the certificate, belongs to the
   base branch commit; the pull request's code is the `source` checkout.

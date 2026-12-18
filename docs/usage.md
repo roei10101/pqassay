@@ -8,6 +8,7 @@ Add `pqassay.yml` to your repository:
 ```yaml
 version: 0
 strict: false              # optional; true turns warnings into failures
+# profile: cnsa2           # optional; requires ML-KEM-1024 (docs/checks.md)
 server:
   dockerfile: Dockerfile   # builds an image that starts your TLS server
   context: .
@@ -158,7 +159,8 @@ Envoy (`ecdh_curves`), Traefik and Go (`curvePreferences`,
 `CurvePreferences`), Node (`ecdhCurve`), Python (`set_ecdh_curve`,
 `set_groups`), Java (`jdk.tls.namedGroups`), Erlang/Elixir
 (`supported_groups`), OpenSSL group lists in C (`#define ...GROUPS`,
-`SSL_CTX_set1_groups_list`) and OpenSSH (`KexAlgorithms`, `-o
+`SSL_CTX_set1_groups_list`) and a TLS 1.2 maximum in C
+(`SSL_CTX_set_max_proto_version`), and OpenSSH (`KexAlgorithms`, `-o
 KexAlgorithms=`).
 
 A change is offered only after it was verified: pqassay applies it to a copy
@@ -356,6 +358,13 @@ follows [`schema/result.schema.json`](../schema/result.schema.json) and carries
 `schema_version`. The version only changes when a field is removed or changes
 meaning, so tools can rely on it. Check ids such as `server.interop` and
 `client.fallback` are stable.
+
+Every check also carries `level`: the post-quantum parameter sets its
+handshake used, with their NIST security categories (FIPS 203 and FIPS 204),
+for example `ML-KEM-768 (NIST category 3), ML-DSA-65 (NIST category 3)`, or
+`classical key exchange (X25519)` for a classical handshake. The Markdown
+report shows it in the Parameters column. It is `null` when no handshake
+completed and for known-answer tests.
 
 ### CBOM
 
@@ -559,3 +568,15 @@ OpenSSL, OpenSSH and Dropbear releases for information. When a peer is
 behind, it keeps one issue, "Reference peer updates available", up to date,
 and closes it once everything is current. Run it locally with
 `python3 tools/ecosystem_watch.py`.
+
+It also opens a pull request, `ecosystem/bump-<date>`, that rewrites the
+pins it can update mechanically (`tools/bump_peers.py`): Go and the two
+Temurin JDKs (tag and image digest), OpenSSL 3.5 and the newest-series peer
+within their series (version and tarball SHA-256), libssh (tag and commit)
+and BoringSSL (commit). Each checksum, commit and digest comes from the
+project's own source. `golang.org/x/crypto`, rustls (their lock files) and
+a new OpenSSL series are listed in the pull request for a person to do. The
+self-test runs on the branch, and a changed result in `tests/expected.json`
+is what to review. Only one bump pull request is open at a time. The
+repository setting "Allow GitHub Actions to create and approve pull
+requests" must be on for the pull request to be opened.
