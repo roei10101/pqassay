@@ -53,8 +53,9 @@ def parse_ref(ref: str) -> ImageRef | None:
 
 
 # --------------------------------------------------------------------------
-# Upgrade templates: (image name without registry, tag, whether the FROM
-# line starts the final stage) -> new tag or None
+# Upgrade templates: (image name without registry, tag, whether the stage
+# is one the application runs on: the final stage or a stage it is built
+# FROM, see runtime_stages) -> new tag or None
 # --------------------------------------------------------------------------
 
 def _repository(name: str) -> str:
@@ -246,16 +247,53 @@ UPGRADES: dict[str, Upgrade] = {
 }
 
 
+def runtime_stages(lines: list[str]) -> set[int]:
+    """Line indexes of the FROM lines whose image the built image runs on:
+    the final stage, plus the stages it is built FROM by name, recursively.
+    A stage whose files are only copied (COPY --from) is a build stage: its
+    system TLS library is not the one the application uses."""
+    stages: list[tuple[int, str, str]] = []  # (line index, base, stage name)
+    for i, line in enumerate(lines):
+        m = FROM_RE.match(line)
+        if m:
+            alias = m.group("post").split()
+            stages.append((i, m.group("ref").lower(),
+                           alias[1].lower() if len(alias) == 2 else ""))
+    if not stages:
+        return set()
+    by_name = {name: (i, base) for i, base, name in stages if name}
+    i, base, _ = stages[-1]
+    chain = {i}
+    while base in by_name and by_name[base][0] not in chain:
+        i, base = by_name[base]
+        chain.add(i)
+    return chain
+
+
 def find_upgrades(lines: list[str]) -> list[tuple[int, str, str, str, ImageRef]]:
     """(line index, template id, new line, explanation, new image) for each
-    FROM line of a Dockerfile that a template upgrades."""
+    FROM line of a Dockerfile that a template upgrades.
+
+    A build stage (one whose files are only copied into the image) is
+    upgraded only together with a runtime stage under the same template, so
+    the two stay on one distribution release (native extensions built in
+    the one are loaded in the other). On its own its TLS library does not
+    matter: a Haskell or Go build on bookworm copied onto another runtime
+    image is not upgraded."""
+    found = _candidate_upgrades(lines)
+    runtime = runtime_stages(lines)
+    runtime_templates = {template for i, template, *_ in found if i in runtime}
+    return [u for u in found if u[0] in runtime or u[1] in runtime_templates]
+
+
+def _candidate_upgrades(lines: list[str]) -> list[tuple[int, str, str, str, ImageRef]]:
     out = []
-    from_lines = [i for i, line in enumerate(lines) if FROM_RE.match(line)]
+    runtime = runtime_stages(lines)
     for i, line in enumerate(lines):
         m = FROM_RE.match(line)
         if not m:
             continue
-        final = i == from_lines[-1]
+        final = i in runtime
         ref = parse_ref(m.group("ref"))
         if ref is None or ref.tag is None:
             continue
