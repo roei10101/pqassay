@@ -328,6 +328,7 @@ server:
 | Protocol | Upgrade | Tested with |
 | --- | --- | --- |
 | `postgres` | `SSLRequest` | PostgreSQL 18 and 17 on OpenSSL 3.5: examples `postgres-good`, `postgres-broken-groups`, `postgres-broken-17` |
+| `mysql` | the SSL flag in the client's handshake response | MySQL 26.10 and 9.7 on OpenSSL 3.5, MariaDB 11.8 on OpenSSL 3.0: examples `mysql-good`, `mysql-broken-97`, `mariadb-broken-official` |
 
 Over STARTTLS the interoperability, fallback, downgrade, key-share
 preference, session, policy and ML-DSA certificate checks run as usual. The
@@ -342,6 +343,17 @@ setting was `ssl_ecdh_curve` and took a single curve, so a PostgreSQL 17
 server cannot offer the hybrid group even on OpenSSL 3.5 (it refuses to
 start with `ssl_ecdh_curve = X25519MLKEM768`: "ECDH: unrecognized curve
 name"; example `postgres-broken-17`).
+
+MySQL 26.7 and later, built with OpenSSL 3.5 as the official `mysql` image
+is, prefer the hybrid group by default and keep classical groups as fallback
+(server variable `tls_kex`, empty by default; `force_pqc` refuses classical
+clients). MySQL 9.7 LTS has no such setting: on the same OpenSSL 3.5.10 it
+accepted only P-256, P-384 and P-521, also with an OpenSSL configuration file
+that lists `X25519MLKEM768` (example `mysql-broken-97`). The official
+`mariadb` image (11.8 and 12) is built on Ubuntu 24.04 with OpenSSL 3.0, which
+has no post-quantum key exchange; MariaDB has no group setting either, so it
+offers the hybrid group only when built against OpenSSL 3.5 (example
+`mariadb-broken-official`).
 
 ### Invalid hybrid key shares
 
