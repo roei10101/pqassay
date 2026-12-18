@@ -9,6 +9,13 @@ section of a version as its release notes, so every release needs one.
 
 ### Added
 
+- STARTTLS servers: `starttls: postgres` in the `server:` section makes
+  every OpenSSL probe upgrade the connection first (PostgreSQL's
+  `SSLRequest`). The peer matrix, invalid key share probes and handshake
+  time budget are left out over STARTTLS, and the report's scope says so.
+  Examples `postgres-good`, `postgres-broken-groups` (PostgreSQL 18,
+  `ssl_groups`) and `postgres-broken-17` (PostgreSQL 17 takes a single
+  curve, so it cannot offer the hybrid group even on OpenSSL 3.5).
 - Verified fixes upgrade Node.js before 22 (bundled OpenSSL 3.0) to Node 24
   LTS. New example `node-https-broken-node20`.
 - Verified fixes upgrade `cryptography` pins before 48 in pip
@@ -33,6 +40,10 @@ section of a version as its release notes, so every release needs one.
 
 - A client application that ran past the probe timeout kept running after
   pqassay stopped waiting for it; its container is now removed.
+- Waiting for a server application to accept connections no longer aborts
+  the run (exit 2) when one readiness attempt stalls for 20 s on a loaded
+  machine. A stalled attempt now counts as "not ready yet" and is removed,
+  and the wait goes on until the start-up timeout.
 
 ## [0.1.3] - 2026-12-18
 
