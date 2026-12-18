@@ -16,6 +16,7 @@ server:
   # startup-timeout: 120   # optional; seconds to wait for the port (default 30)
   # max-handshake-bytes: 14000   # optional performance budget (docs/checks.md)
   # max-handshake-ms: 50         # optional performance budget (docs/checks.md)
+  # starttls: postgres     # optional; the server upgrades to TLS inside its protocol
 client:                    # optional; the client role
   dockerfile: Dockerfile.client
   context: .
@@ -41,6 +42,9 @@ after its container starts; raise it for servers that take long to start,
 such as a JVM or one that loads data first. The checks themselves start only
 once the port accepts connections, so a higher value costs nothing when the
 server is quick.
+`starttls` (TLS server role only) is for servers that do not speak TLS from
+the first byte but upgrade inside their own protocol; see
+[STARTTLS servers](checks.md#starttls-servers-optional).
 `max-handshake-bytes` and `max-handshake-ms` (TLS server role only) set a
 performance budget and turn on the check `server.performance`; see
 [Performance budget](checks.md#performance-budget-optional).
