@@ -2656,12 +2656,17 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
     checks: list[CheckResult] = []
     app_log = ""
     roles = []
-    control_summary = None
-    if cfg.server is not None or cfg.endpoint is not None:
-        # Prove that the clients answer correctly on this machine before
-        # they judge the application (raises ControlError otherwise).
+    control_summaries = []
+    if cfg.server is not None or cfg.endpoint is not None or cfg.client is not None:
+        # Prove that the clients and servers that judge the application
+        # answer correctly on this machine first (ControlError otherwise).
         import controls  # imported here: it imports this module
-        control_summary = controls.run_controls(ref_image, legacy_image)
+        if cfg.server is not None or cfg.endpoint is not None:
+            control_summaries.append(
+                "server role: " + controls.run_controls(ref_image, legacy_image))
+        if cfg.client is not None:
+            control_summaries.append(
+                "client role: " + controls.run_client_controls(ref_image, legacy_image))
     if cfg.server is not None:
         server_checks, app_log = run_server_role(cfg.server, ref_image, legacy_image,
                                                  app_images["server"], cfg.strict)
@@ -2679,8 +2684,8 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
     if tls:
         environment["reference"] = openssl_version(ref_image)
         environment["legacy"] = openssl_version(legacy_image)
-    if control_summary:
-        environment["controls"] = control_summary
+    if control_summaries:
+        environment["controls"] = "; ".join(control_summaries)
     # As reported by each peer matrix client or server itself.
     peers = {c.id: c.probe["peer_version"] for c in checks
              if ".peer." in c.id and c.probe["peer_version"]}
