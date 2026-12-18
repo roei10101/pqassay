@@ -150,6 +150,9 @@ broken example among the more than 130 in [`examples/`](examples)
    python3 /tmp/pqassay/checks/pqassay.py --config pqassay.yml
    ```
 
+   The exit code is 0 when the checks pass, 1 when they fail and 2 on an
+   error, such as a configuration problem or an inconclusive run.
+
 4. Add `.github/workflows/pqassay.yml`. This is secure mode: the workflow and
    `pqassay.yml` come from the base branch, and the pull request's code is
    only used as a `docker build` context, so a pull request cannot switch the
@@ -181,13 +184,23 @@ broken example among the more than 130 in [`examples/`](examples)
    ```
 
    Every pull request then gets one comment with the result, updated on each
-   push. A run takes 2 to 6 minutes, most of it building your image.
-   Problems can also show up as GitHub code scanning alerts on the
-   configuration lines (`code-scanning: "true"`), and every run writes a
-   CBOM, a SARIF log and an evidence pack for auditors; see
-   [docs/usage.md](docs/usage.md#outputs). After deployment, the same checks
-   can watch the live endpoint on a schedule
-   ([docs/monitoring.md](docs/monitoring.md)).
+   push. A run takes 2 to 6 minutes, most of it building your image. To
+   block merging on a failure, make the `pqassay` job a required status
+   check in the branch protection rules. For production, pin the action to
+   a commit SHA ([pinning](docs/usage.md#pinning-the-version)).
+
+## Beyond the gate
+
+| | What you get | Turn it on | Docs |
+| --- | --- | --- | --- |
+| **Verified fixes** | The setting that breaks the run is rewritten (nginx, Apache, HAProxy, Caddy, Envoy, Traefik, `openssl.cnf`, Go, Node, Python, Java, Erlang/Elixir, OpenSSL group lists in C, OpenSSH); a Debian base image too old for the hybrid is upgraded, and *(unreleased)* Node.js, Python `cryptography` pins and rustls's `ring` provider too. A fix is offered only after a full re-run passes | on by default (`suggest-fixes`) | [usage](docs/usage.md#verified-fixes) |
+| **What the pull request changed** | The base branch is checked too, and the report says which checks the pull request fixed or broke and how the handshake size changed | `compare-base: "true"` | [usage](docs/usage.md#show-what-the-pull-request-changed) |
+| **Code scanning** | Failed and warned checks as alerts on the configuration lines, in the Security tab | `code-scanning: "true"` | [usage](docs/usage.md#code-scanning-sarif) |
+| **CBOM** | A CycloneDX 1.7 cryptography bill of materials of what was actually negotiated | always written | [usage](docs/usage.md#cbom) |
+| **Evidence pack** | Commit, run, peers, every check and the observed cryptographic inventory, with `SHA256SUMS`; optionally signed with a GitHub artifact attestation *(unreleased)* and verifiable offline | `evidence: "true"`, `sign: "true"` | [usage](docs/usage.md#evidence-pack), [signed evidence](docs/signed-evidence.md) |
+| **Compliance report** | The checks mapped to 36 cited requirements of NSA CNSA 2.0, OMB M-26-15, NIST (FIPS 203, SP 800-227, IR 8547), RFC 10024 and RFC 10042, the EU roadmap and the UK NCSC timelines, including what the run does not prove; Markdown, HTML and PDF ([sample](docs/sample-compliance/compliance.md)) | `compliance: all` | [compliance](docs/compliance.md) |
+| **Monitoring** | The TLS server checks against a live endpoint on a schedule, with one issue kept open while it fails | `endpoint: example.com` | [monitoring](docs/monitoring.md) |
+| **AI coding agents** | An MCP server, so the agent runs the checks before it opens the pull request | `.mcp.json` | [MCP](docs/mcp.md), [agents](docs/ai-agents.md) |
 
 ## How it treats your code
 
