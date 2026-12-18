@@ -285,11 +285,47 @@ request cannot add Markdown to the comment or run workflow commands. See
   exchange only.
 - The downgrade checks look at what honest peers negotiate; they do not
   simulate an active attacker.
-- ML-DSA is checked only for the server's handshake signature, not for
-  certificate chains or client certificates.
+- ML-DSA is checked only for the server's handshake signature. The
+  certificate chain check *(unreleased)* reads the chain the server sends
+  but does not validate it against a root store. Client certificates are
+  not checked.
 - Known-answer tests run only if the repository provides a harness.
 
 The full list is in [docs/checks.md](docs/checks.md#known-limitations).
+
+## FAQ
+
+**Does it run my code on the runner?** No. The pull request's code is only a
+`docker build` context. The built image runs in a container with no network
+route out, no capabilities and no secrets.
+
+**Do I need to change my application?** No. It needs a Dockerfile that
+starts the server (or runs the client) on its own; see the
+[quick start](docs/quickstart.md).
+
+**Which language or server do you support?** Any that runs in a Linux
+container. The [support matrix](docs/support-matrix.md) lists the stacks
+with tested examples.
+
+**How long does a run take?** 2 to 6 minutes on GitHub's runners, most of
+it building your image. The reference peers are prebuilt images pinned by
+digest.
+
+**What about pull requests from forks?** Secure mode is designed for them,
+because `pull_request_target` runs the base branch's workflow. In the
+simpler `pull_request` mode, a separate workflow posts the comment
+([forks](docs/usage.md#pull-requests-from-forks-in-simple-mode)). Neither
+has been exercised on a real fork pull request yet.
+
+**Can a pull request turn the gate off?** Not in secure mode: the workflow
+and `pqassay.yml` come from the base branch.
+
+**Will it ever push to my branch?** No. Fixes are offered as a patch and as
+suggested changes that a person applies.
+
+**What if a reference peer itself misbehaves?** The known-answer controls
+*(unreleased)* catch it: the run ends as inconclusive (exit code 2) rather
+than blaming your code.
 
 ## More
 
