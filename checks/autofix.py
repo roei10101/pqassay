@@ -32,6 +32,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Callable
 
+import image_bump
 import pqassay
 
 # Most changes proposed in one run; more than this means pqassay is probably
@@ -57,6 +58,9 @@ class Change:
     # OpenSSL group list without group tuples, for stacks that parse the
     # list syntax but not tuples (BoringSSL).
     alternative: list[str] | None = None
+    # Base image upgrades (image_bump.py): registry names to look the new
+    # image up under, when the line pins a digest that must be replaced.
+    lookup: list[str] | None = None
 
 
 # --------------------------------------------------------------------------
@@ -680,7 +684,59 @@ def find_changes(cfg: "pqassay.Config", result: dict) -> list[Change]:
                 if key not in seen:
                     seen.add(key)
                     changes.append(change)
+    for role, _ in roles:
+        for change in image_changes(role.dockerfile, cfg.source_root):
+            key = (change.path, change.start_line)
+            if key not in seen:
+                seen.add(key)
+                changes.append(change)
     return changes[:MAX_CHANGES]
+
+
+def image_changes(dockerfile: Path, source_root: Path) -> list[Change]:
+    """Base image upgrades for the FROM lines of a role's Dockerfile."""
+    try:
+        if dockerfile.is_symlink():
+            return []
+        rel = dockerfile.relative_to(source_root).as_posix()
+        lines = dockerfile.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError, ValueError):
+        return []
+    defaults = image_bump.arg_defaults(lines)
+    changes = []
+    for i, template, new_line, explanation, image in image_bump.find_upgrades(lines):
+        lookup = None
+        if image.digest:
+            tagged = image_bump.ImageRef(image.name, image.tag, None)
+            lookup = [f"{name}:{image.tag}" for name in image_bump.lookup_names(
+                tagged.name, defaults, pqassay.BASE_REGISTRIES)]
+        changes.append(Change(rel, i + 1, i + 1, [lines[i]], [new_line], template,
+                              explanation, lookup=lookup))
+    return changes
+
+
+def resolve_pins(changes: list[Change],
+                 resolve_digest: "Callable[[str], str | None] | None") -> tuple[list[Change],
+                                                                              list[str]]:
+    """Fill in the digest of upgraded images that were pinned. Returns the
+    changes that could be completed and a note for each dropped one."""
+    done, dropped = [], []
+    for c in changes:
+        if not c.lookup:
+            done.append(c)
+            continue
+        digest = None
+        for ref in c.lookup:
+            digest = resolve_digest(ref) if resolve_digest else None
+            if digest:
+                break
+        if digest and image_bump.DIGEST_RE.fullmatch(digest):
+            done.append(replace(c, new=[line.replace(image_bump.DIGEST_PLACEHOLDER, digest)
+                                        for line in c.new], lookup=None))
+        else:
+            dropped.append(f"{c.path}:{c.start_line}: could not look up the digest of "
+                           f"{c.lookup[0] if c.lookup else 'the new image'}")
+    return done, dropped
 
 
 # --------------------------------------------------------------------------
@@ -782,12 +838,17 @@ RunChecks = Callable[["pqassay.Config", str], dict]
 
 def propose(cfg: "pqassay.Config", result: dict, run_checks: RunChecks,
             time_left: Callable[[], float | None] = lambda: None,
-            estimated_run_s: float = 0.0) -> dict:
+            estimated_run_s: float = 0.0,
+            resolve_digest: Callable[[str], str | None] | None = None) -> dict:
     """The "fixes" entry of the result.
 
     run_checks(config, tag_suffix) runs every check on a relocated config and
     returns the result; time_left() is the seconds left before the overall
-    deadline, or None without one.
+    deadline, or None without one. resolve_digest(name:tag) returns the
+    registry digest of an image, for upgraded base images that were pinned.
+
+    Configuration changes are tried first, alone; base image upgrades are
+    added only if the configuration alone does not verify.
     """
     if result.get("overall") != "fail":
         return {"status": "not-needed"}
@@ -805,11 +866,21 @@ def propose(cfg: "pqassay.Config", result: dict, run_checks: RunChecks,
                            "the application's build context. If the failure comes from the "
                            "TLS or SSH library itself (for example OpenSSL older than 3.5), "
                            "the fix is a newer library or base image."}
-    attempts = [changes]
-    if any(c.alternative for c in changes):
-        attempts.append([replace(c, new=c.alternative, alternative=None,
-                                 explanation=c.explanation + FLAT_NOTE)
-                         if c.alternative else c for c in changes])
+    config = [c for c in changes if c.template not in image_bump.UPGRADES]
+    images, dropped = resolve_pins([c for c in changes if c.template in image_bump.UPGRADES],
+                                   resolve_digest)
+    attempts = []
+    if config:
+        attempts.append(config)
+        if any(c.alternative for c in config):
+            attempts.append([replace(c, new=c.alternative, alternative=None,
+                                     explanation=c.explanation + FLAT_NOTE)
+                             if c.alternative else c for c in config])
+    if images:
+        attempts.append(config + images)
+    if not attempts:
+        return {"status": "none", "message": "pqassay found a base image to upgrade but "
+                + "; ".join(dropped) + "."}
     fixes: dict = {}
     for number, attempt in enumerate(attempts, start=1):
         fixes = _try(cfg, result, attempt, run_checks, time_left, estimated_run_s)
@@ -827,8 +898,9 @@ def _try(cfg: "pqassay.Config", result: dict, changes: list[Change], run_checks:
          time_left: Callable[[], float | None], estimated_run_s: float) -> dict:
     """Verify one set of changes."""
     patch = unified_diff(cfg.source_root, changes)
-    entry = {"changes": [{k: v for k, v in asdict(c).items() if k != "alternative"}
-                         for c in changes], "patch": patch}
+    entry = {"changes": [{k: v for k, v in asdict(c).items()
+                          if k not in ("alternative", "lookup")} for c in changes],
+             "patch": patch}
     left = time_left()
     if left is not None and left < estimated_run_s * 1.2 + SAFETY_MARGIN_S:
         return {**entry, "status": "skipped",
