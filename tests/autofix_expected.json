@@ -8,6 +8,7 @@
     "openssl-cnf-broken-groups": "verified",
     "php-apache-broken-curves": "verified",
     "haproxy-broken-curves": "verified",
+    "haproxy-proxy-broken-upstream-curves": "verified",
     "caddy-broken-curves": "verified",
     "envoy-broken-ecdh-curves": "verified",
     "go-net-http-broken-curve-preferences": "verified",
@@ -782,6 +783,16 @@
         "template": "image-dotnet-resolute",
         "new": [
           "FROM mcr.microsoft.com/dotnet/aspnet:10.0-resolute@sha256:<new digest>"
+        ]
+      }
+    ],
+    "haproxy-proxy-broken-upstream-curves": [
+      {
+        "path": "examples/haproxy-proxy-broken-upstream-curves/haproxy.cfg",
+        "line": 10,
+        "template": "haproxy-curves",
+        "new": [
+          "    ssl-default-server-curves X25519MLKEM768/X25519:P-256"
         ]
       }
     ]
