@@ -3948,12 +3948,7 @@ def run_base_checks(args: argparse.Namespace, run_tag: str) -> dict:
     try:
         base_cfg = load_config(args.config)
         return run_checks(base_cfg, args.ref_image, args.legacy_image,
-                          {"server": f"pqassay/app-under-test:base-server-{run_tag}",
-                           "client": f"pqassay/app-under-test:base-client-{run_tag}",
-                           "ssh-server": f"pqassay/app-under-test:base-ssh-server-{run_tag}",
-                           "ssh-client": f"pqassay/app-under-test:base-ssh-client-{run_tag}",
-                           "kat": f"pqassay/app-under-test:base-kat-{run_tag}",
-                           "upstream": f"pqassay/app-under-test:base-upstream-{run_tag}"},
+                          app_image_tags("base", run_tag),
                           build=True, allow_pull=not args.no_pull,
                           ssh_images=ssh_peer_images(args.ssh_image_prefix),
                           build_contexts=dict(args.build_contexts))
@@ -4044,6 +4039,17 @@ def build_context_arg(value: str) -> tuple[str, Path]:
     return name, directory
 
 
+# Every image run_checks may build for the application, by role.
+APP_IMAGE_ROLES = ("server", "client", "ssh-server", "ssh-client", "kat", "upstream")
+
+
+def app_image_tags(prefix: str, run_tag: str) -> dict[str, str]:
+    """Image tags for a separate build of the application (the base branch
+    of compare-base, or a proposed fix), one per role in APP_IMAGE_ROLES."""
+    return {role: f"pqassay/app-under-test:{prefix}-{role}-{run_tag}"
+            for role in APP_IMAGE_ROLES}
+
+
 def suggest_fixes(args: argparse.Namespace, cfg: Config, result: dict, run_tag: str,
                   started: float, head_run_s: float) -> dict:
     """Propose and verify a configuration fix (autofix.py). Never raises
@@ -4056,9 +4062,8 @@ def suggest_fixes(args: argparse.Namespace, cfg: Config, result: dict, run_tag: 
     log("looking for a verified configuration fix")
 
     def run_fixed(fixed_cfg: Config, suffix: str) -> dict:
-        tags = {role: f"pqassay/app-under-test:{suffix}-{role}-{run_tag}"
-                for role in ("server", "client", "ssh-server", "ssh-client", "kat")}
-        return run_checks(fixed_cfg, args.ref_image, args.legacy_image, tags, build=True,
+        return run_checks(fixed_cfg, args.ref_image, args.legacy_image,
+                          app_image_tags(suffix, run_tag), build=True,
                           allow_pull=not args.no_pull,
                           ssh_images=ssh_peer_images(args.ssh_image_prefix),
                           ensure_peers=False, build_contexts=dict(args.build_contexts))

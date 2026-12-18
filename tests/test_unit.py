@@ -1890,6 +1890,28 @@ class ProxyForwardingTest(unittest.TestCase):
         self.assertEqual((up.host, up.path, up.role.startup_timeout),
                          ("backend", "/healthz?full=1", 90))
 
+    def test_separate_builds_tag_the_upstream_too(self):
+        # A proposed fix (and compare-base) builds the whole configuration
+        # again under its own tags; with an upstream that used to raise
+        # KeyError: 'upstream' before any check ran.
+        from unittest import mock
+        cfg = self.config(self.server + "upstream:\n  port: 9443\n")
+        built = []
+
+        class Stop(Exception):
+            pass
+
+        def fake_side_by_side(tasks):
+            built.extend(task[1] for task in tasks)
+            raise Stop
+        tags = pqassay.app_image_tags("fix-1", "t")
+        self.assertEqual(set(tags), set(pqassay.APP_IMAGE_ROLES))
+        with mock.patch.object(pqassay, "_run_side_by_side", fake_side_by_side), \
+                self.assertRaises(Stop):
+            pqassay.run_checks(cfg, "ref", "legacy", tags, build=True, ensure_peers=False)
+        self.assertEqual(built, ["pqassay/app-under-test:fix-1-server-t",
+                                 "pqassay/app-under-test:fix-1-upstream-t"])
+
     def test_config_errors(self):
         self.assertIn("needs a 'server:' section",
                       self.error("version: 0\nkat:\n  context: .\nupstream:\n  port: 9443\n"))
