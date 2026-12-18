@@ -592,9 +592,10 @@ class BuildContextTest(unittest.TestCase):
             (Path(tmp) / "pqassay.yml").write_text(
                 "version: 0\nserver:\n  dockerfile: Dockerfile\n  port: 4433\n")
             cfg = pqassay.load_config(Path(tmp) / "pqassay.yml")
-        with mock.patch.object(pqassay, "build_image",
-                               lambda *a, **kw: seen.append(kw.get("build_contexts"))), \
-                mock.patch.object(pqassay, "run_server_role", side_effect=RuntimeError("stop")):
+        def fake_build(*args, **kwargs):
+            seen.append(kwargs.get("build_contexts"))
+            raise RuntimeError("stop after the builds")
+        with mock.patch.object(pqassay, "build_image", fake_build):
             with self.assertRaises(RuntimeError):
                 pqassay.run_checks(cfg, "ref", "legacy", {"server": "app"}, build=True,
                                    ensure_peers=False,
