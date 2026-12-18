@@ -1,0 +1,7 @@
+# Same server, with strict mode: warnings fail the run.
+version: 0
+strict: true
+server:
+  dockerfile: Dockerfile
+  context: .
+  port: 8443
