@@ -206,8 +206,9 @@ def _is_comment(line: str) -> bool:
 
 
 def _openssl_value_line(regex: re.Pattern, explanation: str,
-                        quote_always: bool = False) -> Template:
-    """Lines of the form <prefix><optional quote><OpenSSL group list><same quote><rest>."""
+                        quote_always: bool = False, quote_char: str = '"') -> Template:
+    """Lines of the form <prefix><optional quote><OpenSSL group list><same quote><rest>.
+    With quote_always, an unquoted value gets quote_char quotes."""
     def template(lines: list[str], i: int, path: Path,
                  prefer: str = HYBRID, flat: bool = False) -> Match | None:
         m = regex.match(lines[i])
@@ -219,7 +220,7 @@ def _openssl_value_line(regex: re.Pattern, explanation: str,
         if fixed is None:
             return None
         if quote_always and not quote:
-            quote = '"'
+            quote = quote_char
         new = f"{m.group('pre')}{quote}{fixed}{quote}{m.group('post')}"
         return i, i, [new], explanation
     return template
@@ -235,6 +236,20 @@ NGINX = _openssl_value_line(re.compile(
 NGINX_CONF_COMMAND = _openssl_value_line(re.compile(
     r'^(?P<pre>\s*ssl_conf_command\s+(?:Groups|Curves)\s+)(?P<q>"?)(?P<v>[^";\s][^";]*?)'
     r'(?P=q)(?P<post>\s*;.*)$'), "nginx: " + EXPLAIN_OPENSSL, quote_always=True)
+# postgresql.conf (PostgreSQL 18+): ssl_groups = '<OpenSSL group list>'.
+# String values with spaces need single quotes there.
+_POSTGRES_SSL_GROUPS = _openssl_value_line(re.compile(
+    r"^(?P<pre>\s*ssl_groups\s*=?\s*)(?P<q>'?)(?P<v>[^'#\s][^'#]*?)(?P=q)(?P<post>\s*(?:#.*)?)$"),
+    "PostgreSQL (18+): " + EXPLAIN_OPENSSL, quote_always=True, quote_char="'")
+
+
+def _postgres_ssl_groups(lines: list[str], i: int, path: Path,
+                         prefer: str = HYBRID, flat: bool = False) -> Match | None:
+    if path.suffix.lower() != ".conf" or path.name == "nginx.conf":
+        return None
+    return _POSTGRES_SSL_GROUPS(lines, i, path, prefer, flat)
+
+
 def _apache(lines: list[str], i: int, path: Path,
             prefer: str = HYBRID, flat: bool = False) -> Match | None:
     m = re.match(r'^(?P<pre>\s*SSLOpenSSLConfCmd\s+(?:Groups|Curves)\s+)'
@@ -507,13 +522,15 @@ TLS_TEMPLATES: dict[str, Template] = {
     "traefik-curve-preferences": _traefik,
     "java-named-groups": _java_named_groups,
     "erlang-supported-groups": _erlang_supported_groups,
+    "postgres-ssl-groups": _postgres_ssl_groups,
 }
 SSH_TEMPLATES: dict[str, Template] = {"openssh-kexalgorithms": _ssh_kex}
 # Templates that write an OpenSSL group list, which can put a policy group
 # first (see fix_openssl_groups).
 OPENSSL_LIST_TEMPLATES = {"nginx-ssl-ecdh-curve", "nginx-ssl-conf-command",
                           "apache-sslopensslconfcmd", "haproxy-curves", "openssl-cnf-groups",
-                          "openssl-source-group-list", "python-set-ecdh-curve"}
+                          "openssl-source-group-list", "python-set-ecdh-curve",
+                          "postgres-ssl-groups"}
 
 
 # --------------------------------------------------------------------------
