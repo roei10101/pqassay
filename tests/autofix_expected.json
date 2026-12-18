@@ -31,7 +31,8 @@
     "kotlin-spring-boot-broken-java21": "verified",
     "elixir-ssl-broken-otp28": "verified",
     "dotnet-kestrel-broken-default-tag": "verified",
-    "deno-broken-2.4.1": "verified"
+    "deno-broken-2.4.1": "verified",
+    "node-https-broken-node20": "verified"
   },
   "changes": {
     "baseline": [
@@ -548,6 +549,16 @@
         ]
       }
     ],
+    "node-https-broken-node20": [
+      {
+        "path": "examples/node-https-broken-node20/Dockerfile",
+        "line": 17,
+        "template": "image-node-lts",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/node:24-bookworm-slim@sha256:<new digest>"
+        ]
+      }
+    ],
     "node-https-broken-ecdh-curve": [
       {
         "path": "examples/node-https-broken-ecdh-curve/server.js",
@@ -555,14 +566,6 @@
         "template": "openssl-source-group-list",
         "new": [
           "  ecdhCurve: \"X25519MLKEM768 / X25519:prime256v1:secp384r1\","
-        ]
-      },
-      {
-        "path": "examples/node-https-broken-ecdh-curve/Dockerfile",
-        "line": 15,
-        "template": "image-debian-trixie",
-        "new": [
-          "FROM ${PQASSAY_BASE_REGISTRY}/node:24-trixie-slim@sha256:<new digest>"
         ]
       }
     ],
@@ -593,14 +596,6 @@
         "template": "openssl-source-group-list",
         "new": [
           "  ecdhCurve: \"X25519MLKEM768 / X25519:prime256v1:secp384r1\","
-        ]
-      },
-      {
-        "path": "examples/node-tls-client-broken-ecdh-curve/Dockerfile",
-        "line": 4,
-        "template": "image-debian-trixie",
-        "new": [
-          "FROM ${PQASSAY_BASE_REGISTRY}/node:24-trixie-slim@sha256:<new digest>"
         ]
       }
     ],
