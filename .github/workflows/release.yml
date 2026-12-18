@@ -65,6 +65,13 @@ jobs:
   self-test:
     needs: verify
     uses: ./.github/workflows/self-test.yml
+    # A called workflow gets at most what its caller grants, and GitHub refuses
+    # to start the run at all if one of its jobs asks for more (v0.1.2 did not
+    # start). self-test's code scanning job declares security-events: write; it
+    # is skipped on tags, but the permission must still be granted.
+    permissions:
+      contents: read
+      security-events: write
 
   release:
     needs: [verify, self-test]
