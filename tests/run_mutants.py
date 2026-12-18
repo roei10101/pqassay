@@ -127,7 +127,8 @@ def main(argv: list[str] | None = None) -> int:
                             "--json-out", str(out)], capture_output=True, text=True)
             result = json.loads(out.read_text())
             if result["overall"] == "error":
-                return m, "error", [result.get("error", "")[:300]], {}
+                # The whole error: a cut one hid which control failed and why.
+                return m, "error", [result.get("error", "")], {}
             statuses = {c["id"]: c["status"] for c in result["checks"]}
             cell, problems = judge(m, statuses, args.allow_missing_checks)
             return m, cell, problems, statuses
