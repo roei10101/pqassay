@@ -2964,9 +2964,11 @@ def run_client_probe(peer_image: str, peer: str, server_args: list[str],
         docker("network", "rm", network, check=False)
 
 
-def _run_client_probe_on(network: str, name: str, probe: Probe, peer_image: str,
-                         server_args: list[str], app_image: str, server_dir: Path,
-                         ca_dir: Path) -> Probe:
+def start_openssl_trace_server(network: str, name: str, peer_image: str,
+                               server_args: list[str], server_dir: Path) -> None:
+    """Start the OpenSSL reference server of a client-role probe (s_server
+    with -trace, so that the offered and negotiated groups can be read from
+    its logs) and wait until it listens."""
     docker("run", "--detach", "--name", name, "--network", network,
            "--network-alias", SERVER_HOST, "--cap-drop", "ALL",
            "--security-opt", "no-new-privileges",
@@ -2978,6 +2980,12 @@ def _run_client_probe_on(network: str, name: str, probe: Probe, peer_image: str,
            "-cert", "/pqassay/cert.pem", "-key", "/pqassay/key.pem", *server_args,
            timeout=60)
     wait_for_listening_server(name)
+
+
+def _run_client_probe_on(network: str, name: str, probe: Probe, peer_image: str,
+                         server_args: list[str], app_image: str, server_dir: Path,
+                         ca_dir: Path) -> Probe:
+    start_openssl_trace_server(network, name, peer_image, server_args, server_dir)
     app_exit, app_output = run_client_app(network, app_image, ca_dir)
     trace = docker("logs", name, check=False)
     fill_client_probe(probe, trace.stdout + trace.stderr, app_exit, app_output)
@@ -3015,6 +3023,20 @@ def fill_client_peer_probe(probe: Probe, server_output: str, app_exit: int,
     probe.raw_tail = "\n".join(server_output.strip().splitlines()[-25:])
 
 
+def start_peer_server(network: str, name: str, profile: PeerProfile, server_dir: Path) -> None:
+    """Start the peer matrix server of a client-role probe (it prints one
+    JSON line per connection) and wait until it listens."""
+    env_args = [arg for pair in profile.env for arg in ("--env", pair)]
+    docker("run", "--detach", "--name", name, "--network", network,
+           "--network-alias", SERVER_HOST, "--cap-drop", "ALL",
+           "--security-opt", "no-new-privileges", "--read-only", "--tmpfs", "/tmp",
+           "--volume", f"{server_dir}:/pqassay:ro", *env_args,
+           peer_image_tag(profile.image), "-accept", str(SERVER_PORT),
+           "-cert", "/pqassay/cert.pem", "-key", "/pqassay/key.pem", *profile.args,
+           timeout=60)
+    wait_for_listening_server(name)
+
+
 def run_client_peer_probe(profile: PeerProfile, app_image: str,
                           server_dir: Path, ca_dir: Path) -> Probe:
     """Start a peer matrix server, let the application connect once, read its report.
@@ -3026,17 +3048,9 @@ def run_client_peer_probe(profile: PeerProfile, app_image: str,
     probe.peer_desc = f"{profile.label} (`{settings}`)"
     run_id = uuid.uuid4().hex[:12]
     network, name = f"pqassay-{run_id}", f"pqassay-server-{run_id}"
-    env_args = [arg for pair in profile.env for arg in ("--env", pair)]
     docker("network", "create", "--internal", network)
     try:
-        docker("run", "--detach", "--name", name, "--network", network,
-               "--network-alias", SERVER_HOST, "--cap-drop", "ALL",
-               "--security-opt", "no-new-privileges", "--read-only", "--tmpfs", "/tmp",
-               "--volume", f"{server_dir}:/pqassay:ro", *env_args,
-               peer_image_tag(profile.image), "-accept", str(SERVER_PORT),
-               "-cert", "/pqassay/cert.pem", "-key", "/pqassay/key.pem", *profile.args,
-               timeout=60)
-        wait_for_listening_server(name)
+        start_peer_server(network, name, profile, server_dir)
         app_exit, app_output = run_client_app(network, app_image, ca_dir)
         output = docker("logs", name, check=False)
         fill_client_peer_probe(probe, output.stdout + output.stderr, app_exit, app_output)
@@ -3115,6 +3129,17 @@ def make_server_certificate(ref_image: str, server_dir: Path, ca_dir: Path) -> N
     (server_dir / "key.pem").chmod(0o644)  # read by the peer containers' own users
 
 
+# (image key, s_server arguments) of the OpenSSL servers of the client role,
+# in the order interop, fallback, hybrid preference. The known-answer
+# controls (checks/controls.py) start the same servers.
+CLIENT_ROLE_OPENSSL_SERVERS = [
+    ("reference", ["-groups", HYBRID_GROUP]),
+    ("legacy", []),
+    # A single tuple with client preference: the client's own order decides.
+    ("reference", ["-groups", f"{HYBRID_GROUP}:X25519:P-256"]),
+]
+
+
 def run_client_role(ref_image: str, legacy_image: str, app_image: str,
                     require_group: str | None = None, strict: bool = False,
                     require_group_source: str = "require-group") -> list[CheckResult]:
@@ -3124,12 +3149,9 @@ def run_client_role(ref_image: str, legacy_image: str, app_image: str,
         ca_dir.mkdir()
         make_server_certificate(ref_image, server_dir, ca_dir)
         # (image, peer, s_server arguments) of each OpenSSL probe.
-        openssl_probes = [
-            (ref_image, "reference", ["-groups", HYBRID_GROUP]),            # interop
-            (legacy_image, "legacy", []),                                   # fallback
-            # A single tuple with client preference: the client's own order decides.
-            (ref_image, "reference", ["-groups", f"{HYBRID_GROUP}:X25519:P-256"]),
-        ]
+        images = {"reference": ref_image, "legacy": legacy_image}
+        openssl_probes = [(images[peer], peer, list(args))
+                          for peer, args in CLIENT_ROLE_OPENSSL_SERVERS]
         if require_group:
             # The second server accepts both hybrid groups in one tuple and
             # follows the client's preference, so the client's choice shows.
@@ -3257,13 +3279,17 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
     checks: list[CheckResult] = []
     app_log = ""
     roles = []
-    control_summary = None
-    if cfg.server is not None or cfg.endpoint is not None:
-        # Prove that the clients answer correctly on this machine before
-        # they judge the application (raises ControlError otherwise).
+    control_summaries = []
+    if cfg.server is not None or cfg.endpoint is not None or cfg.client is not None:
+        # Prove that the clients and servers that judge the application
+        # answer correctly on this machine first (ControlError otherwise).
         import controls  # imported here: it imports this module
-        control_summary = controls.run_controls(
-            ref_image, legacy_image, server_peer_profiles(cfg.server or cfg.endpoint))
+        if cfg.server is not None or cfg.endpoint is not None:
+            control_summaries.append("server role: " + controls.run_controls(
+                ref_image, legacy_image, server_peer_profiles(cfg.server or cfg.endpoint)))
+        if cfg.client is not None:
+            control_summaries.append(
+                "client role: " + controls.run_client_controls(ref_image, legacy_image))
     if cfg.server is not None:
         server_checks, app_log = run_server_role(cfg.server, ref_image, legacy_image,
                                                  app_images["server"], cfg.strict,
@@ -3283,8 +3309,8 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
     if tls:
         environment["reference"] = openssl_version(ref_image)
         environment["legacy"] = openssl_version(legacy_image)
-    if control_summary:
-        environment["controls"] = control_summary
+    if control_summaries:
+        environment["controls"] = "; ".join(control_summaries)
     # As reported by each peer matrix client or server itself.
     peers = {c.id: c.probe["peer_version"] for c in checks
              if ".peer." in c.id and c.probe["peer_version"]}

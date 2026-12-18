@@ -529,8 +529,17 @@ client that offers only `X25519MLKEM768` must fail. If any control gives
 another answer, the run stops as inconclusive (`overall: error`, the error
 starts with `inconclusive:` and lists the controls that failed) instead of
 passing or failing the application. The report lists the controls under "How
-this was tested". The servers that test the application as a client are not
-controlled yet.
+this was tested".
+
+The servers that test the application as a client (the interoperability,
+fallback and hybrid preference servers, and every server of the peer matrix)
+are controlled the same way. Two OpenSSL clients connect to each of them: an
+OpenSSL 3.5 client that offers only `X25519MLKEM768`, which must get it from
+every server that supports it and fail elsewhere, and an OpenSSL 3.0 client,
+which must get a classical group from every server that accepts one. What
+the server reports about each connection is read exactly as it is read for
+the application, and must agree both with the known answer and with what the
+control client itself saw.
 
 Tests of pqassay itself:
 
