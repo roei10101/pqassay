@@ -532,6 +532,44 @@ class ReferenceTagTest(unittest.TestCase):
         self.assertEqual(java21.rsplit(":", 1)[1], java27.rsplit(":", 1)[1])
 
 
+class WaitUntilReadyTest(unittest.TestCase):
+    """A readiness attempt that times out means "not ready yet": the wait
+    goes on until its deadline instead of aborting the run."""
+
+    def run_with(self, outcomes, timeout_s=30):
+        import subprocess
+        from unittest import mock
+        calls = []
+
+        def fake_docker(*args, **kwargs):
+            calls.append(args)
+            if args[0] == "inspect":
+                return subprocess.CompletedProcess(args, 0, "true\n", "")
+            if args[0] == "rm":
+                return subprocess.CompletedProcess(args, 0, "", "")
+            # The last outcome repeats.
+            outcome = outcomes.pop(0) if len(outcomes) > 1 else outcomes[0]
+            if outcome == "timeout":
+                raise pqassay.DockerTimeout("docker command timed out after 20s")
+            return subprocess.CompletedProcess(args, outcome, "", "")
+        with mock.patch.object(pqassay, "docker", fake_docker), \
+                mock.patch.object(pqassay.time, "sleep", lambda s: None):
+            pqassay.wait_until_ready("net", "probe", "app", "app", 4433, timeout_s)
+        return calls
+
+    def test_stalled_attempt_is_removed_and_retried(self):
+        calls = self.run_with(["timeout", 1, 0])
+        runs = [c for c in calls if c[0] == "run"]
+        self.assertEqual(len(runs), 3)
+        stalled = runs[0][runs[0].index("--name") + 1]
+        self.assertIn(("rm", "--force", stalled), calls)
+
+    def test_deadline_still_ends_the_wait(self):
+        with self.assertRaises(pqassay.InfraError) as ctx:
+            self.run_with([1], timeout_s=0.05)
+        self.assertIn("did not accept TCP connections", str(ctx.exception))
+
+
 class DockerTimeoutTest(unittest.TestCase):
     """A timed-out docker command reports the end of what it wrote, so a
     stalled build shows the step it stalled in."""
