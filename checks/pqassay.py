@@ -22,6 +22,7 @@ Only the Python standard library and the docker CLI are required.
 from __future__ import annotations
 
 import argparse
+import calendar
 import difflib
 import functools
 import hashlib
@@ -142,10 +143,10 @@ class PeerProfile:
 
 
 # The server-role peer matrix. A single reference client cannot soundly
-# gate a migration (see arXiv 2609.07849): TLS stacks differ in the groups
-# they implement, the key shares they send first and how they handle a
-# HelloRetryRequest. Each profile below is here because it behaves
-# differently from the OpenSSL peers in at least one of these ways.
+# gate a migration: TLS stacks differ in the groups they implement, the key
+# shares they send first and how they handle a HelloRetryRequest. Each
+# profile below is here because it behaves differently from the OpenSSL
+# peers in at least one of these ways.
 SERVER_PEER_PROFILES = [
     PeerProfile(
         id="go-default", image="go-tls", expects="hybrid",
@@ -325,6 +326,9 @@ class RoleConfig:
     # TLS roles only: a post-quantum group the team's policy requires
     # (pqassay.yml "require-group"), e.g. SecP384r1MLKEM1024 for CNSA 2.0.
     require_group: str | None = None
+    # Where require_group came from, for reports: "require-group" or the
+    # profile that set it ("profile: cnsa2").
+    require_group_source: str = "require-group"
     # Server roles only: seconds to wait for the application to accept TCP
     # connections after its container starts (pqassay.yml "startup-timeout").
     startup_timeout: int = READY_TIMEOUT_S
@@ -357,6 +361,7 @@ class EndpointConfig:
     host: str
     port: int = 443
     require_group: str | None = None
+    require_group_source: str = "require-group"
     max_handshake_bytes: int | None = None
     max_handshake_ms: float | None = None
     starttls: str | None = None
@@ -382,6 +387,8 @@ class Config:
     kat: RoleConfig | None = None
     # A live endpoint instead of an application built from source.
     endpoint: EndpointConfig | None = None
+    # A named set of requirements (pqassay.yml "profile"), e.g. "cnsa2".
+    profile: str | None = None
     # The application behind the server role when that is a reverse proxy.
     upstream: UpstreamConfig | None = None
 
@@ -523,7 +530,45 @@ def _budget(section: dict, role: str, key: str, kind: type, low: float, high: fl
 
 
 TOP_LEVEL_KEYS = {"version", "server", "client", "ssh-server", "ssh-client", "kat", "strict",
-                  "endpoint", "upstream"}
+                  "endpoint", "upstream", "profile"}
+
+# Profiles (pqassay.yml "profile"): one word that sets the requirements of a
+# standard. cnsa2 = NSA CNSA 2.0: ML-KEM-1024 key establishment. The default
+# required group is pure MLKEM1024, as in NSA's TLS profile
+# (draft-becker-cnsa2-tls-profile, section 7.2.1); a team that deploys the
+# hybrid can set require-group: SecP384r1MLKEM1024 instead.
+PROFILES = {"cnsa2": {"groups": ("MLKEM1024", "SecP384r1MLKEM1024"),
+                      "default_group": "MLKEM1024",
+                      "label": "CNSA 2.0 (ML-KEM-1024)"}}
+
+
+def _apply_profile(profile: str | None, name: str,
+                   role: RoleConfig | EndpointConfig | None) -> None:
+    """Give a TLS role the profile's required group, or check that the
+    group it sets itself meets the profile."""
+    if profile is None or role is None:
+        return
+    spec = PROFILES[profile]
+    if role.require_group is None:
+        role.require_group = spec["default_group"]
+        role.require_group_source = f"profile: {profile}"
+    elif role.require_group not in spec["groups"]:
+        raise ConfigError(f"'profile: {profile}' requires ML-KEM-1024, but '{name}.require-group' "
+                          f"is {role.require_group}; use {' or '.join(spec['groups'])}, or "
+                          "remove require-group to get the profile's default "
+                          f"({spec['default_group']})")
+
+
+def _load_profile(data: dict) -> str | None:
+    if "profile" not in data:
+        return None
+    profile = str(data["profile"])
+    if profile not in PROFILES:
+        raise ConfigError(f"'profile' must be one of {', '.join(PROFILES)}, got {profile!r}")
+    if not {"server", "client", "endpoint"} & set(data):
+        raise ConfigError(f"'profile: {profile}' sets TLS requirements and needs a 'server:', "
+                          "'client:' or 'endpoint:' section")
+    return profile
 # Keys of each section; schema/pqassay.schema.json must list the same.
 ROLE_KEYS = {"server": {"dockerfile", "context", "port", "require-group", "startup-timeout",
                         "max-handshake-bytes", "max-handshake-ms", "starttls"},
@@ -634,14 +679,17 @@ def load_config(path: Path, source_root: Path | None = None) -> Config:
     strict_raw = str(data.get("strict", "false")).lower()
     if strict_raw not in ("true", "false"):
         raise ConfigError("'strict' must be true or false")
+    profile = _load_profile(data)
     if "endpoint" in data:
         others = {"server", "client", "ssh-server", "ssh-client", "kat", "upstream"} & set(data)
         if others:
             raise ConfigError("'endpoint:' checks a live server and cannot be combined with "
                               f"{', '.join(sorted(others))}; use a separate configuration "
                               "file for monitoring")
+        endpoint = _load_endpoint(data["endpoint"])
+        _apply_profile(profile, "endpoint", endpoint)
         return Config(server=None, client=None, strict=strict_raw == "true",
-                      endpoint=_load_endpoint(data["endpoint"]))
+                      endpoint=endpoint, profile=profile)
     if not {"server", "client", "ssh-server", "ssh-client", "kat"} & set(data):
         raise ConfigError("at least one of the 'server:', 'client:', 'ssh-server:', "
                           "'ssh-client:', 'kat:' or 'endpoint:' sections is required")
@@ -671,6 +719,8 @@ def load_config(path: Path, source_root: Path | None = None) -> Config:
     ssh_client = (_load_role(base, root, "ssh-client", data["ssh-client"], False)
                   if "ssh-client" in data else None)
     kat = _load_role(base, root, "kat", data["kat"], False) if "kat" in data else None
+    _apply_profile(profile, "server", server)
+    _apply_profile(profile, "client", client)
     upstream = None
     if "upstream" in data:
         if server is None:
@@ -679,7 +729,7 @@ def load_config(path: Path, source_root: Path | None = None) -> Config:
         upstream = _load_upstream(base, root, data["upstream"])
     return Config(server=server, client=client, strict=strict_raw == "true",
                   source_root=root, ssh_server=ssh_server, ssh_client=ssh_client, kat=kat,
-                  upstream=upstream)
+                  upstream=upstream, profile=profile)
 
 
 # --------------------------------------------------------------------------
@@ -1037,6 +1087,9 @@ class Probe:
     # a successful handshake ("SSL handshake has read N bytes and written M").
     handshake_bytes_read: int | None = None
     handshake_bytes_written: int | None = None
+    # Server role, certificate chain probe only: one dict per certificate the
+    # server sent, leaf first (see parse_chain_output).
+    chain: list[dict] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         if self.peer_desc or self.peer not in ("reference", "legacy"):
@@ -1419,7 +1472,8 @@ def policy_offer(required: str) -> str:
     return ":".join(groups)
 
 
-def check_policy_group(required: str, only: Probe, preferred: Probe) -> CheckResult:
+def check_policy_group(required: str, only: Probe, preferred: Probe,
+                       source: str = "require-group") -> CheckResult:
     """The server must accept the group the policy requires, and must not talk
     a client that prefers it into another group."""
     title = f"Server: Policy group {required}"
@@ -1430,7 +1484,7 @@ def check_policy_group(required: str, only: Probe, preferred: Probe) -> CheckRes
     if not only.handshake_ok:
         status = "fail"
         summary = f"The policy requires {required}, but the server does not accept it."
-        details = (f"pqassay.yml requires {required} (require-group). An OpenSSL 3.5 client "
+        details = (f"pqassay.yml requires {required} ({source}). An OpenSSL 3.5 client "
                    f"that offers only {required} could not complete a handshake. " + fix)
     elif only.protocol != "TLSv1.3" or only.group != required:
         status = "fail"
@@ -1462,7 +1516,8 @@ def check_policy_group(required: str, only: Probe, preferred: Probe) -> CheckRes
     return CheckResult("server.policy-group", title, status, summary, details, asdict(probe))
 
 
-def check_client_policy_group(required: str, only: Probe, preferred: Probe) -> CheckResult:
+def check_client_policy_group(required: str, only: Probe, preferred: Probe,
+                              source: str = "require-group") -> CheckResult:
     """The client must offer the group the policy requires and use it whenever
     the server leaves the choice to the client."""
     title = f"Client: Policy group {required}"
@@ -1476,7 +1531,7 @@ def check_client_policy_group(required: str, only: Probe, preferred: Probe) -> C
         status = "fail"
         summary = (f"The policy requires {required}, but the client could not connect to a "
                    "server that accepts only it.")
-        details = (f"pqassay.yml requires {required} (require-group). An OpenSSL 3.5 server "
+        details = (f"pqassay.yml requires {required} ({source}). An OpenSSL 3.5 server "
                    f"that accepts only {required} could not complete a handshake with the "
                    f"application, so the client does not offer it.{offered} Add {required} to "
                    f"the client's group list, first: \"{policy_offer(required)}:P-256\".")
@@ -1549,6 +1604,250 @@ def check_cert_fallback(p: Probe, pq_signature: str | None) -> CheckResult:
                    f"{p.signature or 'a classical signature'} for clients that do not.")
         details = ""
     return CheckResult("server.cert-fallback", title, status, summary, details, asdict(p))
+
+
+# NIST security categories (FIPS 203 section 8, FIPS 204 section 4) of the
+# post-quantum parameter sets, for the parameter level in every result.
+MLKEM_CATEGORIES = {"512": 1, "768": 3, "1024": 5}
+MLDSA_CATEGORIES = {"44": 2, "65": 3, "87": 5}
+MLKEM_NAME_RE = re.compile(r"mlkem(512|768|1024)", re.IGNORECASE)
+MLDSA_NAME_RE = re.compile(r"ml-?dsa-?(44|65|87)", re.IGNORECASE)
+
+
+def parameter_level(probe: dict) -> str | None:
+    """The post-quantum parameter sets a completed handshake used, e.g.
+    "ML-KEM-768 (NIST category 3), ML-DSA-65 (NIST category 3)", or
+    "classical key exchange (X25519)". None when there was no handshake."""
+    if probe.get("role") == "kat" or not probe.get("handshake_ok"):
+        return None
+    group = probe.get("group")
+    if not group:
+        return None
+    parts = []
+    kem = MLKEM_NAME_RE.search(group)
+    if kem:
+        parts.append(f"ML-KEM-{kem.group(1)} (NIST category {MLKEM_CATEGORIES[kem.group(1)]})")
+    elif "sntrup761" in group:
+        parts.append("sntrup761 (not a NIST parameter set)")
+    else:
+        parts.append(f"classical key exchange ({group})")
+    dsa = MLDSA_NAME_RE.search(probe.get("signature") or "")
+    if dsa:
+        parts.append(f"ML-DSA-{dsa.group(1)} (NIST category {MLDSA_CATEGORIES[dsa.group(1)]})")
+    return ", ".join(parts)
+# Prints every certificate the server sends to a client without ML-DSA, the
+# way a browser sees the chain today, as `openssl x509 -text` without the hex
+# dumps. Arguments: host, port, then extra s_client arguments.
+CHAIN_MAX_CERTS = 10
+CHAIN_SCRIPT = r"""set -u
+host=$1; port=$2; shift 2
+openssl s_client -connect "$host:$port" -servername "$host" -showcerts "$@" \
+  </dev/null >/tmp/chain.txt 2>/tmp/chain.err
+awk '/-----BEGIN CERTIFICATE-----/{n++; f="/tmp/cert" n ".pem"}
+     f{print > f}
+     /-----END CERTIFICATE-----/{close(f); f=""}' /tmp/chain.txt
+i=1
+while [ -f "/tmp/cert$i.pem" ] && [ "$i" -le {CHAIN_MAX_CERTS} ]; do
+  echo "=== pqassay certificate $i"
+  openssl x509 -in "/tmp/cert$i.pem" -noout -text -nameopt RFC2253 \
+    -certopt no_sigdump,no_serial,no_version | grep -v '^ *[0-9a-f][0-9a-f]:'
+  i=$((i+1))
+done
+echo "=== pqassay s_client"
+cat /tmp/chain.txt /tmp/chain.err | grep -v '^[A-Za-z0-9+/=]*$'
+""".replace("{CHAIN_MAX_CERTS}", str(CHAIN_MAX_CERTS))
+CHAIN_CERT_MARKER = "=== pqassay certificate "
+CHAIN_END_MARKER = "=== pqassay s_client"
+
+
+def _cert_field(text: str, pattern: str) -> str | None:
+    match = re.search(pattern, text, re.MULTILINE)
+    return match.group(1).strip() if match else None
+
+
+def _cert_time(value: str | None) -> str | None:
+    """OpenSSL's "Jan  6 18:41:49 2027 GMT" as ISO 8601 UTC, or None."""
+    if not value:
+        return None
+    try:
+        parsed = time.strptime(" ".join(value.split()), "%b %d %H:%M:%S %Y %Z")
+    except ValueError:
+        return None
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", parsed)
+
+
+def _epoch(iso: str) -> int:
+    return calendar.timegm(time.strptime(iso, "%Y-%m-%dT%H:%M:%SZ"))
+
+
+def parse_certificate_text(text: str) -> dict:
+    """The facts the chain check needs from one `openssl x509 -text` dump:
+    subject, issuer, key ("EC P-256", "RSA 2048", "ML-DSA-65", "ED25519"),
+    signature algorithm, notBefore and notAfter (ISO 8601, UTC, None if
+    unreadable) and whether it is a CA."""
+    subject = _cert_field(text, r"^\s*Subject:\s*(.*)$") or ""
+    issuer = _cert_field(text, r"^\s*Issuer:\s*(.*)$") or ""
+    algorithm = _cert_field(text, r"^\s*Public Key Algorithm:\s*(.*)$") or "unknown"
+    bits = _cert_field(text, r"Public-Key: \((\d+) bit\)")
+    curve = _cert_field(text, r"^\s*NIST CURVE:\s*(.*)$") or _cert_field(
+        text, r"^\s*ASN1 OID:\s*(.*)$")
+    if algorithm == "id-ecPublicKey":
+        key = f"EC {curve or 'unknown curve'}"
+    elif algorithm in ("rsaEncryption", "rsassaPss"):
+        key = f"RSA {bits or '?'}"
+    else:
+        key = algorithm
+    return {
+        "subject": subject, "issuer": issuer, "key": key,
+        "key_bits": int(bits) if bits else None,
+        "signature": _cert_field(text, r"^\s*Signature Algorithm:\s*(.*)$") or "unknown",
+        "not_before": _cert_time(_cert_field(text, r"^\s*Not Before\s*:\s*(.*)$")),
+        "not_after": _cert_time(_cert_field(text, r"^\s*Not After\s*:\s*(.*)$")),
+        "ca": bool(re.search(r"^\s*CA:TRUE", text, re.MULTILINE)),
+        "self_signed": bool(subject) and subject == issuer,
+    }
+
+
+def parse_chain_output(output: str) -> tuple[list[dict], str]:
+    """Split CHAIN_SCRIPT output into the parsed certificates (leaf first)
+    and the s_client part."""
+    head, _, s_client = output.partition(CHAIN_END_MARKER)
+    certs = [parse_certificate_text(part) for part in head.split(CHAIN_CERT_MARKER)[1:]]
+    return certs, s_client
+
+
+def run_chain_probe(network: str, ref_image: str, host: str, port: int,
+                    starttls: str | None = None) -> Probe:
+    """The certificate chain a client without ML-DSA gets, e.g. a browser.
+    With starttls, the connection is upgraded first like every OpenSSL probe."""
+    tls = starttls_args(starttls)
+    probe = Probe(peer="reference",
+                  peer_args=[*tls, "-showcerts", "-sigalgs", CLASSICAL_SIGALGS])
+    probe.peer_desc = ("OpenSSL 3.5 `s_client -showcerts` with classical signature "
+                       "algorithms only, like today's browsers")
+    proc = docker_run_probe("--network", network, "--cap-drop", "ALL",
+                            "--security-opt", "no-new-privileges", "--read-only",
+                            "--tmpfs", "/tmp", "--entrypoint", "bash", ref_image,
+                            "-c", CHAIN_SCRIPT, "chain-probe", host, str(port),
+                            *tls, "-sigalgs", CLASSICAL_SIGALGS,
+                            timeout=PROBE_TIMEOUT_S)
+    probe.chain, s_client = parse_chain_output(proc.stdout + "\n" + proc.stderr)
+    parse_s_client(s_client, probe)
+    return probe
+
+
+# Chrome's plan for ECDSA P-256 CA keys, from Google's post "Keeping HTTPS
+# connections safe in Chrome" (December 2026): chains to a Chrome Root Store
+# root through a P-256 CA key get a full-page warning from this date.
+# Locally trusted private PKIs are exempt.
+CHROME_P256_CA_DISTRUST = "2027-03-15"
+# The leaf warns when less than this many days, or less than a third of
+# its lifetime, is left, whichever is shorter: a 90-day certificate warns at
+# 14 days, a 6-day one (Let's Encrypt short-lived) at 2 days, so certificates
+# that renew on schedule never warn.
+CERT_EXPIRY_WARN_DAYS = 14
+WEAK_SIGNATURE_RE = re.compile(r"sha1|md5|md2", re.IGNORECASE)
+
+
+def _cert_label(index: int, cert: dict) -> str:
+    kind = "leaf" if index == 0 else ("CA" if cert.get("ca") else "certificate")
+    return f"#{index + 1} ({kind}, {cert.get('subject') or 'no subject'})"
+
+
+def chain_needs_check(chain: list[dict]) -> bool:
+    """A lone self-signed certificate is a test setup, not a chain anyone
+    trusts publicly; the chain check has nothing to judge there."""
+    return len(chain) > 1 or (len(chain) == 1 and not chain[0].get("self_signed"))
+
+
+def check_certificate_chain(p: Probe, strict: bool = False,
+                            now: float | None = None) -> CheckResult:
+    """Judge the chain a browser gets: expired or weak certificates fail,
+    a P-256 CA key (Chrome distrust from 2027-03-15) warns, or fails with
+    strict. Run only when chain_needs_check(p.chain)."""
+    title = "Server: Certificate chain (expiry, key sizes, Chrome P-256 CA distrust)"
+    now = time.time() if now is None else now
+    chain = p.chain
+    failures, warnings, notes = [], [], []
+    for index, cert in enumerate(chain):
+        label = _cert_label(index, cert)
+        starts, expires = cert.get("not_before"), cert.get("not_after")
+        if not starts or not expires:
+            notes.append(f"The validity period of {label} could not be read, so its expiry "
+                         "was not checked.")
+        else:
+            left = _epoch(expires) - now
+            lifetime = _epoch(expires) - _epoch(starts)
+            threshold = min(CERT_EXPIRY_WARN_DAYS * 86400, lifetime / 3)
+            if left < 0:
+                failures.append(f"{label} expired on {expires}.")
+            elif _epoch(starts) > now:
+                failures.append(f"{label} is not valid before {starts}.")
+            elif index == 0 and left < threshold:
+                warnings.append(f"{label} expires on {expires}, with less than a third of "
+                                f"its lifetime or {CERT_EXPIRY_WARN_DAYS} days left; check "
+                                "that renewal works.")
+        bits = cert.get("key_bits")
+        if cert.get("key", "").startswith("RSA") and bits is not None and bits < 2048:
+            failures.append(f"{label} has an RSA {bits}-bit key; "
+                            "browsers and the CA/Browser Forum require at least 2048 bits.")
+        if WEAK_SIGNATURE_RE.search(cert.get("signature", "")) and not cert.get("self_signed"):
+            failures.append(f"{label} is signed with {cert['signature']}, which browsers "
+                            "no longer accept.")
+        if index > 0 and cert.get("key") == "EC P-256":
+            warnings.append(f"{label} is a CA with an ECDSA P-256 key.")
+    top = chain[-1] if chain else {}
+    if (chain and not top.get("self_signed") and top.get("signature") == "ecdsa-with-SHA256"
+            and not any(i > 0 and c.get("key") == "EC P-256" for i, c in enumerate(chain))):
+        warnings.append(f"{_cert_label(len(chain) - 1, top)} is signed with ecdsa-with-SHA256 by "
+                        f"{top.get('issuer') or 'a CA'} that the server does not send; that CA "
+                        "probably has an ECDSA P-256 key (SHA-256 is the hash that goes with "
+                        "P-256; P-384 CAs normally sign with SHA-384).")
+    p256 = any("P-256" in w or "ecdsa-with-SHA256" in w for w in warnings)
+    listing = "\n".join(
+        f"- {_cert_label(i, c)}: key {c.get('key')}, signed with {c.get('signature')}, "
+        f"valid until {c.get('not_after') or 'unknown'}"
+        for i, c in enumerate(chain))
+    mldsa = any("ML-DSA" in (c.get("key") or "") for c in chain)
+    readiness = ("A certificate in this chain uses ML-DSA."
+                 if mldsa else
+                 "No certificate in this chain uses ML-DSA, as expected today: no public CA "
+                 "issues ML-DSA certificates yet, and browsers cannot verify them.")
+    if failures:
+        status = "fail"
+        summary = failures[0] if len(failures) == 1 else \
+            f"{len(failures)} problems in the certificate chain, starting with: {failures[0]}"
+    elif warnings:
+        status = "fail" if strict else "warn"
+        summary = warnings[0]
+    else:
+        status = "pass"
+        count = f"{len(chain)} certificates" if len(chain) != 1 else "1 certificate"
+        summary = (f"{count} checked: all within their validity period, no weak key or "
+                   "signature, no ECDSA P-256 CA key.")
+    parts = [f"The chain the server sends to a client without ML-DSA:\n{listing}"]
+    if failures:
+        parts.append("Failures:\n" + "\n".join(f"- {f}" for f in failures))
+    if warnings:
+        parts.append("Warnings:\n" + "\n".join(f"- {w}" for w in warnings))
+    if p256:
+        parts.append(
+            f"Chrome plans to stop trusting ECDSA P-256 CA keys on {CHROME_P256_CA_DISTRUST} "
+            "and to show a full-page warning for sites whose certificate chains through one. "
+            "This applies to chains that end at a root in the Chrome Root Store; Chrome will not "
+            "block P-256 CAs of locally trusted private PKIs, so if this server uses a private "
+            "CA, this warning does not apply to it. Fix: get the certificate from a CA whose "
+            "keys are not P-256 (Google suggests a CNSA 1.0 compliant one, i.e. P-384 or "
+            "RSA 3072 or larger), and reissue the chain. "
+            + ("This repository sets 'strict: true', so it is a failure." if strict else
+               "It is a warning; set 'strict: true' in pqassay.yml to fail on it."))
+    parts.append(readiness)
+    if len(chain) >= CHAIN_MAX_CERTS:
+        notes.append(f"Only the first {CHAIN_MAX_CERTS} certificates the server sent were "
+                     "checked.")
+    parts += notes
+    return CheckResult("server.certificate-chain", title, status, summary,
+                       "\n\n".join(parts), asdict(p))
 
 
 def _blame_mldsa_only_certificate(checks: list[CheckResult]) -> None:
@@ -2495,6 +2794,7 @@ def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
     if _is_mldsa(downgrade.signature):
         cert_fallback = run_probe(network, ref_image, "reference", host, port,
                                   [*tls, "-sigalgs", CLASSICAL_SIGALGS])
+    chain = run_chain_probe(network, ref_image, host, port, starttls)
     log(f"server role: OpenSSL probes finished in {time.monotonic() - started:.1f}s")
     # Invalid hybrid shares only mean something for a server that accepts
     # the hybrid group at all.
@@ -2525,9 +2825,12 @@ def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
     if session is not None:
         checks.append(check_session_keys(*session, strict))
     if policy is not None:
-        checks.append(check_policy_group(role.require_group, *policy))
+        checks.append(check_policy_group(role.require_group, *policy,
+                                         source=role.require_group_source))
     if cert_fallback is not None:
         checks.append(check_cert_fallback(cert_fallback, downgrade.signature))
+    if chain_needs_check(chain.chain):
+        checks.append(check_certificate_chain(chain, strict))
     if role.max_handshake_bytes is not None or role.max_handshake_ms is not None:
         checks.append(check_performance(downgrade, role.max_handshake_bytes,
                                         role.max_handshake_ms, *timing))
@@ -2596,30 +2899,48 @@ SERVER_PORT = 4433
 # run_client_app's exit code for an application that was stopped because it
 # did not exit within PROBE_TIMEOUT_S.
 APP_TIMED_OUT = -1
+# Creating and starting an application container (docker's own work, not
+# the application's).
+APP_START_TIMEOUT_S = 120
 
 
 def run_client_app(network: str, app_image: str, ca_dir: Path) -> tuple[int, str]:
     """Run the application once against the reference server; (exit code, output).
 
-    The container has a name so that one that outlives its timeout can be
-    removed: stopping the docker CLI does not stop the container, which would
-    keep running and keep the probe's network in use.
+    The container is created and started first, and PROBE_TIMEOUT_S counts
+    from the moment it runs: on a busy machine docker itself can take many
+    seconds to create a container and attach it to the probe's network, and
+    that time is not the application's. The container is always removed
+    afterwards, also when the application outlives its timeout (stopping a
+    docker CLI does not stop its container).
     """
     name = f"pqassay-app-{uuid.uuid4().hex[:12]}"
+    docker("create", "--name", name, "--network", network, *_hardened_run_args(),
+           "--env", f"PQASSAY_HOST={SERVER_HOST}",
+           "--env", f"PQASSAY_PORT={SERVER_PORT}",
+           "--env", "PQASSAY_CA_FILE=/pqassay/ca.pem",
+           "--volume", f"{ca_dir}:/pqassay:ro", app_image, timeout=APP_START_TIMEOUT_S)
     try:
-        proc = docker("run", "--rm", "--name", name, "--network", network,
-                      *_hardened_run_args(),
-                      "--env", f"PQASSAY_HOST={SERVER_HOST}",
-                      "--env", f"PQASSAY_PORT={SERVER_PORT}",
-                      "--env", "PQASSAY_CA_FILE=/pqassay/ca.pem",
-                      "--volume", f"{ca_dir}:/pqassay:ro", app_image,
-                      timeout=PROBE_TIMEOUT_S, check=False)
-    except DockerTimeout as exc:
+        started = time.monotonic()
+        start = docker("start", name, timeout=APP_START_TIMEOUT_S, check=False)
+        start_s = time.monotonic() - started
+        if start.returncode != 0:
+            # For example an entrypoint that does not exist: the
+            # application's problem, reported like a failed run.
+            return start.returncode, (start.stdout + start.stderr).strip()
+        try:
+            waited = docker("wait", name, timeout=PROBE_TIMEOUT_S)
+            exit_code = int(waited.stdout.strip())
+        except DockerTimeout:
+            exit_code = APP_TIMED_OUT
+        logs = docker("logs", name, check=False)
+        output = logs.stdout + logs.stderr
+        if exit_code == APP_TIMED_OUT:
+            output = (output.rstrip() + "\n[pqassay] the application did not exit within "
+                      f"{PROBE_TIMEOUT_S}s (its container took {start_s:.1f}s to start)").strip()
+        return exit_code, output
+    finally:
         docker("rm", "--force", name, timeout=30, check=False)
-        output = exc.output
-        note = f"[pqassay] the application did not exit within {PROBE_TIMEOUT_S}s"
-        return APP_TIMED_OUT, (output + "\n" + note).strip()
-    return proc.returncode, proc.stdout + proc.stderr
 
 
 def run_client_probe(peer_image: str, peer: str, server_args: list[str],
@@ -2795,7 +3116,8 @@ def make_server_certificate(ref_image: str, server_dir: Path, ca_dir: Path) -> N
 
 
 def run_client_role(ref_image: str, legacy_image: str, app_image: str,
-                    require_group: str | None = None, strict: bool = False) -> list[CheckResult]:
+                    require_group: str | None = None, strict: bool = False,
+                    require_group_source: str = "require-group") -> list[CheckResult]:
     with tempfile.TemporaryDirectory(prefix="pqassay-") as tmp:
         server_dir, ca_dir = Path(tmp) / "server", Path(tmp) / "ca"
         server_dir.mkdir()
@@ -2850,7 +3172,8 @@ def run_client_role(ref_image: str, legacy_image: str, app_image: str,
         if share_check is not None:
             checks.append(share_check)
     if policy is not None:
-        checks.append(check_client_policy_group(require_group, *policy))
+        checks.append(check_client_policy_group(require_group, *policy,
+                                                source=require_group_source))
     checks += [check_peer(prof, probe, require_group)
                for prof, probe in zip(CLIENT_PEER_PROFILES, peer_probes)]
     return checks
@@ -2949,7 +3272,8 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
         roles.append("server")
     if cfg.client is not None:
         checks += run_client_role(ref_image, legacy_image, app_images["client"],
-                                  cfg.client.require_group, cfg.strict)
+                                  cfg.client.require_group, cfg.strict,
+                                  cfg.client.require_group_source)
         roles.append("client")
     scope = []
     if cfg.endpoint is not None:
@@ -3024,8 +3348,9 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
         "tool": "pqassay",
         "scope": "; ".join(scope),
         "strict": cfg.strict,
+        **({"profile": cfg.profile} if cfg.profile else {}),
         "overall": "fail" if "fail" in statuses else "pass",
-        "checks": [asdict(c) for c in checks],
+        "checks": [{**asdict(c), "level": parameter_level(c.probe)} for c in checks],
         "environment": environment,
         "config_hints": hints[:15],
         "app_log_tail": app_log[-4000:],
@@ -3330,7 +3655,9 @@ def render_markdown(result: dict) -> str:
         out += [_comparison_headline(comparison), ""]
     if result.get("scope"):
         out.append(f"Scope: {result['scope']}."
-                   + (" Strict mode is on." if result.get("strict") else ""))
+                   + (" Strict mode is on." if result.get("strict") else "")
+                   + (f" Profile: {PROFILES[result['profile']]['label']}."
+                      if result.get("profile") in PROFILES else ""))
         out.append("")
 
     if overall == "error":
@@ -3340,8 +3667,8 @@ def render_markdown(result: dict) -> str:
 
     changes = comparison.get("changes", {}) if comparison else {}
     if changes:
-        out += ["| Check | Result | Base branch | What happened |",
-                "| --- | --- | --- | --- |"]
+        out += ["| Check | Result | Base branch | Parameters | What happened |",
+                "| --- | --- | --- | --- | --- |"]
         for c in result["checks"]:
             entry = changes.get(c["id"], {})
             before = ICONS.get(entry.get("base"), "not run")
@@ -3352,11 +3679,12 @@ def render_markdown(result: dict) -> str:
                 note += GROUP_CHANGE_NOTES[entry["group_change"]].format(
                     _md_text(entry["head_group"]))
             out.append(f"| {c['title']} | {ICONS[c['status']]}{note} | {before} | "
-                       f"{c['summary']} |")
+                       f"{c.get('level') or '-'} | {c['summary']} |")
     else:
-        out += ["| Check | Result | What happened |", "| --- | --- | --- |"]
+        out += ["| Check | Result | Parameters | What happened |", "| --- | --- | --- | --- |"]
         for c in result["checks"]:
-            out.append(f"| {c['title']} | {ICONS[c['status']]} | {c['summary']} |")
+            out.append(f"| {c['title']} | {ICONS[c['status']]} | {c.get('level') or '-'} | "
+                       f"{c['summary']} |")
     out.append("")
 
     problems = [c for c in result["checks"] if c["status"] != "pass"]
