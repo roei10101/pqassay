@@ -16,6 +16,8 @@ section of a version as its release notes, so every release needs one.
   Verified end to end on `broken-tls12-only`.
 - Verified fixes for nginx `ssl_protocols` without TLSv1.3 (adds it, keeps
   the listed versions). Example `nginx-broken-tls12-only`.
+- Verified fixes for Go `MaxVersion` below TLS 1.3. Example
+  `go-net-http-broken-max-tls12`.
 
 ### Changed
 
