@@ -337,6 +337,13 @@ probes and the handshake time budget are left out, because those clients
 speak TLS from the first byte; the report's scope says so. Only protocols
 pqassay has tested against a real server are accepted.
 
+Mail servers (`smtp`, `imap`) are not supported yet. Postfix, the usual SMTP
+server, refuses to start in pqassay's container: its start-up changes file
+ownership, which needs capabilities the application does not get
+(`--cap-drop ALL`; Postfix 3.10 reports "chown ... Operation not permitted"
+and "Postfix integrity check failed"). pqassay keeps these restrictions
+rather than loosen them for one server.
+
 When no handshake gets past the upgrade (the client never sends a
 ClientHello), the run ends with an error instead of failed checks, because
 nothing was learnt about TLS. The message says why where it can: PostgreSQL
