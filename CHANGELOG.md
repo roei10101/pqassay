@@ -17,11 +17,6 @@ change; `tools/changelog.py release` moves them here when a version is cut.
 
 ### Added
 
-- `server.proxy-upstream-group` (with `upstream:`): pqassay starts the
-  proxy again with an OpenSSL 3.5 server in the application's place and
-  reads the proxy's ClientHello. Only classical groups, or plain HTTP, is a
-  warning (a failure with `strict: true`). New example
-  `proxy-weak-upstream-classical`.
 - Reverse proxy in the path: an `upstream:` section in pqassay.yml describes
   the application behind a TLS-terminating proxy. pqassay starts it next to
   the proxy (the `server:` section) and the new check
