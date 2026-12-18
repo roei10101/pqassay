@@ -811,6 +811,26 @@ def docker(*args: str, timeout: float | None = None, check: bool = True,
     return proc
 
 
+def check_docker() -> None:
+    """Fail early, with a message that says what to fix, when Docker cannot
+    be used: no CLI, or a daemon that is not running or not reachable.
+    Without this the first build fails with "docker build failed" and the
+    daemon's connection error, which reads like a problem with the
+    application's Dockerfile."""
+    try:
+        proc = subprocess.run(["docker", "version", "--format", "{{.Server.Version}}"],
+                              capture_output=True, text=True, timeout=30)
+    except FileNotFoundError:
+        raise InfraError("Docker is not installed: pqassay needs the docker CLI and a "
+                         "running Docker daemon (GitHub's Ubuntu runners have both)") from None
+    except subprocess.TimeoutExpired:
+        raise InfraError("the Docker daemon did not answer within 30 seconds") from None
+    if proc.returncode != 0 or not proc.stdout.strip():
+        detail = (proc.stderr.strip().splitlines() or ["no output"])[-1]
+        raise InfraError("cannot reach the Docker daemon; start Docker (or check "
+                         f"DOCKER_HOST and your permissions) and run again: {detail}")
+
+
 def _partial_output_tail(exc: subprocess.TimeoutExpired) -> str:
     """The last TIMEOUT_TAIL_LINES lines a timed-out command wrote, stderr
     first (docker build writes its progress there)."""
@@ -4173,6 +4193,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.no_build and cfg.upstream and not args.upstream_app_image:
             raise ConfigError("--no-build with an upstream: section requires "
                               "--upstream-app-image")
+        check_docker()
         result = run_checks(cfg, args.ref_image, args.legacy_image,
                             {"server": server_image, "client": client_image,
                              "ssh-server": ssh_image, "ssh-client": ssh_client_image,
