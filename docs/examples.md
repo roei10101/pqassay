@@ -108,6 +108,7 @@ Client role:
 | `client-policy-cnsa-good` | `SecP384r1MLKEM1024:X25519MLKEM768:X25519:P-256`, `require-group: SecP384r1MLKEM1024` | all pass; the Go server agrees on `SecP384r1MLKEM1024` (the policy group, so no warning) |
 | `client-policy-broken-not-preferred` | `X25519MLKEM768:SecP384r1MLKEM1024:X25519:P-256`, `require-group: SecP384r1MLKEM1024` | only the policy check fails: the client takes `X25519MLKEM768` when the server lets it choose |
 | `client-hostile-output` | `X25519MLKEM768`, prints text that tries to break out of the report and issue workflow commands | fallback fails; the text shows up only inside a code block |
+| `client-broken-classical-keyshare` | `X25519MLKEM768:*X25519:P-256` (hybrid listed first, but the only key share is X25519) | hybrid preference fails and the Java 27 server falls back to `X25519`; interop and the Go, rustls, BoringSSL and OpenSSL 4.1 servers reach `X25519MLKEM768` only after a HelloRetryRequest, which the results name |
 | `client-broken-classical-retry` | `X25519MLKEM768:X25519:P-256`, but retries a failed handshake with `X25519:P-256` | every other check passes; no-classical-retry warns, and fails with `strict: true` (`pqassay.strict.yml`) |
 | `client-broken-no-share-validation` | a hand-written Go client that offers only `X25519MLKEM768` and never checks the server's key share | invalid-share check warns; it never completes a handshake, so interop, fallback and the peer matrix fail too |
 

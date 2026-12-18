@@ -105,7 +105,18 @@ class ParseServerTraceTest(unittest.TestCase):
     def test_hybrid_after_hello_retry_request_is_one_handshake(self):
         self.assertEqual(self.parse("s_server-3.5-hybrid-after-hrr.txt"),
                          [{"group": "X25519MLKEM768", "tls13": True, "completed": True,
-                           "offered": ["X25519", "X25519MLKEM768"]}])
+                           "offered": ["X25519", "X25519MLKEM768"],
+                           "hello_retry_request": True}])
+
+    def test_hello_retry_request_reaches_the_client_probe(self):
+        p = pqassay.Probe(peer="reference", peer_args=[], role="client")
+        pqassay.fill_client_probe(
+            p, (FIXTURES / "s_server-3.5-hybrid-after-hrr.txt").read_text(), 0, "")
+        self.assertTrue(p.hello_retry_request)
+        p = pqassay.Probe(peer="legacy", peer_args=[], role="client")
+        pqassay.fill_client_probe(
+            p, (FIXTURES / "s_server-3.0-classic-ok.txt").read_text(), 0, "")
+        self.assertFalse(p.hello_retry_request)
 
     def test_classical_on_3_0(self):
         self.assertEqual(self.parse("s_server-3.0-classic-ok.txt"),
@@ -165,6 +176,19 @@ class ParseServerTraceTest(unittest.TestCase):
         self.assertIn("does not offer X25519MLKEM768", check.summary)
         p.offered_groups = ["X25519", "X25519MLKEM768"]
         self.assertIn("both sides support", pqassay.check_client_downgrade(p).summary)
+        self.assertIn("lists a classical group before",
+                      pqassay.check_client_downgrade(p).details)
+
+    def test_client_downgrade_names_a_classical_key_share(self):
+        # Hybrid first in supported_groups, classical result without a
+        # HelloRetryRequest: the first ClientHello had only a classical share.
+        p = pqassay.Probe(peer="reference", peer_args=[], role="client", handshake_ok=True,
+                           protocol="TLSv1.3", group="X25519", app_exit=0,
+                           offered_groups=["X25519MLKEM768", "X25519", "secp256r1"])
+        check = pqassay.check_client_downgrade(p)
+        self.assertEqual(check.status, "fail")
+        self.assertIn("key share only for a classical group", check.details)
+        self.assertNotIn("lists a classical group before", check.details)
 
     def test_exit_code_alone_is_not_trusted(self):
         p = pqassay.Probe(peer="legacy", peer_args=[], role="client")
@@ -1412,6 +1436,38 @@ class PolicyGroupTest(unittest.TestCase):
         check = pqassay.check_peer(profile, probe, self.REQ)
         self.assertEqual(check.status, "pass")
         self.assertIn("the group the policy requires", check.summary)
+
+
+SERVER_PEER_PROFILES_BY_ID = {prof.id: prof for prof in pqassay.SERVER_PEER_PROFILES}
+
+
+class HelloRetryRequestNamingTest(unittest.TestCase):
+    """A result reached only after a HelloRetryRequest says so."""
+
+    def hrr_probe(self, role):
+        p = ok_probe("X25519MLKEM768", role=role, app_exit=0 if role == "client" else None)
+        p.hello_retry_request = True
+        return p
+
+    def test_client_interop_and_downgrade_name_the_extra_round_trip(self):
+        for check_fn in (pqassay.check_client_interop, pqassay.check_client_downgrade):
+            check = check_fn(self.hrr_probe("client"))
+            self.assertEqual(check.status, "pass")
+            self.assertIn("after a HelloRetryRequest (one extra round trip)", check.summary)
+            self.assertIn("RFC 8446, section 4.1.4", check.details)
+            plain = check_fn(ok_probe("X25519MLKEM768", role="client", app_exit=0))
+            self.assertNotIn("HelloRetryRequest", plain.summary)
+            self.assertEqual(plain.details, "")
+
+    def test_peer_matrix_names_the_extra_round_trip_per_role(self):
+        server = pqassay.check_peer(SERVER_PEER_PROFILES_BY_ID["go-default"],
+                                    self.hrr_probe("server"))
+        client = pqassay.check_peer(CLIENT_PROFILES["go-default"], self.hrr_probe("client"))
+        for check in (server, client):
+            self.assertEqual(check.status, "pass")
+            self.assertIn("after a HelloRetryRequest (one extra round trip)", check.summary)
+        self.assertIn("first group tuple", server.details)
+        self.assertIn("first ClientHello", client.details)
 
 
 class HybridShareValidationTest(unittest.TestCase):
