@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import functools
 import hashlib
 import json
 import os
@@ -337,6 +338,18 @@ class RoleConfig:
 
 
 @dataclass
+class UpstreamConfig:
+    """The application behind a reverse proxy (pqassay.yml "upstream:"):
+    the server role is then the proxy, which reaches this container by host
+    on the same internal network."""
+
+    role: RoleConfig
+    host: str = "app"
+    # HTTP path requested through the proxy by the check server.proxy-forwarding.
+    path: str = "/"
+
+
+@dataclass
 class EndpointConfig:
     """A live TLS server to check (pqassay.yml "endpoint:" or --endpoint),
     for monitoring a deployment rather than testing a pull request."""
@@ -369,6 +382,8 @@ class Config:
     kat: RoleConfig | None = None
     # A live endpoint instead of an application built from source.
     endpoint: EndpointConfig | None = None
+    # The application behind the server role when that is a reverse proxy.
+    upstream: UpstreamConfig | None = None
 
 
 def _parse_scalar(raw: str) -> str:
@@ -508,7 +523,7 @@ def _budget(section: dict, role: str, key: str, kind: type, low: float, high: fl
 
 
 TOP_LEVEL_KEYS = {"version", "server", "client", "ssh-server", "ssh-client", "kat", "strict",
-                  "endpoint"}
+                  "endpoint", "upstream"}
 # Keys of each section; schema/pqassay.schema.json must list the same.
 ROLE_KEYS = {"server": {"dockerfile", "context", "port", "require-group", "startup-timeout",
                         "max-handshake-bytes", "max-handshake-ms", "starttls"},
@@ -516,6 +531,7 @@ ROLE_KEYS = {"server": {"dockerfile", "context", "port", "require-group", "start
              "ssh-server": {"dockerfile", "context", "port", "startup-timeout"},
              "ssh-client": {"dockerfile", "context"},
              "kat": {"dockerfile", "context"},
+             "upstream": {"dockerfile", "context", "port", "startup-timeout", "host", "path"},
              "endpoint": {"host", "port", "require-group", "max-handshake-bytes",
                           "max-handshake-ms"}}
 
@@ -534,6 +550,24 @@ def _check_host(host: str, where: str) -> str:
     if not HOST_RE.fullmatch(host):
         raise ConfigError(f"{where} must be a host name or IPv4 address, got {host!r}")
     return host.rstrip(".")
+
+
+# Container names the server role already uses on its network.
+RESERVED_HOSTS = {"app-under-test", "localhost"}
+# An HTTP request path: no spaces, control characters or a second line.
+REQUEST_PATH_RE = re.compile(r"/[A-Za-z0-9._~!$&'()*+,;=:@%/?-]{0,199}")
+
+
+def _load_upstream(base: Path, root: Path, section: object) -> UpstreamConfig:
+    role = _load_role(base, root, "upstream", section, True)
+    host = _check_host(section.get("host", "app"), "'upstream.host'")
+    if "." in host or host.lower() in RESERVED_HOSTS:
+        raise ConfigError("'upstream.host' must be a single name other than "
+                          f"{', '.join(sorted(RESERVED_HOSTS))}, got {host!r}")
+    path = section.get("path", "/")
+    if not REQUEST_PATH_RE.fullmatch(path):
+        raise ConfigError(f"'upstream.path' must be an HTTP path starting with '/', got {path!r}")
+    return UpstreamConfig(role=role, host=host, path=path)
 
 
 def _check_require_group(name: str, value: str | None) -> None:
@@ -601,7 +635,7 @@ def load_config(path: Path, source_root: Path | None = None) -> Config:
     if strict_raw not in ("true", "false"):
         raise ConfigError("'strict' must be true or false")
     if "endpoint" in data:
-        others = {"server", "client", "ssh-server", "ssh-client", "kat"} & set(data)
+        others = {"server", "client", "ssh-server", "ssh-client", "kat", "upstream"} & set(data)
         if others:
             raise ConfigError("'endpoint:' checks a live server and cannot be combined with "
                               f"{', '.join(sorted(others))}; use a separate configuration "
@@ -637,8 +671,15 @@ def load_config(path: Path, source_root: Path | None = None) -> Config:
     ssh_client = (_load_role(base, root, "ssh-client", data["ssh-client"], False)
                   if "ssh-client" in data else None)
     kat = _load_role(base, root, "kat", data["kat"], False) if "kat" in data else None
+    upstream = None
+    if "upstream" in data:
+        if server is None:
+            raise ConfigError("'upstream:' is the application behind a reverse proxy and "
+                              "needs a 'server:' section for the proxy")
+        upstream = _load_upstream(base, root, data["upstream"])
     return Config(server=server, client=client, strict=strict_raw == "true",
-                  source_root=root, ssh_server=ssh_server, ssh_client=ssh_client, kat=kat)
+                  source_root=root, ssh_server=ssh_server, ssh_client=ssh_client, kat=kat,
+                  upstream=upstream)
 
 
 # --------------------------------------------------------------------------
@@ -836,7 +877,7 @@ def _build_image_once(tag: str, context: Path, dockerfile: Path | None,
             args += ["--build-context", f"{name}={path}"]
         args.append(str(context))
         try:
-            docker(*args, timeout=BUILD_TIMEOUT_S)
+            proc = docker(*args, timeout=BUILD_TIMEOUT_S)
         except InfraError as exc:
             if attempt == len(attempts) or not REGISTRY_ERROR_RE.search(str(exc)):
                 raise
@@ -844,8 +885,39 @@ def _build_image_once(tag: str, context: Path, dockerfile: Path | None,
                 f"{attempts[attempt]} (attempt {attempt + 1}/{len(attempts)})")
             time.sleep(5 * attempt)
             continue
-        log(f"built {tag} in {time.monotonic() - started:.1f}s")
+        elapsed = time.monotonic() - started
+        log(f"built {tag} in {elapsed:.1f}s")
+        if elapsed >= SLOW_BUILD_S:
+            for seconds, step in slowest_build_steps(proc.stderr + proc.stdout):
+                log(f"  {seconds:7.1f}s  {step}")
         return
+
+
+# A build at least this slow logs its slowest steps, so that a slow CI run
+# shows whether the time went to a base image pull, a package download or
+# the build itself.
+SLOW_BUILD_S = 120
+SLOW_BUILD_STEPS = 3
+BUILD_STEP_RE = re.compile(r"^#(\d+) (\[.*)$")
+BUILD_DONE_RE = re.compile(r"^#(\d+) DONE (\d+(?:\.\d+)?)s$")
+
+
+def slowest_build_steps(progress: str, count: int = SLOW_BUILD_STEPS) -> list[tuple[float, str]]:
+    """The slowest steps of a `docker build --progress=plain` log, as
+    (seconds, step) pairs, slowest first. A step is named by its first line,
+    e.g. "[build 4/6] RUN mvn -q -B dependency:go-offline" (cut at 100
+    characters); base image pulls are steps too."""
+    names: dict[str, str] = {}
+    done: dict[str, float] = {}
+    for line in progress.splitlines():
+        line = line.strip()
+        if m := BUILD_STEP_RE.match(line):
+            names.setdefault(m.group(1), m.group(2)[:100])
+        elif m := BUILD_DONE_RE.match(line):
+            done[m.group(1)] = float(m.group(2))
+    steps = sorted(((secs, names[n]) for n, secs in done.items() if n in names),
+                   key=lambda step: -step[0])
+    return steps[:count]
 
 
 def reference_image_tag(name: str) -> str:
@@ -2259,15 +2331,27 @@ def accepted_pq_groups(network: str, ref_image: str, host: str, port: int,
 
 
 def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
-                    app_image: str, strict: bool) -> tuple[list[CheckResult], str]:
+                    app_image: str, strict: bool, upstream: UpstreamConfig | None = None,
+                    upstream_image: str | None = None) -> tuple[list[CheckResult], str]:
     run_id = uuid.uuid4().hex[:12]
     network = f"pqassay-{run_id}"
     app = f"pqassay-app-{run_id}"
+    behind = f"pqassay-upstream-{run_id}"
     host = "app-under-test"
     # --internal: no route to the outside world. The app can only talk to the
-    # reference peers on this network.
+    # reference peers on this network (and, behind a proxy, to its upstream).
     docker("network", "create", "--internal", network)
     try:
+        if upstream is not None:
+            # The application behind the proxy starts first, so that the
+            # proxy can resolve and reach it when it starts.
+            docker("run", "--detach", "--name", behind, "--network", network,
+                   "--network-alias", upstream.host, *_hardened_run_args(), upstream_image,
+                   timeout=120)
+            started = time.monotonic()
+            wait_until_ready(network, ref_image, behind, upstream.host, upstream.role.port,
+                             upstream.role.startup_timeout)
+            log(f"server role: upstream ready after {time.monotonic() - started:.1f}s")
         docker("run", "--detach", "--name", app, "--network", network,
                "--network-alias", host, *_hardened_run_args(), app_image, timeout=120)
         started = time.monotonic()
@@ -2275,11 +2359,106 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
         log(f"server role: application ready after {time.monotonic() - started:.1f}s")
         checks = probe_tls_server(network, host, role.port, role, ref_image, legacy_image,
                                   strict)
+        if upstream is not None:
+            forwarding = run_forwarding_probe(network, ref_image, host, role.port,
+                                              upstream.path)
         app_logs = docker("logs", "--tail", "50", app, check=False)
+        log_text = (app_logs.stdout + app_logs.stderr).strip()
+        if upstream is not None:
+            checks.append(check_proxy_forwarding(*forwarding, upstream,
+                                                 upstream_log_lines(log_text)))
+            behind_logs = docker("logs", "--tail", "30", behind, check=False)
+            log_text = "\n".join(filter(None, [
+                log_text, "--- upstream ---",
+                (behind_logs.stdout + behind_logs.stderr).strip()]))
     finally:
-        docker("rm", "--force", app, check=False)
+        docker("rm", "--force", app, *([behind] if upstream is not None else []),
+               check=False)
         docker("network", "rm", network, check=False)
-    return checks, (app_logs.stdout + app_logs.stderr).strip()
+    return checks, log_text
+
+
+# Status line of an HTTP/1.x response: s_client prints what it received
+# after the session summary, so the line starts with the response itself.
+HTTP_STATUS_RE = re.compile(r"^HTTP/1\.[01] (\d{3})[^\r\n]*", re.M)
+# What a reverse proxy answers when it cannot get a response from upstream.
+GATEWAY_ERRORS = {502: "Bad Gateway", 503: "Service Unavailable", 504: "Gateway Timeout"}
+
+
+def run_forwarding_probe(network: str, ref_image: str, host: str, port: int,
+                         path: str) -> tuple[Probe, str | None]:
+    """One HTTP request through the proxy over a hybrid handshake; returns
+    the probe and the response's status line (None without a response)."""
+    probe = Probe(peer="reference", peer_args=["-groups", HYBRID_GROUP])
+    request = f"GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
+    proc = docker_run_probe(
+        "-i", "--network", network, "--cap-drop", "ALL",
+        "--security-opt", "no-new-privileges", ref_image,
+        "s_client", "-connect", f"{host}:{port}", "-servername", host,
+        "-groups", HYBRID_GROUP, "-ign_eof",
+        timeout=PROBE_TIMEOUT_S, stdin=request,
+    )
+    parse_s_client(proc.stdout + "\n" + proc.stderr, probe)
+    # stdout alone: stderr lines can interleave with the response.
+    return probe, http_status_line(proc.stdout)
+
+
+def http_status_line(s_client_stdout: str) -> str | None:
+    """The first HTTP status line in s_client's output, without line end."""
+    m = HTTP_STATUS_RE.search(s_client_stdout)
+    return m.group(0).strip() if m else None
+
+
+def upstream_log_lines(log_text: str, limit: int = 3) -> list[str]:
+    """The proxy's last log lines about its upstream (nginx: "while SSL
+    handshaking to upstream", HAProxy: "SSL handshake failure" on a server)."""
+    lines = [line.strip() for line in log_text.splitlines()
+             if re.search(r"upstream|backend|SSL handshake failure", line, re.I)]
+    return [_clip_line(line) for line in lines[-limit:]]
+
+
+def _clip_line(line: str, limit: int = 400) -> str:
+    return line if len(line) <= limit else line[:limit] + " ..."
+
+
+def check_proxy_forwarding(p: Probe, status_line: str | None, upstream: UpstreamConfig,
+                           proxy_log: list[str] | None = None) -> CheckResult:
+    title = "Server: Requests reach the application behind the proxy"
+    target = f"{upstream.host}:{upstream.role.port}"
+    if not p.handshake_ok:
+        return CheckResult(
+            "server.proxy-forwarding", title, "fail",
+            "The proxy did not complete a hybrid handshake, so no request could be sent "
+            "through it.",
+            "See server.interop for the handshake. Fix that first; this check then "
+            f"sends GET {upstream.path} through the proxy to {target}.", asdict(p))
+    probe = {**asdict(p), "http_status": status_line}
+    if status_line is None:
+        return CheckResult(
+            "server.proxy-forwarding", title, "fail",
+            f"The handshake with the proxy succeeded, but GET {upstream.path} got no HTTP "
+            "response.",
+            "The proxy closed the connection without an HTTP/1.1 answer. The check "
+            "speaks HTTP/1.1 over TLS; a proxy that forwards another protocol is not "
+            "supported yet.", probe)
+    code = int(HTTP_STATUS_RE.match(status_line).group(1))
+    if code in GATEWAY_ERRORS:
+        return CheckResult(
+            "server.proxy-forwarding", title, "fail",
+            f"The proxy completed a hybrid handshake but answered GET {upstream.path} with "
+            f"\"{status_line}\": it could not get a response from the application at "
+            f"{target}.",
+            "Every TLS check above only reaches the proxy. A post-quantum migration often "
+            "breaks the second leg instead: the application now requires the hybrid group "
+            "and the proxy's upstream TLS settings (for example nginx "
+            "proxy_ssl_conf_command Groups, HAProxy curves on the server line) offer only "
+            "classical groups, or the other way round."
+            + ("\n\nThe proxy logged:\n" + "\n".join(proxy_log) if proxy_log else ""),
+            probe)
+    return CheckResult(
+        "server.proxy-forwarding", title, "pass",
+        f"GET {upstream.path} through the proxy got \"{status_line}\" from {target}.",
+        "The proxy forwarded the request and returned the application's answer.", probe)
 
 
 def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
@@ -2324,7 +2503,7 @@ def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
     session = (run_session_probe(network, ref_image, host, port, starttls)
                if interop.handshake_ok else None)
     started = time.monotonic()
-    profiles = [] if starttls else SERVER_PEER_PROFILES
+    profiles = server_peer_profiles(role)
     # The peers are independent of each other: run them concurrently.
     with ThreadPoolExecutor(max_workers=4) as pool:
         peer_probes = list(pool.map(
@@ -2716,14 +2895,21 @@ def _run_side_by_side(tasks: list[tuple]) -> None:
         raise errors[0]
 
 
+def server_peer_profiles(role: RoleConfig | EndpointConfig | None) -> list[PeerProfile]:
+    """The peer matrix clients that check a TLS server: none over STARTTLS,
+    since they speak TLS from the first byte. probe_tls_server, the controls
+    and the image list all use this, so they always agree."""
+    if role is None or role.starttls:
+        return []
+    return SERVER_PEER_PROFILES
+
+
 def required_reference_images(cfg: Config) -> list[str]:
     """Names (keys of REFERENCE_IMAGES) of the peers the configured roles use."""
     names = []
     if cfg.server is not None or cfg.client is not None or cfg.endpoint is not None:
         names += ["reference", "legacy"]
-    # Over STARTTLS only the OpenSSL clients run (probe_tls_server).
-    serves = (cfg.server is not None and not cfg.server.starttls) or cfg.endpoint is not None
-    profiles = (SERVER_PEER_PROFILES if serves else []) + \
+    profiles = server_peer_profiles(cfg.server or cfg.endpoint) + \
         (CLIENT_PEER_PROFILES if cfg.client is not None else [])
     names += sorted({prof.image for prof in profiles})
     if cfg.ssh_server is not None or cfg.ssh_client is not None:
@@ -2733,10 +2919,13 @@ def required_reference_images(cfg: Config) -> list[str]:
 
 def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                app_images: dict[str, str], build: bool, allow_pull: bool = True,
-               ssh_images: dict[str, str] | None = None, ensure_peers: bool = True) -> dict:
+               ssh_images: dict[str, str] | None = None, ensure_peers: bool = True,
+               build_contexts: dict[str, Path] | None = None) -> dict:
     """Build the application images, run every configured check and return the
     result. ensure_peers=False builds only the application images and uses
-    reference images already present (the verification run of autofix.py)."""
+    reference images already present (the verification run of autofix.py).
+    build_contexts go to every application build (docker build
+    --build-context NAME=DIR)."""
     tls = cfg.server is not None or cfg.client is not None or cfg.endpoint is not None
     ssh_images = ssh_images or ssh_peer_images("pqassay/ssh")
     if build:
@@ -2744,12 +2933,15 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
         # mostly wait on the network, so they run side by side. The
         # application builds start first: they usually take the longest.
         tasks = []
+        build_app = functools.partial(build_image, build_contexts=build_contexts)
         for role_name, role in (("server", cfg.server), ("client", cfg.client),
                                 ("ssh-server", cfg.ssh_server),
                                 ("ssh-client", cfg.ssh_client), ("kat", cfg.kat)):
             if role is not None:
-                tasks.append((build_image, app_images[role_name], role.context,
-                              role.dockerfile))
+                tasks.append((build_app, app_images[role_name], role.context, role.dockerfile))
+        if cfg.upstream is not None:
+            tasks.append((build_app, app_images["upstream"], cfg.upstream.role.context,
+                          cfg.upstream.role.dockerfile))
         local_tags = {"reference": ref_image, "legacy": legacy_image, **ssh_images}
         if ensure_peers:
             for name in required_reference_images(cfg):
@@ -2770,14 +2962,15 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
         # answer correctly on this machine first (ControlError otherwise).
         import controls  # imported here: it imports this module
         if cfg.server is not None or cfg.endpoint is not None:
-            control_summaries.append(
-                "server role: " + controls.run_controls(ref_image, legacy_image))
+            control_summaries.append("server role: " + controls.run_controls(
+                ref_image, legacy_image, server_peer_profiles(cfg.server or cfg.endpoint)))
         if cfg.client is not None:
             control_summaries.append(
                 "client role: " + controls.run_client_controls(ref_image, legacy_image))
     if cfg.server is not None:
         server_checks, app_log = run_server_role(cfg.server, ref_image, legacy_image,
-                                                 app_images["server"], cfg.strict)
+                                                 app_images["server"], cfg.strict,
+                                                 cfg.upstream, app_images.get("upstream"))
         checks += server_checks
         roles.append("server")
     if cfg.client is not None:
@@ -2844,8 +3037,10 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                                  ("client", cfg.client))
               if role is not None and role.require_group}
     statuses = {c.status for c in checks}
+    upstream_role = cfg.upstream.role if cfg.upstream is not None else None
     contexts = sorted({r.context for r in (cfg.server, cfg.client, cfg.ssh_server,
-                                           cfg.ssh_client, cfg.kat) if r is not None})
+                                           cfg.ssh_client, cfg.kat, upstream_role)
+                       if r is not None})
     hints: list[str] = []
     for context in contexts:
         hints += [h for h in find_config_hints(context, cfg.source_root)
@@ -3284,9 +3479,11 @@ def run_base_checks(args: argparse.Namespace, run_tag: str) -> dict:
                            "client": f"pqassay/app-under-test:base-client-{run_tag}",
                            "ssh-server": f"pqassay/app-under-test:base-ssh-server-{run_tag}",
                            "ssh-client": f"pqassay/app-under-test:base-ssh-client-{run_tag}",
-                           "kat": f"pqassay/app-under-test:base-kat-{run_tag}"},
+                           "kat": f"pqassay/app-under-test:base-kat-{run_tag}",
+                           "upstream": f"pqassay/app-under-test:base-upstream-{run_tag}"},
                           build=True, allow_pull=not args.no_pull,
-                          ssh_images=ssh_peer_images(args.ssh_image_prefix))
+                          ssh_images=ssh_peer_images(args.ssh_image_prefix),
+                          build_contexts=dict(args.build_contexts))
     except (ConfigError, InfraError) as exc:
         log(f"base branch checks could not run: {str(exc).splitlines()[0]}")
         return {"overall": "error", "error": str(exc)}
@@ -3363,6 +3560,17 @@ def cargo_lock(pending: dict, edits: list[tuple[int, str]]) -> list[str] | None:
     return None
 
 
+def build_context_arg(value: str) -> tuple[str, Path]:
+    """--build-context NAME=DIR: (NAME, absolute DIR)."""
+    name, sep, path = value.partition("=")
+    if not sep or not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", name) or not path:
+        raise argparse.ArgumentTypeError(f"expected NAME=DIR, got {value!r}")
+    directory = Path(path).resolve()
+    if not directory.is_dir():
+        raise argparse.ArgumentTypeError(f"{path} is not a directory")
+    return name, directory
+
+
 def suggest_fixes(args: argparse.Namespace, cfg: Config, result: dict, run_tag: str,
                   started: float, head_run_s: float) -> dict:
     """Propose and verify a configuration fix (autofix.py). Never raises
@@ -3380,7 +3588,7 @@ def suggest_fixes(args: argparse.Namespace, cfg: Config, result: dict, run_tag: 
         return run_checks(fixed_cfg, args.ref_image, args.legacy_image, tags, build=True,
                           allow_pull=not args.no_pull,
                           ssh_images=ssh_peer_images(args.ssh_image_prefix),
-                          ensure_peers=False)
+                          ensure_peers=False, build_contexts=dict(args.build_contexts))
 
     def time_left() -> float | None:
         if not args.timeout_minutes:
@@ -3436,12 +3644,20 @@ def main(argv: list[str] | None = None) -> int:
                     help="tag for the ssh-client application image when other roles are set")
     ap.add_argument("--kat-app-image", default=None,
                     help="tag for the KAT harness image when other roles are set")
+    ap.add_argument("--upstream-app-image", default=None,
+                    help="tag for the image of the application behind the proxy "
+                         "(pqassay.yml upstream:)")
     ap.add_argument("--ssh-image-prefix", default="pqassay/ssh",
                     help="local tag prefix of the SSH reference clients (<prefix>:openssh-10)")
     ap.add_argument("--no-build", action="store_true",
                     help="use existing images instead of building them")
     ap.add_argument("--no-pull", action="store_true",
                     help="always build the reference images instead of pulling prebuilt ones")
+    ap.add_argument("--build-context", action="append", default=[], metavar="NAME=DIR",
+                    type=build_context_arg, dest="build_contexts",
+                    help="a named build context for every application build, including "
+                         "the builds that verify a fix (docker build --build-context); "
+                         "repeatable")
     ap.add_argument("--print-reference-tags", action="store_true",
                     help="print the registry tags of the reference images and exit")
     ap.add_argument("--suggest-fixes", action="store_true",
@@ -3520,12 +3736,18 @@ def main(argv: list[str] | None = None) -> int:
                      or f"pqassay/app-under-test:kat-{run_tag}")
         if args.no_build and cfg.kat and not only_kat and not args.kat_app_image:
             raise ConfigError("--no-build with kat and another role requires --kat-app-image")
+        upstream_image = (args.upstream_app_image
+                          or f"pqassay/app-under-test:upstream-{run_tag}")
+        if args.no_build and cfg.upstream and not args.upstream_app_image:
+            raise ConfigError("--no-build with an upstream: section requires "
+                              "--upstream-app-image")
         result = run_checks(cfg, args.ref_image, args.legacy_image,
                             {"server": server_image, "client": client_image,
                              "ssh-server": ssh_image, "ssh-client": ssh_client_image,
-                             "kat": kat_image},
+                             "kat": kat_image, "upstream": upstream_image},
                             build=not args.no_build, allow_pull=not args.no_pull,
-                            ssh_images=ssh_peer_images(args.ssh_image_prefix))
+                            ssh_images=ssh_peer_images(args.ssh_image_prefix),
+                            build_contexts=dict(args.build_contexts))
         head_run_s = time.monotonic() - started
         code = 0 if result["overall"] == "pass" else 1
         if args.compare_base:
