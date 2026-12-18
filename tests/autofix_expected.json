@@ -3,6 +3,7 @@
   "verify": {
     "nginx-broken-old-curves": "verified",
     "nginx-broken-conf-command": "verified",
+    "nginx-broken-tls12-only": "verified",
     "openssl-cnf-broken-groups": "verified",
     "php-apache-broken-curves": "verified",
     "haproxy-broken-curves": "verified",
@@ -315,6 +316,16 @@
         "template": "nginx-ssl-ecdh-curve",
         "new": [
           "        ssl_ecdh_curve \"X25519MLKEM768 / X25519:secp384r1:P-256\";"
+        ]
+      }
+    ],
+    "nginx-broken-tls12-only": [
+      {
+        "path": "examples/nginx-broken-tls12-only/nginx.conf",
+        "line": 27,
+        "template": "nginx-ssl-protocols",
+        "new": [
+          "        ssl_protocols TLSv1.2 TLSv1.3;"
         ]
       }
     ],
