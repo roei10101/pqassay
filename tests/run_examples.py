@@ -78,6 +78,10 @@ GROUPS = {"tls-server": "server", "tls-client": "client",
           "ssh-server": "ssh-server", "ssh-client": "ssh-client", "kat": "kat"}
 
 
+def upstream_tag(config):
+    return f"pqassay-example/{config_key(config).replace('/', '-').lower()}-upstream"
+
+
 def parse_shard(text):
     """'I/N' -> (I, N), with 1 <= I <= N."""
     try:
@@ -101,18 +105,30 @@ def select_shard(configs, index, count):
 
 
 MISMATCH_DETAIL_CHARS = 2000
+# Lines of the application's output shown for a mismatched check.
+MISMATCH_APP_LINES = 10
 
 
 def mismatch_details(result, want):
     """What pqassay said about each check whose status differs from the
-    expected one, so a red CI log shows why (a peer's error, the
-    application's output) without rerunning the example."""
+    expected one, with the probe's errors, the application's exit code and
+    the end of its output, so a red CI log shows why without rerunning the
+    example."""
     lines = []
     for check in result.get("checks", []):
         if want.get(check["id"]) == check["status"]:
             continue
-        text = "\n".join(part for part in (check.get("summary", ""), check.get("details", ""))
-                         if part).strip()
+        probe = check.get("probe") or {}
+        evidence = []
+        if probe.get("errors"):
+            evidence.append("errors: " + "; ".join(probe["errors"][:5]))
+        if probe.get("app_exit") is not None:
+            evidence.append(f"application exit code: {probe['app_exit']}")
+        if probe.get("app_output"):
+            evidence.append("application output:\n"
+                            + "\n".join(probe["app_output"].splitlines()[-MISMATCH_APP_LINES:]))
+        text = "\n".join(part for part in (check.get("summary", ""), check.get("details", ""),
+                                            *evidence) if part).strip()
         if len(text) > MISMATCH_DETAIL_CHARS:
             text = text[:MISMATCH_DETAIL_CHARS] + " ..."
         lines.append(f"     {check['id']} is {check['status']}, expected "
@@ -193,6 +209,20 @@ def main(argv=None):
     say(f"reference images ready in {time.monotonic() - started:.0f}s")
     errors += [e for e in parallel(lambda name: build(f"pqassay-example/{name}",
                                                       ROOT / "examples" / name), examples) if e]
+    # The application behind a reverse proxy (upstream:), one image per config.
+    upstreams = {config: pqassay.load_config(config).upstream for config in configs}
+    upstreams = {c: u for c, u in upstreams.items() if u is not None}
+
+    def build_upstream(item):
+        config, upstream = item
+        try:
+            pqassay.build_image(upstream_tag(config), upstream.role.context,
+                                upstream.role.dockerfile)
+            return None
+        except pqassay.InfraError as exc:
+            return f"docker build failed for {upstream_tag(config)}:\n{exc}"
+
+    errors += [e for e in parallel(build_upstream, list(upstreams.items())) if e]
     if errors:
         for err in errors:
             say(err)
@@ -206,7 +236,12 @@ def main(argv=None):
             cbom_out = out.with_suffix(".cbom.json")
             sarif_out = out.with_suffix(".sarif")
             run_started = time.monotonic()
-            fix_args = ["--suggest-fixes"] if name in fix_expected else []
+            fix_args = []
+            if name in fix_expected:
+                # The fix verification builds the changed application itself,
+                # so it needs the same build contexts as the builds above.
+                fix_args = ["--suggest-fixes", *(f"--build-context={key}={path}"
+                                                 for key, path in build_contexts().items())]
             proc = subprocess.run(
                 [sys.executable, str(RUNNER), "--no-build",
                  "--config", str(config),
@@ -214,7 +249,9 @@ def main(argv=None):
                  "--ssh-image-prefix", SSH_PREFIX,
                  "--app-image", f"pqassay-example/{config.parent.name}",
                  "--json-out", str(out), "--cbom-out", str(cbom_out),
-                 "--sarif-out", str(sarif_out), *fix_args],
+                 "--sarif-out", str(sarif_out), *fix_args,
+                 *(["--upstream-app-image", upstream_tag(config)]
+                   if config in upstreams else [])],
                 capture_output=True, text=True)
             result = json.loads(out.read_text())
             got = {c["id"]: c["status"] for c in result["checks"]}
