@@ -43,6 +43,10 @@ section of a version as its release notes, so every release needs one.
 
 ### Fixed
 
+- Over STARTTLS (`starttls:`), the known-answer controls ran the Go, rustls,
+  Java and BoringSSL clients, whose images such a run does not pull, so a
+  PostgreSQL run could end inconclusive on a fresh machine. The controls now
+  use the same clients as the checks.
 - A client application that ran past the probe timeout kept running after
   pqassay stopped waiting for it; its container is now removed.
 - Waiting for a server application to accept connections no longer aborts

@@ -2324,7 +2324,7 @@ def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
     session = (run_session_probe(network, ref_image, host, port, starttls)
                if interop.handshake_ok else None)
     started = time.monotonic()
-    profiles = [] if starttls else SERVER_PEER_PROFILES
+    profiles = server_peer_profiles(role)
     # The peers are independent of each other: run them concurrently.
     with ThreadPoolExecutor(max_workers=4) as pool:
         peer_probes = list(pool.map(
@@ -2694,14 +2694,21 @@ def _run_side_by_side(tasks: list[tuple]) -> None:
         raise errors[0]
 
 
+def server_peer_profiles(role: RoleConfig | EndpointConfig | None) -> list[PeerProfile]:
+    """The peer matrix clients that check a TLS server: none over STARTTLS,
+    since they speak TLS from the first byte. probe_tls_server, the controls
+    and the image list all use this, so they always agree."""
+    if role is None or role.starttls:
+        return []
+    return SERVER_PEER_PROFILES
+
+
 def required_reference_images(cfg: Config) -> list[str]:
     """Names (keys of REFERENCE_IMAGES) of the peers the configured roles use."""
     names = []
     if cfg.server is not None or cfg.client is not None or cfg.endpoint is not None:
         names += ["reference", "legacy"]
-    # Over STARTTLS only the OpenSSL clients run (probe_tls_server).
-    serves = (cfg.server is not None and not cfg.server.starttls) or cfg.endpoint is not None
-    profiles = (SERVER_PEER_PROFILES if serves else []) + \
+    profiles = server_peer_profiles(cfg.server or cfg.endpoint) + \
         (CLIENT_PEER_PROFILES if cfg.client is not None else [])
     names += sorted({prof.image for prof in profiles})
     if cfg.ssh_server is not None or cfg.ssh_client is not None:
@@ -2747,7 +2754,8 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
         # Prove that the clients answer correctly on this machine before
         # they judge the application (raises ControlError otherwise).
         import controls  # imported here: it imports this module
-        control_summary = controls.run_controls(ref_image, legacy_image)
+        control_summary = controls.run_controls(
+            ref_image, legacy_image, server_peer_profiles(cfg.server or cfg.endpoint))
     if cfg.server is not None:
         server_checks, app_log = run_server_role(cfg.server, ref_image, legacy_image,
                                                  app_images["server"], cfg.strict)
