@@ -255,6 +255,45 @@ def _postgres_ssl_groups(lines: list[str], i: int, path: Path,
     return _POSTGRES_SSL_GROUPS(lines, i, path, prefer, flat)
 
 
+NGINX_PROTOCOLS_RE = re.compile(
+    r"^(?P<pre>\s*ssl_protocols\s+)(?P<v>[^;]*?)(?P<post>\s*;.*)$")
+
+
+def _nginx_ssl_protocols(lines: list[str], i: int, path: Path,
+                         prefer: str = HYBRID) -> Match | None:
+    """nginx ssl_protocols without TLSv1.3 -> add it, keep the rest."""
+    m = NGINX_PROTOCOLS_RE.match(lines[i])
+    if not m:
+        return None
+    protocols = m.group("v").split()
+    if not protocols or "TLSv1.3" in protocols or any(
+            not re.fullmatch(r"SSLv[23]|TLSv1(?:\.[0-3])?", p) for p in protocols):
+        return None  # already there, or a variable/unknown token: leave it
+    return i, i, [f"{m.group('pre')}{' '.join(protocols + ['TLSv1.3'])}{m.group('post')}"], (
+        "nginx: post-quantum key exchange exists only in TLS 1.3, and ssl_protocols leaves "
+        "it out. Add TLSv1.3; the versions already listed keep working for older clients.")
+
+
+# Hybrid key exchange needs TLS 1.3: a TLS 1.2 maximum turns it off for every
+# client, whatever the group list says.
+OPENSSL_MAX_PROTO_RE = re.compile(
+    r"^(?P<pre>.*\bSSL(?:_CTX)?_set_max_proto_version\s*\(\s*[^,]+?,\s*)"
+    r"(?:TLS1_2_VERSION|TLS1_1_VERSION|TLS1_VERSION)(?P<post>\s*\).*)$")
+C_SOURCE_SUFFIXES = {".c", ".h", ".cc", ".cpp", ".hpp"}
+
+
+def _openssl_max_proto_version(lines: list[str], i: int, path: Path,
+                               prefer: str = HYBRID) -> Match | None:
+    if path.suffix.lower() not in C_SOURCE_SUFFIXES:
+        return None
+    m = OPENSSL_MAX_PROTO_RE.match(lines[i])
+    if not m:
+        return None
+    return i, i, [f"{m.group('pre')}TLS1_3_VERSION{m.group('post')}"], (
+        "OpenSSL: post-quantum key exchange needs TLS 1.3, and this caps the connection at "
+        "an older version. Allow TLS 1.3; the minimum version still lets TLS 1.2 clients in.")
+
+
 def _apache(lines: list[str], i: int, path: Path,
             prefer: str = HYBRID, flat: bool = False) -> Match | None:
     m = re.match(r'^(?P<pre>\s*SSLOpenSSLConfCmd\s+(?:Groups|Curves)\s+)'
@@ -521,6 +560,8 @@ TLS_TEMPLATES: dict[str, Template] = {
     "openssl-cnf-groups": _openssl_cnf,
     "openssl-source-group-list": _source_list,
     "python-set-ecdh-curve": _python_set_ecdh_curve,
+    "openssl-max-proto-version": _openssl_max_proto_version,
+    "nginx-ssl-protocols": _nginx_ssl_protocols,
     "caddy-curves": _caddy,
     "envoy-ecdh-curves": _envoy,
     "go-curve-preferences": _go_curve_preferences,
