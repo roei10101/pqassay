@@ -17,32 +17,33 @@ comment.
 ## Why
 
 A migration to `X25519MLKEM768` can pass every unit test and still break in
-production, because the bugs are between two TLS stacks, not inside one:
+production, because the bugs are between two TLS stacks, not inside one.
+These are the mistakes pqassay is built to catch, each with the example in
+this repository that it must fail on:
 
-- the hybrid group is spelled or configured so that no real client
-  negotiates it ([`broken-interop`](examples/broken-interop),
-  [`node-https-broken-ecdh-curve`](examples/node-https-broken-ecdh-curve));
-- the classical fallback is dropped, locking out every client that has not
-  migrated yet ([`broken-no-fallback`](examples/broken-no-fallback));
-- the group order lets clients that support the hybrid end up classical
-  ([`broken-downgrade`](examples/broken-downgrade));
-- the fallback works with OpenSSL but not with Go, rustls or BoringSSL
-  clients ([`broken-openssl-only-fallback`](examples/broken-openssl-only-fallback),
-  [`broken-drops-p256`](examples/broken-drops-p256));
-- a NIST-curve hybrid chosen for compliance reaches Go clients only
-  ([`broken-nist-hybrid-only`](examples/broken-nist-hybrid-only));
-- an ML-DSA certificate without a classical one shuts out Go and Java
-  clients ([`broken-mldsa-only`](examples/broken-mldsa-only));
-- an SSH server derives the wrong hybrid secret, or offers ML-KEM but not
-  `sntrup761x25519`, leaving OpenSSH 9.x clients classical
-  ([`ssh-broken-hybrid-secret`](examples/ssh-broken-hybrid-secret),
-  [`ssh-weak-no-ntru`](examples/ssh-weak-no-ntru));
-- a client exits 0 although the handshake failed
-  ([`client-broken-ignores-errors`](examples/client-broken-ignores-errors)).
+| What goes wrong | Who it hurts | Example |
+| --- | --- | --- |
+| The hybrid group is spelled or configured so that no real client negotiates it | everyone: the migration silently does nothing | [`broken-interop`](examples/broken-interop), [`node-https-broken-ecdh-curve`](examples/node-https-broken-ecdh-curve) |
+| The classical fallback is dropped | every client that has not migrated yet is locked out | [`broken-no-fallback`](examples/broken-no-fallback) |
+| The group order lets clients that support the hybrid end up classical | the migration is skipped for clients that could use it | [`broken-downgrade`](examples/broken-downgrade) |
+| The fallback works with OpenSSL but not with other stacks | Go, rustls or BoringSSL (Chrome) clients | [`broken-openssl-only-fallback`](examples/broken-openssl-only-fallback), [`broken-drops-p256`](examples/broken-drops-p256) |
+| A NIST-curve hybrid chosen for compliance | only Go clients get post-quantum key exchange | [`broken-nist-hybrid-only`](examples/broken-nist-hybrid-only) |
+| An ML-DSA certificate without a classical one | Go and Java clients cannot connect | [`broken-mldsa-only`](examples/broken-mldsa-only) |
+| An SSH server derives the wrong hybrid secret, or offers ML-KEM but not `sntrup761x25519` | every client, or OpenSSH 9.x clients stay classical | [`ssh-broken-hybrid-secret`](examples/ssh-broken-hybrid-secret), [`ssh-weak-no-ntru`](examples/ssh-weak-no-ntru) |
+| A client exits 0 although the handshake failed | errors are hidden from monitoring | [`client-broken-ignores-errors`](examples/client-broken-ignores-errors) |
 
-Scanners that inspect a deployed host see one handshake with one client.
-pqassay runs the whole matrix before the change is merged, whether a person
-or an AI migration agent wrote it ([how to gate agent pull requests](docs/ai-agents.md)).
+Three ways to check a migration, and what each one sees:
+
+| | Searches the code for algorithm names | Scans the deployed host | **pqassay** |
+| --- | --- | --- | --- |
+| When | before merge | after deployment | **before merge** |
+| Sees what is actually negotiated | no | yes, with one client | **yes, with every reference client and server** |
+| Clients that have not migrated (fallback) | no | depends on the scanner | **OpenSSL 3.0, Go, rustls, Java 21, BoringSSL without PQC** |
+| Application as a client, and SSH | partly | no | **yes, both roles, TLS and SSH** |
+| Tells you which line to change | sometimes | no | **yes, and tests the fix first** |
+
+A person or an AI coding agent can write the migration; the gate is the same
+([how to gate agent pull requests](docs/ai-agents.md)).
 
 ## What it checks
 
