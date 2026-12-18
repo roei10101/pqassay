@@ -7,6 +7,13 @@ section of a version as its release notes, so every release needs one.
 
 ## [Unreleased]
 
+### Fixed
+
+- The release workflow did not start for v0.1.2 (startup_failure): it calls
+  self-test.yml, whose code scanning job asks for `security-events: write`,
+  which the calling job did not grant. The job now grants it, and a test
+  checks that every caller grants what the workflows it calls ask for.
+
 ## [0.1.2] - 2026-12-17
 
 ### Added
