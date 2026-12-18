@@ -4,9 +4,11 @@
 | --- | --- |
 | Run result | All required checks passed |
 | Scope | MVP 0: TLS 1.3, X25519MLKEM768, application as server |
-| Repository | sample (unit-test fixture shaped like examples/policy-cnsa-good, not a live run) |
-| Generated (UTC) | 2026-12-17T17:30:00Z |
-| pqassay version | roei10101/pqassay @ compliance-report |
+| Repository | roei10101/pqassay |
+| Commit | 987d650700fd0f81176e47631957c13918b84081 |
+| Ref | refs/heads/main |
+| Workflow run | https://github.com/roei10101/pqassay/actions/runs/50140905620/attempts/1 |
+| Generated (UTC) | 2026-12-17T19:41:10Z |
 | Mapping | version 1, sources verified 2026-12-17 |
 
 ## Summary
