@@ -216,6 +216,28 @@ class EvaluateTest(unittest.TestCase):
         self.assertEqual(reqs["cnsa2.mldsa87"]["status"], compliance.NOT_SHOWN)
         self.assertEqual(reqs["omb.signatures-2031"]["status"], compliance.PARTIAL)
 
+    def with_chain(self, result=CNSA_RESULT, status="warn"):
+        result = copy.deepcopy(result)
+        result["checks"].append({
+            "id": "server.certificate-chain", "title": "Server: Certificate chain",
+            "status": status, "summary": "#2 (CA, CN=Issuing CA) is a CA with an ECDSA P-256 key.",
+            "details": "", "probe": {"handshake_ok": True, "signature": "ecdsa_secp256r1_sha256"}})
+        return result
+
+    def test_certificate_chain_is_context_for_signature_requirements(self):
+        reqs = evaluate(self.with_chain())
+        for rid in ("cnsa2.mldsa87", "omb.signatures-2031"):
+            # A chain warning (Chrome's P-256 CA distrust) is no verdict on
+            # the signature migration, and the chain alone evidences nothing.
+            self.assertEqual(reqs[rid]["status"], compliance.NOT_SHOWN, rid)
+            rows = [r for e in reqs[rid]["evidence"] if e["type"] == "context"
+                    for r in e["results"]]
+            self.assertEqual([r["source"] for r in rows], ["server.certificate-chain"], rid)
+            self.assertTrue(reqs[rid]["how_to_test"], rid)
+        signed = with_check(self.with_chain(status="fail"), "server.downgrade",
+                            probe={"signature": "mldsa87"})
+        self.assertEqual(evaluate(signed)["cnsa2.mldsa87"]["status"], compliance.PARTIAL)
+
     def test_no_cbom_no_inventory_evidence(self):
         self.assertEqual(evaluate(CNSA_RESULT, cbom=False)["omb.cbom"]["status"],
                          compliance.NOT_SHOWN)

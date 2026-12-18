@@ -101,7 +101,7 @@ Coverage is the strongest evidence a run can give: `direct`, `partial`,
 | `cnsa2.web-exclusive-2033` | CNSA 2.0 FAQ, Timeframe for web browsers/servers and cloud services (p. 10); CNSA TLS profile section 7.2.1 | not covered | pqassay tests transition deployments: its classic fallback checks require that clients without post-quantum support still connect, which an exclusive CNSA 2.0 endpoint must refuse. An exclusive-mode profile is not implemented yet. |
 | `cnsa2.tls13` | CNSA 2.0 TLS profile (draft-06), Section 6 | partial | `client.policy-group`, `server.policy-group` |
 | `cnsa2.tls-aes256` | CNSA 2.0 TLS profile (draft-06), Section 7.1 | partial | `server.policy-group` |
-| `cnsa2.mldsa87` | CNSA 2.0 FAQ, CNSA 2.0 algorithm table (p. 3); CNSA TLS profile section 8 | partial | `server.downgrade` |
+| `cnsa2.mldsa87` | CNSA 2.0 FAQ, CNSA 2.0 algorithm table (p. 3); CNSA TLS profile section 8 | partial | `server.certificate-chain` (context), `server.downgrade` |
 | `cnsa2.no-psk-ke` | CNSA 2.0 TLS profile (draft-06), Sections 9 and 10 | partial | `server.session-keys` |
 | `cnsa2.niap-validation` | CNSA 2.0 FAQ, Validation questions (pp. 4, 15-16) | not covered | Product certification (NIAP, CMVP/FIPS 140-3) is done by accredited labs. pqassay produces engineering evidence, not certification. |
 | `omb.tls13` | OMB M-26-15, Appendix A, section 4 | direct | `client.downgrade`, `client.fallback`, `client.interop`, `server.downgrade`, `server.fallback`, `server.interop` |
@@ -109,7 +109,7 @@ Coverage is the strongest evidence a run can give: `direct`, `partial`,
 | `omb.nist-algorithms` | OMB M-26-15, Appendix A, section 1 | direct | `client.interop`, `kat.mlkem1024-*`, `kat.mlkem512-*`, `kat.mlkem768-*`, `server.interop`, `ssh-client.interop`, `ssh-server.interop` |
 | `omb.downgrade-resistance` | OMB M-26-15, Appendix A, section 5 | partial | `client.downgrade`, `client.no-classical-retry`, `client.peer.*-default`, `server.downgrade`, `server.keyshare-preference`, `server.peer.*-default`, `ssh-client.downgrade`, `ssh-client.peer.*`, `ssh-server.downgrade`, `ssh-server.ntru-clients`, `ssh-server.peer.*` |
 | `omb.cbom` | OMB M-26-15, Appendix A, section 6 | partial | `cbom.json` |
-| `omb.signatures-2031` | OMB M-26-15, Section 3.D (Phase 4, 2031) | partial | `server.cert-fallback`, `server.downgrade` |
+| `omb.signatures-2031` | OMB M-26-15, Section 3.D (Phase 4, 2031) | partial | `server.cert-fallback`, `server.certificate-chain` (context), `server.downgrade` |
 | `omb.crypto-agility` | OMB M-26-15, Section 3.D (Phases 3 and 4); Appendix A, section 5 | not covered | Agility is a property of the design and the operations process. pqassay shows one configuration at one commit; running it on every pull request shows that later changes keep the migration working, which supports an agility programme but does not prove it. |
 | `omb.legacy-identification` | OMB M-26-15, Section 3.C.3 | context | `client.fallback`, `client.peer.*-classical`, `client.peer.java21-default`, `server.fallback`, `server.peer.*-classical`, `server.peer.java21-default`, `ssh-client.fallback`, `ssh-client.peer.*-2020`, `ssh-client.peer.go-classical`, `ssh-client.peer.libssh-0.11`, `ssh-server.fallback`, `ssh-server.peer.*-2020`, `ssh-server.peer.go-classical`, `ssh-server.peer.libssh-0.11` |
 | `nist.encaps-key-check` | FIPS 203, FIPS 203 section 7.2 (encapsulation key check); SP 800-227 section 3.2 | direct | `kat.mlkem1024-encaps`, `kat.mlkem512-encaps`, `kat.mlkem768-encaps`, `server.hybrid-share-validation` |

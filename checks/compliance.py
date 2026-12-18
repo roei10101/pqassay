@@ -220,6 +220,10 @@ def evaluate_requirement(req: dict, result: dict, has_cbom: bool) -> dict:
             status = EVIDENCED
         elif graded:
             status = PARTIAL
+        elif any(e["type"] != "context" for e in req["evidence"]):
+            # Only context was found, but the requirement can be evidenced
+            # by other results that this run did not produce.
+            status = NOT_SHOWN
         else:
             status = CONTEXT
     if status in (NOT_SHOWN, PARTIAL) and req.get("how_to_test"):
