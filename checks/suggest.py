@@ -33,6 +33,10 @@ import comment  # noqa: E402
 
 MARKER_PREFIX = "<!-- pqassay-fix "
 MAX_SUGGESTIONS = 8
+# Files a tool writes, not people: a fix that changes them is applied with
+# the patch from the report (or by re-running the tool), never suggested
+# hunk by hunk.
+GENERATED_FILES = {"Cargo.lock"}
 SHA_RE = re.compile(r"[0-9a-f]{40}")
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 
@@ -43,8 +47,10 @@ def valid_changes(result: dict) -> list[dict]:
     if not isinstance(fixes, dict) or fixes.get("status") != "verified":
         return []
     out = []
-    for c in fixes.get("changes", [])[:MAX_SUGGESTIONS]:
-        if not isinstance(c, dict):
+    for c in fixes.get("changes", []):
+        if len(out) == MAX_SUGGESTIONS:
+            break
+        if not isinstance(c, dict) or is_generated(c):
             continue
         path, start, end, new = c.get("path"), c.get("start_line"), c.get("end_line"), c.get("new")
         if not (isinstance(path, str) and path and not path.startswith("/")
@@ -56,6 +62,21 @@ def valid_changes(result: dict) -> list[dict]:
             continue
         out.append(c)
     return out
+
+
+def is_generated(change: dict) -> bool:
+    path = change.get("path")
+    return isinstance(path, str) and PurePosixPath(path).name in GENERATED_FILES
+
+
+def generated_files(result: dict) -> list[str]:
+    """Names of the generated files a verified fix changes."""
+    fixes = result.get("fixes")
+    if not isinstance(fixes, dict) or fixes.get("status") != "verified":
+        return []
+    names = {PurePosixPath(c["path"]).name for c in fixes.get("changes", [])
+             if isinstance(c, dict) and is_generated(c)}
+    return sorted(names)
 
 
 def marker(change: dict) -> str:
@@ -121,7 +142,12 @@ def main(argv: list[str]) -> int:
     except (OSError, ValueError) as exc:
         print(f"pqassay suggestions skipped: {exc}")
         return 0
-    changes = valid_changes(result if isinstance(result, dict) else {})
+    result = result if isinstance(result, dict) else {}
+    changes = valid_changes(result)
+    generated = generated_files(result)
+    if generated:
+        print(f"::notice::pqassay: the verified fix also regenerates {', '.join(generated)}; "
+              "that part is not posted as suggestions. Apply the whole patch from the report.")
     if not changes:
         return 0
     if not (token and repo and pr.isdigit() and SHA_RE.fullmatch(head_sha)):
