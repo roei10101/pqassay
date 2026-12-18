@@ -240,6 +240,45 @@ NGINX = _openssl_value_line(re.compile(
 NGINX_CONF_COMMAND = _openssl_value_line(re.compile(
     r'^(?P<pre>\s*ssl_conf_command\s+(?:Groups|Curves)\s+)(?P<q>"?)(?P<v>[^";\s][^";]*?)'
     r'(?P=q)(?P<post>\s*;.*)$'), "nginx: " + EXPLAIN_OPENSSL, quote_always=True)
+NGINX_PROTOCOLS_RE = re.compile(
+    r"^(?P<pre>\s*ssl_protocols\s+)(?P<v>[^;]*?)(?P<post>\s*;.*)$")
+
+
+def _nginx_ssl_protocols(lines: list[str], i: int, path: Path,
+                         prefer: str = HYBRID) -> Match | None:
+    """nginx ssl_protocols without TLSv1.3 -> add it, keep the rest."""
+    m = NGINX_PROTOCOLS_RE.match(lines[i])
+    if not m:
+        return None
+    protocols = m.group("v").split()
+    if not protocols or "TLSv1.3" in protocols or any(
+            not re.fullmatch(r"SSLv[23]|TLSv1(?:\.[0-3])?", p) for p in protocols):
+        return None  # already there, or a variable/unknown token: leave it
+    return i, i, [f"{m.group('pre')}{' '.join(protocols + ['TLSv1.3'])}{m.group('post')}"], (
+        "nginx: post-quantum key exchange exists only in TLS 1.3, and ssl_protocols leaves "
+        "it out. Add TLSv1.3; the versions already listed keep working for older clients.")
+
+
+# Hybrid key exchange needs TLS 1.3: a TLS 1.2 maximum turns it off for every
+# client, whatever the group list says.
+OPENSSL_MAX_PROTO_RE = re.compile(
+    r"^(?P<pre>.*\bSSL(?:_CTX)?_set_max_proto_version\s*\(\s*[^,]+?,\s*)"
+    r"(?:TLS1_2_VERSION|TLS1_1_VERSION|TLS1_VERSION)(?P<post>\s*\).*)$")
+C_SOURCE_SUFFIXES = {".c", ".h", ".cc", ".cpp", ".hpp"}
+
+
+def _openssl_max_proto_version(lines: list[str], i: int, path: Path,
+                               prefer: str = HYBRID) -> Match | None:
+    if path.suffix.lower() not in C_SOURCE_SUFFIXES:
+        return None
+    m = OPENSSL_MAX_PROTO_RE.match(lines[i])
+    if not m:
+        return None
+    return i, i, [f"{m.group('pre')}TLS1_3_VERSION{m.group('post')}"], (
+        "OpenSSL: post-quantum key exchange needs TLS 1.3, and this caps the connection at "
+        "an older version. Allow TLS 1.3; the minimum version still lets TLS 1.2 clients in.")
+
+
 def _apache(lines: list[str], i: int, path: Path,
             prefer: str = HYBRID, flat: bool = False) -> Match | None:
     m = re.match(r'^(?P<pre>\s*SSLOpenSSLConfCmd\s+(?:Groups|Curves)\s+)'
@@ -265,7 +304,11 @@ def _haproxy(lines: list[str], i: int, path: Path,
     fixed = fix_openssl_groups(m.group("v"), spaced=False, prefer=prefer, flat=flat)
     if fixed is None:
         return None
-    return i, i, [f"{m.group('pre')}{fixed}{m.group('post')}"], "HAProxy: " + EXPLAIN_OPENSSL
+    explanation = EXPLAIN_OPENSSL
+    if re.match(r"\s*(?:ssl-default-server-curves|server|default-server)\s", line):
+        # Settings for HAProxy's connections to its backend servers.
+        explanation = explanation.replace("for clients without", "for backend servers without")
+    return i, i, [f"{m.group('pre')}{fixed}{m.group('post')}"], "HAProxy: " + explanation
 
 
 def _openssl_cnf(lines: list[str], i: int, path: Path,
@@ -388,6 +431,24 @@ def _go_curve_preferences(lines: list[str], i: int, path: Path,
         "unset also works: Go's defaults include it.")
 
 
+GO_MAX_VERSION_RE = re.compile(
+    r"^(?P<pre>.*\bMaxVersion\s*(?::|=)\s*tls\.)VersionTLS1[012](?P<post>\b.*)$")
+
+
+def _go_max_version(lines: list[str], i: int, path: Path,
+                    prefer: str = HYBRID) -> Match | None:
+    """Go tls.Config MaxVersion below TLS 1.3 -> tls.VersionTLS13."""
+    if path.suffix != ".go":
+        return None
+    m = GO_MAX_VERSION_RE.match(lines[i])
+    if not m:
+        return None
+    return i, i, [f"{m.group('pre')}VersionTLS13{m.group('post')}"], (
+        "Go crypto/tls: post-quantum key exchange exists only in TLS 1.3, and MaxVersion caps "
+        "the connection below it. Allow TLS 1.3, or leave MaxVersion unset; MinVersion still "
+        "lets older clients in.")
+
+
 def _traefik(lines: list[str], i: int, path: Path,
              prefer: str = HYBRID) -> Match | None:
     """Traefik dynamic configuration: curvePreferences as a YAML block list,
@@ -506,9 +567,12 @@ TLS_TEMPLATES: dict[str, Template] = {
     "openssl-cnf-groups": _openssl_cnf,
     "openssl-source-group-list": _source_list,
     "python-set-ecdh-curve": _python_set_ecdh_curve,
+    "openssl-max-proto-version": _openssl_max_proto_version,
+    "nginx-ssl-protocols": _nginx_ssl_protocols,
     "caddy-curves": _caddy,
     "envoy-ecdh-curves": _envoy,
     "go-curve-preferences": _go_curve_preferences,
+    "go-max-version": _go_max_version,
     "traefik-curve-preferences": _traefik,
     "java-named-groups": _java_named_groups,
     "erlang-supported-groups": _erlang_supported_groups,
