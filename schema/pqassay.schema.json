@@ -38,8 +38,13 @@
     "endpoint": {
       "$ref": "#/$defs/endpoint",
       "description": "Monitor mode: a live TLS server to check instead of an application built from source (docs/monitoring.md). Cannot be combined with the other sections."
+    },
+    "upstream": {
+      "$ref": "#/$defs/upstream",
+      "description": "The application behind a reverse proxy. The server section then builds the proxy; pqassay starts this container first, on the same internal network under the name in host, and adds the check server.proxy-forwarding (an HTTP request through the proxy must not get a gateway error)."
     }
   },
+  "dependentRequired": {"upstream": ["server"]},
   "$defs": {
     "dockerfile": {
       "type": "string",
@@ -115,6 +120,10 @@
         "max-handshake-ms": {
           "description": "Performance budget: highest median time in milliseconds for a full handshake from a Go client on the test machine (check server.performance).",
           "type": "number", "minimum": 0.1, "maximum": 60000
+        },
+        "starttls": {
+          "enum": ["postgres"],
+          "description": "The application protocol that upgrades the connection to TLS before the handshake, for servers that do not speak TLS from the first byte. The OpenSSL checks run over the upgrade; the peer matrix and the invalid key share probes are left out. Cannot be combined with max-handshake-ms."
         }
       }
     },
@@ -132,6 +141,34 @@
         "require-group": {"$ref": "#/$defs/requireGroup"},
         "max-handshake-bytes": {"$ref": "#/$defs/tlsServerRole/properties/max-handshake-bytes"},
         "max-handshake-ms": {"$ref": "#/$defs/tlsServerRole/properties/max-handshake-ms"}
+      }
+    },
+    "upstream": {
+      "type": "object",
+      "required": ["port"],
+      "additionalProperties": false,
+      "properties": {
+        "dockerfile": {"$ref": "#/$defs/dockerfile"},
+        "context": {"$ref": "#/$defs/context"},
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "description": "Port the application listens on inside its container."
+        },
+        "startup-timeout": {"$ref": "#/$defs/startupTimeout"},
+        "host": {
+          "description": "Name the proxy uses to reach the application (its network alias). Default: app.",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$",
+          "default": "app"
+        },
+        "path": {
+          "description": "HTTP path requested through the proxy. Default: /.",
+          "type": "string",
+          "pattern": "^/[A-Za-z0-9._~!$&'()*+,;=:@%/?-]{0,199}$",
+          "default": "/"
+        }
       }
     },
     "tlsClientRole": {

@@ -88,6 +88,12 @@ pull request. They do not control the base branch.
   commands are on in that step), and puts the changed lines, which come from
   the pull request's files, only inside a fenced suggestion block. The fork
   comment workflow does not post suggestions.
+- **Regenerating a Cargo.lock** for the rustls provider switch runs
+  `cargo metadata` on a copy of the pull request's crate, in the Rust image
+  its own Dockerfile builds with, as the runner's user, with no token or
+  secrets and with network access (to read the crate index, as the build
+  itself would). `cargo metadata` resolves dependencies and runs no build
+  script or other project code.
 
 ### Output from the pull request
 
