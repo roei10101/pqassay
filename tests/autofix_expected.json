@@ -586,6 +586,16 @@
         ]
       }
     ],
+    "nginx-good-migration/pqassay.cnsa2.yml": [
+      {
+        "path": "examples/nginx-good-migration/nginx.conf",
+        "line": 27,
+        "template": "nginx-ssl-ecdh-curve",
+        "new": [
+          "        ssl_ecdh_curve \"MLKEM1024:X25519MLKEM768 / X25519:P-256\";"
+        ]
+      }
+    ],
     "kotlin-spring-boot-broken-java21": [
       {
         "path": "examples/kotlin-spring-boot-broken-java21/Dockerfile",

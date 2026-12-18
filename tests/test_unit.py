@@ -272,23 +272,50 @@ class ClientCheckLogicTest(unittest.TestCase):
                     self.assertIn(ended, result.details)
                     self.assertNotIn("does not offer", result.details)
 
-    def test_timed_out_application_is_removed(self):
+    def run_app(self, wait=None, start_code=0):
+        """run_client_app against a fake docker; wait is the exit code, or
+        None for an application that does not exit in time."""
         import subprocess
         from unittest import mock
         calls = []
 
         def fake_docker(*args, **kwargs):
-            calls.append(args)
-            if args[0] == "run":
-                raise pqassay.DockerTimeout("docker command timed out", "connecting...")
+            calls.append((args, kwargs.get("timeout")))
+            if args[0] == "start":
+                return subprocess.CompletedProcess(args, start_code, "", "no such file")
+            if args[0] == "wait":
+                if wait is None:
+                    raise pqassay.DockerTimeout("docker command timed out")
+                return subprocess.CompletedProcess(args, 0, f"{wait}\n", "")
+            if args[0] == "logs":
+                return subprocess.CompletedProcess(args, 0, "connecting...\n", "")
             return subprocess.CompletedProcess(args, 0, "", "")
         with mock.patch.object(pqassay, "docker", fake_docker):
             exit_code, output = pqassay.run_client_app("net", "app", Path("/ca"))
+        return exit_code, output, calls
+
+    def test_application_timeout_counts_from_its_start(self):
+        exit_code, output, calls = self.run_app(wait=None)
         self.assertEqual(exit_code, pqassay.APP_TIMED_OUT)
         self.assertIn("connecting...", output)
-        self.assertIn("did not exit within", output)
-        name = calls[0][calls[0].index("--name") + 1]
-        self.assertEqual(calls[1], ("rm", "--force", name))
+        self.assertRegex(output, r"did not exit within 30s \(its container took [0-9.]+s to start\)")
+        commands = [args[0] for args, _ in calls]
+        self.assertEqual(commands, ["create", "start", "wait", "logs", "rm"])
+        timeouts = {args[0]: timeout for args, timeout in calls}
+        self.assertEqual(timeouts["wait"], pqassay.PROBE_TIMEOUT_S)
+        self.assertEqual(timeouts["start"], pqassay.APP_START_TIMEOUT_S)
+        name = calls[0][0][calls[0][0].index("--name") + 1]
+        self.assertEqual(calls[-1][0], ("rm", "--force", name))
+
+    def test_application_exit_code_and_output(self):
+        exit_code, output, calls = self.run_app(wait=3)
+        self.assertEqual((exit_code, output), (3, "connecting...\n"))
+        self.assertEqual(calls[-1][0][:2], ("rm", "--force"))
+
+    def test_container_that_cannot_start_is_reported_and_removed(self):
+        exit_code, output, calls = self.run_app(start_code=127)
+        self.assertEqual((exit_code, output), (127, "no such file"))
+        self.assertEqual([args[0] for args, _ in calls], ["create", "start", "rm"])
 
     def test_exit_code_must_match_handshake(self):
         check = pqassay.check_client_interop
@@ -778,7 +805,7 @@ class CompareBaseTest(unittest.TestCase):
         head["comparison"] = pqassay.compare_results(head, base)
         report = pqassay.render_markdown(head)
         self.assertIn("this PR introduces 1 new failure(s), fixes 1 failure(s).", report)
-        self.assertIn("| Check | Result | Base branch | What happened |", report)
+        self.assertIn("| Check | Result | Base branch | Parameters | What happened |", report)
         self.assertIn("(fixed by this PR)", report)
         self.assertIn("(new in this PR)", report)
 
@@ -1308,6 +1335,33 @@ class PolicyGroupTest(unittest.TestCase):
             with self.assertRaises(pqassay.ConfigError):
                 pqassay.load_config(path)
 
+    def test_cnsa2_profile(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "pqassay.yml"
+            (Path(d) / "Dockerfile").write_text("FROM scratch\n")
+            path.write_text("version: 0\nprofile: cnsa2\nserver:\n  port: 1\nclient:\n"
+                            f"  require-group: {self.REQ}\n")
+            cfg = pqassay.load_config(path)
+            self.assertEqual(cfg.profile, "cnsa2")
+            # The default is pure ML-KEM-1024; the hybrid is accepted when set.
+            self.assertEqual(cfg.server.require_group, "MLKEM1024")
+            self.assertEqual(cfg.client.require_group, self.REQ)
+            self.assertEqual(cfg.server.require_group_source, "profile: cnsa2")
+            self.assertEqual(cfg.client.require_group_source, "require-group")
+            path.write_text("version: 0\nprofile: cnsa2\nendpoint:\n  host: example.com\n")
+            self.assertEqual(pqassay.load_config(path).endpoint.require_group, "MLKEM1024")
+            for text, message in (
+                    ("version: 0\nprofile: cnsa2\nserver:\n  port: 1\n"
+                     "  require-group: X25519MLKEM768\n", "requires ML-KEM-1024"),
+                    ("version: 0\nprofile: cnsa3\nserver:\n  port: 1\n", "must be one of"),
+                    ("version: 0\nprofile: cnsa2\nssh-server:\n  port: 1\n",
+                     "needs a 'server:'")):
+                path.write_text(text)
+                with self.assertRaises(pqassay.ConfigError) as ctx:
+                    pqassay.load_config(path)
+                self.assertIn(message, str(ctx.exception))
+
     def test_policy_offer(self):
         self.assertEqual(pqassay.policy_offer(self.REQ),
                          "SecP384r1MLKEM1024:X25519MLKEM768:X25519")
@@ -1320,6 +1374,10 @@ class PolicyGroupTest(unittest.TestCase):
         missing = check(self.REQ, failed_probe(), ok_probe("X25519MLKEM768"))
         self.assertEqual(missing.status, "fail")
         self.assertIn("does not accept it", missing.summary)
+        self.assertIn(f"requires {self.REQ} (require-group)", missing.details)
+        by_profile = check("MLKEM1024", failed_probe(), ok_probe("X25519MLKEM768"),
+                           source="profile: cnsa2")
+        self.assertIn("requires MLKEM1024 (profile: cnsa2)", by_profile.details)
         moved = check(self.REQ, good, ok_probe("X25519MLKEM768"))
         self.assertEqual(moved.status, "fail")
         self.assertIn("was given X25519MLKEM768", moved.summary)
