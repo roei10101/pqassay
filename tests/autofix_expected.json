@@ -16,7 +16,7 @@
     "node-https-broken-ecdh-curve": "verified",
     "broken-no-fallback": "verified",
     "policy-broken-tuple-order": "verified",
-    "broken-tls12-only": "none",
+    "broken-tls12-only": "verified",
     "envoy-broken-1.39": "verified",
     "client-broken-no-fallback": "verified",
     "node-tls-client-broken-ecdh-curve": "verified",
@@ -85,6 +85,16 @@
         "template": "openssl-source-group-list",
         "new": [
           "#define TLS_GROUPS \"X25519MLKEM768:MLKEM768 / X25519:P-256\""
+        ]
+      }
+    ],
+    "broken-tls12-only": [
+      {
+        "path": "examples/broken-tls12-only/server.c",
+        "line": 38,
+        "template": "openssl-max-proto-version",
+        "new": [
+          "        || !SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION)"
         ]
       }
     ],
