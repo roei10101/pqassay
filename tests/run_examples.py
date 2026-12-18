@@ -236,7 +236,12 @@ def main(argv=None):
             cbom_out = out.with_suffix(".cbom.json")
             sarif_out = out.with_suffix(".sarif")
             run_started = time.monotonic()
-            fix_args = ["--suggest-fixes"] if name in fix_expected else []
+            fix_args = []
+            if name in fix_expected:
+                # The fix verification builds the changed application itself,
+                # so it needs the same build contexts as the builds above.
+                fix_args = ["--suggest-fixes", *(f"--build-context={key}={path}"
+                                                 for key, path in build_contexts().items())]
             proc = subprocess.run(
                 [sys.executable, str(RUNNER), "--no-build",
                  "--config", str(config),

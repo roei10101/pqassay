@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import functools
 import hashlib
 import json
 import os
@@ -876,7 +877,7 @@ def _build_image_once(tag: str, context: Path, dockerfile: Path | None,
             args += ["--build-context", f"{name}={path}"]
         args.append(str(context))
         try:
-            docker(*args, timeout=BUILD_TIMEOUT_S)
+            proc = docker(*args, timeout=BUILD_TIMEOUT_S)
         except InfraError as exc:
             if attempt == len(attempts) or not REGISTRY_ERROR_RE.search(str(exc)):
                 raise
@@ -884,8 +885,39 @@ def _build_image_once(tag: str, context: Path, dockerfile: Path | None,
                 f"{attempts[attempt]} (attempt {attempt + 1}/{len(attempts)})")
             time.sleep(5 * attempt)
             continue
-        log(f"built {tag} in {time.monotonic() - started:.1f}s")
+        elapsed = time.monotonic() - started
+        log(f"built {tag} in {elapsed:.1f}s")
+        if elapsed >= SLOW_BUILD_S:
+            for seconds, step in slowest_build_steps(proc.stderr + proc.stdout):
+                log(f"  {seconds:7.1f}s  {step}")
         return
+
+
+# A build at least this slow logs its slowest steps, so that a slow CI run
+# shows whether the time went to a base image pull, a package download or
+# the build itself.
+SLOW_BUILD_S = 120
+SLOW_BUILD_STEPS = 3
+BUILD_STEP_RE = re.compile(r"^#(\d+) (\[.*)$")
+BUILD_DONE_RE = re.compile(r"^#(\d+) DONE (\d+(?:\.\d+)?)s$")
+
+
+def slowest_build_steps(progress: str, count: int = SLOW_BUILD_STEPS) -> list[tuple[float, str]]:
+    """The slowest steps of a `docker build --progress=plain` log, as
+    (seconds, step) pairs, slowest first. A step is named by its first line,
+    e.g. "[build 4/6] RUN mvn -q -B dependency:go-offline" (cut at 100
+    characters); base image pulls are steps too."""
+    names: dict[str, str] = {}
+    done: dict[str, float] = {}
+    for line in progress.splitlines():
+        line = line.strip()
+        if m := BUILD_STEP_RE.match(line):
+            names.setdefault(m.group(1), m.group(2)[:100])
+        elif m := BUILD_DONE_RE.match(line):
+            done[m.group(1)] = float(m.group(2))
+    steps = sorted(((secs, names[n]) for n, secs in done.items() if n in names),
+                   key=lambda step: -step[0])
+    return steps[:count]
 
 
 def reference_image_tag(name: str) -> str:
@@ -2574,7 +2606,7 @@ def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
     session = (run_session_probe(network, ref_image, host, port, starttls)
                if interop.handshake_ok else None)
     started = time.monotonic()
-    profiles = [] if starttls else SERVER_PEER_PROFILES
+    profiles = server_peer_profiles(role)
     # The peers are independent of each other: run them concurrently.
     with ThreadPoolExecutor(max_workers=4) as pool:
         peer_probes = list(pool.map(
@@ -2945,14 +2977,21 @@ def _run_side_by_side(tasks: list[tuple]) -> None:
         raise errors[0]
 
 
+def server_peer_profiles(role: RoleConfig | EndpointConfig | None) -> list[PeerProfile]:
+    """The peer matrix clients that check a TLS server: none over STARTTLS,
+    since they speak TLS from the first byte. probe_tls_server, the controls
+    and the image list all use this, so they always agree."""
+    if role is None or role.starttls:
+        return []
+    return SERVER_PEER_PROFILES
+
+
 def required_reference_images(cfg: Config) -> list[str]:
     """Names (keys of REFERENCE_IMAGES) of the peers the configured roles use."""
     names = []
     if cfg.server is not None or cfg.client is not None or cfg.endpoint is not None:
         names += ["reference", "legacy"]
-    # Over STARTTLS only the OpenSSL clients run (probe_tls_server).
-    serves = (cfg.server is not None and not cfg.server.starttls) or cfg.endpoint is not None
-    profiles = (SERVER_PEER_PROFILES if serves else []) + \
+    profiles = server_peer_profiles(cfg.server or cfg.endpoint) + \
         (CLIENT_PEER_PROFILES if cfg.client is not None else [])
     names += sorted({prof.image for prof in profiles})
     if cfg.ssh_server is not None or cfg.ssh_client is not None:
@@ -2962,10 +3001,13 @@ def required_reference_images(cfg: Config) -> list[str]:
 
 def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                app_images: dict[str, str], build: bool, allow_pull: bool = True,
-               ssh_images: dict[str, str] | None = None, ensure_peers: bool = True) -> dict:
+               ssh_images: dict[str, str] | None = None, ensure_peers: bool = True,
+               build_contexts: dict[str, Path] | None = None) -> dict:
     """Build the application images, run every configured check and return the
     result. ensure_peers=False builds only the application images and uses
-    reference images already present (the verification run of autofix.py)."""
+    reference images already present (the verification run of autofix.py).
+    build_contexts go to every application build (docker build
+    --build-context NAME=DIR)."""
     tls = cfg.server is not None or cfg.client is not None or cfg.endpoint is not None
     ssh_images = ssh_images or ssh_peer_images("pqassay/ssh")
     if build:
@@ -2973,14 +3015,14 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
         # mostly wait on the network, so they run side by side. The
         # application builds start first: they usually take the longest.
         tasks = []
+        build_app = functools.partial(build_image, build_contexts=build_contexts)
         for role_name, role in (("server", cfg.server), ("client", cfg.client),
                                 ("ssh-server", cfg.ssh_server),
                                 ("ssh-client", cfg.ssh_client), ("kat", cfg.kat)):
             if role is not None:
-                tasks.append((build_image, app_images[role_name], role.context,
-                              role.dockerfile))
+                tasks.append((build_app, app_images[role_name], role.context, role.dockerfile))
         if cfg.upstream is not None:
-            tasks.append((build_image, app_images["upstream"], cfg.upstream.role.context,
+            tasks.append((build_app, app_images["upstream"], cfg.upstream.role.context,
                           cfg.upstream.role.dockerfile))
         local_tags = {"reference": ref_image, "legacy": legacy_image, **ssh_images}
         if ensure_peers:
@@ -3001,7 +3043,8 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
         # Prove that the clients answer correctly on this machine before
         # they judge the application (raises ControlError otherwise).
         import controls  # imported here: it imports this module
-        control_summary = controls.run_controls(ref_image, legacy_image)
+        control_summary = controls.run_controls(
+            ref_image, legacy_image, server_peer_profiles(cfg.server or cfg.endpoint))
     if cfg.server is not None:
         server_checks, app_log = run_server_role(cfg.server, ref_image, legacy_image,
                                                  app_images["server"], cfg.strict,
@@ -3517,7 +3560,8 @@ def run_base_checks(args: argparse.Namespace, run_tag: str) -> dict:
                            "kat": f"pqassay/app-under-test:base-kat-{run_tag}",
                            "upstream": f"pqassay/app-under-test:base-upstream-{run_tag}"},
                           build=True, allow_pull=not args.no_pull,
-                          ssh_images=ssh_peer_images(args.ssh_image_prefix))
+                          ssh_images=ssh_peer_images(args.ssh_image_prefix),
+                          build_contexts=dict(args.build_contexts))
     except (ConfigError, InfraError) as exc:
         log(f"base branch checks could not run: {str(exc).splitlines()[0]}")
         return {"overall": "error", "error": str(exc)}
@@ -3594,6 +3638,17 @@ def cargo_lock(pending: dict, edits: list[tuple[int, str]]) -> list[str] | None:
     return None
 
 
+def build_context_arg(value: str) -> tuple[str, Path]:
+    """--build-context NAME=DIR: (NAME, absolute DIR)."""
+    name, sep, path = value.partition("=")
+    if not sep or not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", name) or not path:
+        raise argparse.ArgumentTypeError(f"expected NAME=DIR, got {value!r}")
+    directory = Path(path).resolve()
+    if not directory.is_dir():
+        raise argparse.ArgumentTypeError(f"{path} is not a directory")
+    return name, directory
+
+
 def suggest_fixes(args: argparse.Namespace, cfg: Config, result: dict, run_tag: str,
                   started: float, head_run_s: float) -> dict:
     """Propose and verify a configuration fix (autofix.py). Never raises
@@ -3611,7 +3666,7 @@ def suggest_fixes(args: argparse.Namespace, cfg: Config, result: dict, run_tag: 
         return run_checks(fixed_cfg, args.ref_image, args.legacy_image, tags, build=True,
                           allow_pull=not args.no_pull,
                           ssh_images=ssh_peer_images(args.ssh_image_prefix),
-                          ensure_peers=False)
+                          ensure_peers=False, build_contexts=dict(args.build_contexts))
 
     def time_left() -> float | None:
         if not args.timeout_minutes:
@@ -3676,6 +3731,11 @@ def main(argv: list[str] | None = None) -> int:
                     help="use existing images instead of building them")
     ap.add_argument("--no-pull", action="store_true",
                     help="always build the reference images instead of pulling prebuilt ones")
+    ap.add_argument("--build-context", action="append", default=[], metavar="NAME=DIR",
+                    type=build_context_arg, dest="build_contexts",
+                    help="a named build context for every application build, including "
+                         "the builds that verify a fix (docker build --build-context); "
+                         "repeatable")
     ap.add_argument("--print-reference-tags", action="store_true",
                     help="print the registry tags of the reference images and exit")
     ap.add_argument("--suggest-fixes", action="store_true",
@@ -3764,7 +3824,8 @@ def main(argv: list[str] | None = None) -> int:
                              "ssh-server": ssh_image, "ssh-client": ssh_client_image,
                              "kat": kat_image, "upstream": upstream_image},
                             build=not args.no_build, allow_pull=not args.no_pull,
-                            ssh_images=ssh_peer_images(args.ssh_image_prefix))
+                            ssh_images=ssh_peer_images(args.ssh_image_prefix),
+                            build_contexts=dict(args.build_contexts))
         head_run_s = time.monotonic() - started
         code = 0 if result["overall"] == "pass" else 1
         if args.compare_base:

@@ -570,6 +570,62 @@ class WaitUntilReadyTest(unittest.TestCase):
         self.assertIn("did not accept TCP connections", str(ctx.exception))
 
 
+class BuildContextTest(unittest.TestCase):
+    def test_build_context_arg(self):
+        import argparse
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(pqassay.build_context_arg(f"maven-repo={tmp}"),
+                             ("maven-repo", Path(tmp).resolve()))
+            for bad in ("maven-repo", "=x", f"Bad Name={tmp}", "maven-repo=/nonexistent/dir"):
+                with self.subTest(value=bad), self.assertRaises(argparse.ArgumentTypeError):
+                    pqassay.build_context_arg(bad)
+
+    def test_application_builds_get_the_build_contexts(self):
+        # The fix verification (autofix.py) builds through run_checks, so
+        # the contexts must reach the application builds there.
+        import tempfile
+        from unittest import mock
+        seen = []
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "Dockerfile").write_text("FROM scratch\n")
+            (Path(tmp) / "pqassay.yml").write_text(
+                "version: 0\nserver:\n  dockerfile: Dockerfile\n  port: 4433\n")
+            cfg = pqassay.load_config(Path(tmp) / "pqassay.yml")
+        def fake_build(*args, **kwargs):
+            seen.append(kwargs.get("build_contexts"))
+            raise RuntimeError("stop after the builds")
+        with mock.patch.object(pqassay, "build_image", fake_build):
+            with self.assertRaises(RuntimeError):
+                pqassay.run_checks(cfg, "ref", "legacy", {"server": "app"}, build=True,
+                                   ensure_peers=False,
+                                   build_contexts={"maven-repo": Path("/m2")})
+        self.assertEqual(seen, [{"maven-repo": Path("/m2")}])
+
+
+class SlowBuildStepsTest(unittest.TestCase):
+    def test_slowest_steps_named_by_their_first_line(self):
+        progress = "\n".join([
+            "#1 [internal] load build definition from Dockerfile",
+            "#1 DONE 0.0s",
+            "#5 [build 1/4] FROM mirror.gcr.io/library/maven:3.10.3@sha256:d83a",
+            "#5 resolve mirror.gcr.io/library/maven:3.10.3 0.2s done",
+            "#5 DONE 412.7s",
+            "#9 [build 3/4] RUN mvn -q -B dependency:go-offline",
+            "#9 DONE 30.1s",
+            "#10 [build 4/4] RUN mvn -q -B -o package -DskipTests",
+            "#10 DONE 55.0s",
+        ])
+        self.assertEqual(pqassay.slowest_build_steps(progress), [
+            (412.7, "[build 1/4] FROM mirror.gcr.io/library/maven:3.10.3@sha256:d83a"),
+            (55.0, "[build 4/4] RUN mvn -q -B -o package -DskipTests"),
+            (30.1, "[build 3/4] RUN mvn -q -B dependency:go-offline"),
+        ])
+
+    def test_no_steps(self):
+        self.assertEqual(pqassay.slowest_build_steps(""), [])
+
+
 class DockerTimeoutTest(unittest.TestCase):
     """A timed-out docker command reports the end of what it wrote, so a
     stalled build shows the step it stalled in."""
@@ -1566,6 +1622,32 @@ class StartTlsTest(unittest.TestCase):
                                  "  max-handshake-ms: 5\n"))
         self.assertIn("unknown keys in 'client'",
                       self.error("version: 0\nclient:\n  starttls: postgres\n"))
+
+    def test_controls_run_the_same_clients_as_the_checks(self):
+        # The controls must not run peers whose images were not pulled.
+        from unittest import mock
+        import controls
+        cfg = self.config("version: 0\nserver:\n  port: 5432\n  starttls: postgres\n")
+        self.assertEqual(pqassay.server_peer_profiles(cfg.server), [])
+        plain = self.config("version: 0\nserver:\n  port: 1\n")
+        self.assertEqual(pqassay.server_peer_profiles(plain.server),
+                         pqassay.SERVER_PEER_PROFILES)
+        seen = []
+
+        class Stop(Exception):
+            pass
+
+        def fake_controls(ref, legacy, profiles=None):
+            seen.append(profiles)
+            raise Stop
+
+        for config in (cfg, plain):
+            with mock.patch.object(controls, "run_controls", fake_controls), \
+                    self.assertRaises(Stop):
+                pqassay.run_checks(config, "ref", "legacy", {}, build=False)
+        self.assertEqual(seen, [[], pqassay.SERVER_PEER_PROFILES])
+        needed = set(pqassay.required_reference_images(plain))
+        self.assertEqual({p.image for p in seen[1]} - needed, set())
 
     def test_peer_images_are_not_needed(self):
         cfg = self.config("version: 0\nserver:\n  port: 5432\n  starttls: postgres\n")
