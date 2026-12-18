@@ -16,6 +16,10 @@ section of a version as its release notes, so every release needs one.
   classical-only reference server first, and a wrong answer makes the run
   inconclusive (`inconclusive:` error, exit code 2) instead of passing or
   failing the application.
+- Known-answer controls for the client role: two OpenSSL clients with a
+  known answer connect to every server that tests the application as a
+  client, and the server's report must agree with the known answer and with
+  the control client's own view.
 
 - Known-answer tests of the hybrid combiners (`kat:` harness, issue #38):
   TLS `X25519MLKEM768` and SSH `mlkem768x25519-sha256`, client and server
