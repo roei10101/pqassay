@@ -352,6 +352,36 @@ certificates, so give such a server a classical certificate too). Examples:
 `perf-good-mldsa-leaf`, `perf-broken-mldsa-chain` and
 `perf-broken-slow-handshake`.
 
+### STARTTLS servers (optional)
+
+Some servers negotiate TLS inside their own protocol instead of from the
+first byte. Name the protocol in the `server:` section and every OpenSSL
+probe upgrades the connection first (`openssl s_client -starttls`):
+
+```yaml
+server:
+  port: 5432
+  starttls: postgres
+```
+
+| Protocol | Upgrade | Tested with |
+| --- | --- | --- |
+| `postgres` | `SSLRequest` | PostgreSQL 18 and 17 on OpenSSL 3.5: examples `postgres-good`, `postgres-broken-groups`, `postgres-broken-17` |
+
+Over STARTTLS the interoperability, fallback, downgrade, key-share
+preference, session, policy and ML-DSA certificate checks run as usual. The
+peer matrix (Go, rustls, Java, BoringSSL), the invalid hybrid key share
+probes and the handshake time budget are left out, because those clients
+speak TLS from the first byte; the report's scope says so. Only protocols
+pqassay has tested against a real server are accepted.
+
+PostgreSQL 18 takes a group list in `ssl_groups`, with OpenSSL's tuple
+syntax: `ssl_groups = 'X25519MLKEM768 / X25519:P-256'`. Before 18, the
+setting was `ssl_ecdh_curve` and took a single curve, so a PostgreSQL 17
+server cannot offer the hybrid group even on OpenSSL 3.5 (it refuses to
+start with `ssl_ecdh_curve = X25519MLKEM768`: "ECDH: unrecognized curve
+name"; example `postgres-broken-17`).
+
 ### Invalid hybrid key shares
 
 Real peers never send an invalid share, so these probes are built byte by

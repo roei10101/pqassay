@@ -1,0 +1,66 @@
+# Daily end-to-end run of monitor mode against real public endpoints that
+# serve X25519MLKEM768. The self-test (action-monitor) checks monitor mode
+# against an example on the runner, reached by IP address; only this job
+# covers what a user's scheduled workflow actually does: resolve a public
+# name, send it as SNI and talk to a production TLS stack over the
+# internet. It never gates pull requests: a public site can change or be
+# down, and a pull request must not fail for that. A failure here shows up
+# as a failed scheduled run.
+name: live endpoints
+
+on:
+  schedule:
+    - cron: "41 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: live-endpoints
+  cancel-in-progress: false
+
+jobs:
+  monitor:
+    name: monitor (${{ matrix.endpoint }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # Large sites that negotiate X25519MLKEM768 with current browsers
+        # and still serve classical clients.
+        endpoint: [cloudflare.com, www.google.com]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: pqassay
+        uses: ./
+        continue-on-error: true
+        with:
+          endpoint: ${{ matrix.endpoint }}
+          comment: "false"
+      - name: Check that the endpoint was reached and negotiates the hybrid
+        # Only what these sites are known to do is asserted: the checks
+        # run, the hybrid group is negotiated and classical clients still
+        # connect. Their server preferences (downgrade, key-share
+        # preference) are theirs to choose and are only reported.
+        env:
+          RESULT: ${{ steps.pqassay.outputs.result }}
+          RESULT_JSON: ${{ steps.pqassay.outputs.json-path }}
+          REPORT: ${{ steps.pqassay.outputs.report-path }}
+          ENDPOINT: ${{ matrix.endpoint }}
+        run: |
+          cat "$REPORT" >> "$GITHUB_STEP_SUMMARY" || true
+          test "$RESULT" != error || { echo "pqassay could not check $ENDPOINT"; exit 1; }
+          python3 - "$RESULT_JSON" <<'PY'
+          import json, os, sys
+          result = json.load(open(sys.argv[1], encoding="utf-8"))
+          assert result["endpoint"] == os.environ["ENDPOINT"] + ":443", result["endpoint"]
+          checks = {c["id"]: c["status"] for c in result["checks"]}
+          for check in ("server.interop", "server.fallback"):
+              assert checks.get(check) == "pass", (check, checks)
+          print(f"{result['endpoint']}: overall {result['overall']}, "
+                + ", ".join(f"{k}={v}" for k, v in sorted(checks.items())))
+          PY
