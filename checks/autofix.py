@@ -314,7 +314,11 @@ def _haproxy(lines: list[str], i: int, path: Path,
     fixed = fix_openssl_groups(m.group("v"), spaced=False, prefer=prefer, flat=flat)
     if fixed is None:
         return None
-    return i, i, [f"{m.group('pre')}{fixed}{m.group('post')}"], "HAProxy: " + EXPLAIN_OPENSSL
+    explanation = EXPLAIN_OPENSSL
+    if re.match(r"\s*(?:ssl-default-server-curves|server|default-server)\s", line):
+        # Settings for HAProxy's connections to its backend servers.
+        explanation = explanation.replace("for clients without", "for backend servers without")
+    return i, i, [f"{m.group('pre')}{fixed}{m.group('post')}"], "HAProxy: " + explanation
 
 
 def _openssl_cnf(lines: list[str], i: int, path: Path,
@@ -435,6 +439,24 @@ def _go_curve_preferences(lines: list[str], i: int, path: Path,
     return i, i, [f"{m.group('pre')}{body}{m.group('post')}"], (
         "Go crypto/tls: add tls.X25519MLKEM768 first (Go 1.24+). Leaving CurvePreferences "
         "unset also works: Go's defaults include it.")
+
+
+GO_MAX_VERSION_RE = re.compile(
+    r"^(?P<pre>.*\bMaxVersion\s*(?::|=)\s*tls\.)VersionTLS1[012](?P<post>\b.*)$")
+
+
+def _go_max_version(lines: list[str], i: int, path: Path,
+                    prefer: str = HYBRID) -> Match | None:
+    """Go tls.Config MaxVersion below TLS 1.3 -> tls.VersionTLS13."""
+    if path.suffix != ".go":
+        return None
+    m = GO_MAX_VERSION_RE.match(lines[i])
+    if not m:
+        return None
+    return i, i, [f"{m.group('pre')}VersionTLS13{m.group('post')}"], (
+        "Go crypto/tls: post-quantum key exchange exists only in TLS 1.3, and MaxVersion caps "
+        "the connection below it. Allow TLS 1.3, or leave MaxVersion unset; MinVersion still "
+        "lets older clients in.")
 
 
 def _traefik(lines: list[str], i: int, path: Path,
@@ -561,6 +583,7 @@ TLS_TEMPLATES: dict[str, Template] = {
     "caddy-curves": _caddy,
     "envoy-ecdh-curves": _envoy,
     "go-curve-preferences": _go_curve_preferences,
+    "go-max-version": _go_max_version,
     "traefik-curve-preferences": _traefik,
     "java-named-groups": _java_named_groups,
     "erlang-supported-groups": _erlang_supported_groups,

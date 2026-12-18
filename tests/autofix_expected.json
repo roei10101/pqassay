@@ -4,13 +4,16 @@
     "nginx-broken-old-curves": "verified",
     "nginx-broken-conf-command": "verified",
     "perl-io-socket-ssl-broken-ecdh-curve": "verified",
+    "openresty-broken-ecdh-curve": "verified",
     "nginx-broken-tls12-only": "verified",
     "openssl-cnf-broken-groups": "verified",
     "php-apache-broken-curves": "verified",
     "haproxy-broken-curves": "verified",
+    "haproxy-proxy-broken-upstream-curves": "verified",
     "caddy-broken-curves": "verified",
     "envoy-broken-ecdh-curves": "verified",
     "go-net-http-broken-curve-preferences": "verified",
+    "go-net-http-broken-max-tls12": "verified",
     "traefik-broken-curve-preferences": "verified",
     "java-https-broken-named-groups": "verified",
     "elixir-ssl-broken-supported-groups": "verified",
@@ -377,6 +380,16 @@
         "template": "go-curve-preferences",
         "new": [
           "\t\t\tCurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.CurveP256, tls.X25519},"
+        ]
+      }
+    ],
+    "go-net-http-broken-max-tls12": [
+      {
+        "path": "examples/go-net-http-broken-max-tls12/main.go",
+        "line": 50,
+        "template": "go-max-version",
+        "new": [
+          "\t\t\tMaxVersion: tls.VersionTLS13,"
         ]
       }
     ],
@@ -781,6 +794,16 @@
         "template": "image-dotnet-resolute",
         "new": [
           "FROM mcr.microsoft.com/dotnet/aspnet:10.0-resolute@sha256:<new digest>"
+        ]
+      }
+    ],
+    "haproxy-proxy-broken-upstream-curves": [
+      {
+        "path": "examples/haproxy-proxy-broken-upstream-curves/haproxy.cfg",
+        "line": 10,
+        "template": "haproxy-curves",
+        "new": [
+          "    ssl-default-server-curves X25519MLKEM768/X25519:P-256"
         ]
       }
     ]

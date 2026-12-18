@@ -105,7 +105,18 @@ class ParseServerTraceTest(unittest.TestCase):
     def test_hybrid_after_hello_retry_request_is_one_handshake(self):
         self.assertEqual(self.parse("s_server-3.5-hybrid-after-hrr.txt"),
                          [{"group": "X25519MLKEM768", "tls13": True, "completed": True,
-                           "offered": ["X25519", "X25519MLKEM768"]}])
+                           "offered": ["X25519", "X25519MLKEM768"],
+                           "hello_retry_request": True}])
+
+    def test_hello_retry_request_reaches_the_client_probe(self):
+        p = pqassay.Probe(peer="reference", peer_args=[], role="client")
+        pqassay.fill_client_probe(
+            p, (FIXTURES / "s_server-3.5-hybrid-after-hrr.txt").read_text(), 0, "")
+        self.assertTrue(p.hello_retry_request)
+        p = pqassay.Probe(peer="legacy", peer_args=[], role="client")
+        pqassay.fill_client_probe(
+            p, (FIXTURES / "s_server-3.0-classic-ok.txt").read_text(), 0, "")
+        self.assertFalse(p.hello_retry_request)
 
     def test_classical_on_3_0(self):
         self.assertEqual(self.parse("s_server-3.0-classic-ok.txt"),
@@ -165,6 +176,19 @@ class ParseServerTraceTest(unittest.TestCase):
         self.assertIn("does not offer X25519MLKEM768", check.summary)
         p.offered_groups = ["X25519", "X25519MLKEM768"]
         self.assertIn("both sides support", pqassay.check_client_downgrade(p).summary)
+        self.assertIn("lists a classical group before",
+                      pqassay.check_client_downgrade(p).details)
+
+    def test_client_downgrade_names_a_classical_key_share(self):
+        # Hybrid first in supported_groups, classical result without a
+        # HelloRetryRequest: the first ClientHello had only a classical share.
+        p = pqassay.Probe(peer="reference", peer_args=[], role="client", handshake_ok=True,
+                           protocol="TLSv1.3", group="X25519", app_exit=0,
+                           offered_groups=["X25519MLKEM768", "X25519", "secp256r1"])
+        check = pqassay.check_client_downgrade(p)
+        self.assertEqual(check.status, "fail")
+        self.assertIn("key share only for a classical group", check.details)
+        self.assertNotIn("lists a classical group before", check.details)
 
     def test_exit_code_alone_is_not_trusted(self):
         p = pqassay.Probe(peer="legacy", peer_args=[], role="client")
@@ -1414,6 +1438,38 @@ class PolicyGroupTest(unittest.TestCase):
         self.assertIn("the group the policy requires", check.summary)
 
 
+SERVER_PEER_PROFILES_BY_ID = {prof.id: prof for prof in pqassay.SERVER_PEER_PROFILES}
+
+
+class HelloRetryRequestNamingTest(unittest.TestCase):
+    """A result reached only after a HelloRetryRequest says so."""
+
+    def hrr_probe(self, role):
+        p = ok_probe("X25519MLKEM768", role=role, app_exit=0 if role == "client" else None)
+        p.hello_retry_request = True
+        return p
+
+    def test_client_interop_and_downgrade_name_the_extra_round_trip(self):
+        for check_fn in (pqassay.check_client_interop, pqassay.check_client_downgrade):
+            check = check_fn(self.hrr_probe("client"))
+            self.assertEqual(check.status, "pass")
+            self.assertIn("after a HelloRetryRequest (one extra round trip)", check.summary)
+            self.assertIn("RFC 8446, section 4.1.4", check.details)
+            plain = check_fn(ok_probe("X25519MLKEM768", role="client", app_exit=0))
+            self.assertNotIn("HelloRetryRequest", plain.summary)
+            self.assertEqual(plain.details, "")
+
+    def test_peer_matrix_names_the_extra_round_trip_per_role(self):
+        server = pqassay.check_peer(SERVER_PEER_PROFILES_BY_ID["go-default"],
+                                    self.hrr_probe("server"))
+        client = pqassay.check_peer(CLIENT_PROFILES["go-default"], self.hrr_probe("client"))
+        for check in (server, client):
+            self.assertEqual(check.status, "pass")
+            self.assertIn("after a HelloRetryRequest (one extra round trip)", check.summary)
+        self.assertIn("first group tuple", server.details)
+        self.assertIn("first ClientHello", client.details)
+
+
 class HybridShareValidationTest(unittest.TestCase):
     def answers(self, bad="alert", short="alert", valid=None):
         def a(resp):
@@ -1890,6 +1946,28 @@ class ProxyForwardingTest(unittest.TestCase):
         self.assertEqual((up.host, up.path, up.role.startup_timeout),
                          ("backend", "/healthz?full=1", 90))
 
+    def test_separate_builds_tag_the_upstream_too(self):
+        # A proposed fix (and compare-base) builds the whole configuration
+        # again under its own tags; with an upstream that used to raise
+        # KeyError: 'upstream' before any check ran.
+        from unittest import mock
+        cfg = self.config(self.server + "upstream:\n  port: 9443\n")
+        built = []
+
+        class Stop(Exception):
+            pass
+
+        def fake_side_by_side(tasks):
+            built.extend(task[1] for task in tasks)
+            raise Stop
+        tags = pqassay.app_image_tags("fix-1", "t")
+        self.assertEqual(set(tags), set(pqassay.APP_IMAGE_ROLES))
+        with mock.patch.object(pqassay, "_run_side_by_side", fake_side_by_side), \
+                self.assertRaises(Stop):
+            pqassay.run_checks(cfg, "ref", "legacy", tags, build=True, ensure_peers=False)
+        self.assertEqual(built, ["pqassay/app-under-test:fix-1-server-t",
+                                 "pqassay/app-under-test:fix-1-upstream-t"])
+
     def test_config_errors(self):
         self.assertIn("needs a 'server:' section",
                       self.error("version: 0\nkat:\n  context: .\nupstream:\n  port: 9443\n"))
@@ -1955,6 +2033,28 @@ class ProxyForwardingTest(unittest.TestCase):
         c = self.outcome("", handshake=False)
         self.assertEqual(c.status, "fail")
         self.assertIn("server.interop", c.details)
+
+    def test_haproxy_log_lines_are_about_the_backend_only(self):
+        # Real HAProxy 3.2.28 output (examples/haproxy-proxy-broken-upstream-
+        # curves, with and without "check" on the server line). The client-side
+        # handshake failures from pqassay's own probes must not be quoted.
+        log = pqassay.upstream_log_lines(
+            (FIXTURES / "haproxy-3.2-upstream-curves.txt").read_text(), limit=10)
+        self.assertEqual(log, [
+            'Server app/app is DOWN, reason: Layer6 invalid response, info: "SSL handshake '
+            'failure", check duration: 0ms. 0 active and 0 backup servers left. 0 sessions '
+            'active, 0 requeued, 0 remaining in queue.',
+            "backend 'app' has no server available!",
+            "backend app has no server available!",
+            '172.22.0.4:46448 [18/Dec/2026:19:15:18.561] https~ app/<NOSRV> 0/-1/-1/-1/0 503 '
+            '217 - - SC-- 1/1/0/0/0 0/0 "GET / HTTP/1.1"',
+            '172.22.0.4:39654 [18/Dec/2026:19:14:56.621] https~ app/app 0/0/-1/-1/3010 503 '
+            '217 - - SC-- 1/1/0/0/3 0/0 "GET / HTTP/1.1"'])
+        self.assertEqual(pqassay.upstream_log_lines(
+            '1.2.3.4:1 [18/Dec/2026:19:14:57.001] https~ app/app 0/0/1/2/3 200 512 - - ---- '
+            '1/1/0/0/0 0/0 "GET / HTTP/1.1"\n'
+            "2026/12/17 [info] SSL_do_handshake() failed while SSL handshaking, client: 1.2.3.4"),
+            [])
 
     def test_upstream_log_lines_keep_the_last_few(self):
         lines = [f"[error] {i} connect() failed while connecting to upstream" for i in range(5)]
