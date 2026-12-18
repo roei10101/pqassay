@@ -19,7 +19,7 @@ one, a fix that it has already tested land in the pull request.
 > Everything this page claims is backed by an example in [`examples/`](examples) that the
 > self-test runs on every change; anything not listed under
 > [What is tested](docs/checks.md#what-is-tested) has not been tested.
-> Items marked *(unreleased)* are on `main` and not yet in a tagged
+> Items marked are on `main` and not yet in a tagged
 > release.
 
 **Contents:**
@@ -119,7 +119,7 @@ flowchart LR
 1. **Build.** The application is built from the pull request with its own
    Dockerfile. In the recommended secure mode the workflow and `pqassay.yml`
    come from the base branch, so a pull request cannot switch the gate off.
-2. **Control** *(unreleased)*. Before the application is judged, every
+2. **Control**. Before the application is judged, every
    client pqassay uses connects to two reference servers whose answer is
    known. A wrong answer makes the run inconclusive instead of passing or
    failing your code.
@@ -135,7 +135,7 @@ flowchart LR
 
 | Role of your application | Checks | Peers |
 | --- | --- | --- |
-| TLS 1.3 server | hybrid interoperability, classic fallback, no downgrade, key-share preference, rejects invalid hybrid key shares, fresh key exchange on resumption, ClientHello split across TCP segments, ML-DSA certificate fallback, certificate chain *(unreleased)*, optional policy group or CNSA 2.0 profile *(unreleased)*, optional handshake size and time budget, optional reverse proxy in the path, STARTTLS for PostgreSQL *(unreleased)* | OpenSSL 3.5, 4.1 and 3.0, Go, rustls, Java 27 and 21, BoringSSL |
+| TLS 1.3 server | hybrid interoperability, classic fallback, no downgrade, key-share preference, rejects invalid hybrid key shares, fresh key exchange on resumption, ClientHello split across TCP segments, ML-DSA certificate fallback, certificate chain, optional policy group or CNSA 2.0 profile, optional handshake size and time budget, optional reverse proxy in the path, STARTTLS for PostgreSQL | OpenSSL 3.5, 4.1 and 3.0, Go, rustls, Java 27 and 21, BoringSSL |
 | TLS 1.3 client | interoperability, classic fallback, prefers the hybrid, rejects invalid hybrid key shares, no classical retry after a failed handshake, optional policy group; exit code must match what the server saw | the same, as servers |
 | SSH server | `mlkem768x25519-sha256` interoperability, classic fallback, no downgrade, OpenSSH 9.x clients | OpenSSH 10.2, 9.6, 8.9, Go `x/crypto/ssh`, Dropbear 2025/2020, PuTTY 0.83, libssh 0.12/0.11 |
 | SSH client | interoperability, classic fallback, prefers post-quantum | OpenSSH 10.2 and 8.9, Go, Dropbear, libssh |
@@ -216,11 +216,11 @@ broken example among the more than 130 in [`examples/`](examples)
 
 | | What you get | Turn it on | Docs |
 | --- | --- | --- | --- |
-| **Verified fixes** | The setting that breaks the run is rewritten (nginx, Apache, HAProxy, Caddy, Envoy, Traefik, `openssl.cnf`, Go, Node, Python, Java, Erlang/Elixir, OpenSSL group lists in C, OpenSSH); a Debian base image too old for the hybrid is upgraded, and *(unreleased)* Node.js, Python `cryptography` pins and rustls's `ring` provider too. A fix is offered only after a full re-run passes | on by default (`suggest-fixes`) | [usage](docs/usage.md#verified-fixes) |
+| **Verified fixes** | The setting that breaks the run is rewritten (nginx, Apache, HAProxy, Caddy, Envoy, Traefik, `openssl.cnf`, Go, Node, Python, Java, Erlang/Elixir, OpenSSL group lists in C, OpenSSH); a Debian base image too old for the hybrid is upgraded, and Node.js, Python `cryptography` pins and rustls's `ring` provider too. A fix is offered only after a full re-run passes | on by default (`suggest-fixes`) | [usage](docs/usage.md#verified-fixes) |
 | **What the pull request changed** | The base branch is checked too, and the report says which checks the pull request fixed or broke and how the handshake size changed | `compare-base: "true"` | [usage](docs/usage.md#show-what-the-pull-request-changed) |
 | **Code scanning** | Failed and warned checks as alerts on the configuration lines, in the Security tab | `code-scanning: "true"` | [usage](docs/usage.md#code-scanning-sarif) |
 | **CBOM** | A CycloneDX 1.7 cryptography bill of materials of what was actually negotiated | always written | [usage](docs/usage.md#cbom) |
-| **Evidence pack** | Commit, run, peers, every check and the observed cryptographic inventory, with `SHA256SUMS`; optionally signed with a GitHub artifact attestation *(unreleased)* and verifiable offline | `evidence: "true"`, `sign: "true"` | [usage](docs/usage.md#evidence-pack), [signed evidence](docs/signed-evidence.md) |
+| **Evidence pack** | Commit, run, peers, every check and the observed cryptographic inventory, with `SHA256SUMS`; optionally signed with a GitHub artifact attestation and verifiable offline | `evidence: "true"`, `sign: "true"` | [usage](docs/usage.md#evidence-pack), [signed evidence](docs/signed-evidence.md) |
 | **Compliance report** | The checks mapped to 36 cited requirements of NSA CNSA 2.0, OMB M-26-15, NIST (FIPS 203, SP 800-227, IR 8547), RFC 10024 and RFC 10042, the EU roadmap and the UK NCSC timelines, including what the run does not prove; Markdown, HTML and PDF ([sample](docs/sample-compliance/compliance.md)) | `compliance: all` | [compliance](docs/compliance.md) |
 | **Monitoring** | The TLS server checks against a live endpoint on a schedule, with one issue kept open while it fails | `endpoint: example.com` | [monitoring](docs/monitoring.md) |
 | **AI coding agents** | An MCP server, so the agent runs the checks before it opens the pull request | `.mcp.json` | [MCP](docs/mcp.md), [agents](docs/ai-agents.md) |
@@ -271,7 +271,7 @@ use the YAML language server.
 | `evidence-retention-days` | `90` | Days to keep the evidence artifact. |
 | `compliance` | | Add a compliance report: `cnsa2`, `omb`, `nist`, `ietf`, `eu`, `uk` (comma-separated) or `all`. |
 | `compliance-pdf` | `true` | `false` skips the PDF copy of the compliance report. |
-| `sign` | `false` | Sign the evidence pack with a GitHub artifact attestation *(unreleased)*. |
+| `sign` | `false` | Sign the evidence pack with a GitHub artifact attestation. |
 | `code-scanning` | `false` | Upload failed and warned checks to GitHub code scanning. |
 | `github-token` | `github.token` | Token used only for the comment and the monitoring issue; never given to the application. |
 
@@ -309,7 +309,7 @@ request cannot add Markdown to the comment or run workflow commands. See
 - The downgrade checks look at what honest peers negotiate; they do not
   simulate an active attacker.
 - ML-DSA is checked only for the server's handshake signature. The
-  certificate chain check *(unreleased)* reads the chain the server sends
+  certificate chain check reads the chain the server sends
   but does not validate it against a root store. Client certificates are
   not checked.
 - Known-answer tests run only if the repository provides a harness.
@@ -347,7 +347,7 @@ and `pqassay.yml` come from the base branch.
 suggested changes that a person applies.
 
 **What if a reference peer itself misbehaves?** The known-answer controls
-*(unreleased)* catch it: the run ends as inconclusive (exit code 2) rather
+catch it: the run ends as inconclusive (exit code 2) rather
 than blaming your code.
 
 ## Documentation
