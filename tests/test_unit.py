@@ -591,6 +591,22 @@ class WaitUntilReadyTest(unittest.TestCase):
         stalled = runs[0][runs[0].index("--name") + 1]
         self.assertIn(("rm", "--force", stalled), calls)
 
+    def test_exit_during_start_up_names_an_out_of_memory_kill(self):
+        import subprocess
+        from unittest import mock
+        for state, want in (("false true", "because it ran out of memory (limit 512 MB; "
+                                           "files written to /tmp count against it):\n"),
+                            ("false false", "exited during start-up:\n")):
+            def fake_docker(*args, **kwargs):
+                out = state + "\n" if args[0] == "inspect" else "InnoDB initialization"
+                return subprocess.CompletedProcess(args, 0, out, "")
+            with mock.patch.object(pqassay, "docker", fake_docker), \
+                    self.assertRaises(pqassay.InfraError) as ctx:
+                pqassay.wait_until_ready("net", "probe", "app", "app", 3306, 5)
+            self.assertIn(want, str(ctx.exception))
+            self.assertTrue(str(ctx.exception).endswith("InnoDB initialization"))
+        self.assertIn("512m", pqassay._hardened_run_args())
+
     def test_deadline_still_ends_the_wait(self):
         with self.assertRaises(pqassay.InfraError) as ctx:
             self.run_with([1], timeout_s=0.05)

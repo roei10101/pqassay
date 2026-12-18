@@ -2583,10 +2583,14 @@ def wait_until_ready(network: str, probe_image: str, app: str, host: str, port: 
                      timeout_s: int = READY_TIMEOUT_S) -> None:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
-        state = docker("inspect", "--format", "{{.State.Running}}", app, check=False)
-        if state.stdout.strip() != "true":
+        state = docker("inspect", "--format", "{{.State.Running}} {{.State.OOMKilled}}", app,
+                       check=False)
+        running, _, oom_killed = state.stdout.strip().partition(" ")
+        if running != "true":
             logs = docker("logs", "--tail", "30", app, check=False)
-            raise InfraError("the application container exited during start-up:\n"
+            why = (f" because it ran out of memory (limit {APP_MEMORY_LIMIT_MB} MB; files "
+                   "written to /tmp count against it)" if oom_killed == "true" else "")
+            raise InfraError(f"the application container exited during start-up{why}:\n"
                              + (logs.stdout + logs.stderr).strip())
         name = f"pqassay-ready-{uuid.uuid4().hex[:12]}"
         try:
@@ -2610,10 +2614,16 @@ def wait_until_ready(network: str, probe_image: str, app: str, host: str, port: 
                      f"within {timeout_s} seconds{hint}")
 
 
+# Memory of every application container. /tmp is a tmpfs, so files written
+# there count against it too (docs/usage.md).
+APP_MEMORY_LIMIT_MB = 512
+
+
 def _hardened_run_args() -> list[str]:
     """docker run flags applied to every application container."""
     return ["--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-            "--pids-limit", "256", "--memory", "512m", "--read-only", "--tmpfs", "/tmp"]
+            "--pids-limit", "256", "--memory", f"{APP_MEMORY_LIMIT_MB}m",
+            "--read-only", "--tmpfs", "/tmp"]
 
 
 def accepted_pq_groups(network: str, ref_image: str, host: str, port: int,
