@@ -66,7 +66,7 @@ def _repository(name: str) -> str:
 # Images whose runtime bundles its own TLS library, so the Debian release
 # under it does not matter for the key exchange. OpenResty links its own
 # openresty-openssl3 build, not the distribution's libssl.
-BUNDLES_OPENSSL = {"openresty"}
+BUNDLES_OPENSSL = {"node", "deno", "bun", "openresty"}
 
 
 def debian_trixie(name: str, tag: str, final: bool = True) -> str | None:
@@ -178,18 +178,33 @@ def deno_latest(name: str, tag: str, final: bool = True) -> str | None:
     return m.group("flavour") or "latest"
 
 
+# Node.js bundles its own OpenSSL: 3.0 up to Node 20, 3.5 in Node 22 (in
+# current 22.x releases, checked on 22.24.0) and 24. The fix goes to the
+# Active LTS line.
+NODE_TARGET_MAJOR = 24
+
+
+def node_lts(name: str, tag: str, final: bool = True) -> str | None:
+    """node before 22 ("20", "20-bookworm-slim", "18.20.4-alpine3.20") ->
+    Node 24 with the same variant (an Alpine release number is dropped,
+    as it differs between Node lines)."""
+    if name != "node":
+        return None
+    m = re.match(r"^(?P<major>\d+)(?:\.\d+)*(?P<rest>-.*)?$", tag)
+    if not m or int(m.group("major")) >= 22:
+        return None
+    rest = re.sub(r"^-alpine[\d.]+", "-alpine", m.group("rest") or "")
+    return f"{NODE_TARGET_MAJOR}{rest}"
+
+
 @dataclass(frozen=True)
 class Upgrade:
     upgrade: Callable[[str, str, bool], "str | None"]
     explanation: str
 
 
+# Tried in order; the first template that upgrades a FROM line wins.
 UPGRADES: dict[str, Upgrade] = {
-    "image-debian-trixie": Upgrade(
-        debian_trixie,
-        "Debian bookworm images ship OpenSSL 3.0, which has no post-quantum groups. The "
-        "trixie variant of the same image ships OpenSSL 3.5, which offers X25519MLKEM768 by "
-        "default."),
     "image-temurin-25": Upgrade(
         temurin_25,
         "Java's TLS stack (JSSE) enables X25519MLKEM768 by default from JDK 25.0.5; JDK 21 "
@@ -216,6 +231,18 @@ UPGRADES: dict[str, Upgrade] = {
         "Deno before 2.4.2 offers no post-quantum key exchange and has no setting for it. "
         "This moves the image to the current Deno release of the same flavour, pinned to its "
         "digest; check the Deno release notes for other changes."),
+    "image-node-lts": Upgrade(
+        node_lts,
+        "Node.js bundles its own OpenSSL, independent of the operating system: Node 20 and "
+        "earlier have OpenSSL 3.0, which has no post-quantum groups. Node 24 (Active LTS) has "
+        "OpenSSL 3.5 and offers X25519MLKEM768 by default."),
+    # Generic, so last: a more specific template above wins for its images
+    # (Node, for example, does not use the system OpenSSL at all).
+    "image-debian-trixie": Upgrade(
+        debian_trixie,
+        "Debian bookworm images ship OpenSSL 3.0, which has no post-quantum groups. The "
+        "trixie variant of the same image ships OpenSSL 3.5, which offers X25519MLKEM768 by "
+        "default."),
 }
 
 
