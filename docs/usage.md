@@ -18,6 +18,7 @@ server:
   # startup-timeout: 120   # optional; seconds to wait for the port (default 30)
   # max-handshake-bytes: 14000   # optional performance budget (docs/checks.md)
   # max-handshake-ms: 50         # optional performance budget (docs/checks.md)
+  # starttls: postgres     # optional; the server upgrades to TLS inside its protocol
 client:                    # optional; the client role
   dockerfile: Dockerfile.client
   context: .
@@ -44,6 +45,11 @@ after its container starts; raise it for servers that take long to start,
 such as a JVM or one that loads data first. The checks themselves start only
 once the port accepts connections, so a higher value costs nothing when the
 server is quick.
+`starttls` (TLS server role only) is for servers that do not speak TLS from
+the first byte but upgrade inside their own protocol; see
+[STARTTLS servers](checks.md#starttls-servers-optional). It cannot be
+combined with `max-handshake-ms` or `client-certificate`, whose probes speak
+TLS (and, for mutual TLS, HTTP) from the first byte.
 `max-handshake-bytes` and `max-handshake-ms` (TLS server role only) set a
 performance budget and turn on the check `server.performance`; see
 [Performance budget](checks.md#performance-budget-optional).
@@ -200,7 +206,12 @@ reviewer can apply it with one click. pqassay never commits anything.
   `FROM` line of the role's Dockerfile: Debian bookworm tags (OpenSSL 3.0)
   become trixie (OpenSSL 3.5); Eclipse Temurin before 25.0.5 becomes the
   Temurin 25 line of the same variant (and the JDK in a final-stage `maven`
-  or `gradle` tag). A line pinned by digest stays pinned: pqassay
+  or `gradle` tag); Erlang/OTP before 29 in the `elixir` and `erlang`
+  images becomes OTP 29; Envoy before 1.40 becomes the 1.40 line; .NET 10
+  runtime images on Ubuntu 24.04, Debian or Azure Linux (OpenSSL 3.0 or
+  3.3) become `10.0-resolute` (Ubuntu 26.04, OpenSSL 3.5); Deno before
+  2.4.2 becomes the current Deno image of the same flavour; Node.js before
+  22 (bundled OpenSSL 3.0) becomes Node 24 LTS. A line pinned by digest stays pinned: pqassay
   looks up the digest of the new tag in the registry (`docker buildx
   imagetools inspect`) and drops the upgrade if it cannot. Configuration
   changes are always tried first; the image is upgraded only if they are
@@ -326,7 +337,7 @@ you, pin the action by its full commit SHA instead, with the version in a
 comment:
 
 ```yaml
-      - uses: roei10101/pqassay@<full commit SHA>   # v0.1.1
+      - uses: roei10101/pqassay@<full commit SHA>   # v0.1.3
 ```
 
 Use `@v0` if you prefer to get fixes without updating the workflow.
