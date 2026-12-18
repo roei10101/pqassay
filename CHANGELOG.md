@@ -7,7 +7,10 @@ section of a version as its release notes, so every release needs one.
 
 ## [Unreleased]
 
-## [0.1.2] - 2026-12-17
+## [0.1.3] - 2026-12-18
+
+0.1.2 was tagged but never released: the release workflow failed to start
+(see Fixed below). 0.1.3 is the first release with these changes.
 
 ### Added
 
@@ -133,6 +136,14 @@ section of a version as its release notes, so every release needs one.
   checks with "CA cert does not include key usage extension": pqassay's
   test CA now has the key usage extensions that strict verification
   requires.
+- The release workflow did not start for v0.1.2 (startup_failure): it calls
+  self-test.yml, whose code scanning job asks for `security-events: write`,
+  which the calling job did not grant. The job now grants it, and a test
+  checks that every caller grants what the workflows it calls ask for.
+
+## [0.1.2] - 2026-12-17
+
+Tagged, not released; its changes are in 0.1.3.
 
 ## [0.1.1] - 2026-12-17
 
