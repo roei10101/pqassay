@@ -37,6 +37,12 @@
     "strict": {
       "type": "boolean"
     },
+    "profile": {
+      "enum": [
+        "cnsa2"
+      ],
+      "description": "The profile pqassay.yml set, if any."
+    },
     "error": {
       "type": "string",
       "description": "Present when overall is error."

@@ -1335,6 +1335,33 @@ class PolicyGroupTest(unittest.TestCase):
             with self.assertRaises(pqassay.ConfigError):
                 pqassay.load_config(path)
 
+    def test_cnsa2_profile(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "pqassay.yml"
+            (Path(d) / "Dockerfile").write_text("FROM scratch\n")
+            path.write_text("version: 0\nprofile: cnsa2\nserver:\n  port: 1\nclient:\n"
+                            f"  require-group: {self.REQ}\n")
+            cfg = pqassay.load_config(path)
+            self.assertEqual(cfg.profile, "cnsa2")
+            # The default is pure ML-KEM-1024; the hybrid is accepted when set.
+            self.assertEqual(cfg.server.require_group, "MLKEM1024")
+            self.assertEqual(cfg.client.require_group, self.REQ)
+            self.assertEqual(cfg.server.require_group_source, "profile: cnsa2")
+            self.assertEqual(cfg.client.require_group_source, "require-group")
+            path.write_text("version: 0\nprofile: cnsa2\nendpoint:\n  host: example.com\n")
+            self.assertEqual(pqassay.load_config(path).endpoint.require_group, "MLKEM1024")
+            for text, message in (
+                    ("version: 0\nprofile: cnsa2\nserver:\n  port: 1\n"
+                     "  require-group: X25519MLKEM768\n", "requires ML-KEM-1024"),
+                    ("version: 0\nprofile: cnsa3\nserver:\n  port: 1\n", "must be one of"),
+                    ("version: 0\nprofile: cnsa2\nssh-server:\n  port: 1\n",
+                     "needs a 'server:'")):
+                path.write_text(text)
+                with self.assertRaises(pqassay.ConfigError) as ctx:
+                    pqassay.load_config(path)
+                self.assertIn(message, str(ctx.exception))
+
     def test_policy_offer(self):
         self.assertEqual(pqassay.policy_offer(self.REQ),
                          "SecP384r1MLKEM1024:X25519MLKEM768:X25519")
@@ -1347,6 +1374,10 @@ class PolicyGroupTest(unittest.TestCase):
         missing = check(self.REQ, failed_probe(), ok_probe("X25519MLKEM768"))
         self.assertEqual(missing.status, "fail")
         self.assertIn("does not accept it", missing.summary)
+        self.assertIn(f"requires {self.REQ} (require-group)", missing.details)
+        by_profile = check("MLKEM1024", failed_probe(), ok_probe("X25519MLKEM768"),
+                           source="profile: cnsa2")
+        self.assertIn("requires MLKEM1024 (profile: cnsa2)", by_profile.details)
         moved = check(self.REQ, good, ok_probe("X25519MLKEM768"))
         self.assertEqual(moved.status, "fail")
         self.assertIn("was given X25519MLKEM768", moved.summary)

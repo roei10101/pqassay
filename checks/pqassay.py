@@ -326,6 +326,9 @@ class RoleConfig:
     # TLS roles only: a post-quantum group the team's policy requires
     # (pqassay.yml "require-group"), e.g. SecP384r1MLKEM1024 for CNSA 2.0.
     require_group: str | None = None
+    # Where require_group came from, for reports: "require-group" or the
+    # profile that set it ("profile: cnsa2").
+    require_group_source: str = "require-group"
     # Server roles only: seconds to wait for the application to accept TCP
     # connections after its container starts (pqassay.yml "startup-timeout").
     startup_timeout: int = READY_TIMEOUT_S
@@ -358,6 +361,7 @@ class EndpointConfig:
     host: str
     port: int = 443
     require_group: str | None = None
+    require_group_source: str = "require-group"
     max_handshake_bytes: int | None = None
     max_handshake_ms: float | None = None
     starttls: str | None = None
@@ -383,6 +387,8 @@ class Config:
     kat: RoleConfig | None = None
     # A live endpoint instead of an application built from source.
     endpoint: EndpointConfig | None = None
+    # A named set of requirements (pqassay.yml "profile"), e.g. "cnsa2".
+    profile: str | None = None
     # The application behind the server role when that is a reverse proxy.
     upstream: UpstreamConfig | None = None
 
@@ -524,7 +530,45 @@ def _budget(section: dict, role: str, key: str, kind: type, low: float, high: fl
 
 
 TOP_LEVEL_KEYS = {"version", "server", "client", "ssh-server", "ssh-client", "kat", "strict",
-                  "endpoint", "upstream"}
+                  "endpoint", "upstream", "profile"}
+
+# Profiles (pqassay.yml "profile"): one word that sets the requirements of a
+# standard. cnsa2 = NSA CNSA 2.0: ML-KEM-1024 key establishment. The default
+# required group is pure MLKEM1024, as in NSA's TLS profile
+# (draft-becker-cnsa2-tls-profile, section 7.2.1); a team that deploys the
+# hybrid can set require-group: SecP384r1MLKEM1024 instead.
+PROFILES = {"cnsa2": {"groups": ("MLKEM1024", "SecP384r1MLKEM1024"),
+                      "default_group": "MLKEM1024",
+                      "label": "CNSA 2.0 (ML-KEM-1024)"}}
+
+
+def _apply_profile(profile: str | None, name: str,
+                   role: RoleConfig | EndpointConfig | None) -> None:
+    """Give a TLS role the profile's required group, or check that the
+    group it sets itself meets the profile."""
+    if profile is None or role is None:
+        return
+    spec = PROFILES[profile]
+    if role.require_group is None:
+        role.require_group = spec["default_group"]
+        role.require_group_source = f"profile: {profile}"
+    elif role.require_group not in spec["groups"]:
+        raise ConfigError(f"'profile: {profile}' requires ML-KEM-1024, but '{name}.require-group' "
+                          f"is {role.require_group}; use {' or '.join(spec['groups'])}, or "
+                          "remove require-group to get the profile's default "
+                          f"({spec['default_group']})")
+
+
+def _load_profile(data: dict) -> str | None:
+    if "profile" not in data:
+        return None
+    profile = str(data["profile"])
+    if profile not in PROFILES:
+        raise ConfigError(f"'profile' must be one of {', '.join(PROFILES)}, got {profile!r}")
+    if not {"server", "client", "endpoint"} & set(data):
+        raise ConfigError(f"'profile: {profile}' sets TLS requirements and needs a 'server:', "
+                          "'client:' or 'endpoint:' section")
+    return profile
 # Keys of each section; schema/pqassay.schema.json must list the same.
 ROLE_KEYS = {"server": {"dockerfile", "context", "port", "require-group", "startup-timeout",
                         "max-handshake-bytes", "max-handshake-ms", "starttls"},
@@ -635,14 +679,17 @@ def load_config(path: Path, source_root: Path | None = None) -> Config:
     strict_raw = str(data.get("strict", "false")).lower()
     if strict_raw not in ("true", "false"):
         raise ConfigError("'strict' must be true or false")
+    profile = _load_profile(data)
     if "endpoint" in data:
         others = {"server", "client", "ssh-server", "ssh-client", "kat", "upstream"} & set(data)
         if others:
             raise ConfigError("'endpoint:' checks a live server and cannot be combined with "
                               f"{', '.join(sorted(others))}; use a separate configuration "
                               "file for monitoring")
+        endpoint = _load_endpoint(data["endpoint"])
+        _apply_profile(profile, "endpoint", endpoint)
         return Config(server=None, client=None, strict=strict_raw == "true",
-                      endpoint=_load_endpoint(data["endpoint"]))
+                      endpoint=endpoint, profile=profile)
     if not {"server", "client", "ssh-server", "ssh-client", "kat"} & set(data):
         raise ConfigError("at least one of the 'server:', 'client:', 'ssh-server:', "
                           "'ssh-client:', 'kat:' or 'endpoint:' sections is required")
@@ -672,6 +719,8 @@ def load_config(path: Path, source_root: Path | None = None) -> Config:
     ssh_client = (_load_role(base, root, "ssh-client", data["ssh-client"], False)
                   if "ssh-client" in data else None)
     kat = _load_role(base, root, "kat", data["kat"], False) if "kat" in data else None
+    _apply_profile(profile, "server", server)
+    _apply_profile(profile, "client", client)
     upstream = None
     if "upstream" in data:
         if server is None:
@@ -680,7 +729,7 @@ def load_config(path: Path, source_root: Path | None = None) -> Config:
         upstream = _load_upstream(base, root, data["upstream"])
     return Config(server=server, client=client, strict=strict_raw == "true",
                   source_root=root, ssh_server=ssh_server, ssh_client=ssh_client, kat=kat,
-                  upstream=upstream)
+                  upstream=upstream, profile=profile)
 
 
 # --------------------------------------------------------------------------
@@ -1423,7 +1472,8 @@ def policy_offer(required: str) -> str:
     return ":".join(groups)
 
 
-def check_policy_group(required: str, only: Probe, preferred: Probe) -> CheckResult:
+def check_policy_group(required: str, only: Probe, preferred: Probe,
+                       source: str = "require-group") -> CheckResult:
     """The server must accept the group the policy requires, and must not talk
     a client that prefers it into another group."""
     title = f"Server: Policy group {required}"
@@ -1434,7 +1484,7 @@ def check_policy_group(required: str, only: Probe, preferred: Probe) -> CheckRes
     if not only.handshake_ok:
         status = "fail"
         summary = f"The policy requires {required}, but the server does not accept it."
-        details = (f"pqassay.yml requires {required} (require-group). An OpenSSL 3.5 client "
+        details = (f"pqassay.yml requires {required} ({source}). An OpenSSL 3.5 client "
                    f"that offers only {required} could not complete a handshake. " + fix)
     elif only.protocol != "TLSv1.3" or only.group != required:
         status = "fail"
@@ -1466,7 +1516,8 @@ def check_policy_group(required: str, only: Probe, preferred: Probe) -> CheckRes
     return CheckResult("server.policy-group", title, status, summary, details, asdict(probe))
 
 
-def check_client_policy_group(required: str, only: Probe, preferred: Probe) -> CheckResult:
+def check_client_policy_group(required: str, only: Probe, preferred: Probe,
+                              source: str = "require-group") -> CheckResult:
     """The client must offer the group the policy requires and use it whenever
     the server leaves the choice to the client."""
     title = f"Client: Policy group {required}"
@@ -1480,7 +1531,7 @@ def check_client_policy_group(required: str, only: Probe, preferred: Probe) -> C
         status = "fail"
         summary = (f"The policy requires {required}, but the client could not connect to a "
                    "server that accepts only it.")
-        details = (f"pqassay.yml requires {required} (require-group). An OpenSSL 3.5 server "
+        details = (f"pqassay.yml requires {required} ({source}). An OpenSSL 3.5 server "
                    f"that accepts only {required} could not complete a handshake with the "
                    f"application, so the client does not offer it.{offered} Add {required} to "
                    f"the client's group list, first: \"{policy_offer(required)}:P-256\".")
@@ -2774,7 +2825,8 @@ def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
     if session is not None:
         checks.append(check_session_keys(*session, strict))
     if policy is not None:
-        checks.append(check_policy_group(role.require_group, *policy))
+        checks.append(check_policy_group(role.require_group, *policy,
+                                         source=role.require_group_source))
     if cert_fallback is not None:
         checks.append(check_cert_fallback(cert_fallback, downgrade.signature))
     if chain_needs_check(chain.chain):
@@ -3064,7 +3116,8 @@ def make_server_certificate(ref_image: str, server_dir: Path, ca_dir: Path) -> N
 
 
 def run_client_role(ref_image: str, legacy_image: str, app_image: str,
-                    require_group: str | None = None, strict: bool = False) -> list[CheckResult]:
+                    require_group: str | None = None, strict: bool = False,
+                    require_group_source: str = "require-group") -> list[CheckResult]:
     with tempfile.TemporaryDirectory(prefix="pqassay-") as tmp:
         server_dir, ca_dir = Path(tmp) / "server", Path(tmp) / "ca"
         server_dir.mkdir()
@@ -3119,7 +3172,8 @@ def run_client_role(ref_image: str, legacy_image: str, app_image: str,
         if share_check is not None:
             checks.append(share_check)
     if policy is not None:
-        checks.append(check_client_policy_group(require_group, *policy))
+        checks.append(check_client_policy_group(require_group, *policy,
+                                                source=require_group_source))
     checks += [check_peer(prof, probe, require_group)
                for prof, probe in zip(CLIENT_PEER_PROFILES, peer_probes)]
     return checks
@@ -3218,7 +3272,8 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
         roles.append("server")
     if cfg.client is not None:
         checks += run_client_role(ref_image, legacy_image, app_images["client"],
-                                  cfg.client.require_group, cfg.strict)
+                                  cfg.client.require_group, cfg.strict,
+                                  cfg.client.require_group_source)
         roles.append("client")
     scope = []
     if cfg.endpoint is not None:
@@ -3293,6 +3348,7 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
         "tool": "pqassay",
         "scope": "; ".join(scope),
         "strict": cfg.strict,
+        **({"profile": cfg.profile} if cfg.profile else {}),
         "overall": "fail" if "fail" in statuses else "pass",
         "checks": [{**asdict(c), "level": parameter_level(c.probe)} for c in checks],
         "environment": environment,
@@ -3599,7 +3655,9 @@ def render_markdown(result: dict) -> str:
         out += [_comparison_headline(comparison), ""]
     if result.get("scope"):
         out.append(f"Scope: {result['scope']}."
-                   + (" Strict mode is on." if result.get("strict") else ""))
+                   + (" Strict mode is on." if result.get("strict") else "")
+                   + (f" Profile: {PROFILES[result['profile']]['label']}."
+                      if result.get("profile") in PROFILES else ""))
         out.append("")
 
     if overall == "error":
