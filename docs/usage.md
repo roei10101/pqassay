@@ -183,7 +183,12 @@ reviewer can apply it with one click. pqassay never commits anything.
   runtime images on Ubuntu 24.04, Debian or Azure Linux (OpenSSL 3.0 or
   3.3) become `10.0-resolute` (Ubuntu 26.04, OpenSSL 3.5); Deno before
   2.4.2 becomes the current Deno image of the same flavour; Node.js before
-  22 (bundled OpenSSL 3.0) becomes Node 24 LTS. A line pinned by digest stays pinned: pqassay
+  22 (bundled OpenSSL 3.0) becomes Node 24 LTS.
+- Library pins in pip requirements files are upgraded the same way:
+  `cryptography` before 48 (no ML-KEM, so paramiko silently leaves
+  `mlkem768x25519-sha256` out) becomes the newest release from PyPI.
+  Hash-pinned lines stay hash-pinned, with the hashes of the new release's
+  files for the same platforms. A line pinned by digest stays pinned: pqassay
   looks up the digest of the new tag in the registry (`docker buildx
   imagetools inspect`) and drops the upgrade if it cannot. Configuration
   changes are always tried first; the image is upgraded only if they are

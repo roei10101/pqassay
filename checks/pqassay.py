@@ -3306,8 +3306,9 @@ def suggest_fixes(args: argparse.Namespace, cfg: Config, result: dict, run_tag: 
             return None
         return args.timeout_minutes * 60 - (time.monotonic() - started)
 
+    import dep_bump
     fixes = autofix.propose(cfg, result, run_fixed, time_left, head_run_s,
-                            resolve_digest=image_digest)
+                            resolve_digest=image_digest, resolve_pypi=dep_bump.newest_release)
     log(f"fix: {fixes['status']}")
     return fixes
 
