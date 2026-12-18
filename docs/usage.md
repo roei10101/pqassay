@@ -357,6 +357,13 @@ follows [`schema/result.schema.json`](../schema/result.schema.json) and carries
 meaning, so tools can rely on it. Check ids such as `server.interop` and
 `client.fallback` are stable.
 
+Every check also carries `level`: the post-quantum parameter sets its
+handshake used, with their NIST security categories (FIPS 203 and FIPS 204),
+for example `ML-KEM-768 (NIST category 3), ML-DSA-65 (NIST category 3)`, or
+`classical key exchange (X25519)` for a classical handshake. The Markdown
+report shows it in the Parameters column. It is `null` when no handshake
+completed and for known-answer tests.
+
 ### CBOM
 
 `cbom-path` points to a [CycloneDX 1.7](https://cyclonedx.org/docs/1.7/json/)
