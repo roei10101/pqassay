@@ -304,7 +304,11 @@ def _haproxy(lines: list[str], i: int, path: Path,
     fixed = fix_openssl_groups(m.group("v"), spaced=False, prefer=prefer, flat=flat)
     if fixed is None:
         return None
-    return i, i, [f"{m.group('pre')}{fixed}{m.group('post')}"], "HAProxy: " + EXPLAIN_OPENSSL
+    explanation = EXPLAIN_OPENSSL
+    if re.match(r"\s*(?:ssl-default-server-curves|server|default-server)\s", line):
+        # Settings for HAProxy's connections to its backend servers.
+        explanation = explanation.replace("for clients without", "for backend servers without")
+    return i, i, [f"{m.group('pre')}{fixed}{m.group('post')}"], "HAProxy: " + explanation
 
 
 def _openssl_cnf(lines: list[str], i: int, path: Path,

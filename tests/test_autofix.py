@@ -214,6 +214,15 @@ class TemplateTest(unittest.TestCase):
     def test_haproxy_bind_line(self):
         [c] = self.changes("haproxy.cfg", "    bind :443 ssl crt /x.pem curves X25519:P-256 alpn h2\n")
         self.assertEqual(c.new, ["    bind :443 ssl crt /x.pem curves X25519MLKEM768/X25519:P-256 alpn h2"])
+        self.assertIn("for clients without post-quantum support", c.explanation)
+
+    def test_haproxy_backend_lines_speak_of_servers(self):
+        for line in ("    ssl-default-server-curves X25519:P-256\n",
+                     "    server app app:9443 ssl verify none curves X25519:P-256\n",
+                     "    default-server ssl curves X25519:P-256\n"):
+            [c] = self.changes("haproxy.cfg", line)
+            self.assertIn("X25519MLKEM768/X25519:P-256", c.new[0], line)
+            self.assertIn("for backend servers without post-quantum support", c.explanation)
 
     def test_yaml_flow_and_toml_lists(self):
         [c] = self.changes("dynamic.toml", 'curvePreferences = ["CurveP256"]\n')
