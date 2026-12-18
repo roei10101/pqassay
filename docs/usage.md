@@ -514,8 +514,11 @@ names from the pull request are escaped.
   created with `--internal`, so the running application has no route outside
   that network.
 - The container runs with all capabilities dropped, `no-new-privileges`, a
-  read-only root filesystem (with a writable `/tmp`), and memory and process
-  limits. No environment variables or secrets are passed to it.
+  read-only root filesystem (with a writable `/tmp`), and limits of 512 MB of
+  memory and 256 processes. Files written to `/tmp` are kept in memory and
+  count against the limit, so a database that keeps its data there needs
+  small buffers (see `examples/mysql-good/my.cnf`). No environment variables
+  or secrets are passed to it.
 - The GitHub token is only available to the step that writes the PR comment,
   never to the step that builds and runs your application.
 - `docker build` itself has network access (to install packages), as in any
