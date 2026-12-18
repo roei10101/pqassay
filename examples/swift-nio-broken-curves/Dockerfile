@@ -7,7 +7,13 @@ ARG PQASSAY_BASE_REGISTRY=mirror.gcr.io/library
 FROM ${PQASSAY_BASE_REGISTRY}/swift:6.4.4-noble@sha256:bebbd782deedca01bba833c13bc9c59fdedfe021d6ef297d257e2ea316998a64 AS build
 WORKDIR /src
 COPY Package.swift Package.resolved ./
-RUN swift package resolve
+# SwiftPM clones every dependency from GitHub and gives up on the first
+# connection error; CI runners occasionally get "Couldn't connect to
+# server" for one of several parallel clones. Retry the whole resolve.
+RUN for attempt in 1 2 3; do \
+      swift package resolve && exit 0; \
+      echo "swift package resolve failed (attempt $attempt of 3)"; sleep $((attempt * 10)); \
+    done; exit 1
 COPY Sources ./Sources
 RUN swift build -c release --static-swift-stdlib \
  && cp "$(swift build -c release --show-bin-path)/Server" /server \
