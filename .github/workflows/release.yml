@@ -44,6 +44,8 @@ jobs:
             echo "::error::CHANGELOG.md has no '## [$version] - YYYY-MM-DD' section"
             exit 1
           fi
+          # Every changelog fragment must be in that section already.
+          python3 tools/changelog.py check --released || exit 1
           # TOOL_VERSION, the README and the docs must name this version,
           # or users are told to run an older one.
           python3 tools/check_version.py "$version" || exit 1
