@@ -1623,6 +1623,32 @@ class StartTlsTest(unittest.TestCase):
         self.assertIn("unknown keys in 'client'",
                       self.error("version: 0\nclient:\n  starttls: postgres\n"))
 
+    def test_controls_run_the_same_clients_as_the_checks(self):
+        # The controls must not run peers whose images were not pulled.
+        from unittest import mock
+        import controls
+        cfg = self.config("version: 0\nserver:\n  port: 5432\n  starttls: postgres\n")
+        self.assertEqual(pqassay.server_peer_profiles(cfg.server), [])
+        plain = self.config("version: 0\nserver:\n  port: 1\n")
+        self.assertEqual(pqassay.server_peer_profiles(plain.server),
+                         pqassay.SERVER_PEER_PROFILES)
+        seen = []
+
+        class Stop(Exception):
+            pass
+
+        def fake_controls(ref, legacy, profiles=None):
+            seen.append(profiles)
+            raise Stop
+
+        for config in (cfg, plain):
+            with mock.patch.object(controls, "run_controls", fake_controls), \
+                    self.assertRaises(Stop):
+                pqassay.run_checks(config, "ref", "legacy", {}, build=False)
+        self.assertEqual(seen, [[], pqassay.SERVER_PEER_PROFILES])
+        needed = set(pqassay.required_reference_images(plain))
+        self.assertEqual({p.image for p in seen[1]} - needed, set())
+
     def test_peer_images_are_not_needed(self):
         cfg = self.config("version: 0\nserver:\n  port: 5432\n  starttls: postgres\n")
         self.assertEqual(pqassay.required_reference_images(cfg), ["reference", "legacy"])
