@@ -254,6 +254,42 @@ class ClientCheckLogicTest(unittest.TestCase):
         self.assertEqual(check(ok_probe("X25519MLKEM768", "TLSv1.2 or older", role="client",
                                         app_exit=0)).status, "fail")
 
+    def test_no_clienthello_is_not_blamed_on_the_group_list(self):
+        # The server saw no ClientHello: the check cannot know which groups
+        # the application offers, so it must not say it lacks the hybrid one.
+        for app_exit, ended in ((pqassay.APP_TIMED_OUT, "was stopped after"),
+                                (1, "exited with code 1")):
+            p = pqassay.Probe(peer="reference", peer_args=["-groups", "X25519MLKEM768"],
+                              role="client")
+            pqassay.fill_client_probe(p, "ACCEPT\n", app_exit, "cannot connect")
+            self.assertEqual(p.client_hellos, 0)
+            for check in (pqassay.check_client_interop, pqassay.check_client_fallback,
+                          pqassay.check_client_downgrade):
+                result = check(p)
+                with self.subTest(check=result.id, app_exit=app_exit):
+                    self.assertEqual(result.status, "fail")
+                    self.assertIn("did not start a TLS handshake", result.summary)
+                    self.assertIn(ended, result.details)
+                    self.assertNotIn("does not offer", result.details)
+
+    def test_timed_out_application_is_removed(self):
+        import subprocess
+        from unittest import mock
+        calls = []
+
+        def fake_docker(*args, **kwargs):
+            calls.append(args)
+            if args[0] == "run":
+                raise pqassay.DockerTimeout("docker command timed out", "connecting...")
+            return subprocess.CompletedProcess(args, 0, "", "")
+        with mock.patch.object(pqassay, "docker", fake_docker):
+            exit_code, output = pqassay.run_client_app("net", "app", Path("/ca"))
+        self.assertEqual(exit_code, pqassay.APP_TIMED_OUT)
+        self.assertIn("connecting...", output)
+        self.assertIn("did not exit within", output)
+        name = calls[0][calls[0].index("--name") + 1]
+        self.assertEqual(calls[1], ("rm", "--force", name))
+
     def test_exit_code_must_match_handshake(self):
         check = pqassay.check_client_interop
         # Handshake completed but the app says it failed.
@@ -494,6 +530,34 @@ class ReferenceTagTest(unittest.TestCase):
         self.assertNotEqual(java21, java27)
         # Same build directory, so the same content hash.
         self.assertEqual(java21.rsplit(":", 1)[1], java27.rsplit(":", 1)[1])
+
+
+class DockerTimeoutTest(unittest.TestCase):
+    """A timed-out docker command reports the end of what it wrote, so a
+    stalled build shows the step it stalled in."""
+
+    def run_timeout(self, stdout, stderr):
+        import subprocess
+        from unittest import mock
+
+        def fake_run(cmd, **kwargs):
+            raise subprocess.TimeoutExpired(cmd, kwargs["timeout"], stdout, stderr)
+        with mock.patch.object(pqassay.subprocess, "run", fake_run):
+            with self.assertRaises(pqassay.DockerTimeout) as ctx:
+                pqassay.docker("build", "--progress=plain", ".", timeout=900)
+        return str(ctx.exception)
+
+    def test_partial_output_tail_is_reported(self):
+        log = "\n".join(f"#7 step {i}" for i in range(100))
+        message = self.run_timeout(None, log.encode())
+        self.assertIn("timed out after 900s: docker build --progress=plain .", message)
+        self.assertIn("#7 step 99", message)
+        self.assertIn(f"#7 step {100 - pqassay.TIMEOUT_TAIL_LINES}", message)
+        self.assertNotIn(f"#7 step {99 - pqassay.TIMEOUT_TAIL_LINES}\n", message)
+
+    def test_no_output(self):
+        message = self.run_timeout(None, None)
+        self.assertNotIn("last output", message)
 
 
 class ProbeRetryTest(unittest.TestCase):

@@ -105,18 +105,30 @@ def select_shard(configs, index, count):
 
 
 MISMATCH_DETAIL_CHARS = 2000
+# Lines of the application's output shown for a mismatched check.
+MISMATCH_APP_LINES = 10
 
 
 def mismatch_details(result, want):
     """What pqassay said about each check whose status differs from the
-    expected one, so a red CI log shows why (a peer's error, the
-    application's output) without rerunning the example."""
+    expected one, with the probe's errors, the application's exit code and
+    the end of its output, so a red CI log shows why without rerunning the
+    example."""
     lines = []
     for check in result.get("checks", []):
         if want.get(check["id"]) == check["status"]:
             continue
-        text = "\n".join(part for part in (check.get("summary", ""), check.get("details", ""))
-                         if part).strip()
+        probe = check.get("probe") or {}
+        evidence = []
+        if probe.get("errors"):
+            evidence.append("errors: " + "; ".join(probe["errors"][:5]))
+        if probe.get("app_exit") is not None:
+            evidence.append(f"application exit code: {probe['app_exit']}")
+        if probe.get("app_output"):
+            evidence.append("application output:\n"
+                            + "\n".join(probe["app_output"].splitlines()[-MISMATCH_APP_LINES:]))
+        text = "\n".join(part for part in (check.get("summary", ""), check.get("details", ""),
+                                            *evidence) if part).strip()
         if len(text) > MISMATCH_DETAIL_CHARS:
             text = text[:MISMATCH_DETAIL_CHARS] + " ..."
         lines.append(f"     {check['id']} is {check['status']}, expected "
