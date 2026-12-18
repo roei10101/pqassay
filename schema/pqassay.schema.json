@@ -109,6 +109,10 @@
         "max-handshake-ms": {
           "description": "Performance budget: highest median time in milliseconds for a full handshake from a Go client on the test machine (check server.performance).",
           "type": "number", "minimum": 0.1, "maximum": 60000
+        },
+        "starttls": {
+          "enum": ["postgres"],
+          "description": "The application protocol that upgrades the connection to TLS before the handshake, for servers that do not speak TLS from the first byte. The OpenSSL checks run over the upgrade; the peer matrix and the invalid key share probes are left out. Cannot be combined with max-handshake-ms."
         }
       }
     },
@@ -124,6 +128,7 @@
         },
         "port": {"type": "integer", "minimum": 1, "maximum": 65535, "default": 443},
         "require-group": {"$ref": "#/$defs/requireGroup"},
+        "require-signature": {"$ref": "#/$defs/requireSignature"},
         "max-handshake-bytes": {"$ref": "#/$defs/tlsServerRole/properties/max-handshake-bytes"},
         "max-handshake-ms": {"$ref": "#/$defs/tlsServerRole/properties/max-handshake-ms"}
       }
