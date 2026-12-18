@@ -272,6 +272,8 @@ CLIENT_PEER_PROFILES = [
 ]
 PROBE_TIMEOUT_S = 30
 READY_TIMEOUT_S = 30
+# One readiness attempt (a TCP connection from a throwaway container).
+READY_ATTEMPT_TIMEOUT_S = 20
 # Upper bound for pqassay.yml "startup-timeout": long enough for a JVM or a
 # server that loads data on start, short enough that a server that never
 # listens still fails within the job's time.
@@ -346,6 +348,9 @@ class RoleConfig:
     # and "max-handshake-ms"), see check_performance.
     max_handshake_bytes: int | None = None
     max_handshake_ms: float | None = None
+    # TLS server role only: the application protocol that upgrades to TLS
+    # (pqassay.yml "starttls"), e.g. "postgres"; None for TLS from the start.
+    starttls: str | None = None
 
 
 @dataclass
@@ -360,6 +365,7 @@ class EndpointConfig:
     quic_port: int | None = None
     max_handshake_bytes: int | None = None
     max_handshake_ms: float | None = None
+    starttls: str | None = None
 
     @property
     def address(self) -> str:
@@ -506,11 +512,26 @@ def _load_role(base: Path, root: Path, name: str, section: object,
                               f"{MAX_STARTUP_TIMEOUT_S} seconds, got {startup_timeout}")
     max_bytes = _budget(section, name, "max-handshake-bytes", int, 500, 1_000_000)
     max_ms = _budget(section, name, "max-handshake-ms", float, 0.1, 60_000)
+    starttls = section.get("starttls")
+    if starttls is not None:
+        if starttls not in STARTTLS_PROTOCOLS:
+            raise ConfigError(f"'{name}.starttls' must be one of "
+                              f"{', '.join(STARTTLS_PROTOCOLS)}, got {starttls!r}")
+        if max_ms is not None:
+            raise ConfigError(f"'{name}.max-handshake-ms' cannot be combined with "
+                              "'starttls': the handshake timing client speaks TLS only")
+        if client_certificate is not None:
+            raise ConfigError(f"'{name}.client-certificate' cannot be combined with "
+                              "'starttls': the client certificate probes speak HTTP")
+        if quic_port is not None:
+            raise ConfigError(f"'{name}.quic-port' cannot be combined with 'starttls': "
+                              "QUIC carries TLS in its own packets, with no upgrade step")
     return RoleConfig(dockerfile=dockerfile, context=context, port=port,
                       require_group=require_group, require_signature=require_signature,
                       client_certificate=client_certificate == "required",
                       quic_port=quic_port, quic=quic, startup_timeout=startup_timeout,
-                      max_handshake_bytes=max_bytes, max_handshake_ms=max_ms)
+                      max_handshake_bytes=max_bytes, max_handshake_ms=max_ms,
+                      starttls=starttls)
 
 
 def _budget(section: dict, role: str, key: str, kind: type, low: float, high: float):
@@ -532,7 +553,7 @@ TOP_LEVEL_KEYS = {"version", "server", "client", "ssh-server", "ssh-client", "ka
 # Keys of each section; schema/pqassay.schema.json must list the same.
 ROLE_KEYS = {"server": {"dockerfile", "context", "port", "require-group", "require-signature",
                         "startup-timeout", "client-certificate", "quic-port",
-                        "max-handshake-bytes", "max-handshake-ms"},
+                        "max-handshake-bytes", "max-handshake-ms", "starttls"},
              "client": {"dockerfile", "context", "require-group", "require-signature",
                         "client-certificate", "quic"},
              "ssh-server": {"dockerfile", "context", "port", "startup-timeout"},
@@ -540,6 +561,11 @@ ROLE_KEYS = {"server": {"dockerfile", "context", "port", "require-group", "requi
              "kat": {"dockerfile", "context"},
              "endpoint": {"host", "port", "require-group", "require-signature", "quic-port",
                           "max-handshake-bytes", "max-handshake-ms"}}
+
+# Application protocols whose upgrade to TLS pqassay performs before the
+# handshake (openssl s_client -starttls). Only protocols tested end to end
+# with a real server are listed.
+STARTTLS_PROTOCOLS = ("postgres",)
 
 # A DNS name or an IPv4 address; nothing a shell or docker could read as an
 # option or a second argument.
@@ -692,10 +718,21 @@ def load_config(path: Path, source_root: Path | None = None) -> Config:
 # Every docker call is bounded, so nothing the application does can keep a
 # job running indefinitely; calls that need longer pass their own timeout.
 DOCKER_DEFAULT_TIMEOUT_S = 300
+# One docker build (base image pulls included). The slowest example builds
+# take about six minutes on a GitHub-hosted runner.
+BUILD_TIMEOUT_S = 900
+# Lines of a timed-out command's output to keep in the error, so that it
+# shows where the command stopped.
+TIMEOUT_TAIL_LINES = 40
 
 
 class DockerTimeout(InfraError):
-    """A docker command ran past its timeout."""
+    """A docker command ran past its timeout. output is the end of what it
+    wrote until then (see TIMEOUT_TAIL_LINES)."""
+
+    def __init__(self, message: str, output: str = "") -> None:
+        super().__init__(message)
+        self.output = output
 
 
 # Named containers and networks this process created and has not removed
@@ -742,11 +779,27 @@ def docker(*args: str, timeout: float | None = None, check: bool = True,
     except FileNotFoundError:
         raise InfraError("the docker CLI is not installed") from None
     except subprocess.TimeoutExpired as exc:
-        raise DockerTimeout(f"docker command timed out: {' '.join(cmd[:4])} ...") from exc
+        message = f"docker command timed out after {timeout:g}s: {' '.join(cmd[:4])} ..."
+        tail = _partial_output_tail(exc)
+        if tail:
+            message += "\nlast output before the timeout:\n" + tail
+        raise DockerTimeout(message, tail) from exc
     if check and proc.returncode != 0:
         tail = (proc.stderr + proc.stdout).strip().splitlines()[-60:]
         raise InfraError(f"docker {args[0]} failed:\n" + "\n".join(tail))
     return proc
+
+
+def _partial_output_tail(exc: subprocess.TimeoutExpired) -> str:
+    """The last TIMEOUT_TAIL_LINES lines a timed-out command wrote, stderr
+    first (docker build writes its progress there)."""
+    parts = []
+    for stream in (exc.stderr, exc.stdout):
+        if isinstance(stream, bytes):
+            stream = stream.decode(errors="replace")
+        if stream:
+            parts.append(stream)
+    return "\n".join("\n".join(parts).strip().splitlines()[-TIMEOUT_TAIL_LINES:])
 
 
 PROBE_ATTEMPTS = 2
@@ -853,7 +906,7 @@ def _build_image_once(tag: str, context: Path, dockerfile: Path | None,
             args += ["--build-context", f"{name}={path}"]
         args.append(str(context))
         try:
-            docker(*args, timeout=900)
+            docker(*args, timeout=BUILD_TIMEOUT_S)
         except InfraError as exc:
             if attempt == len(attempts) or not REGISTRY_ERROR_RE.search(str(exc)):
                 raise
@@ -967,6 +1020,9 @@ class Probe:
     # Client role, OpenSSL servers only: the groups in the application's first
     # ClientHello (supported_groups), in its order of preference.
     offered_groups: list[str] = field(default_factory=list)
+    # Client role, OpenSSL servers only: how many ClientHellos the server
+    # received from the application (None: not counted).
+    client_hellos: int | None = None
     # OpenSSL peers only: the server's handshake signature, e.g. "mldsa65" or
     # "ecdsa_secp256r1_sha256" (server role: as s_client reports it; client
     # role: the reference server's CertificateVerify).
@@ -1424,6 +1480,7 @@ def fill_client_probe(probe: Probe, trace: str, app_exit: int, app_output: str) 
     probe.app_exit = app_exit
     probe.app_output = "\n".join(app_output.strip().splitlines()[-25:])
     handshakes = parse_server_trace(trace)
+    probe.client_hellos = len(handshakes)
     if handshakes:
         probe.offered_groups = handshakes[0]["offered"]
         first = handshakes[0]
@@ -2349,13 +2406,20 @@ def parse_session_connection(output: str) -> dict:
     return info
 
 
-def run_session_probe(network: str, ref_image: str, host: str, port: int) -> tuple[Probe, list[dict]]:
+def starttls_args(protocol: str | None) -> list[str]:
+    """s_client arguments that upgrade the connection to TLS first."""
+    return ["-starttls", protocol] if protocol else []
+
+
+def run_session_probe(network: str, ref_image: str, host: str, port: int,
+                      starttls: str | None = None) -> tuple[Probe, list[dict]]:
     # In mTLS mode both connections present the classical client certificate.
     volume, cert_args = _mtls_identity_args("classical")
     proc = docker_run_probe("--network", network, "--cap-drop", "ALL",
                             "--security-opt", "no-new-privileges", "--read-only",
                             "--tmpfs", "/tmp", *volume, "--entrypoint", "bash", ref_image,
-                            "-c", SESSION_SCRIPT, "session-probe", host, str(port), *cert_args,
+                            "-c", SESSION_SCRIPT, "session-probe", host, str(port),
+                            *starttls_args(starttls), *cert_args,
                             timeout=PROBE_TIMEOUT_S)
     out = proc.stdout + "\n" + proc.stderr
     first, _, second = out.partition(SESSION_MARKER)
@@ -2637,6 +2701,16 @@ def _client_outcome(p: Probe) -> tuple[str, str, str] | None:
                 "The reference server never received the client's Finished message, so the "
                 "application's success cannot be confirmed. pqassay does not trust an exit code "
                 "alone.")
+    if p.client_hellos == 0:
+        if p.app_exit == APP_TIMED_OUT:
+            ended = f"was stopped after {PROBE_TIMEOUT_S}s"
+        else:
+            ended = f"exited with code {p.app_exit}"
+        return ("fail", "The application did not start a TLS handshake with the reference server.",
+                f"The application {ended}, and the reference server ({p.peer_desc}) received no "
+                "ClientHello from it, so this check could not see which groups it offers. "
+                f"It must connect to $PQASSAY_HOST:$PQASSAY_PORT ({SERVER_HOST}:{SERVER_PORT}) "
+                "once. Its output is below.")
     return None
 
 
@@ -2771,9 +2845,19 @@ def wait_until_ready(network: str, probe_image: str, app: str, host: str, port: 
             logs = docker("logs", "--tail", "30", app, check=False)
             raise InfraError("the application container exited during start-up:\n"
                              + (logs.stdout + logs.stderr).strip())
-        proc = docker("run", "--rm", "--network", network, "--entrypoint", "bash",
-                      probe_image, "-c", f"exec 3<>/dev/tcp/{host}/{port}",
-                      timeout=20, check=False)
+        name = f"pqassay-ready-{uuid.uuid4().hex[:12]}"
+        try:
+            proc = docker("run", "--rm", "--name", name, "--network", network,
+                          "--entrypoint", "bash", probe_image,
+                          "-c", f"exec 3<>/dev/tcp/{host}/{port}",
+                          timeout=READY_ATTEMPT_TIMEOUT_S, check=False)
+        except DockerTimeout:
+            # One attempt can stall on a loaded runner (a slow container
+            # start, or a connection attempt the application does not answer
+            # yet). That means "not ready yet", like a refused connection:
+            # remove the attempt and try again until the deadline.
+            docker("rm", "--force", name, timeout=30, check=False)
+            continue
         if proc.returncode == 0:
             return
         time.sleep(1)
@@ -2789,12 +2873,14 @@ def _hardened_run_args() -> list[str]:
             "--pids-limit", "256", "--memory", "512m", "--read-only", "--tmpfs", "/tmp"]
 
 
-def accepted_pq_groups(network: str, ref_image: str, host: str, port: int) -> list[str]:
+def accepted_pq_groups(network: str, ref_image: str, host: str, port: int,
+                       starttls: str | None = None) -> list[str]:
     """The other post-quantum groups the server accepts, each offered alone."""
     groups = (*OTHER_HYBRID_GROUPS, *PURE_MLKEM_GROUPS)
     with ThreadPoolExecutor(max_workers=len(groups)) as pool:
         probes = list(pool.map(
-            lambda g: run_probe(network, ref_image, "reference", host, port, ["-groups", g]),
+            lambda g: run_probe(network, ref_image, "reference", host, port,
+                                [*starttls_args(starttls), "-groups", g]),
             groups))
     return [g for g, probe in zip(groups, probes)
             if probe.handshake_ok and probe.protocol == "TLSv1.3" and probe.group == g]
@@ -2853,35 +2939,43 @@ def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
     application in its container, or a live endpoint (monitor mode, where
     invalid_shares is False so that no malformed ClientHello is sent).
     profiles narrows the peer matrix; mtls adds the client certificate
-    probes (the server requires client certificates)."""
+    probes (the server requires client certificates).
+
+    With role.starttls, every OpenSSL probe first upgrades the connection
+    (s_client -starttls). The Go, rustls, Java and BoringSSL peers and the
+    hand-built ClientHellos speak TLS from the first byte, so they are left
+    out and the report's scope says so."""
     profiles = SERVER_PEER_PROFILES if profiles is None else profiles
+    starttls = role.starttls
+    tls = starttls_args(starttls)
     started = time.monotonic()
     interop = run_probe(network, ref_image, "reference", host, port,
-                        ["-groups", HYBRID_GROUP])
-    fallback = run_probe(network, legacy_image, "legacy", host, port, [])
-    downgrade = run_probe(network, ref_image, "reference", host, port, [])
+                        [*tls, "-groups", HYBRID_GROUP])
+    fallback = run_probe(network, legacy_image, "legacy", host, port, tls)
+    downgrade = run_probe(network, ref_image, "reference", host, port, tls)
     keyshare = run_probe(network, ref_image, "reference", host, port,
-                         ["-groups", f"X25519:{HYBRID_GROUP}"])
+                         [*tls, "-groups", f"X25519:{HYBRID_GROUP}"])
     if not interop.handshake_ok:
-        interop.accepted_pq_groups = accepted_pq_groups(network, ref_image, host, port)
+        interop.accepted_pq_groups = accepted_pq_groups(network, ref_image, host, port,
+                                                        starttls)
     policy = None
     if role.require_group:
         policy = (run_probe(network, ref_image, "reference", host, port,
-                            ["-groups", role.require_group]),
+                            [*tls, "-groups", role.require_group]),
                   run_probe(network, ref_image, "reference", host, port,
-                            ["-groups", policy_offer(role.require_group)]))
+                            [*tls, "-groups", policy_offer(role.require_group)]))
     # A client that follows the signature policy: the required ML-DSA scheme
     # first, then the classical ones it can also verify.
     signature_policy = None
     if role.require_signature:
         signature_policy = run_probe(
             network, ref_image, "reference", host, port,
-            ["-sigalgs", f"{role.require_signature}:{CLASSICAL_SIGALGS}"])
+            [*tls, "-sigalgs", f"{role.require_signature}:{CLASSICAL_SIGALGS}"])
     # Only servers that sign with ML-DSA need a classical certificate too.
     cert_fallback = None
     if _is_mldsa(downgrade.signature):
         cert_fallback = run_probe(network, ref_image, "reference", host, port,
-                                  ["-sigalgs", CLASSICAL_SIGALGS])
+                                  [*tls, "-sigalgs", CLASSICAL_SIGALGS])
     mtls_probes = None
     if mtls:
         # The same reference client without a certificate, and with an
@@ -2902,16 +2996,18 @@ def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
     # Invalid hybrid shares only mean something for a server that accepts
     # the hybrid group at all.
     share_check = (run_hybrid_share_probes(network, host, port)
-                   if interop.handshake_ok and invalid_shares else None)
-    session = (run_session_probe(network, ref_image, host, port)
+                   if interop.handshake_ok and invalid_shares and not starttls else None)
+    session = (run_session_probe(network, ref_image, host, port, starttls)
                if interop.handshake_ok else None)
     started = time.monotonic()
+    if starttls:
+        profiles = []
     # The peers are independent of each other: run them concurrently.
     with ThreadPoolExecutor(max_workers=4) as pool:
         peer_probes = list(pool.map(
-            lambda prof: run_peer_probe(network, prof, host, port),
-            profiles))
-    log(f"server role: peer matrix finished in {time.monotonic() - started:.1f}s")
+            lambda prof: run_peer_probe(network, prof, host, port), profiles))
+    if profiles:
+        log(f"server role: peer matrix finished in {time.monotonic() - started:.1f}s")
     # Timed after everything else, so no other probe competes for the CPU.
     timing = (None, None)
     if role.max_handshake_ms is not None:
@@ -3008,18 +3104,33 @@ def wait_for_listening_server(name: str) -> None:
 SERVER_PORT = 4433
 
 
+# run_client_app's exit code for an application that was stopped because it
+# did not exit within PROBE_TIMEOUT_S.
+APP_TIMED_OUT = -1
+
+
 def run_client_app(network: str, app_image: str, ca_dir: Path) -> tuple[int, str]:
-    """Run the application once against the reference server; (exit code, output)."""
+    """Run the application once against the reference server; (exit code, output).
+
+    The container has a name so that one that outlives its timeout can be
+    removed: stopping the docker CLI does not stop the container, which would
+    keep running and keep the probe's network in use.
+    """
+    name = f"pqassay-app-{uuid.uuid4().hex[:12]}"
     try:
-        proc = docker("run", "--rm", "--network", network, *_hardened_run_args(),
+        proc = docker("run", "--rm", "--name", name, "--network", network,
+                      *_hardened_run_args(),
                       "--env", f"PQASSAY_HOST={SERVER_HOST}",
                       "--env", f"PQASSAY_PORT={SERVER_PORT}",
                       "--env", "PQASSAY_CA_FILE=/pqassay/ca.pem",
                       *_client_identity_env(ca_dir),
                       "--volume", f"{ca_dir}:/pqassay:ro", app_image,
                       timeout=PROBE_TIMEOUT_S, check=False)
-    except InfraError:
-        return -1, f"the application did not exit within {PROBE_TIMEOUT_S}s"
+    except DockerTimeout as exc:
+        docker("rm", "--force", name, timeout=30, check=False)
+        output = exc.output
+        note = f"[pqassay] the application did not exit within {PROBE_TIMEOUT_S}s"
+        return APP_TIMED_OUT, (output + "\n" + note).strip()
     return proc.returncode, proc.stdout + proc.stderr
 
 
@@ -3485,7 +3596,8 @@ def required_reference_images(cfg: Config) -> list[str]:
     names = []
     if cfg.server is not None or cfg.client is not None or cfg.endpoint is not None:
         names += ["reference", "legacy"]
-    serves = cfg.server is not None or cfg.endpoint is not None
+    # Over STARTTLS only the OpenSSL clients run (probe_tls_server).
+    serves = (cfg.server is not None and not cfg.server.starttls) or cfg.endpoint is not None
     profiles = (SERVER_PEER_PROFILES if serves else []) + \
         (CLIENT_PEER_PROFILES if cfg.client is not None else [])
     names += sorted({prof.image for prof in profiles})
@@ -3560,6 +3672,9 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
         environment["peers"] = peers
     if roles:
         scope.append(f"TLS 1.3, X25519MLKEM768, application as {' and '.join(roles)}")
+        if cfg.server is not None and cfg.server.starttls:
+            scope.append(f"server reached over STARTTLS ({cfg.server.starttls}): OpenSSL "
+                         "clients only, no peer matrix or invalid key share probes")
     ssh_roles = []
     if cfg.ssh_server is not None or cfg.ssh_client is not None:
         import ssh_kex  # imported here: it imports this module
@@ -3809,7 +3924,7 @@ def _kex_list(names: list) -> str:
 
 TOOL_REPOSITORY = "roei10101/pqassay"
 # Newest release; a test keeps it equal to the newest CHANGELOG version.
-TOOL_VERSION = "0.1.1"
+TOOL_VERSION = "0.1.3"
 # Version of the JSON result format (schema/result.schema.json). Bump only
 # when a field is removed or changes meaning.
 RESULT_SCHEMA_VERSION = 1
