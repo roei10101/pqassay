@@ -1171,10 +1171,9 @@ shift
   done; } | openssl s_client "$@" >"$out" 2>&1
 cat "$out"
 """
-# Status line of an HTTP response in s_client's output: group 1 is the
-# line, group 2 the status code. Not anchored: s_client's own stderr lines
-# ("read R BLOCK") can be interleaved with the answer.
-HTTP_STATUS_RE = re.compile(r"(HTTP/\d(?:\.\d)? ([1-5]\d\d)[^\r\n]*)")
+# mTLS probes: s_client's stdout and stderr go to one file, so its own
+# lines ("read R BLOCK") can be interleaved with the answer; not anchored.
+HTTP_STATUS_RE = re.compile(r"(HTTP/\d(?:\.\d)? [1-5]\d\d[^\r\n]*)")
 
 
 def _mtls_identity_args(identity: str | None) -> tuple[list[str], list[str]]:
@@ -2697,6 +2696,12 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
 GATEWAY_ERRORS = {502: "Bad Gateway", 503: "Service Unavailable", 504: "Gateway Timeout"}
 
 
+# Forwarding probe: stdout alone, so the status line starts a line of its
+# own; anchored, so text such as a certificate subject never counts.
+# Group 1 is the status code.
+PROXY_STATUS_RE = re.compile(r"^HTTP/1\.[01] (\d{3})[^\r\n]*", re.M)
+
+
 def run_forwarding_probe(network: str, ref_image: str, host: str, port: int,
                          path: str) -> tuple[Probe, str | None]:
     """One HTTP request through the proxy over a hybrid handshake; returns
@@ -2720,7 +2725,7 @@ def run_forwarding_probe(network: str, ref_image: str, host: str, port: int,
 
 def http_status_line(s_client_stdout: str) -> str | None:
     """The first HTTP status line in s_client's output, without line end."""
-    m = HTTP_STATUS_RE.search(s_client_stdout)
+    m = PROXY_STATUS_RE.search(s_client_stdout)
     return m.group(0).strip() if m else None
 
 
@@ -2756,7 +2761,7 @@ def check_proxy_forwarding(p: Probe, status_line: str | None, upstream: Upstream
             "The proxy closed the connection without an HTTP/1.1 answer. The check "
             "speaks HTTP/1.1 over TLS; a proxy that forwards another protocol is not "
             "supported yet.", probe)
-    code = int(HTTP_STATUS_RE.search(status_line).group(2))
+    code = int(PROXY_STATUS_RE.match(status_line).group(1))
     if code in GATEWAY_ERRORS:
         return CheckResult(
             "server.proxy-forwarding", title, "fail",

@@ -1939,6 +1939,22 @@ class PerformanceBudgetTest(unittest.TestCase):
 class ProxyForwardingTest(unittest.TestCase):
     """pqassay.yml "upstream:" and the check server.proxy-forwarding."""
 
+    def test_forwarding_probe_presents_the_client_certificate_in_mtls_mode(self):
+        from unittest import mock
+        seen = []
+
+        def fake_run(*args, **kwargs):
+            seen.append(args)
+            return mock.Mock(stdout="HTTP/1.1 200 OK\n", stderr="")
+
+        with mock.patch.object(pqassay, "docker_run_probe", fake_run):
+            pqassay.run_forwarding_probe("net", "ref", "app", 443, "/")
+            with mock.patch.object(pqassay, "MTLS_CLIENT_DIR", Path("/tmp/c")):
+                pqassay.run_forwarding_probe("net", "ref", "app", 443, "/")
+        self.assertNotIn("-cert", seen[0])
+        self.assertIn("-cert", seen[1])
+        self.assertIn(f"/tmp/c:{pqassay.MTLS_MOUNT}:ro", seen[1])
+
     config = StartupTimeoutTest.config
     error = StartupTimeoutTest.error
     server = "version: 0\nserver:\n  port: 8443\n"
