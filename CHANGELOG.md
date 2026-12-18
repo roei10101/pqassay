@@ -114,19 +114,8 @@ change; `tools/changelog.py release` moves them here when a version is cut.
 - Reports no longer prefix the scope with the internal milestone name
   ("MVP 0"); a report without a scope leaves the Scope line out.
 
-- Results name a HelloRetryRequest: a passing interop, hybrid preference or
-  peer matrix check says when `X25519MLKEM768` was reached only after one
-  extra round trip, and why. New example `client-broken-classical-keyshare`
-  (hybrid group listed first, classical key share only).
-
 ### Fixed
 
-- Client role: a HelloRetryRequest from the reference server was never
-  recorded, because the trace parser consumed the flag while pairing it
-  with the second ClientHello.
-- Client role: the hybrid preference check blamed the group order when the
-  group order was right and the first ClientHello carried only a classical
-  key share; it now names the key share.
 - The evidence pack recorded no pqassay version when run from the action
   (the runner leaves the action ref empty in composite actions); it now
   uses the action path like the report does.
