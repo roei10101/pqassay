@@ -254,6 +254,42 @@ class ClientCheckLogicTest(unittest.TestCase):
         self.assertEqual(check(ok_probe("X25519MLKEM768", "TLSv1.2 or older", role="client",
                                         app_exit=0)).status, "fail")
 
+    def test_no_clienthello_is_not_blamed_on_the_group_list(self):
+        # The server saw no ClientHello: the check cannot know which groups
+        # the application offers, so it must not say it lacks the hybrid one.
+        for app_exit, ended in ((pqassay.APP_TIMED_OUT, "was stopped after"),
+                                (1, "exited with code 1")):
+            p = pqassay.Probe(peer="reference", peer_args=["-groups", "X25519MLKEM768"],
+                              role="client")
+            pqassay.fill_client_probe(p, "ACCEPT\n", app_exit, "cannot connect")
+            self.assertEqual(p.client_hellos, 0)
+            for check in (pqassay.check_client_interop, pqassay.check_client_fallback,
+                          pqassay.check_client_downgrade):
+                result = check(p)
+                with self.subTest(check=result.id, app_exit=app_exit):
+                    self.assertEqual(result.status, "fail")
+                    self.assertIn("did not start a TLS handshake", result.summary)
+                    self.assertIn(ended, result.details)
+                    self.assertNotIn("does not offer", result.details)
+
+    def test_timed_out_application_is_removed(self):
+        import subprocess
+        from unittest import mock
+        calls = []
+
+        def fake_docker(*args, **kwargs):
+            calls.append(args)
+            if args[0] == "run":
+                raise pqassay.DockerTimeout("docker command timed out", "connecting...")
+            return subprocess.CompletedProcess(args, 0, "", "")
+        with mock.patch.object(pqassay, "docker", fake_docker):
+            exit_code, output = pqassay.run_client_app("net", "app", Path("/ca"))
+        self.assertEqual(exit_code, pqassay.APP_TIMED_OUT)
+        self.assertIn("connecting...", output)
+        self.assertIn("did not exit within", output)
+        name = calls[0][calls[0].index("--name") + 1]
+        self.assertEqual(calls[1], ("rm", "--force", name))
+
     def test_exit_code_must_match_handshake(self):
         check = pqassay.check_client_interop
         # Handshake completed but the app says it failed.
@@ -494,6 +530,128 @@ class ReferenceTagTest(unittest.TestCase):
         self.assertNotEqual(java21, java27)
         # Same build directory, so the same content hash.
         self.assertEqual(java21.rsplit(":", 1)[1], java27.rsplit(":", 1)[1])
+
+
+class WaitUntilReadyTest(unittest.TestCase):
+    """A readiness attempt that times out means "not ready yet": the wait
+    goes on until its deadline instead of aborting the run."""
+
+    def run_with(self, outcomes, timeout_s=30):
+        import subprocess
+        from unittest import mock
+        calls = []
+
+        def fake_docker(*args, **kwargs):
+            calls.append(args)
+            if args[0] == "inspect":
+                return subprocess.CompletedProcess(args, 0, "true\n", "")
+            if args[0] == "rm":
+                return subprocess.CompletedProcess(args, 0, "", "")
+            # The last outcome repeats.
+            outcome = outcomes.pop(0) if len(outcomes) > 1 else outcomes[0]
+            if outcome == "timeout":
+                raise pqassay.DockerTimeout("docker command timed out after 20s")
+            return subprocess.CompletedProcess(args, outcome, "", "")
+        with mock.patch.object(pqassay, "docker", fake_docker), \
+                mock.patch.object(pqassay.time, "sleep", lambda s: None):
+            pqassay.wait_until_ready("net", "probe", "app", "app", 4433, timeout_s)
+        return calls
+
+    def test_stalled_attempt_is_removed_and_retried(self):
+        calls = self.run_with(["timeout", 1, 0])
+        runs = [c for c in calls if c[0] == "run"]
+        self.assertEqual(len(runs), 3)
+        stalled = runs[0][runs[0].index("--name") + 1]
+        self.assertIn(("rm", "--force", stalled), calls)
+
+    def test_deadline_still_ends_the_wait(self):
+        with self.assertRaises(pqassay.InfraError) as ctx:
+            self.run_with([1], timeout_s=0.05)
+        self.assertIn("did not accept TCP connections", str(ctx.exception))
+
+
+class BuildContextTest(unittest.TestCase):
+    def test_build_context_arg(self):
+        import argparse
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(pqassay.build_context_arg(f"maven-repo={tmp}"),
+                             ("maven-repo", Path(tmp).resolve()))
+            for bad in ("maven-repo", "=x", f"Bad Name={tmp}", "maven-repo=/nonexistent/dir"):
+                with self.subTest(value=bad), self.assertRaises(argparse.ArgumentTypeError):
+                    pqassay.build_context_arg(bad)
+
+    def test_application_builds_get_the_build_contexts(self):
+        # The fix verification (autofix.py) builds through run_checks, so
+        # the contexts must reach the application builds there.
+        import tempfile
+        from unittest import mock
+        seen = []
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "Dockerfile").write_text("FROM scratch\n")
+            (Path(tmp) / "pqassay.yml").write_text(
+                "version: 0\nserver:\n  dockerfile: Dockerfile\n  port: 4433\n")
+            cfg = pqassay.load_config(Path(tmp) / "pqassay.yml")
+        def fake_build(*args, **kwargs):
+            seen.append(kwargs.get("build_contexts"))
+            raise RuntimeError("stop after the builds")
+        with mock.patch.object(pqassay, "build_image", fake_build):
+            with self.assertRaises(RuntimeError):
+                pqassay.run_checks(cfg, "ref", "legacy", {"server": "app"}, build=True,
+                                   ensure_peers=False,
+                                   build_contexts={"maven-repo": Path("/m2")})
+        self.assertEqual(seen, [{"maven-repo": Path("/m2")}])
+
+
+class SlowBuildStepsTest(unittest.TestCase):
+    def test_slowest_steps_named_by_their_first_line(self):
+        progress = "\n".join([
+            "#1 [internal] load build definition from Dockerfile",
+            "#1 DONE 0.0s",
+            "#5 [build 1/4] FROM mirror.gcr.io/library/maven:3.10.3@sha256:d83a",
+            "#5 resolve mirror.gcr.io/library/maven:3.10.3 0.2s done",
+            "#5 DONE 412.7s",
+            "#9 [build 3/4] RUN mvn -q -B dependency:go-offline",
+            "#9 DONE 30.1s",
+            "#10 [build 4/4] RUN mvn -q -B -o package -DskipTests",
+            "#10 DONE 55.0s",
+        ])
+        self.assertEqual(pqassay.slowest_build_steps(progress), [
+            (412.7, "[build 1/4] FROM mirror.gcr.io/library/maven:3.10.3@sha256:d83a"),
+            (55.0, "[build 4/4] RUN mvn -q -B -o package -DskipTests"),
+            (30.1, "[build 3/4] RUN mvn -q -B dependency:go-offline"),
+        ])
+
+    def test_no_steps(self):
+        self.assertEqual(pqassay.slowest_build_steps(""), [])
+
+
+class DockerTimeoutTest(unittest.TestCase):
+    """A timed-out docker command reports the end of what it wrote, so a
+    stalled build shows the step it stalled in."""
+
+    def run_timeout(self, stdout, stderr):
+        import subprocess
+        from unittest import mock
+
+        def fake_run(cmd, **kwargs):
+            raise subprocess.TimeoutExpired(cmd, kwargs["timeout"], stdout, stderr)
+        with mock.patch.object(pqassay.subprocess, "run", fake_run):
+            with self.assertRaises(pqassay.DockerTimeout) as ctx:
+                pqassay.docker("build", "--progress=plain", ".", timeout=900)
+        return str(ctx.exception)
+
+    def test_partial_output_tail_is_reported(self):
+        log = "\n".join(f"#7 step {i}" for i in range(100))
+        message = self.run_timeout(None, log.encode())
+        self.assertIn("timed out after 900s: docker build --progress=plain .", message)
+        self.assertIn("#7 step 99", message)
+        self.assertIn(f"#7 step {100 - pqassay.TIMEOUT_TAIL_LINES}", message)
+        self.assertNotIn(f"#7 step {99 - pqassay.TIMEOUT_TAIL_LINES}\n", message)
+
+    def test_no_output(self):
+        message = self.run_timeout(None, None)
+        self.assertNotIn("last output", message)
 
 
 class ProbeRetryTest(unittest.TestCase):
@@ -919,6 +1077,14 @@ class BuildRetryTest(unittest.TestCase):
         with self.assertRaises(pqassay.InfraError):
             pqassay.build_image("t", Path("."))
         self.assertEqual(len(self.calls), 1)
+
+    def test_passes_named_build_contexts(self):
+        self.fake_docker([])
+        pqassay.build_image("t", Path("ctx"), build_contexts={"maven-repo": Path("/m2")})
+        args = self.calls[0]
+        self.assertIn("maven-repo=/m2", args)
+        self.assertEqual(args[args.index("maven-repo=/m2") - 1], "--build-context")
+        self.assertEqual(args[-1], "ctx")
 
     def test_does_not_retry_a_real_build_error(self):
         self.fake_docker(["error: server.c:3: expected ';'"])
@@ -1439,6 +1605,91 @@ class ToolVersionTest(unittest.TestCase):
                 self.assertEqual(pqassay.tool_version(), want, path)
 
 
+class StartTlsTest(unittest.TestCase):
+    """pqassay.yml server "starttls" (examples/postgres-*)."""
+
+    config = StartupTimeoutTest.config
+    error = StartupTimeoutTest.error
+
+    def test_config(self):
+        self.assertIsNone(self.config("version: 0\nserver:\n  port: 1\n").server.starttls)
+        cfg = self.config("version: 0\nserver:\n  port: 5432\n  starttls: postgres\n")
+        self.assertEqual(cfg.server.starttls, "postgres")
+        self.assertIn("must be one of postgres",
+                      self.error("version: 0\nserver:\n  port: 25\n  starttls: smtp\n"))
+        self.assertIn("cannot be combined with 'starttls'",
+                      self.error("version: 0\nserver:\n  port: 1\n  starttls: postgres\n"
+                                 "  max-handshake-ms: 5\n"))
+        self.assertIn("unknown keys in 'client'",
+                      self.error("version: 0\nclient:\n  starttls: postgres\n"))
+
+    def test_controls_run_the_same_clients_as_the_checks(self):
+        # The controls must not run peers whose images were not pulled.
+        from unittest import mock
+        import controls
+        cfg = self.config("version: 0\nserver:\n  port: 5432\n  starttls: postgres\n")
+        self.assertEqual(pqassay.server_peer_profiles(cfg.server), [])
+        plain = self.config("version: 0\nserver:\n  port: 1\n")
+        self.assertEqual(pqassay.server_peer_profiles(plain.server),
+                         pqassay.SERVER_PEER_PROFILES)
+        seen = []
+
+        class Stop(Exception):
+            pass
+
+        def fake_controls(ref, legacy, profiles=None):
+            seen.append(profiles)
+            raise Stop
+
+        for config in (cfg, plain):
+            with mock.patch.object(controls, "run_controls", fake_controls), \
+                    self.assertRaises(Stop):
+                pqassay.run_checks(config, "ref", "legacy", {}, build=False)
+        self.assertEqual(seen, [[], pqassay.SERVER_PEER_PROFILES])
+        needed = set(pqassay.required_reference_images(plain))
+        self.assertEqual({p.image for p in seen[1]} - needed, set())
+
+    def test_peer_images_are_not_needed(self):
+        cfg = self.config("version: 0\nserver:\n  port: 5432\n  starttls: postgres\n")
+        self.assertEqual(pqassay.required_reference_images(cfg), ["reference", "legacy"])
+        cfg = self.config("version: 0\nserver:\n  port: 1\n")
+        self.assertIn("go-tls", pqassay.required_reference_images(cfg))
+
+    def test_every_probe_upgrades_first_and_tls_only_peers_are_left_out(self):
+        from unittest import mock
+        cfg = self.config("version: 0\nserver:\n  port: 5432\n  starttls: postgres\n"
+                          "  require-group: SecP384r1MLKEM1024\n")
+        calls = []
+
+        def fake_probe(network, image, peer, host, port, args):
+            calls.append(args)
+            return probe_from_fixture("s_client-3.5-hybrid-ok.txt", peer, args)
+
+        def fake_session(network, image, host, port, starttls=None):
+            calls.append(["session", starttls])
+            return probe_from_fixture("s_client-3.5-hybrid-ok.txt"), [{}, {}]
+
+        def must_not_run(*args, **kwargs):
+            raise AssertionError("a TLS-only probe ran over STARTTLS")
+
+        with mock.patch.object(pqassay, "run_probe", fake_probe), \
+                mock.patch.object(pqassay, "run_session_probe", fake_session), \
+                mock.patch.object(pqassay, "check_session_keys",
+                                  lambda *a: pqassay.CheckResult("server.session-keys", "", "pass",
+                                                                 "", "", {})), \
+                mock.patch.object(pqassay, "run_peer_probe", must_not_run), \
+                mock.patch.object(pqassay, "run_hybrid_share_probes", must_not_run):
+            checks = pqassay.probe_tls_server("net", "app", 5432, cfg.server, "ref", "legacy",
+                                              strict=False)
+        probes = [c for c in calls if c[0] != "session"]
+        self.assertEqual(len(probes), 6)
+        for args in probes:
+            self.assertEqual(args[:2], ["-starttls", "postgres"], args)
+        self.assertIn(["session", "postgres"], calls)
+        self.assertFalse([c.id for c in checks
+                          if ".peer." in c.id or c.id == "server.hybrid-share-validation"])
+
+
 class PerformanceBudgetTest(unittest.TestCase):
     """pqassay.yml max-handshake-bytes / max-handshake-ms and server.performance."""
 
@@ -1526,6 +1777,99 @@ class PerformanceBudgetTest(unittest.TestCase):
             timing, classical = pqassay.measure_handshake_time("net", "host", 1, 50)
         self.assertFalse(timing["ok"])
         self.assertIsNone(classical)
+
+
+class ProxyForwardingTest(unittest.TestCase):
+    """pqassay.yml "upstream:" and the check server.proxy-forwarding."""
+
+    config = StartupTimeoutTest.config
+    error = StartupTimeoutTest.error
+    server = "version: 0\nserver:\n  port: 8443\n"
+
+    def upstream(self):
+        return self.config(self.server + "upstream:\n  port: 9443\n").upstream
+
+    def test_config(self):
+        self.assertIsNone(self.config(self.server).upstream)
+        up = self.upstream()
+        self.assertEqual((up.host, up.path, up.role.port), ("app", "/", 9443))
+        self.assertEqual(up.role.startup_timeout, pqassay.READY_TIMEOUT_S)
+        up = self.config(self.server + "upstream:\n  port: 9443\n  host: backend\n"
+                         "  path: /healthz?full=1\n  startup-timeout: 90\n").upstream
+        self.assertEqual((up.host, up.path, up.role.startup_timeout),
+                         ("backend", "/healthz?full=1", 90))
+
+    def test_config_errors(self):
+        self.assertIn("needs a 'server:' section",
+                      self.error("version: 0\nkat:\n  context: .\nupstream:\n  port: 9443\n"))
+        self.assertIn("'upstream.port' must be an integer",
+                      self.error(self.server + "upstream:\n  host: app\n"))
+        for host in ("app-under-test", "app.internal", "-x", "a b"):
+            self.assertIn("'upstream.host'",
+                          self.error(self.server + f"upstream:\n  port: 1\n  host: {host}\n"),
+                          host)
+        for path in ("healthz", "/a b", "/" + "x" * 200):
+            self.assertIn("'upstream.path'",
+                          self.error(self.server + f"upstream:\n  port: 1\n  path: {path}\n"),
+                          path)
+        self.assertIn("unknown keys in 'upstream'",
+                      self.error(self.server + "upstream:\n  port: 1\n  require-group: MLKEM768\n"))
+        self.assertIn("cannot be combined",
+                      self.error("version: 0\nendpoint:\n  host: example.com\n"
+                                 "upstream:\n  port: 1\n"))
+
+    def outcome(self, stdout, handshake=True, log=None):
+        p = probe_from_fixture("s_client-3.5-hybrid-ok.txt" if handshake
+                               else "s_client-3.0-handshake-failure.txt")
+        return pqassay.check_proxy_forwarding(p, pqassay.http_status_line(stdout),
+                                              self.upstream(), log)
+
+    def test_status_line_from_real_s_client_output(self):
+        # Recorded with examples/proxy-good and proxy-broken-upstream-groups.
+        for name, line in (("s_client-3.5-proxy-200.txt", "HTTP/1.1 200 ok"),
+                           ("s_client-3.5-proxy-502.txt", "HTTP/1.1 502 Bad Gateway")):
+            text = (FIXTURES / name).read_text()
+            self.assertEqual(pqassay.http_status_line(text), line, name)
+            p = probe_from_fixture(name)
+            self.assertEqual((p.handshake_ok, p.group), (True, "X25519MLKEM768"), name)
+        # Only a line that starts with the status counts, not text inside one.
+        self.assertIsNone(pqassay.http_status_line("subject=CN=HTTP/1.1 200 ok\n"))
+
+    def test_pass_on_an_answer_from_the_application(self):
+        c = self.outcome((FIXTURES / "s_client-3.5-proxy-200.txt").read_text())
+        self.assertEqual((c.id, c.status), ("server.proxy-forwarding", "pass"))
+        self.assertIn('"HTTP/1.1 200 ok" from app:9443', c.summary)
+        self.assertEqual(c.probe["http_status"], "HTTP/1.1 200 ok")
+        # An application error is the application's answer, not the proxy's.
+        self.assertEqual(self.outcome("HTTP/1.1 500 Internal Server Error\r\n").status, "pass")
+
+    def test_gateway_errors_fail_with_the_proxy_log(self):
+        log = pqassay.upstream_log_lines(
+            "2026/12/17 [notice] start worker process 7\n"
+            "2026/12/17 [error] SSL_do_handshake() failed (SSL: error:0A000410) "
+            "while SSL handshaking to upstream, client: 172.22.0.4\n")
+        self.assertEqual(len(log), 1)
+        c = self.outcome((FIXTURES / "s_client-3.5-proxy-502.txt").read_text(), log=log)
+        self.assertEqual(c.status, "fail")
+        for code in ("502 Bad Gateway", "503 Service Unavailable", "504 Gateway Timeout"):
+            c = self.outcome(f"HTTP/1.1 {code}\r\nServer: nginx\r\n", log=log)
+            self.assertEqual(c.status, "fail", code)
+            self.assertIn(code, c.summary)
+            self.assertIn("handshaking to upstream", c.details)
+
+    def test_no_response_or_no_handshake_fails(self):
+        c = self.outcome("closed\n")
+        self.assertEqual(c.status, "fail")
+        self.assertIn("no HTTP response", c.summary)
+        c = self.outcome("", handshake=False)
+        self.assertEqual(c.status, "fail")
+        self.assertIn("server.interop", c.details)
+
+    def test_upstream_log_lines_keep_the_last_few(self):
+        lines = [f"[error] {i} connect() failed while connecting to upstream" for i in range(5)]
+        self.assertEqual(pqassay.upstream_log_lines("\n".join(lines)), lines[-3:])
+        self.assertEqual(pqassay.upstream_log_lines("nothing relevant"), [])
+        self.assertTrue(pqassay.upstream_log_lines("upstream " + "x" * 1000)[0].endswith(" ..."))
 
 
 class HandshakeSizeComparisonTest(unittest.TestCase):
