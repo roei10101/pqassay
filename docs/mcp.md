@@ -26,10 +26,10 @@ pass.
 ## Setup
 
 Requirements: Docker running on the machine, Python 3.10 or later, and a
-checkout of this repository (use a release tag, for example `v0.1.3`).
+checkout of this repository (use a release tag, for example `v0.2.0`).
 
 ```sh
-git clone --branch v0.1.3 https://github.com/roei10101/pqassay ~/pqassay
+git clone --branch v0.2.0 https://github.com/roei10101/pqassay ~/pqassay
 python3 -m venv ~/pqassay/.venv
 ~/pqassay/.venv/bin/pip install -r ~/pqassay/mcp-server/requirements.txt
 ```
