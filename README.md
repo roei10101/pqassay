@@ -202,6 +202,73 @@ broken example among the more than 130 in [`examples/`](examples)
 | **Monitoring** | The TLS server checks against a live endpoint on a schedule, with one issue kept open while it fails | `endpoint: example.com` | [monitoring](docs/monitoring.md) |
 | **AI coding agents** | An MCP server, so the agent runs the checks before it opens the pull request | `.mcp.json` | [MCP](docs/mcp.md), [agents](docs/ai-agents.md) |
 
+## Configuration
+
+`pqassay.yml` describes how to build and start each part of your
+application. One role is enough; all of them can be combined:
+
+```yaml
+version: 0
+strict: false              # true turns warnings into failures
+server:                    # your application as a TLS server
+  dockerfile: Dockerfile
+  port: 8443
+client:                    # your application as a TLS client
+  dockerfile: Dockerfile.client
+ssh-server:                # your application as an SSH server
+  dockerfile: Dockerfile.ssh
+  port: 2222
+ssh-client:                # your application as an SSH client
+  dockerfile: Dockerfile.ssh-client
+kat:                       # known-answer test harness
+  dockerfile: Dockerfile.kat
+```
+
+Every key, including policy groups, budgets, proxies and STARTTLS, is in
+[docs/usage.md](docs/usage.md). Unknown or misspelled keys are errors, and a
+[JSON schema](schema/pqassay.schema.json) gives completion in editors that
+use the YAML language server.
+
+## Action inputs and outputs
+
+<details><summary>Inputs</summary>
+
+| Input | Default | What it does |
+| --- | --- | --- |
+| `config` | `pqassay.yml` | Path to `pqassay.yml`, relative to the repository root. |
+| `source` | | Secure mode: directory with a separate checkout of the pull request's code. |
+| `compare-base` | `false` | With `source`: also check the base revision and show what the pull request changed. |
+| `comment` | `true` | `true` posts or updates the report comment; `artifact` uploads the result for the fork comment workflow; `false` does neither. |
+| `suggest-fixes` | `true` | Look for a fix when checks fail, verify it with a full re-run and offer it. |
+| `timeout-minutes` | `12` | Stop with an error report after this long and remove the containers. |
+| `endpoint` | | Monitor mode: check a live TLS server (`HOST` or `HOST:PORT`) instead of building an application. |
+| `monitor-issue` | `false` | Monitor mode: keep one issue open while the endpoint fails. |
+| `evidence` | `false` | Upload the evidence pack as a workflow artifact. |
+| `evidence-artifact-name` | `pqassay-evidence` | Name of the evidence artifact. |
+| `evidence-retention-days` | `90` | Days to keep the evidence artifact. |
+| `compliance` | | Add a compliance report: `cnsa2`, `omb`, `nist`, `ietf`, `eu`, `uk` (comma-separated) or `all`. |
+| `compliance-pdf` | `true` | `false` skips the PDF copy of the compliance report. |
+| `sign` | `false` | Sign the evidence pack with a GitHub artifact attestation *(unreleased)*. |
+| `code-scanning` | `false` | Upload failed and warned checks to GitHub code scanning. |
+| `github-token` | `github.token` | Token used only for the comment and the monitoring issue; never given to the application. |
+
+</details>
+
+<details><summary>Outputs</summary>
+
+| Output | What it is |
+| --- | --- |
+| `result` | `pass`, `fail` or `error` |
+| `report-path` | the Markdown report |
+| `json-path` | the JSON result ([schema](schema/result.schema.json)) |
+| `cbom-path` | the CycloneDX CBOM |
+| `sarif-path` | the SARIF 2.1.0 log |
+| `evidence-path` | the evidence pack directory |
+
+</details>
+
+The full descriptions are in [action.yml](action.yml).
+
 ## How it treats your code
 
 The application runs in a container with no route out of an internal Docker
