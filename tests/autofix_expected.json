@@ -379,6 +379,16 @@
         ]
       }
     ],
+    "python-client-broken-bookworm": [
+      {
+        "path": "examples/python-client-broken-bookworm/Dockerfile",
+        "line": 7,
+        "template": "image-debian-trixie",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/python:3.15-slim-trixie@sha256:<new digest>"
+        ]
+      }
+    ],
     "python-ssl-broken-ecdh-curve": [
       {
         "path": "examples/python-ssl-broken-ecdh-curve/server.py",
@@ -396,6 +406,16 @@
         "template": "python-max-version",
         "new": [
           "    ctx.maximum_version = ssl.TLSVersion.TLSv1_3"
+        ]
+      }
+    ],
+    "php-apache-broken-bookworm": [
+      {
+        "path": "examples/php-apache-broken-bookworm/Dockerfile",
+        "line": 6,
+        "template": "image-debian-trixie",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/php:8.5-apache-trixie@sha256:<new digest>"
         ]
       }
     ],
@@ -419,6 +439,54 @@
         ]
       }
     ],
+    "php-client-broken-bookworm": [
+      {
+        "path": "examples/php-client-broken-bookworm/Dockerfile",
+        "line": 6,
+        "template": "image-debian-trixie",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/php:8.5-cli-trixie@sha256:<new digest>"
+        ]
+      }
+    ],
+    "ruby-puma-broken-bookworm": [
+      {
+        "path": "examples/ruby-puma-broken-bookworm/Dockerfile",
+        "line": 8,
+        "template": "image-debian-trixie",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/ruby:4.0-trixie@sha256:<new digest> AS build"
+        ]
+      },
+      {
+        "path": "examples/ruby-puma-broken-bookworm/Dockerfile",
+        "line": 20,
+        "template": "image-debian-trixie",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/ruby:4.0-slim-trixie@sha256:<new digest>"
+        ]
+      }
+    ],
+    "ruby-client-broken-bookworm": [
+      {
+        "path": "examples/ruby-client-broken-bookworm/Dockerfile",
+        "line": 5,
+        "template": "image-debian-trixie",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/ruby:4.0-slim-trixie@sha256:<new digest>"
+        ]
+      }
+    ],
+    "elixir-ssl-broken-otp28": [
+      {
+        "path": "examples/elixir-ssl-broken-otp28/Dockerfile",
+        "line": 10,
+        "template": "image-otp-29",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/elixir:1.20-otp-29-slim@sha256:<new digest>"
+        ]
+      }
+    ],
     "elixir-ssl-broken-supported-groups": [
       {
         "path": "examples/elixir-ssl-broken-supported-groups/tls_groups.exs",
@@ -436,6 +504,16 @@
         "template": "haproxy-curves",
         "new": [
           "    ssl-default-bind-curves X25519MLKEM768/X25519:prime256v1:secp384r1"
+        ]
+      }
+    ],
+    "envoy-broken-1.39": [
+      {
+        "path": "examples/envoy-broken-1.39/Dockerfile",
+        "line": 6,
+        "template": "image-envoy-1.40",
+        "new": [
+          "FROM mirror.gcr.io/envoyproxy/envoy:v1.40-latest@sha256:<new digest>"
         ]
       }
     ],
@@ -485,6 +563,16 @@
         ]
       }
     ],
+    "java-client-broken-java21": [
+      {
+        "path": "examples/java-client-broken-java21/Dockerfile",
+        "line": 11,
+        "template": "image-temurin-25",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/eclipse-temurin:25-jre@sha256:<new digest>"
+        ]
+      }
+    ],
     "java-https-broken-named-groups": [
       {
         "path": "examples/java-https-broken-named-groups/Dockerfile",
@@ -492,6 +580,16 @@
         "template": "java-named-groups",
         "new": [
           "ENTRYPOINT [\"java\", \"-XX:TieredStopAtLevel=1\", \"-Djdk.tls.namedGroups=X25519MLKEM768,x25519,secp256r1,secp384r1\", \"-cp\", \"/app\", \"Server\"]"
+        ]
+      }
+    ],
+    "kotlin-spring-boot-broken-java21": [
+      {
+        "path": "examples/kotlin-spring-boot-broken-java21/Dockerfile",
+        "line": 30,
+        "template": "image-temurin-25",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/eclipse-temurin:25-jre@sha256:<new digest>"
         ]
       }
     ],
@@ -505,6 +603,16 @@
         ]
       }
     ],
+    "node-https-broken-node20": [
+      {
+        "path": "examples/node-https-broken-node20/Dockerfile",
+        "line": 17,
+        "template": "image-node-lts",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/node:24-bookworm-slim@sha256:<new digest>"
+        ]
+      }
+    ],
     "node-https-broken-ecdh-curve": [
       {
         "path": "examples/node-https-broken-ecdh-curve/server.js",
@@ -512,6 +620,16 @@
         "template": "openssl-source-group-list",
         "new": [
           "  ecdhCurve: \"X25519MLKEM768 / X25519:prime256v1:secp384r1\","
+        ]
+      }
+    ],
+    "deno-broken-2.4.1": [
+      {
+        "path": "examples/deno-broken-2.4.1/Dockerfile",
+        "line": 13,
+        "template": "image-deno-latest",
+        "new": [
+          "FROM mirror.gcr.io/denoland/deno:latest@sha256:<new digest>"
         ]
       }
     ],
@@ -580,6 +698,26 @@
         "template": "openssl-source-group-list",
         "new": [
           "#define RETRY_GROUPS \"X25519MLKEM768 / X25519:P-256\""
+        ]
+      }
+    ],
+    "dotnet-client-broken-default-tag": [
+      {
+        "path": "examples/dotnet-client-broken-default-tag/Dockerfile",
+        "line": 9,
+        "template": "image-dotnet-resolute",
+        "new": [
+          "FROM mcr.microsoft.com/dotnet/runtime:10.0-resolute@sha256:<new digest>"
+        ]
+      }
+    ],
+    "dotnet-kestrel-broken-default-tag": [
+      {
+        "path": "examples/dotnet-kestrel-broken-default-tag/Dockerfile",
+        "line": 14,
+        "template": "image-dotnet-resolute",
+        "new": [
+          "FROM mcr.microsoft.com/dotnet/aspnet:10.0-resolute@sha256:<new digest>"
         ]
       }
     ]
