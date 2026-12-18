@@ -327,26 +327,27 @@ suggested changes that a person applies.
 *(unreleased)* catch it: the run ends as inconclusive (exit code 2) rather
 than blaming your code.
 
-## More
+## Documentation
 
-- [docs/checks.md](docs/checks.md): every check, peer and rule
+- [docs/quickstart.md](docs/quickstart.md): nginx in five minutes
 - [docs/usage.md](docs/usage.md): configuration, workflows (secure, simple,
   forks), pinning, outputs, reference images
+- [docs/checks.md](docs/checks.md): every check, peer and rule
 - [docs/examples.md](docs/examples.md): every example and its expected result
-- [docs/support-matrix.md](docs/support-matrix.md): which languages, runtimes and servers offer the hybrid by default, from which version, and what breaks it
+- [docs/support-matrix.md](docs/support-matrix.md): which languages, runtimes
+  and servers offer the hybrid by default, from which version, and what
+  breaks it
+- [docs/monitoring.md](docs/monitoring.md): scheduled checks of a live
+  endpoint
+- [docs/compliance.md](docs/compliance.md): the compliance report for
+  auditors
 - [docs/signed-evidence.md](docs/signed-evidence.md): signing the evidence
-  pack (Sigstore) and verifying it offline, with the trust model
-- [docs/compliance.md](docs/compliance.md): the checks mapped to CNSA 2.0,
-  OMB M-26-15, NIST, RFC 10024/10042, the EU roadmap and the UK NCSC
-  timelines, as a report for auditors (Markdown, HTML, PDF)
-- [docs/quickstart.md](docs/quickstart.md): nginx in five minutes
-- [docs/monitoring.md](docs/monitoring.md): scheduled checks of a live endpoint,
-  with an issue while it fails
-- [docs/ai-agents.md](docs/ai-agents.md): gating migrations written by AI coding
-  agents
-- [docs/mcp.md](docs/mcp.md): MCP server, so a coding agent runs the checks
-  before it opens the pull request
-- [CHANGELOG.md](CHANGELOG.md)
+  pack and verifying it offline, with the trust model
+- [docs/ai-agents.md](docs/ai-agents.md) and [docs/mcp.md](docs/mcp.md):
+  gating migrations written by AI coding agents
+- [docs/threat-model.md](docs/threat-model.md): what pqassay trusts and why
+- [CHANGELOG.md](CHANGELOG.md), [CONTRIBUTING.md](CONTRIBUTING.md),
+  [SECURITY.md](SECURITY.md)
 
 ## License
 
