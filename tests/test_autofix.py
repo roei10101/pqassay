@@ -376,6 +376,15 @@ class ImageBumpTest(unittest.TestCase):
         self.assertIsNone(f("aspnet", "9.0"))
         self.assertIsNone(f("runtime-deps", "10.0-azurelinux3.0-chiseled"))
 
+    def test_deno_latest(self):
+        f = image_bump.deno_latest
+        self.assertEqual(f("deno", "2.4.1"), "latest")
+        self.assertEqual(f("deno", "alpine-2.4.1"), "alpine")
+        self.assertEqual(f("deno", "distroless-2.0.6"), "distroless")
+        self.assertIsNone(f("deno", "2.4.2"))
+        self.assertIsNone(f("deno", "latest"))
+        self.assertIsNone(f("node", "2.4.1"))
+
     def test_image_digest_is_the_hash_of_the_manifest_bytes(self):
         raw = b'{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json"}'
         done = mock.Mock(returncode=0, stdout=raw)

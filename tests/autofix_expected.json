@@ -30,7 +30,8 @@
     "ruby-puma-broken-bookworm": "verified",
     "kotlin-spring-boot-broken-java21": "verified",
     "elixir-ssl-broken-otp28": "verified",
-    "dotnet-kestrel-broken-default-tag": "verified"
+    "dotnet-kestrel-broken-default-tag": "verified",
+    "deno-broken-2.4.1": "verified"
   },
   "changes": {
     "baseline": [
@@ -562,6 +563,16 @@
         "template": "image-debian-trixie",
         "new": [
           "FROM ${PQASSAY_BASE_REGISTRY}/node:24-trixie-slim@sha256:<new digest>"
+        ]
+      }
+    ],
+    "deno-broken-2.4.1": [
+      {
+        "path": "examples/deno-broken-2.4.1/Dockerfile",
+        "line": 13,
+        "template": "image-deno-latest",
+        "new": [
+          "FROM mirror.gcr.io/denoland/deno:latest@sha256:<new digest>"
         ]
       }
     ],
