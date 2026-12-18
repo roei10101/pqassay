@@ -30,6 +30,11 @@ ssh-client:                # optional; the application as an SSH client
 kat:                       # optional; known-answer test harness
   dockerfile: Dockerfile.kat
   context: .
+upstream:                  # optional; the application behind a reverse proxy
+  dockerfile: Dockerfile.app   # (server: is then the proxy)
+  port: 9443
+  # host: app              # name the proxy uses to reach it (default: app)
+  # path: /                # HTTP path requested through the proxy
 ```
 
 At least one of `server`, `client`, `ssh-server`, `ssh-client` and `kat` is
@@ -42,6 +47,10 @@ after its container starts; raise it for servers that take long to start,
 such as a JVM or one that loads data first. The checks themselves start only
 once the port accepts connections, so a higher value costs nothing when the
 server is quick.
+`upstream` (needs `server`) is the application behind a TLS-terminating
+reverse proxy; the server role then builds the proxy, and the check
+`server.proxy-forwarding` sends a request through it; see
+[Behind a reverse proxy](checks.md#behind-a-reverse-proxy-optional).
 `starttls` (TLS server role only) is for servers that do not speak TLS from
 the first byte but upgrade inside their own protocol; see
 [STARTTLS servers](checks.md#starttls-servers-optional).

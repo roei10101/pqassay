@@ -5,52 +5,10 @@ All notable changes to pqassay are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the
 section of a version as its release notes, so every release needs one.
 
+Changes not released yet are in [changelog.d/](changelog.d/), one file per
+change; `tools/changelog.py release` moves them here when a version is cut.
+
 ## [Unreleased]
-
-### Added
-
-- STARTTLS servers: `starttls: postgres` in the `server:` section makes
-  every OpenSSL probe upgrade the connection first (PostgreSQL's
-  `SSLRequest`). The peer matrix, invalid key share probes and handshake
-  time budget are left out over STARTTLS, and the report's scope says so.
-  Examples `postgres-good`, `postgres-broken-groups` (PostgreSQL 18,
-  `ssl_groups`) and `postgres-broken-17` (PostgreSQL 17 takes a single
-  curve, so it cannot offer the hybrid group even on OpenSSL 3.5).
-- Verified fixes upgrade Node.js before 22 (bundled OpenSSL 3.0) to Node 24
-  LTS. New example `node-https-broken-node20`.
-- Verified fixes upgrade `cryptography` pins before 48 in pip
-  requirements files to the newest release, keeping `--hash` pins for the
-  same platforms.
-- Verified fixes for rustls built with the `ring` crypto provider, which has
-  no ML-KEM: the Cargo.toml feature, the `rustls::crypto::ring` paths and the
-  regenerated Cargo.lock switch to `aws-lc-rs` together. Verified end to end
-  on `rust-rustls-server-broken-ring` and `rust-rustls-client-broken-ring`.
-- Verified fixes for a TLS 1.2 (or older) maximum in OpenSSL C code
-  (`SSL_CTX_set_max_proto_version`): hybrid key exchange needs TLS 1.3.
-  Verified end to end on `broken-tls12-only`.
-- Verified fixes for nginx `ssl_protocols` without TLSv1.3 (adds it, keeps
-  the listed versions). Example `nginx-broken-tls12-only`.
-- Verified fixes for Go `MaxVersion` below TLS 1.3. Example
-  `go-net-http-broken-max-tls12`.
-
-### Changed
-
-- When a docker command times out (a stalled image build, for example), the
-  error now ends with the last 40 lines the command wrote, so it shows the
-  step that stalled. It used to say only that the command timed out.
-- When a client application never sends a ClientHello to the reference
-  server (it timed out or exited first), the client checks now say so,
-  instead of saying that it does not offer X25519MLKEM768. The result
-  records the count in `probe.client_hellos`.
-
-### Fixed
-
-- A client application that ran past the probe timeout kept running after
-  pqassay stopped waiting for it; its container is now removed.
-- Waiting for a server application to accept connections no longer aborts
-  the run (exit 2) when one readiness attempt stalls for 20 s on a loaded
-  machine. A stalled attempt now counts as "not ready yet" and is removed,
-  and the wait goes on until the start-up timeout.
 
 ## [0.1.3] - 2026-12-18
 
@@ -59,12 +17,20 @@ section of a version as its release notes, so every release needs one.
 
 ### Added
 
+- Reverse proxy in the path: an `upstream:` section in pqassay.yml describes
+  the application behind a TLS-terminating proxy. pqassay starts it next to
+  the proxy (the `server:` section) and the new check
+  `server.proxy-forwarding` sends an HTTP request through the proxy over a
+  hybrid handshake; a gateway error (502, 503, 504) fails it and the report
+  quotes the proxy's upstream log lines. Examples `proxy-good` and
+  `proxy-broken-upstream-groups` (nginx with
+  `proxy_ssl_conf_command Groups X25519:P-256` in front of an application
+  that accepts only `X25519MLKEM768`).
 - Known-answer tests of the hybrid combiners (`kat:` harness, issue #38):
   TLS `X25519MLKEM768` and SSH `mlkem768x25519-sha256`, client and server
   side. 47 vectors each, with every expected value from OpenSSL 3.5's own
   hybrid KEM (`tools/gen_combiner_vectors.py`). The broken examples
   `kat-broken-combiner-order` and `kat-broken-ssh-sha3` fail them.
-
 - MCP server (`mcp-server/pqassay_mcp.py`): AI coding agents run the full
   check matrix from their editor before opening a pull request. Tools
   `pqassay_check`, `pqassay_explain` and `pqassay_check_endpoint`; paths are
