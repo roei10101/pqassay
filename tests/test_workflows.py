@@ -98,3 +98,38 @@ class ExampleJobTimeoutTest(unittest.TestCase):
         # most a few minutes into the job; leave room for those and for
         # reporting the error.
         self.assertGreaterEqual(minutes * 60, pqassay.BUILD_TIMEOUT_S + 5 * 60)
+
+
+class ReusableWorkflowPermissionsTest(unittest.TestCase):
+    """A job that calls one of this repository's workflows must grant every
+    permission that workflow asks for: GitHub refuses to start the whole run
+    otherwise (startup_failure), even when the job that asks is skipped."""
+
+    PERM_RE = re.compile(r"(?m)^(\s*)permissions:\n((?:\1  [a-z-]+: (?:read|write)\n)+)")
+
+    @classmethod
+    def granted(cls, block):
+        return {k for k, v in re.findall(r"([a-z-]+): (read|write)", block) if v == "write"}
+
+    def test_callers_grant_what_called_workflows_ask_for(self):
+        workflows = ROOT / ".github" / "workflows"
+        checked = 0
+        for path in sorted(workflows.glob("*.yml")):
+            text = path.read_text()
+            jobs = text[text.index("\njobs:\n"):]
+            top = re.search(r"(?m)^permissions:\n((?:  [a-z-]+: (?:read|write)\n)+)", text)
+            top_writes = self.granted(top.group(1)) if top else set()
+            for job, body in re.findall(r"(?ms)^  ([a-z][a-z0-9-]*):\n(.*?)(?=^  [a-z][a-z0-9-]*:\n|\Z)", jobs):
+                called = re.search(r"(?m)^    uses: \./\.github/workflows/([\w.-]+)", body)
+                if not called:
+                    continue
+                checked += 1
+                own = re.search(r"(?m)^    permissions:\n((?:      [a-z-]+: (?:read|write)\n)+)", body)
+                grants = self.granted(own.group(1)) if own else top_writes
+                callee = (workflows / called.group(1)).read_text()
+                asks = set()
+                for _, block in self.PERM_RE.findall(callee):
+                    asks |= self.granted(block)
+                with self.subTest(caller=f"{path.name}:{job}", callee=called.group(1)):
+                    self.assertEqual(asks - grants, set())
+        self.assertGreater(checked, 0)
