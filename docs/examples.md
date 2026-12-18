@@ -56,6 +56,15 @@ the setting that most often undoes the migration:
 | `openresty-good` | OpenResty 1.31 (`content_by_lua_block`), no `ssl_ecdh_curve`: OpenResty bundles its own OpenSSL (3.5.10 here; 3.5.4 in 1.27.1.2-9), whatever the distribution | all pass |
 | `openresty-broken-ecdh-curve` | `ssl_ecdh_curve X25519:prime256v1:secp384r1` | interop and downgrade fail |
 
+PostgreSQL 18 (official `postgres:18` image, Debian trixie, OpenSSL 3.5),
+reached over STARTTLS (`starttls: postgres`):
+
+| Example | `ssl_groups` | Expected |
+| --- | --- | --- |
+| `postgres-good` | `'X25519MLKEM768 / X25519:P-256'` | all pass |
+| `postgres-broken-groups` | `'X25519:prime256v1'` (from before the migration) | interop and downgrade fail |
+| `postgres-broken-17` | PostgreSQL 17 on the same OpenSSL 3.5: no `ssl_groups`, and `ssl_ecdh_curve` takes one curve (default `prime256v1`) | interop and downgrade fail |
+
 Client role:
 
 | Example | Client groups (OpenSSL syntax) | Expected |
