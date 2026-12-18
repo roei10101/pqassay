@@ -11,6 +11,9 @@ section of a version as its release notes, so every release needs one.
 
 - Verified fixes upgrade Node.js before 22 (bundled OpenSSL 3.0) to Node 24
   LTS. New example `node-https-broken-node20`.
+- Verified fixes for a TLS 1.2 (or older) maximum in OpenSSL C code
+  (`SSL_CTX_set_max_proto_version`): hybrid key exchange needs TLS 1.3.
+  Verified end to end on `broken-tls12-only`.
 
 ### Changed
 
