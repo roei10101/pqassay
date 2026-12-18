@@ -444,13 +444,35 @@ class ImageBumpTest(unittest.TestCase):
     def test_from_lines(self):
         lines = ["ARG REG=mirror.gcr.io/library",
                  f"FROM --platform=linux/amd64 ${{REG}}/php:8.5-bookworm@{self.PINNED} AS base",
-                 "RUN true", "FROM base", "FROM php:8.5-cli-bookworm"]
+                 "RUN true", "FROM php:8.5-cli-bookworm AS tools", "FROM base AS app",
+                 "COPY --from=tools /usr/local/bin/php /tools/php", "FROM app"]
         found = image_bump.find_upgrades(lines)
+        # base is under the final stage (FROM app, FROM base). tools is only
+        # copied from, and moves with base so both stay on one release.
         self.assertEqual([(i, new) for i, _, new, _, _ in found], [
             (1, "FROM --platform=linux/amd64 ${REG}/php:8.5-trixie@"
                 + image_bump.DIGEST_PLACEHOLDER + " AS base"),
-            (4, "FROM php:8.5-cli-trixie")])
+            (3, "FROM php:8.5-cli-trixie AS tools")])
+        self.assertEqual(image_bump.runtime_stages(lines), {1, 4, 6})
         self.assertEqual(image_bump.arg_defaults(lines), {"REG": "mirror.gcr.io/library"})
+
+    def test_build_stage_on_bookworm_is_not_upgraded(self):
+        # A Haskell (or Go, Rust) build on a bookworm image whose binary is
+        # copied onto another runtime image: the runtime's OpenSSL counts.
+        lines = ["FROM haskell:9.14.1-slim-bookworm AS build", "RUN cabal build",
+                 "FROM ubuntu:26.04", "COPY --from=build /out/server /app/server"]
+        self.assertEqual(image_bump.find_upgrades(lines), [])
+        self.assertEqual(image_bump.runtime_stages(lines), {2})
+        self.assertEqual(image_bump.runtime_stages(["RUN true"]), set())
+
+    def test_build_stage_follows_its_runtime_stage(self):
+        # Gems with C extensions built on bookworm and run on trixie: both
+        # stages move to trixie together.
+        lines = ["FROM ruby:4.0-bookworm AS build", "RUN bundle install",
+                 "FROM ruby:4.0-slim-bookworm",
+                 "COPY --from=build /usr/local/bundle /usr/local/bundle"]
+        self.assertEqual([(i, new) for i, _, new, _, _ in image_bump.find_upgrades(lines)],
+                         [(0, "FROM ruby:4.0-trixie AS build"), (2, "FROM ruby:4.0-slim-trixie")])
 
     def test_lookup_names(self):
         regs = ["mirror.gcr.io/library", "public.ecr.aws/docker/library"]
