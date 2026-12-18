@@ -43,7 +43,7 @@ FULL_MATRIX = [
     {"group": "ssh-client", "shard": "1/1", "only": ""},
     {"group": "kat", "shard": "1/1", "only": ""},
 ]
-DOCS_RE = re.compile(r"^(docs/.+|[^/]+\.md|LICENSE)$")
+DOCS_RE = re.compile(r"^(docs/.+|changelog\.d/.+\.md|[^/]+\.md|LICENSE)$")
 EXAMPLE_RE = re.compile(r"^examples/([^/]+)/.+$")
 EXPECTED_FILES = ("tests/expected.json", "tests/autofix_expected.json")
 # How workflows name the examples they use directly.
