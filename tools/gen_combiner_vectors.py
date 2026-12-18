@@ -20,7 +20,8 @@ its TLS stack uses), the SSH secret from OpenSSL's SHA-256 of that. pqassay
 never computes an expected value itself.
 
 Usage: python3 tools/gen_combiner_vectors.py [--image combiner-reference]
-Needs Docker. Writes the two vector files and SHA256SUMS.
+Needs Docker. Writes the two vector files and SHA256SUMS. The self-test job
+combiner-vectors runs it and fails if the vendored files differ.
 """
 
 import argparse
@@ -220,8 +221,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--image", default="pqassay-combiner-reference")
     args = parser.parse_args()
-    subprocess.run(["docker", "build", "-q", "-t", args.image, str(REFERENCE_DIR)],
-                   check=True, stdout=subprocess.DEVNULL)
+    build = subprocess.run(["docker", "build", "-t", args.image, str(REFERENCE_DIR)],
+                           capture_output=True, text=True)
+    if build.returncode != 0:
+        sys.stderr.write(build.stderr[-4000:])
+        sys.exit(f"building the reference program failed (exit {build.returncode})")
     ref = Reference(args.image)
     version = subprocess.run(
         ["docker", "run", "--rm", "--entrypoint", "openssl", args.image, "version"],

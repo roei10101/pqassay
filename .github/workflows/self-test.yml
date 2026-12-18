@@ -121,6 +121,23 @@ jobs:
       - if: ${{ steps.fill.outcome == 'failure' }}
         run: echo "::warning::could not fill the Maven repository; the example builds will download from Maven Central"
 
+  combiner-vectors:
+    # The hybrid combiner vectors are generated, not copied: rebuild the
+    # OpenSSL reference program and regenerate them, and fail if the vendored
+    # files differ by one byte (tools/gen_combiner_vectors.py).
+    needs: changes
+    if: ${{ needs.changes.outputs.scope != 'none' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Regenerate the combiner vectors
+        run: python3 tools/gen_combiner_vectors.py
+      - name: Compare with the vendored files
+        run: git diff --exit-code -- kat/vectors/combiner
+
   examples-group:
     # Every example must produce exactly the result in tests/expected.json:
     # each broken example must be caught by the check it exists for. One job
@@ -591,6 +608,7 @@ jobs:
     needs:
       - unit
       - changes
+      - combiner-vectors
       - maven-repo
       - examples-group
       - examples
@@ -622,7 +640,7 @@ jobs:
               may_skip |= {"action-signed-evidence", "reusable-signed",
                            "reusable-signed-verify"}
           if selected.get("scope") == "none":
-              may_skip |= {"maven-repo", "examples-group"}
+              may_skip |= {"combiner-vectors", "maven-repo", "examples-group"}
           if selected.get("core") == "false":
               may_skip |= {"mutants", "action-hostile-output", "action-code-scanning",
                            "action-artifact", "action-compliance", "action-monitor",
