@@ -2890,11 +2890,32 @@ def http_status_line(s_client_stdout: str) -> str | None:
     return m.group(0).strip() if m else None
 
 
+# Proxy log lines about the connection to the application, never about the
+# clients' side (pqassay's own probes, including invalid key shares, make
+# the proxy log failed client handshakes too: HAProxy "https/1: SSL
+# handshake failure", nginx "while SSL handshaking" without "upstream").
+UPSTREAM_LOG_RE = re.compile(
+    # nginx: "... while SSL handshaking to upstream, client: ..."
+    r"\bupstream\b"
+    # HAProxy health checks: "Server app/app is DOWN, reason: Layer6 invalid
+    # response, info: \"SSL handshake failure\"" and what follows from it.
+    r"|\bServer \S+/\S+ is DOWN\b|\bbackend '?[^'\s]+'? has no server available"
+    # HAProxy httplog: "https~ app/app 0/0/-1/-1/3010 503 217 - - SC-- ...",
+    # a gateway error with the backend/server that was tried.
+    r"|\s\S+/\S+ (?:[-+]?\d+/){4}[-+]?\d+ 50[234] ")
+# HAProxy prints its alerts and warnings twice: with this prefix on stderr
+# and without it in the log.
+HAPROXY_LEVEL_PREFIX_RE = re.compile(r"^\[(?:NOTICE|WARNING|ALERT)\]\s+\(\d+\) : ")
+
+
 def upstream_log_lines(log_text: str, limit: int = 3) -> list[str]:
-    """The proxy's last log lines about its upstream (nginx: "while SSL
-    handshaking to upstream", HAProxy: "SSL handshake failure" on a server)."""
-    lines = [line.strip() for line in log_text.splitlines()
-             if re.search(r"upstream|backend|SSL handshake failure", line, re.I)]
+    """The proxy's last log lines about the connection to the application
+    (UPSTREAM_LOG_RE), each once."""
+    lines: list[str] = []
+    for line in log_text.splitlines():
+        line = HAPROXY_LEVEL_PREFIX_RE.sub("", line.strip())
+        if UPSTREAM_LOG_RE.search(line) and line not in lines:
+            lines.append(line)
     return [_clip_line(line) for line in lines[-limit:]]
 
 
@@ -3986,12 +4007,7 @@ def run_base_checks(args: argparse.Namespace, run_tag: str) -> dict:
     try:
         base_cfg = load_config(args.config)
         return run_checks(base_cfg, args.ref_image, args.legacy_image,
-                          {"server": f"pqassay/app-under-test:base-server-{run_tag}",
-                           "client": f"pqassay/app-under-test:base-client-{run_tag}",
-                           "ssh-server": f"pqassay/app-under-test:base-ssh-server-{run_tag}",
-                           "ssh-client": f"pqassay/app-under-test:base-ssh-client-{run_tag}",
-                           "kat": f"pqassay/app-under-test:base-kat-{run_tag}",
-                           "upstream": f"pqassay/app-under-test:base-upstream-{run_tag}"},
+                          app_image_tags("base", run_tag),
                           build=True, allow_pull=not args.no_pull,
                           ssh_images=ssh_peer_images(args.ssh_image_prefix),
                           build_contexts=dict(args.build_contexts))
@@ -4082,6 +4098,17 @@ def build_context_arg(value: str) -> tuple[str, Path]:
     return name, directory
 
 
+# Every image run_checks may build for the application, by role.
+APP_IMAGE_ROLES = ("server", "client", "ssh-server", "ssh-client", "kat", "upstream")
+
+
+def app_image_tags(prefix: str, run_tag: str) -> dict[str, str]:
+    """Image tags for a separate build of the application (the base branch
+    of compare-base, or a proposed fix), one per role in APP_IMAGE_ROLES."""
+    return {role: f"pqassay/app-under-test:{prefix}-{role}-{run_tag}"
+            for role in APP_IMAGE_ROLES}
+
+
 def suggest_fixes(args: argparse.Namespace, cfg: Config, result: dict, run_tag: str,
                   started: float, head_run_s: float) -> dict:
     """Propose and verify a configuration fix (autofix.py). Never raises
@@ -4094,9 +4121,8 @@ def suggest_fixes(args: argparse.Namespace, cfg: Config, result: dict, run_tag: 
     log("looking for a verified configuration fix")
 
     def run_fixed(fixed_cfg: Config, suffix: str) -> dict:
-        tags = {role: f"pqassay/app-under-test:{suffix}-{role}-{run_tag}"
-                for role in ("server", "client", "ssh-server", "ssh-client", "kat")}
-        return run_checks(fixed_cfg, args.ref_image, args.legacy_image, tags, build=True,
+        return run_checks(fixed_cfg, args.ref_image, args.legacy_image,
+                          app_image_tags(suffix, run_tag), build=True,
                           allow_pull=not args.no_pull,
                           ssh_images=ssh_peer_images(args.ssh_image_prefix),
                           ensure_peers=False, build_contexts=dict(args.build_contexts))
