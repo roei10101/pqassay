@@ -72,16 +72,21 @@ lists each requirement with a citation and its evidence:
   protocol, cipher suite, handshake signature). For example, ML-DSA-87 is
   evidenced only when the server actually signed with it.
 - `artifact`: a file of the evidence pack (the CBOM).
-- `context`: results shown next to the requirement, never a verdict.
+- `context`: results shown next to the requirement, never a verdict. A
+  requirement that also has other evidence stays "Not shown" when a run
+  produced only its context, such as the certificate chain check next to
+  the ML-DSA signature requirements.
 
 `direct` evidence makes a requirement "Evidenced", `partial` evidence only
 "Partly evidenced". Mappings that need interpretation say why in their note.
 Two that matter:
 
 - **CNSA 2.0 needs ML-KEM-1024.** `X25519MLKEM768` (ML-KEM-768, category 3)
-  does not meet it. Set `require-group: MLKEM1024` for direct evidence;
-  `SecP384r1MLKEM1024` counts only as partial, because the CNSA 2.0 FAQ does
-  not require hybrids and the CNSA TLS profile names only ML-KEM-1024.
+  does not meet it. Set `profile: cnsa2` (or `require-group: MLKEM1024`)
+  for direct evidence; `SecP384r1MLKEM1024` counts only as partial, because
+  the CNSA 2.0 FAQ does not require hybrids and the CNSA TLS profile names
+  only ML-KEM-1024. The report lists the run's profile with the other facts
+  about the run.
 - **Exclusive CNSA 2.0 (2033) is not covered.** The classic fallback checks
   require that clients without post-quantum support still connect, which an
   exclusive CNSA 2.0 server must refuse.
@@ -101,7 +106,7 @@ Coverage is the strongest evidence a run can give: `direct`, `partial`,
 | `cnsa2.web-exclusive-2033` | CNSA 2.0 FAQ, Timeframe for web browsers/servers and cloud services (p. 10); CNSA TLS profile section 7.2.1 | not covered | pqassay tests transition deployments: its classic fallback checks require that clients without post-quantum support still connect, which an exclusive CNSA 2.0 endpoint must refuse. An exclusive-mode profile is not implemented yet. |
 | `cnsa2.tls13` | CNSA 2.0 TLS profile (draft-06), Section 6 | partial | `client.policy-group`, `server.policy-group` |
 | `cnsa2.tls-aes256` | CNSA 2.0 TLS profile (draft-06), Section 7.1 | partial | `server.policy-group` |
-| `cnsa2.mldsa87` | CNSA 2.0 FAQ, CNSA 2.0 algorithm table (p. 3); CNSA TLS profile section 8 | partial | `server.downgrade` |
+| `cnsa2.mldsa87` | CNSA 2.0 FAQ, CNSA 2.0 algorithm table (p. 3); CNSA TLS profile section 8 | partial | `server.certificate-chain` (context), `server.downgrade` |
 | `cnsa2.no-psk-ke` | CNSA 2.0 TLS profile (draft-06), Sections 9 and 10 | partial | `server.session-keys` |
 | `cnsa2.niap-validation` | CNSA 2.0 FAQ, Validation questions (pp. 4, 15-16) | not covered | Product certification (NIAP, CMVP/FIPS 140-3) is done by accredited labs. pqassay produces engineering evidence, not certification. |
 | `omb.tls13` | OMB M-26-15, Appendix A, section 4 | direct | `client.downgrade`, `client.fallback`, `client.interop`, `server.downgrade`, `server.fallback`, `server.interop` |
@@ -109,7 +114,7 @@ Coverage is the strongest evidence a run can give: `direct`, `partial`,
 | `omb.nist-algorithms` | OMB M-26-15, Appendix A, section 1 | direct | `client.interop`, `kat.mlkem1024-*`, `kat.mlkem512-*`, `kat.mlkem768-*`, `server.interop`, `ssh-client.interop`, `ssh-server.interop` |
 | `omb.downgrade-resistance` | OMB M-26-15, Appendix A, section 5 | partial | `client.downgrade`, `client.no-classical-retry`, `client.peer.*-default`, `server.downgrade`, `server.keyshare-preference`, `server.peer.*-default`, `ssh-client.downgrade`, `ssh-client.peer.*`, `ssh-server.downgrade`, `ssh-server.ntru-clients`, `ssh-server.peer.*` |
 | `omb.cbom` | OMB M-26-15, Appendix A, section 6 | partial | `cbom.json` |
-| `omb.signatures-2031` | OMB M-26-15, Section 3.D (Phase 4, 2031) | partial | `server.cert-fallback`, `server.downgrade` |
+| `omb.signatures-2031` | OMB M-26-15, Section 3.D (Phase 4, 2031) | partial | `server.cert-fallback`, `server.certificate-chain` (context), `server.downgrade` |
 | `omb.crypto-agility` | OMB M-26-15, Section 3.D (Phases 3 and 4); Appendix A, section 5 | not covered | Agility is a property of the design and the operations process. pqassay shows one configuration at one commit; running it on every pull request shows that later changes keep the migration working, which supports an agility programme but does not prove it. |
 | `omb.legacy-identification` | OMB M-26-15, Section 3.C.3 | context | `client.fallback`, `client.peer.*-classical`, `client.peer.java21-default`, `server.fallback`, `server.peer.*-classical`, `server.peer.java21-default`, `ssh-client.fallback`, `ssh-client.peer.*-2020`, `ssh-client.peer.go-classical`, `ssh-client.peer.libssh-0.11`, `ssh-server.fallback`, `ssh-server.peer.*-2020`, `ssh-server.peer.go-classical`, `ssh-server.peer.libssh-0.11` |
 | `nist.encaps-key-check` | FIPS 203, FIPS 203 section 7.2 (encapsulation key check); SP 800-227 section 3.2 | direct | `kat.mlkem1024-encaps`, `kat.mlkem512-encaps`, `kat.mlkem768-encaps`, `server.hybrid-share-validation` |
@@ -136,14 +141,16 @@ Coverage is the strongest evidence a run can give: `direct`, `partial`,
 ## Sample
 
 [`sample-compliance/compliance.md`](sample-compliance/compliance.md) and
-[`.html`](sample-compliance/compliance.html) are rendered from
-[`tests/fixtures/result-policy-cnsa-good.json`](../tests/fixtures/result-policy-cnsa-good.json),
-a server-role result shaped like `examples/policy-cnsa-good` (every check
-passing, `require-group: SecP384r1MLKEM1024`) and built with pqassay's own
-check functions, not from a live run. The self-test job `action-compliance`
-produces the real report from that example on every pull request
-(artifact `pqassay-compliance-sample`, including the PDF) and checks the key
-statuses.
+[`.html`](sample-compliance/compliance.html) are copied unchanged from a real
+CI run: the self-test job `action-compliance` on `main` at commit
+[`987d650`](https://github.com/roei10101/pqassay/commit/987d650700fd0f81176e47631957c13918b84081)
+([run 50140905620](https://github.com/roei10101/pqassay/actions/runs/50140905620)),
+which runs `examples/policy-cnsa-good` (`require-group: SecP384r1MLKEM1024`)
+with `compliance: all`. That job produces the same report, including the PDF,
+on every pull request (artifact `pqassay-compliance-sample`) and checks the
+key statuses. The unit tests use
+[`tests/fixtures/result-policy-cnsa-good.json`](../tests/fixtures/result-policy-cnsa-good.json)
+instead, so they run without Docker.
 
 ## Keeping the mapping right
 

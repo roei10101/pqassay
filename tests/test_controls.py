@@ -114,5 +114,74 @@ class LaneTest(unittest.TestCase):
         sizes = [len(items) for items in controls.lanes(plan).values()]
         self.assertLessEqual(max(sizes) - min(sizes), 1)
 
+
+FIXTURES = ROOT / "tests" / "fixtures"
+
+
+class ClientRoleControlsTest(unittest.TestCase):
+    """Controls of the servers that judge the application as a client."""
+
+    def test_every_client_role_server_is_controlled(self):
+        servers = controls.client_role_servers(pqassay.CLIENT_PEER_PROFILES)
+        self.assertEqual(len(servers), len(pqassay.CLIENT_ROLE_OPENSSL_SERVERS)
+                         + len(pqassay.CLIENT_PEER_PROFILES))
+        # The same OpenSSL servers as run_client_role, in the same order.
+        self.assertEqual([s.openssl for s in servers[:3]],
+                         [(img, list(args)) for img, args in pqassay.CLIENT_ROLE_OPENSSL_SERVERS])
+        for server, prof in zip(servers[3:], pqassay.CLIENT_PEER_PROFILES):
+            self.assertIs(server.profile, prof)
+            self.assertEqual(server.hybrid, prof.expects == "hybrid")
+            self.assertTrue(server.classical)
+
+    def test_expected_answers(self):
+        interop, fallback, preference = controls.client_role_servers([])
+        answers = {(s.label.split()[0], img): controls.expected_client_answer(s, img)
+                   for s in (interop, fallback, preference) for img in ("reference", "legacy")}
+        self.assertEqual(answers, {
+            ("interoperability", "reference"): "hybrid",
+            ("interoperability", "legacy"): "no handshake",
+            ("fallback", "reference"): "no handshake",
+            ("fallback", "legacy"): "classical",
+            ("hybrid", "reference"): "hybrid",
+            ("hybrid", "legacy"): "classical"})
+
+    def test_server_report_must_match_the_client_view(self):
+        interop = controls.client_role_servers([])[0]
+        label = controls.CONTROL_CLIENTS[0][0]
+        agree = controls.judge_client_control(interop, label, "reference",
+                                              probe(pqassay.HYBRID_GROUP),
+                                              probe(pqassay.HYBRID_GROUP))
+        self.assertTrue(agree.ok)
+        # The server reports the expected answer, but the client saw no
+        # handshake: the server's report cannot be trusted.
+        disagree = controls.judge_client_control(interop, label, "reference",
+                                                 probe(pqassay.HYBRID_GROUP), probe(ok=False))
+        self.assertFalse(disagree.ok)
+        self.assertIn("the server reported hybrid, the client saw no handshake",
+                      disagree.answer)
+
+    def test_server_view_reads_only_the_new_connection(self):
+        trace = (FIXTURES / "s_server-3.5-hybrid-after-hrr.txt").read_text()
+        legacy = (FIXTURES / "s_server-3.0-classic-ok.txt").read_text()
+        self.assertEqual(controls._new_part(trace + legacy, trace), legacy)
+        server = controls.client_role_servers([])[2]
+        view = controls._server_view(server, controls._new_part(trace + legacy, trace), "")
+        self.assertEqual(view.group, "X25519")
+        self.assertFalse(view.hello_retry_request)
+        # A log that was rotated or cut is read whole.
+        self.assertEqual(controls._new_part("other", trace), "other")
+
+    def test_inconclusive_message_names_the_server(self):
+        fallback = controls.client_role_servers([])[1]
+        wrong = controls.Control(controls.CONTROL_CLIENTS[1][0], fallback.label, "classical",
+                                 probe(ok=False, errors=["no handshake completed"]))
+        with self.assertRaises(controls.ControlError) as ctx:
+            controls.evaluate([wrong], judges="servers")
+        message = str(ctx.exception)
+        self.assertIn("so the servers pqassay uses cannot be trusted", message)
+        self.assertIn("OpenSSL 3.0 client (no PQC), against the fallback server (OpenSSL 3.0): "
+                      "expected classical, got no handshake", message)
+
+
 if __name__ == "__main__":
     unittest.main()
