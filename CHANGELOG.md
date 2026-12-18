@@ -9,6 +9,10 @@ section of a version as its release notes, so every release needs one.
 
 ### Added
 
+- `--build-context NAME=DIR` (repeatable) passes a named build context to
+  every application build, including the builds that verify a fix.
+- A build that takes two minutes or more logs its three slowest steps
+  (base image pulls included), so a slow run shows where the time went.
 - STARTTLS servers: `starttls: postgres` in the `server:` section makes
   every OpenSSL probe upgrade the connection first (PostgreSQL's
   `SSLRequest`). The peer matrix, invalid key share probes and handshake
