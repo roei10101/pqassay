@@ -6,9 +6,12 @@ anything is off.
 
 ## Steps
 
-1. On `main`, move the `## [Unreleased]` section of `CHANGELOG.md` under a new
-   heading `## [X.Y.Z] - YYYY-MM-DD` (keep an empty `## [Unreleased]` above
-   it) and set the version everywhere users copy it from:
+1. On a branch from `main`, run `python3 tools/changelog.py release X.Y.Z`:
+   it moves every changelog fragment in `changelog.d/` into a new section
+   `## [X.Y.Z] - <today>` of `CHANGELOG.md` (under the empty
+   `## [Unreleased]`) and deletes the fragments. Read the section and edit
+   it if needed (for example a short introduction). Then set the version
+   everywhere users copy it from:
    `TOOL_VERSION` in checks/pqassay.py, the README's status line and
    `git clone --branch vX.Y.Z` command, the same command in
    docs/quickstart.md, and the pinning example in docs/usage.md.
@@ -25,7 +28,8 @@ anything is off.
 The workflow then:
 
 - checks that the tag is `vMAJOR.MINOR.PATCH`, that the tagged commit is on
-  `main`, that `CHANGELOG.md` has a section for the version, and that
+  `main`, that `CHANGELOG.md` has a section for the version and no
+  fragment is left in `changelog.d/`, and that
   `tools/check_version.py` finds that version in every place it looks;
 - runs the full self-test (unit tests, every example, the action itself);
 - checks that every reference image of that commit is published on GHCR, so
@@ -43,8 +47,9 @@ the problem, delete the tag (`git push origin :vX.Y.Z`) and tag again.
   `main` is green.
 - The README and docs/usage.md describe only inputs and options that the
   release contains: users read them on `main` but run `@v0`.
-- The `Unreleased` section of `CHANGELOG.md` lists every user-visible
-  change, including new action inputs and configuration keys.
+- `changelog.d/` has a fragment for every user-visible change, including
+  new action inputs and configuration keys (`python3 tools/changelog.py
+  preview` shows them as release notes).
 
 Still open, each Roei's decision:
 
