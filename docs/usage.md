@@ -310,7 +310,7 @@ you, pin the action by its full commit SHA instead, with the version in a
 comment:
 
 ```yaml
-      - uses: roei10101/pqassay@<full commit SHA>   # v0.1.1
+      - uses: roei10101/pqassay@<full commit SHA>   # v0.1.2
 ```
 
 Use `@v0` if you prefer to get fixes without updating the workflow.
