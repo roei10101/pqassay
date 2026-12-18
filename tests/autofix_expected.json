@@ -12,6 +12,7 @@
     "caddy-broken-curves": "verified",
     "envoy-broken-ecdh-curves": "verified",
     "go-net-http-broken-curve-preferences": "verified",
+    "go-net-http-broken-max-tls12": "verified",
     "traefik-broken-curve-preferences": "verified",
     "java-https-broken-named-groups": "verified",
     "elixir-ssl-broken-supported-groups": "verified",
@@ -378,6 +379,16 @@
         "template": "go-curve-preferences",
         "new": [
           "\t\t\tCurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.CurveP256, tls.X25519},"
+        ]
+      }
+    ],
+    "go-net-http-broken-max-tls12": [
+      {
+        "path": "examples/go-net-http-broken-max-tls12/main.go",
+        "line": 50,
+        "template": "go-max-version",
+        "new": [
+          "\t\t\tMaxVersion: tls.VersionTLS13,"
         ]
       }
     ],
