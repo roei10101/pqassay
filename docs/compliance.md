@@ -136,14 +136,16 @@ Coverage is the strongest evidence a run can give: `direct`, `partial`,
 ## Sample
 
 [`sample-compliance/compliance.md`](sample-compliance/compliance.md) and
-[`.html`](sample-compliance/compliance.html) are rendered from
-[`tests/fixtures/result-policy-cnsa-good.json`](../tests/fixtures/result-policy-cnsa-good.json),
-a server-role result shaped like `examples/policy-cnsa-good` (every check
-passing, `require-group: SecP384r1MLKEM1024`) and built with pqassay's own
-check functions, not from a live run. The self-test job `action-compliance`
-produces the real report from that example on every pull request
-(artifact `pqassay-compliance-sample`, including the PDF) and checks the key
-statuses.
+[`.html`](sample-compliance/compliance.html) are copied unchanged from a real
+CI run: the self-test job `action-compliance` on `main` at commit
+[`987d650`](https://github.com/roei10101/pqassay/commit/987d650700fd0f81176e47631957c13918b84081)
+([run 50140905620](https://github.com/roei10101/pqassay/actions/runs/50140905620)),
+which runs `examples/policy-cnsa-good` (`require-group: SecP384r1MLKEM1024`)
+with `compliance: all`. That job produces the same report, including the PDF,
+on every pull request (artifact `pqassay-compliance-sample`) and checks the
+key statuses. The unit tests use
+[`tests/fixtures/result-policy-cnsa-good.json`](../tests/fixtures/result-policy-cnsa-good.json)
+instead, so they run without Docker.
 
 ## Keeping the mapping right
 

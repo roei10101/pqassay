@@ -55,6 +55,37 @@ library picks the one each client supports. When this check fails, the
 failed fallback and peer matrix handshakes say that the certificate alone
 explains them. Servers without an ML-DSA certificate get no extra probe.
 
+### Certificate chain (application as a server)
+
+pqassay reads the certificates the server sends to a client without ML-DSA,
+which is what browsers get today (`openssl s_client -showcerts` with
+classical signature algorithms), and judges each one:
+
+| Finding | Result |
+| --- | --- |
+| A certificate in the chain has expired | fail |
+| An RSA key shorter than 2048 bits | fail |
+| A certificate signed with SHA-1 or MD5 (self-signed roots excepted) | fail |
+| A CA certificate in the chain has an ECDSA P-256 key | warn (fail with `strict: true`) |
+| The issuer the server does not send signed with `ecdsa-with-SHA256`, so it probably has a P-256 key | warn (fail with `strict: true`) |
+| A certificate is not valid yet | fail |
+| The leaf has less than 14 days or a third of its lifetime left, whichever is shorter (so short-lived certificates that renew on schedule do not warn) | warn (fail with `strict: true`) |
+
+Chrome plans to stop trusting ECDSA P-256 CA keys on 2027-03-15 and to show
+a full-page warning for sites whose chain goes through one
+([Google, "Keeping HTTPS connections safe in Chrome"](https://blog.google/security/keeping-https-connections-safe-in-chrome/)). This applies only to chains
+that end at a root in the Chrome Root Store; Chrome will not block P-256 CAs
+of locally trusted private PKIs, which is why the finding is a warning. The
+P-256 key of the leaf itself is fine. The details also list every
+certificate (key, signature algorithm, expiry) and whether any of them uses
+ML-DSA.
+
+A lone self-signed certificate, which most test setups use, is not judged
+and the check is left out of the report. Monitor mode runs the same check
+against live endpoints, which is where certificates expire. Examples:
+`nginx-cert-chain-good`, `nginx-cert-chain-weak-p256-ca` (with
+`pqassay.strict.yml`), `nginx-cert-chain-broken-expired`.
+
 ### Policy: a required post-quantum group (optional)
 
 A team whose policy needs a specific group (for example ML-KEM-1024 under a
@@ -84,8 +115,8 @@ required group passes instead of warning.
 A server that works with OpenSSL can still fail real clients: TLS stacks
 differ in the groups they implement, the key shares they send first and how
 they handle a HelloRetryRequest. One reference client is not enough to gate a
-migration ([arXiv 2609.07849](https://arxiv.org/abs/2609.07849)), so the
-server is also tested against these clients, one report row each:
+migration, so the server is also tested against these clients, one report row
+each:
 
 | Client | Version | Must get | Why it is in the matrix |
 | --- | --- | --- | --- |
@@ -514,8 +545,10 @@ Tests of pqassay itself:
   exercised on a real fork pull request yet.
 - BoringSSL has no releases; the peer is a pinned commit of its main branch.
 - ML-DSA certificates are checked in the server role only, and only for the
-  handshake signature: the reference clients do not validate certificate
-  chains. Composite (hybrid) ML-DSA certificates are not covered, because
+  handshake signature. The certificate chain check reads the chain the
+  server sends but does not validate it against a root store: it cannot tell
+  a public CA from a private one, and it does not check names or
+  revocation. Composite (hybrid) ML-DSA certificates are not covered, because
   OpenSSL 3.5 offers only `mldsa44`, `mldsa65` and `mldsa87` in TLS. Client
   certificates (mutual TLS) are not checked.
 - Not covered yet: liboqs as a peer, and ACVP vectors. Known-answer tests
