@@ -165,6 +165,14 @@
                 },
                 "description": "Client role, OpenSSL servers only: the groups in the application's first ClientHello."
               },
+              "client_hellos": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0,
+                "description": "Client role, OpenSSL servers only: how many ClientHellos the server received from the application."
+              },
               "signature": {
                 "type": [
                   "string",
