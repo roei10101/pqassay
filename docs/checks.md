@@ -24,6 +24,7 @@ Application as a server:
 | Key-share preference (warning; failure with `strict: true`) | OpenSSL 3.5 client listing `X25519` first but supporting `X25519MLKEM768` | the server still selects `X25519MLKEM768` |
 | Rejects invalid hybrid key shares (warning; failure with `strict: true`; only if interoperability passes) | hand-built ClientHellos offering only `X25519MLKEM768`: a valid share (control), an ML-KEM key with a coefficient of 4095, and a share one byte short | the server answers both invalid shares with an alert |
 | Fresh key exchange on every connection (warning; failure with `strict: true`; only if interoperability passes) | two OpenSSL 3.5 connections: the second resumes the first's session ticket and also allows resumption without a key exchange (`psk_ke`) | a resumed connection still runs a key exchange, and the server's ephemeral X25519 share differs between the connections |
+| Proxy forwarding (only with an `upstream:` section, see [Behind a reverse proxy](#behind-a-reverse-proxy-optional)) | OpenSSL 3.5 client offering only `X25519MLKEM768`, sending one HTTP/1.1 request | the proxy answers with something other than a gateway error (502, 503, 504) |
 
 When the interoperability check fails, pqassay also offers each other
 post-quantum group OpenSSL 3.5 implements (`SecP256r1MLKEM768`,
@@ -270,6 +271,45 @@ certificates, so give such a server a classical certificate too). Examples:
 `perf-good-mldsa-leaf`, `perf-broken-mldsa-chain` and
 `perf-broken-slow-handshake`.
 
+### Behind a reverse proxy (optional)
+
+When clients reach the application through nginx, HAProxy, Envoy or another
+TLS-terminating proxy, the server checks test the proxy, not the
+application. A migration can pass all of them and still break production on
+the second leg: the application now requires the hybrid group and the
+proxy's upstream TLS settings offer only classical groups, or the other way
+round. Describe both containers and pqassay runs them together:
+
+```yaml
+server:                  # the proxy that clients connect to
+  dockerfile: Dockerfile
+  port: 8443
+upstream:                # the application behind it
+  dockerfile: Dockerfile.app
+  port: 9443             # port the application listens on in its container
+  host: app              # name the proxy uses for it (default: app)
+  path: /                # HTTP path to request (default: /)
+  # startup-timeout: 30
+```
+
+The upstream container starts first, with the same restrictions as the
+application (internal network, no secrets, read-only root file system), and
+is reachable from the proxy as `host`. Every server check then runs against
+the proxy as usual, and `server.proxy-forwarding` sends `GET path` over a
+hybrid TLS 1.3 handshake through it:
+
+- **Pass**: an HTTP response that is not a gateway error. A 404 or 500 from
+  the application counts as a pass: the request got through.
+- **Fail**: 502, 503 or 504 (the proxy could not get an answer from the
+  application), no HTTP response at all, or no handshake. The report quotes
+  the proxy's log lines about its upstream, which usually name the failed
+  handshake.
+
+The request is plain HTTP/1.1, so proxies for other protocols (gRPC, raw TCP)
+are not supported yet. The check does not look at which group the proxy and
+the application agree on, only whether the request gets through. Examples:
+`proxy-good` and `proxy-broken-upstream-groups`.
+
 ### STARTTLS servers (optional)
 
 Some servers negotiate TLS inside their own protocol instead of from the
@@ -474,6 +514,22 @@ explanation for every failure, and the source lines that look like TLS group
 or SSH key exchange configuration.
 
 ## What is tested
+
+Every run starts with known-answer controls. Before the application is
+judged, each client that tests a TLS server (the OpenSSL 3.5 reference
+client, the OpenSSL 3.0 legacy client and every client of the peer matrix)
+connects to two OpenSSL 3.5 servers whose answer is known: a migrated one
+(`X25519MLKEM768 / X25519:secp256r1:secp384r1`), where hybrid-capable clients
+must get `X25519MLKEM768` and the others a classical group, and a
+classical-only one, where every client must get a classical group and the
+client that offers only `X25519MLKEM768` must fail. If any control gives
+another answer, the run stops as inconclusive (`overall: error`, the error
+starts with `inconclusive:` and lists the controls that failed) instead of
+passing or failing the application. The report lists the controls under "How
+this was tested". The servers that test the application as a client are not
+controlled yet.
+
+Tests of pqassay itself:
 
 - Unit tests for parsing real `openssl s_client` output and for each check's
   decision logic: `python3 -m unittest discover -s tests`.
