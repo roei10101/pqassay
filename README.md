@@ -71,7 +71,8 @@ A person or an AI coding agent can write the migration; the gate is the same
 
 An excerpt of a real report, from the self-test run of the
 [`broken-no-fallback`](examples/broken-no-fallback) example on
-2026-12-18 (a server that offers only `X25519MLKEM768`). Rows are shortened
+2026-12-18 (a server that offers only `X25519MLKEM768`, checked in
+[monitor mode](docs/monitoring.md), hence "endpoint"). Rows are shortened
 with `…`; nothing else was changed:
 
 > **Result: ❌ the endpoint does not pass the post-quantum checks.**
