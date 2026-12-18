@@ -7,6 +7,12 @@ section of a version as its release notes, so every release needs one.
 
 ## [Unreleased]
 
+### Changed
+
+- When a docker command times out (a stalled image build, for example), the
+  error now ends with the last 40 lines the command wrote, so it shows the
+  step that stalled. It used to say only that the command timed out.
+
 ## [0.1.3] - 2026-12-18
 
 0.1.2 was tagged but never released: the release workflow failed to start

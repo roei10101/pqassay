@@ -80,6 +80,26 @@ class ConcurrencyTest(unittest.TestCase):
                       body)
 
 
+class ExampleJobTimeoutTest(unittest.TestCase):
+    """A docker build that stalls must fail with its own error (which shows
+    the end of its build log) before the job's timeout cancels the job and
+    discards both."""
+
+    def test_example_jobs_outlast_one_stalled_build(self):
+        import sys
+        sys.path.insert(0, str(ROOT / "checks"))
+        import pqassay
+        text = (ROOT / ".github" / "workflows" / "self-test.yml").read_text()
+        start = text.index("\n  examples-group:\n") + len("\n  examples-group:\n")
+        end = re.compile(r"(?m)^  [a-z][a-z0-9-]*:$").search(text, start).start()
+        job = text[start:end]
+        minutes = int(re.search(r"(?m)^    timeout-minutes: (\d+)$", job).group(1))
+        # Images are built before any example runs, so a build can stall at
+        # most a few minutes into the job; leave room for those and for
+        # reporting the error.
+        self.assertGreaterEqual(minutes * 60, pqassay.BUILD_TIMEOUT_S + 5 * 60)
+
+
 class ReusableWorkflowPermissionsTest(unittest.TestCase):
     """A job that calls one of this repository's workflows must grant every
     permission that workflow asks for: GitHub refuses to start the whole run
