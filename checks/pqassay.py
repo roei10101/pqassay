@@ -2596,30 +2596,48 @@ SERVER_PORT = 4433
 # run_client_app's exit code for an application that was stopped because it
 # did not exit within PROBE_TIMEOUT_S.
 APP_TIMED_OUT = -1
+# Creating and starting an application container (docker's own work, not
+# the application's).
+APP_START_TIMEOUT_S = 120
 
 
 def run_client_app(network: str, app_image: str, ca_dir: Path) -> tuple[int, str]:
     """Run the application once against the reference server; (exit code, output).
 
-    The container has a name so that one that outlives its timeout can be
-    removed: stopping the docker CLI does not stop the container, which would
-    keep running and keep the probe's network in use.
+    The container is created and started first, and PROBE_TIMEOUT_S counts
+    from the moment it runs: on a busy machine docker itself can take many
+    seconds to create a container and attach it to the probe's network, and
+    that time is not the application's. The container is always removed
+    afterwards, also when the application outlives its timeout (stopping a
+    docker CLI does not stop its container).
     """
     name = f"pqassay-app-{uuid.uuid4().hex[:12]}"
+    docker("create", "--name", name, "--network", network, *_hardened_run_args(),
+           "--env", f"PQASSAY_HOST={SERVER_HOST}",
+           "--env", f"PQASSAY_PORT={SERVER_PORT}",
+           "--env", "PQASSAY_CA_FILE=/pqassay/ca.pem",
+           "--volume", f"{ca_dir}:/pqassay:ro", app_image, timeout=APP_START_TIMEOUT_S)
     try:
-        proc = docker("run", "--rm", "--name", name, "--network", network,
-                      *_hardened_run_args(),
-                      "--env", f"PQASSAY_HOST={SERVER_HOST}",
-                      "--env", f"PQASSAY_PORT={SERVER_PORT}",
-                      "--env", "PQASSAY_CA_FILE=/pqassay/ca.pem",
-                      "--volume", f"{ca_dir}:/pqassay:ro", app_image,
-                      timeout=PROBE_TIMEOUT_S, check=False)
-    except DockerTimeout as exc:
+        started = time.monotonic()
+        start = docker("start", name, timeout=APP_START_TIMEOUT_S, check=False)
+        start_s = time.monotonic() - started
+        if start.returncode != 0:
+            # For example an entrypoint that does not exist: the
+            # application's problem, reported like a failed run.
+            return start.returncode, (start.stdout + start.stderr).strip()
+        try:
+            waited = docker("wait", name, timeout=PROBE_TIMEOUT_S)
+            exit_code = int(waited.stdout.strip())
+        except DockerTimeout:
+            exit_code = APP_TIMED_OUT
+        logs = docker("logs", name, check=False)
+        output = logs.stdout + logs.stderr
+        if exit_code == APP_TIMED_OUT:
+            output = (output.rstrip() + "\n[pqassay] the application did not exit within "
+                      f"{PROBE_TIMEOUT_S}s (its container took {start_s:.1f}s to start)").strip()
+        return exit_code, output
+    finally:
         docker("rm", "--force", name, timeout=30, check=False)
-        output = exc.output
-        note = f"[pqassay] the application did not exit within {PROBE_TIMEOUT_S}s"
-        return APP_TIMED_OUT, (output + "\n" + note).strip()
-    return proc.returncode, proc.stdout + proc.stderr
 
 
 def run_client_probe(peer_image: str, peer: str, server_args: list[str],
