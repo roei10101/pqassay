@@ -325,7 +325,7 @@ class ImageBumpTest(unittest.TestCase):
     def test_debian_trixie(self):
         f = image_bump.debian_trixie
         self.assertEqual(f("ruby", "4.0-slim-bookworm"), "4.0-slim-trixie")
-        self.assertEqual(f("node", "24-bookworm-slim"), "24-trixie-slim")
+        self.assertEqual(f("python", "3.15-slim-bookworm"), "3.15-slim-trixie")
         self.assertIsNone(f("php", "8.5-apache"))
         self.assertIsNone(f("x", "notbookwormish"))
         # OpenResty bundles its own OpenSSL; trixie would change nothing.
@@ -344,6 +344,58 @@ class ImageBumpTest(unittest.TestCase):
         # A build stage's JDK is left alone: only the final stage runs.
         self.assertIsNone(f("maven", "3.10.3-eclipse-temurin-21", False))
         self.assertIsNone(f("maven", "3.10.3-eclipse-temurin-27"))
+
+    def test_otp_29(self):
+        f = image_bump.otp_29
+        self.assertEqual(f("elixir", "1.20-otp-28-slim"), "1.20-otp-29-slim")
+        self.assertEqual(f("elixir", "1.20-otp-28.5-alpine"), "1.20-otp-29-alpine")
+        self.assertEqual(f("erlang", "28.5-slim"), "29-slim")
+        self.assertEqual(f("erlang", "27"), "29")
+        self.assertIsNone(f("elixir", "1.20-otp-29-slim"))
+        self.assertIsNone(f("erlang", "29.1"))
+        self.assertIsNone(f("erlang", "latest"))
+
+    def test_envoy_1_40(self):
+        f = image_bump.envoy_1_40
+        self.assertEqual(f("envoy", "v1.39.6"), "v1.40-latest")
+        self.assertEqual(f("envoy", "distroless-v1.39-latest"), "distroless-v1.40-latest")
+        self.assertEqual(f("envoy", "contrib-v1.38.2"), "contrib-v1.40-latest")
+        self.assertIsNone(f("envoy", "v1.40.2"))
+        self.assertIsNone(f("envoy", "dev-0123abc"))
+        self.assertIsNone(f("nginx", "v1.39.6"))
+
+    def test_dotnet_resolute(self):
+        f = image_bump.dotnet_resolute
+        self.assertEqual(f("aspnet", "10.0"), "10.0-resolute")
+        self.assertEqual(f("aspnet", "10.0.1-noble-chiseled"), "10.0-resolute-chiseled")
+        self.assertEqual(f("runtime-deps", "10.0-azurelinux3.0"), "10.0-resolute")
+        self.assertEqual(f("sdk", "10.0"), "10.0-resolute")
+        self.assertIsNone(f("sdk", "10.0", False))  # build stage
+        self.assertIsNone(f("aspnet", "10.0-alpine3.22"))
+        self.assertIsNone(f("aspnet", "10.0-resolute"))
+        self.assertIsNone(f("aspnet", "9.0"))
+        self.assertIsNone(f("runtime-deps", "10.0-azurelinux3.0-chiseled"))
+
+    def test_deno_latest(self):
+        f = image_bump.deno_latest
+        self.assertEqual(f("deno", "2.4.1"), "latest")
+        self.assertEqual(f("deno", "alpine-2.4.1"), "alpine")
+        self.assertEqual(f("deno", "distroless-2.0.6"), "distroless")
+        self.assertIsNone(f("deno", "2.4.2"))
+        self.assertIsNone(f("deno", "latest"))
+        self.assertIsNone(f("node", "2.4.1"))
+
+    def test_node_lts(self):
+        f = image_bump.node_lts
+        self.assertEqual(f("node", "20-bookworm-slim"), "24-bookworm-slim")
+        self.assertEqual(f("node", "18.20.4-alpine3.20"), "24-alpine")
+        self.assertEqual(f("node", "20"), "24")
+        self.assertIsNone(f("node", "22-slim"))
+        self.assertIsNone(f("node", "lts-iron"))
+        # Node bundles OpenSSL: a newer Debian under it changes nothing.
+        self.assertIsNone(image_bump.debian_trixie("node", "24-bookworm-slim"))
+        [(_, template, new, _, _)] = image_bump.find_upgrades(["FROM node:20-bookworm-slim"])
+        self.assertEqual((template, new), ("image-node-lts", "FROM node:24-bookworm-slim"))
 
     def test_image_digest_is_the_hash_of_the_manifest_bytes(self):
         raw = b'{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json"}'
