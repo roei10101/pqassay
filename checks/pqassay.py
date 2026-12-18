@@ -3759,8 +3759,11 @@ def render_markdown(result: dict) -> str:
          "outside network access and no secrets."),
         "- The downgrade checks look at which key exchange honest peers end up with. "
         "They do not simulate an active attacker on the network.",
-        "- ML-DSA: only the server's handshake signature is checked, not certificate "
-        "chains or client certificates.",
+        "- Certificates: the chain the server sends to a client without ML-DSA is "
+        "checked (expiry, weak keys and signatures, ECDSA P-256 CA keys), unless it is a "
+        "single self-signed certificate. For ML-DSA, only the server's handshake "
+        "signature is checked; ML-DSA certificate chains and client certificates are "
+        "not validated.",
     ]
     if "kat_vectors" not in env:
         out.append("- Known-answer tests of ML-KEM and X25519 run only when pqassay.yml "
