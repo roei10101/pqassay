@@ -238,6 +238,19 @@ class EvaluateTest(unittest.TestCase):
                             probe={"signature": "mldsa87"})
         self.assertEqual(evaluate(signed)["cnsa2.mldsa87"]["status"], compliance.PARTIAL)
 
+    def test_profile_is_a_run_fact(self):
+        result = dict(CNSA_RESULT, profile="cnsa2")
+        report = compliance.evaluate(result, MAPPING, ["cnsa2"], True)
+        self.assertEqual(report["run_profile"], "cnsa2")
+        text = compliance.render_markdown(report, RUN)
+        self.assertIn("| Profile | profile: cnsa2 in pqassay.yml;", text)
+        hostile = compliance.evaluate(dict(CNSA_RESULT, profile="<b>x|y</b>"), MAPPING,
+                                      ["cnsa2"], True)
+        self.assertEqual(hostile["run_profile"], "bxyb")
+        plain = compliance.evaluate(CNSA_RESULT, MAPPING, ["cnsa2"], True)
+        self.assertNotIn("run_profile", plain)
+        self.assertNotIn("| Profile |", compliance.render_markdown(plain, RUN))
+
     def test_no_cbom_no_inventory_evidence(self):
         self.assertEqual(evaluate(CNSA_RESULT, cbom=False)["omb.cbom"]["status"],
                          compliance.NOT_SHOWN)

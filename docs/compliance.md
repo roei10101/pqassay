@@ -72,16 +72,21 @@ lists each requirement with a citation and its evidence:
   protocol, cipher suite, handshake signature). For example, ML-DSA-87 is
   evidenced only when the server actually signed with it.
 - `artifact`: a file of the evidence pack (the CBOM).
-- `context`: results shown next to the requirement, never a verdict.
+- `context`: results shown next to the requirement, never a verdict. A
+  requirement that also has other evidence stays "Not shown" when a run
+  produced only its context, such as the certificate chain check next to
+  the ML-DSA signature requirements.
 
 `direct` evidence makes a requirement "Evidenced", `partial` evidence only
 "Partly evidenced". Mappings that need interpretation say why in their note.
 Two that matter:
 
 - **CNSA 2.0 needs ML-KEM-1024.** `X25519MLKEM768` (ML-KEM-768, category 3)
-  does not meet it. Set `require-group: MLKEM1024` for direct evidence;
-  `SecP384r1MLKEM1024` counts only as partial, because the CNSA 2.0 FAQ does
-  not require hybrids and the CNSA TLS profile names only ML-KEM-1024.
+  does not meet it. Set `profile: cnsa2` (or `require-group: MLKEM1024`)
+  for direct evidence; `SecP384r1MLKEM1024` counts only as partial, because
+  the CNSA 2.0 FAQ does not require hybrids and the CNSA TLS profile names
+  only ML-KEM-1024. The report lists the run's profile with the other facts
+  about the run.
 - **Exclusive CNSA 2.0 (2033) is not covered.** The classic fallback checks
   require that clients without post-quantum support still connect, which an
   exclusive CNSA 2.0 server must refuse.

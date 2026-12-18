@@ -255,6 +255,7 @@ def evaluate(result: dict, mapping: dict, frameworks: list[str], has_cbom: bool)
         "mapping_verified": mapping["verified"],
         "run_overall": result.get("overall", "error"),
         "run_scope": result.get("scope", ""),
+        **({"run_profile": _safe(result["profile"])} if result.get("profile") else {}),
         "frameworks": out_frameworks,
         "documents": docs,
         "statuses": STATUS_LABELS,
@@ -270,11 +271,21 @@ def _cell(text: object) -> str:
     return re.sub(r"\s+", " ", str(text)).replace("|", "\\|").strip()
 
 
+def _profile_fact(report: dict) -> str | None:
+    """The pqassay.yml "profile" of the run, or None without one."""
+    profile = report.get("run_profile")
+    if not profile:
+        return None
+    return (f"profile: {profile} in pqassay.yml; the policy group checks show the key "
+            "establishment it required")
+
+
 def _run_facts(report: dict, run: dict) -> list[tuple[str, str]]:
     overall = {"pass": "All required checks passed", "fail": "At least one check failed",
                "error": "The checks could not run; nothing was verified"}
     facts = [("Run result", overall.get(report["run_overall"], report["run_overall"])),
              ("Scope", report["run_scope"]),
+             ("Profile", _profile_fact(report)),
              ("Repository", run.get("repository")), ("Commit", run.get("commit")),
              ("Ref", run.get("ref")), ("Workflow run", run.get("run_url")),
              ("Generated (UTC)", run.get("generated_at")),
