@@ -337,6 +337,14 @@ probes and the handshake time budget are left out, because those clients
 speak TLS from the first byte; the report's scope says so. Only protocols
 pqassay has tested against a real server are accepted.
 
+When no handshake gets past the upgrade (the client never sends a
+ClientHello), the run ends with an error instead of failed checks, because
+nothing was learnt about TLS. The message says why where it can: PostgreSQL
+answers the `SSLRequest` with "N" when `ssl` is off, and MySQL and MariaDB
+end the connection before TLS when the client's address matches no account
+("Host ... is not allowed to connect"), so a test server needs an account for
+any host (`'%'`).
+
 PostgreSQL 18 takes a group list in `ssl_groups`, with OpenSSL's tuple
 syntax: `ssl_groups = 'X25519MLKEM768 / X25519:P-256'`. Before 18, the
 setting was `ssl_ecdh_curve` and took a single curve, so a PostgreSQL 17
