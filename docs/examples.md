@@ -58,6 +58,15 @@ the setting that most often undoes the migration:
 | `openresty-good` | OpenResty 1.31 (`content_by_lua_block`), no `ssl_ecdh_curve`: OpenResty bundles its own OpenSSL (3.5.10 here; 3.5.4 in 1.27.1.2-9), whatever the distribution | all pass |
 | `openresty-broken-ecdh-curve` | `ssl_ecdh_curve X25519:prime256v1:secp384r1` | interop and downgrade fail |
 
+A reverse proxy in front of the application (`upstream:` in pqassay.yml):
+nginx terminates TLS for clients and forwards each request over TLS to an
+application that was migrated to accept only `X25519MLKEM768`:
+
+| Example | Proxy's upstream TLS setting | Expected |
+| --- | --- | --- |
+| `proxy-good` | none: OpenSSL 3.5 defaults offer `X25519MLKEM768` upstream | all pass |
+| `proxy-broken-upstream-groups` | `proxy_ssl_conf_command Groups X25519:P-256` | every check of the proxy itself passes; proxy forwarding fails with 502 Bad Gateway |
+
 PostgreSQL 18 (official `postgres:18` image, Debian trixie, OpenSSL 3.5),
 reached over STARTTLS (`starttls: postgres`):
 
