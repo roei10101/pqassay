@@ -355,6 +355,36 @@ class ImageBumpTest(unittest.TestCase):
         self.assertIsNone(f("erlang", "29.1"))
         self.assertIsNone(f("erlang", "latest"))
 
+    def test_envoy_1_40(self):
+        f = image_bump.envoy_1_40
+        self.assertEqual(f("envoy", "v1.39.6"), "v1.40-latest")
+        self.assertEqual(f("envoy", "distroless-v1.39-latest"), "distroless-v1.40-latest")
+        self.assertEqual(f("envoy", "contrib-v1.38.2"), "contrib-v1.40-latest")
+        self.assertIsNone(f("envoy", "v1.40.2"))
+        self.assertIsNone(f("envoy", "dev-0123abc"))
+        self.assertIsNone(f("nginx", "v1.39.6"))
+
+    def test_dotnet_resolute(self):
+        f = image_bump.dotnet_resolute
+        self.assertEqual(f("aspnet", "10.0"), "10.0-resolute")
+        self.assertEqual(f("aspnet", "10.0.1-noble-chiseled"), "10.0-resolute-chiseled")
+        self.assertEqual(f("runtime-deps", "10.0-azurelinux3.0"), "10.0-resolute")
+        self.assertEqual(f("sdk", "10.0"), "10.0-resolute")
+        self.assertIsNone(f("sdk", "10.0", False))  # build stage
+        self.assertIsNone(f("aspnet", "10.0-alpine3.22"))
+        self.assertIsNone(f("aspnet", "10.0-resolute"))
+        self.assertIsNone(f("aspnet", "9.0"))
+        self.assertIsNone(f("runtime-deps", "10.0-azurelinux3.0-chiseled"))
+
+    def test_deno_latest(self):
+        f = image_bump.deno_latest
+        self.assertEqual(f("deno", "2.4.1"), "latest")
+        self.assertEqual(f("deno", "alpine-2.4.1"), "alpine")
+        self.assertEqual(f("deno", "distroless-2.0.6"), "distroless")
+        self.assertIsNone(f("deno", "2.4.2"))
+        self.assertIsNone(f("deno", "latest"))
+        self.assertIsNone(f("node", "2.4.1"))
+
     def test_image_digest_is_the_hash_of_the_manifest_bytes(self):
         raw = b'{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json"}'
         done = mock.Mock(returncode=0, stdout=raw)

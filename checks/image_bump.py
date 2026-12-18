@@ -123,6 +123,61 @@ def otp_29(name: str, tag: str, final: bool = True) -> str | None:
     return None
 
 
+# First Envoy minor release whose default ecdh_curves include X25519MLKEM768.
+ENVOY_HYBRID_MINOR = 40
+
+
+def envoy_1_40(name: str, tag: str, final: bool = True) -> str | None:
+    """envoyproxy/envoy before 1.40 ("v1.39.6", "distroless-v1.39-latest",
+    "contrib-v1.38.2") -> the 1.40 release line of the same flavour."""
+    if name != "envoy":
+        return None
+    m = re.match(r"^(?P<flavour>(?:[a-z]+-)*)v1\.(?P<minor>\d+)(?:\.\d+|-latest)$", tag)
+    if not m or int(m.group("minor")) >= ENVOY_HYBRID_MINOR:
+        return None
+    return f"{m.group('flavour')}v1.{ENVOY_HYBRID_MINOR}-latest"
+
+
+DOTNET_RUNTIME_IMAGES = {"aspnet", "runtime", "runtime-deps"}
+DOTNET_TAG_RE = re.compile(
+    r"^(?P<version>10\.0(?:\.\d+)?)"
+    r"(?:-(?P<os>noble|jammy|bookworm-slim|trixie-slim|azurelinux3\.0))?"
+    r"(?P<chiseled>-chiseled(?:-extra)?)?$")
+
+
+def dotnet_resolute(name: str, tag: str, final: bool = True) -> str | None:
+    """.NET on Linux uses the system OpenSSL. The 10.0 runtime images
+    default to Ubuntu 24.04 (OpenSSL 3.0); the -resolute tags are Ubuntu
+    26.04 (OpenSSL 3.5). Older .NET versions have no resolute images,
+    Alpine tags are left alone (their packages differ, and Alpine 3.22+
+    already ships OpenSSL 3.5), and so is the SDK image unless it is the
+    final stage."""
+    if name not in DOTNET_RUNTIME_IMAGES and not (name == "sdk" and final):
+        return None
+    m = DOTNET_TAG_RE.match(tag)
+    if not m:
+        return None
+    if m.group("chiseled") and m.group("os") not in (None, "noble", "jammy"):
+        return None  # chiseled images exist only for Ubuntu
+    return "10.0-resolute" + (m.group("chiseled") or "")
+
+
+# First Deno release whose TLS (rustls) offers X25519MLKEM768.
+DENO_HYBRID = (2, 4, 2)
+
+
+def deno_latest(name: str, tag: str, final: bool = True) -> str | None:
+    """denoland/deno before 2.4.2 -> the current release of the same
+    flavour ("2.4.1" -> "latest", "alpine-2.4.1" -> "alpine"). Deno has no
+    setting for the key exchange groups, so only an upgrade helps."""
+    if name != "deno":
+        return None
+    m = re.match(r"^(?:(?P<flavour>[a-z]+)-)?(?P<version>\d+\.\d+\.\d+)$", tag)
+    if not m or tuple(int(p) for p in m.group("version").split(".")) >= DENO_HYBRID:
+        return None
+    return m.group("flavour") or "latest"
+
+
 @dataclass(frozen=True)
 class Upgrade:
     upgrade: Callable[[str, str, bool], "str | None"]
@@ -145,6 +200,22 @@ UPGRADES: dict[str, Upgrade] = {
         "Erlang/OTP 28 implements x25519mlkem768 but lists it last among its default groups, "
         "so a client that also offers X25519 gets X25519, and earlier releases lack it. OTP "
         "29 prefers the hybrid group. This moves the image to OTP 29."),
+    "image-envoy-1.40": Upgrade(
+        envoy_1_40,
+        "Envoy before 1.40 defaults to X25519 and P-256 only, although its BoringSSL "
+        "implements X25519MLKEM768; 1.40 adds the hybrid group to the defaults. This moves "
+        "the image to the latest 1.40 release. Check the Envoy release notes for other "
+        "changes between the two versions."),
+    "image-dotnet-resolute": Upgrade(
+        dotnet_resolute,
+        ".NET on Linux uses the system OpenSSL. The default .NET 10 images are Ubuntu 24.04 "
+        "(OpenSSL 3.0, no post-quantum groups); the -resolute images are Ubuntu 26.04 with "
+        "OpenSSL 3.5, which offers X25519MLKEM768 by default."),
+    "image-deno-latest": Upgrade(
+        deno_latest,
+        "Deno before 2.4.2 offers no post-quantum key exchange and has no setting for it. "
+        "This moves the image to the current Deno release of the same flavour, pinned to its "
+        "digest; check the Deno release notes for other changes."),
 }
 
 

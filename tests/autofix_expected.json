@@ -17,7 +17,7 @@
     "broken-no-fallback": "verified",
     "policy-broken-tuple-order": "verified",
     "broken-tls12-only": "none",
-    "envoy-broken-1.39": "none",
+    "envoy-broken-1.39": "verified",
     "client-broken-no-fallback": "verified",
     "node-tls-client-broken-ecdh-curve": "verified",
     "client-policy-broken-not-preferred": "verified",
@@ -29,7 +29,9 @@
     "php-apache-broken-bookworm": "verified",
     "ruby-puma-broken-bookworm": "verified",
     "kotlin-spring-boot-broken-java21": "verified",
-    "elixir-ssl-broken-otp28": "verified"
+    "elixir-ssl-broken-otp28": "verified",
+    "dotnet-kestrel-broken-default-tag": "verified",
+    "deno-broken-2.4.1": "verified"
   },
   "changes": {
     "baseline": [
@@ -450,6 +452,16 @@
         ]
       }
     ],
+    "envoy-broken-1.39": [
+      {
+        "path": "examples/envoy-broken-1.39/Dockerfile",
+        "line": 6,
+        "template": "image-envoy-1.40",
+        "new": [
+          "FROM mirror.gcr.io/envoyproxy/envoy:v1.40-latest@sha256:<new digest>"
+        ]
+      }
+    ],
     "envoy-broken-ecdh-curves": [
       {
         "path": "examples/envoy-broken-ecdh-curves/envoy.yaml",
@@ -554,6 +566,16 @@
         ]
       }
     ],
+    "deno-broken-2.4.1": [
+      {
+        "path": "examples/deno-broken-2.4.1/Dockerfile",
+        "line": 13,
+        "template": "image-deno-latest",
+        "new": [
+          "FROM mirror.gcr.io/denoland/deno:latest@sha256:<new digest>"
+        ]
+      }
+    ],
     "bun-broken-ecdh-curve": [
       {
         "path": "examples/bun-broken-ecdh-curve/server.mjs",
@@ -627,6 +649,26 @@
         "template": "openssl-source-group-list",
         "new": [
           "#define RETRY_GROUPS \"X25519MLKEM768 / X25519:P-256\""
+        ]
+      }
+    ],
+    "dotnet-client-broken-default-tag": [
+      {
+        "path": "examples/dotnet-client-broken-default-tag/Dockerfile",
+        "line": 9,
+        "template": "image-dotnet-resolute",
+        "new": [
+          "FROM mcr.microsoft.com/dotnet/runtime:10.0-resolute@sha256:<new digest>"
+        ]
+      }
+    ],
+    "dotnet-kestrel-broken-default-tag": [
+      {
+        "path": "examples/dotnet-kestrel-broken-default-tag/Dockerfile",
+        "line": 14,
+        "template": "image-dotnet-resolute",
+        "new": [
+          "FROM mcr.microsoft.com/dotnet/aspnet:10.0-resolute@sha256:<new digest>"
         ]
       }
     ]
