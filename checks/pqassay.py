@@ -636,7 +636,12 @@ TIMEOUT_TAIL_LINES = 40
 
 
 class DockerTimeout(InfraError):
-    """A docker command ran past its timeout."""
+    """A docker command ran past its timeout. output is the end of what it
+    wrote until then (see TIMEOUT_TAIL_LINES)."""
+
+    def __init__(self, message: str, output: str = "") -> None:
+        super().__init__(message)
+        self.output = output
 
 
 # Named containers and networks this process created and has not removed
@@ -687,7 +692,7 @@ def docker(*args: str, timeout: float | None = None, check: bool = True,
         tail = _partial_output_tail(exc)
         if tail:
             message += "\nlast output before the timeout:\n" + tail
-        raise DockerTimeout(message) from exc
+        raise DockerTimeout(message, tail) from exc
     if check and proc.returncode != 0:
         tail = (proc.stderr + proc.stdout).strip().splitlines()[-60:]
         raise InfraError(f"docker {args[0]} failed:\n" + "\n".join(tail))
@@ -924,6 +929,9 @@ class Probe:
     # Client role, OpenSSL servers only: the groups in the application's first
     # ClientHello (supported_groups), in its order of preference.
     offered_groups: list[str] = field(default_factory=list)
+    # Client role, OpenSSL servers only: how many ClientHellos the server
+    # received from the application (None: not counted).
+    client_hellos: int | None = None
     # Server role, OpenSSL clients only: the server's handshake signature as
     # s_client reports it, e.g. "mldsa65" or "ecdsa_secp256r1_sha256".
     signature: str | None = None
@@ -1148,6 +1156,7 @@ def fill_client_probe(probe: Probe, trace: str, app_exit: int, app_output: str) 
     probe.app_exit = app_exit
     probe.app_output = "\n".join(app_output.strip().splitlines()[-25:])
     handshakes = parse_server_trace(trace)
+    probe.client_hellos = len(handshakes)
     if handshakes:
         probe.offered_groups = handshakes[0]["offered"]
     completed = [h for h in handshakes if h["completed"]]
@@ -2034,6 +2043,16 @@ def _client_outcome(p: Probe) -> tuple[str, str, str] | None:
                 "The reference server never received the client's Finished message, so the "
                 "application's success cannot be confirmed. pqassay does not trust an exit code "
                 "alone.")
+    if p.client_hellos == 0:
+        if p.app_exit == APP_TIMED_OUT:
+            ended = f"was stopped after {PROBE_TIMEOUT_S}s"
+        else:
+            ended = f"exited with code {p.app_exit}"
+        return ("fail", "The application did not start a TLS handshake with the reference server.",
+                f"The application {ended}, and the reference server ({p.peer_desc}) received no "
+                "ClientHello from it, so this check could not see which groups it offers. "
+                f"It must connect to $PQASSAY_HOST:$PQASSAY_PORT ({SERVER_HOST}:{SERVER_PORT}) "
+                "once. Its output is below.")
     return None
 
 
@@ -2344,17 +2363,32 @@ def wait_for_listening_server(name: str) -> None:
 SERVER_PORT = 4433
 
 
+# run_client_app's exit code for an application that was stopped because it
+# did not exit within PROBE_TIMEOUT_S.
+APP_TIMED_OUT = -1
+
+
 def run_client_app(network: str, app_image: str, ca_dir: Path) -> tuple[int, str]:
-    """Run the application once against the reference server; (exit code, output)."""
+    """Run the application once against the reference server; (exit code, output).
+
+    The container has a name so that one that outlives its timeout can be
+    removed: stopping the docker CLI does not stop the container, which would
+    keep running and keep the probe's network in use.
+    """
+    name = f"pqassay-app-{uuid.uuid4().hex[:12]}"
     try:
-        proc = docker("run", "--rm", "--network", network, *_hardened_run_args(),
+        proc = docker("run", "--rm", "--name", name, "--network", network,
+                      *_hardened_run_args(),
                       "--env", f"PQASSAY_HOST={SERVER_HOST}",
                       "--env", f"PQASSAY_PORT={SERVER_PORT}",
                       "--env", "PQASSAY_CA_FILE=/pqassay/ca.pem",
                       "--volume", f"{ca_dir}:/pqassay:ro", app_image,
                       timeout=PROBE_TIMEOUT_S, check=False)
-    except InfraError:
-        return -1, f"the application did not exit within {PROBE_TIMEOUT_S}s"
+    except DockerTimeout as exc:
+        docker("rm", "--force", name, timeout=30, check=False)
+        output = exc.output
+        note = f"[pqassay] the application did not exit within {PROBE_TIMEOUT_S}s"
+        return APP_TIMED_OUT, (output + "\n" + note).strip()
     return proc.returncode, proc.stdout + proc.stderr
 
 
