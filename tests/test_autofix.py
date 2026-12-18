@@ -26,21 +26,12 @@ import suggest  # noqa: E402
 import fork_comment  # noqa: E402
 import cargo_bump  # noqa: E402
 
+sys.path.insert(0, str(ROOT / "tests"))
+from update_autofix_expected import example_config, failed_result, changes_for  # noqa: E402
+
 EXPECTED = json.loads((ROOT / "tests" / "autofix_expected.json").read_text())
 EXAMPLES = {k: v for k, v in json.loads((ROOT / "tests" / "expected.json").read_text()).items()
             if not k.startswith("_")}
-
-
-def failed_result(checks: dict) -> dict:
-    """A result with these check statuses; the role is the id's prefix."""
-    return {"overall": "fail" if "fail" in checks.values() else "pass",
-            "checks": [{"id": cid, "status": status, "probe": {"role": cid.split(".")[0]}}
-                       for cid, status in checks.items()]}
-
-
-def example_config(key: str) -> "pqassay.Config":
-    example, _, name = key.partition("/")
-    return pqassay.load_config(Path("examples") / example / (name or "pqassay.yml"))
 
 
 class InRepo(unittest.TestCase):
@@ -61,11 +52,32 @@ class ExampleChangesTest(InRepo):
             if want["exit"] != 1:
                 continue
             with self.subTest(example=key):
-                changes = autofix.find_changes(example_config(key),
-                                               failed_result(want["checks"]))
-                got = [{"path": c.path, "line": c.start_line, "template": c.template,
-                        "new": c.new} for c in changes]
-                self.assertEqual(got, EXPECTED["changes"].get(key, []))
+                self.assertEqual(
+                    changes_for(key, want["checks"]), EXPECTED["changes"].get(key, []),
+                    "tests/autofix_expected.json does not match the fix pqassay proposes "
+                    "for this example; run python3 tests/update_autofix_expected.py "
+                    "and review the diff")
+
+    def test_update_script_leaves_the_file_unchanged(self):
+        # The committed file is exactly what the regeneration script writes,
+        # so running it after adding an example shows only the new entries.
+        import update_autofix_expected
+        with mock.patch("sys.stdout"):
+            self.assertEqual(update_autofix_expected.main(["--check"]), 0)
+
+    def test_update_script_check_and_write(self):
+        import update_autofix_expected as tool
+        stale = json.loads(tool.EXPECTED_FILE.read_text())
+        removed = next(iter(stale["changes"]))
+        del stale["changes"][removed]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "autofix_expected.json"
+            path.write_text(tool.render(stale))
+            with mock.patch.object(tool, "EXPECTED_FILE", path), mock.patch("sys.stdout"):
+                self.assertEqual(tool.main(["--check"]), 1)
+                self.assertNotIn(removed, json.loads(path.read_text())["changes"])
+                self.assertEqual(tool.main([]), 0)
+                self.assertEqual(json.loads(path.read_text()), EXPECTED)
 
     def test_every_template_has_a_verified_example(self):
         verified_templates = set()
