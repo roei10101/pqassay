@@ -1511,6 +1511,65 @@ class ToolVersionTest(unittest.TestCase):
                 self.assertEqual(pqassay.tool_version(), want, path)
 
 
+class StartTlsTest(unittest.TestCase):
+    """pqassay.yml server "starttls" (examples/postgres-*)."""
+
+    config = StartupTimeoutTest.config
+    error = StartupTimeoutTest.error
+
+    def test_config(self):
+        self.assertIsNone(self.config("version: 0\nserver:\n  port: 1\n").server.starttls)
+        cfg = self.config("version: 0\nserver:\n  port: 5432\n  starttls: postgres\n")
+        self.assertEqual(cfg.server.starttls, "postgres")
+        self.assertIn("must be one of postgres",
+                      self.error("version: 0\nserver:\n  port: 25\n  starttls: smtp\n"))
+        self.assertIn("cannot be combined with 'starttls'",
+                      self.error("version: 0\nserver:\n  port: 1\n  starttls: postgres\n"
+                                 "  max-handshake-ms: 5\n"))
+        self.assertIn("unknown keys in 'client'",
+                      self.error("version: 0\nclient:\n  starttls: postgres\n"))
+
+    def test_peer_images_are_not_needed(self):
+        cfg = self.config("version: 0\nserver:\n  port: 5432\n  starttls: postgres\n")
+        self.assertEqual(pqassay.required_reference_images(cfg), ["reference", "legacy"])
+        cfg = self.config("version: 0\nserver:\n  port: 1\n")
+        self.assertIn("go-tls", pqassay.required_reference_images(cfg))
+
+    def test_every_probe_upgrades_first_and_tls_only_peers_are_left_out(self):
+        from unittest import mock
+        cfg = self.config("version: 0\nserver:\n  port: 5432\n  starttls: postgres\n"
+                          "  require-group: SecP384r1MLKEM1024\n")
+        calls = []
+
+        def fake_probe(network, image, peer, host, port, args):
+            calls.append(args)
+            return probe_from_fixture("s_client-3.5-hybrid-ok.txt", peer, args)
+
+        def fake_session(network, image, host, port, starttls=None):
+            calls.append(["session", starttls])
+            return probe_from_fixture("s_client-3.5-hybrid-ok.txt"), [{}, {}]
+
+        def must_not_run(*args, **kwargs):
+            raise AssertionError("a TLS-only probe ran over STARTTLS")
+
+        with mock.patch.object(pqassay, "run_probe", fake_probe), \
+                mock.patch.object(pqassay, "run_session_probe", fake_session), \
+                mock.patch.object(pqassay, "check_session_keys",
+                                  lambda *a: pqassay.CheckResult("server.session-keys", "", "pass",
+                                                                 "", "", {})), \
+                mock.patch.object(pqassay, "run_peer_probe", must_not_run), \
+                mock.patch.object(pqassay, "run_hybrid_share_probes", must_not_run):
+            checks = pqassay.probe_tls_server("net", "app", 5432, cfg.server, "ref", "legacy",
+                                              strict=False)
+        probes = [c for c in calls if c[0] != "session"]
+        self.assertEqual(len(probes), 6)
+        for args in probes:
+            self.assertEqual(args[:2], ["-starttls", "postgres"], args)
+        self.assertIn(["session", "postgres"], calls)
+        self.assertFalse([c.id for c in checks
+                          if ".peer." in c.id or c.id == "server.hybrid-share-validation"])
+
+
 class PerformanceBudgetTest(unittest.TestCase):
     """pqassay.yml max-handshake-bytes / max-handshake-ms and server.performance."""
 
