@@ -45,6 +45,69 @@ Three ways to check a migration, and what each one sees:
 A person or an AI coding agent can write the migration; the gate is the same
 ([how to gate agent pull requests](docs/ai-agents.md)).
 
+## What a report looks like
+
+An excerpt of a real report, from the self-test run of the
+[`broken-no-fallback`](examples/broken-no-fallback) example on
+2026-12-18 (a server that offers only `X25519MLKEM768`). Rows are shortened
+with `…`; nothing else was changed:
+
+> **Result: ❌ the endpoint does not pass the post-quantum checks.**
+>
+> | Check | Result | Parameters | What happened |
+> | --- | --- | --- | --- |
+> | Server: Interoperability with OpenSSL 3.5 (hybrid only) | ✅ Pass | ML-KEM-768 (NIST category 3) | TLS 1.3 handshake completed with X25519MLKEM768. |
+> | Server: Classic fallback for a client without PQC (OpenSSL 3.0) | ❌ Fail | - | A client without post-quantum support cannot connect. |
+> | Server: No downgrade when both sides support the hybrid group | ✅ Pass | ML-KEM-768 (NIST category 3) | Default OpenSSL 3.5 client negotiated X25519MLKEM768. |
+> | … | | | |
+> | Server: Go crypto/tls client without PQC (GODEBUG=tlsmlkem=0) | ❌ Fail | - | Cannot connect with a client without post-quantum support. |
+> | Server: rustls client without PQC (X25519, P-256, P-384) | ❌ Fail | - | Cannot connect with a client without post-quantum support. |
+> | Server: Java 21 LTS client (no PQC) | ❌ Fail | - | Cannot connect with a client without post-quantum support. |
+> | Server: BoringSSL client, default settings (as in Chrome) | ✅ Pass | ML-KEM-768 (NIST category 3) | TLS 1.3 with X25519MLKEM768. |
+> | … | | | |
+>
+> **❌ Fail: Server: Classic fallback for a client without PQC (OpenSSL 3.0)**
+>
+> An OpenSSL 3.0 client, which supports only classical key exchange, could
+> not complete a handshake. Clients that have not migrated yet are locked
+> out. Keep a classical group (for example X25519) available after
+> X25519MLKEM768, e.g. the OpenSSL group list "X25519MLKEM768 / X25519:P-256".
+
+Every failure also gets the reference peer's exact errors, the configuration
+lines that look responsible (also marked in the pull request's "Files
+changed" view), how the run was tested (peer versions and image digests) and
+the command that reproduces it on your machine. When pqassay finds a fix
+that makes the run pass, the report adds it as a patch and the pull request
+gets it as a one-click suggested change.
+
+## How it works
+
+```mermaid
+flowchart LR
+    PR["Pull request"] --> B["Build the app image<br/>(PR code is only a<br/>docker build context)"]
+    B --> C["Known-answer controls:<br/>every client is checked<br/>against servers with a<br/>known answer"]
+    C --> M["Handshakes in an isolated<br/>network: OpenSSL 3.5 / 4.1 / 3.0,<br/>Go, rustls, Java, BoringSSL,<br/>OpenSSH, Dropbear, PuTTY, libssh"]
+    M --> V{"Pass?"}
+    V -- yes --> R["Report comment,<br/>CBOM, SARIF,<br/>evidence pack"]
+    V -- no --> F["Rewrite the responsible<br/>setting, rebuild,<br/>run every check again"]
+    F --> R
+```
+
+1. **Build.** The application is built from the pull request with its own
+   Dockerfile. In the recommended secure mode the workflow and `pqassay.yml`
+   come from the base branch, so a pull request cannot switch the gate off.
+2. **Control** *(unreleased)*. Before the application is judged, every
+   client pqassay uses connects to two reference servers whose answer is
+   known. A wrong answer makes the run inconclusive instead of passing or
+   failing your code.
+3. **Probe.** Reference clients connect to your server (or reference servers
+   wait for your client) with and without post-quantum support, with
+   different group orders, and with deliberately invalid hybrid key shares.
+4. **Explain and fix.** Each failure is explained in plain language. pqassay
+   then looks for the setting that causes it, changes it in a copy of the
+   code, rebuilds and runs every check again. Only a change that makes the
+   run pass, with no check getting worse, is offered. pqassay never commits.
+
 ## What it checks
 
 | Role of your application | Checks | Peers |
