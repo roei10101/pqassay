@@ -305,6 +305,60 @@ jobs:
           echo "$alerts" | head -c 2000
           exit 1
 
+  action-signed-evidence:
+    # sign: "true" must attest the evidence pack, and the pack must verify
+    # offline with checks/attestation.py against this repository and this
+    # workflow; an edited copy must not. Forks get no OIDC token, so the
+    # job runs only for pushes, the merge queue and pull requests from this
+    # repository, and like the other action jobs only when the core changed.
+    needs: changes
+    if: ${{ needs.changes.outputs.core == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: pqassay
+        uses: ./
+        with:
+          config: examples/kat-good/pqassay.yml
+          comment: "false"
+          evidence: "true"
+          evidence-artifact-name: pqassay-signed-evidence
+          evidence-retention-days: "7"
+          sign: "true"
+      - name: Verify the signed pack offline
+        env:
+          EVIDENCE: ${{ steps.pqassay.outputs.evidence-path }}
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW: ${{ github.repository }}/.github/workflows/self-test.yml
+        run: |
+          test -f "$EVIDENCE/attestation.sigstore.json"
+          # Fetched once with network access, as an auditor would ...
+          gh attestation trusted-root > "$RUNNER_TEMP/trusted_root.jsonl"
+          # ... then verified without a token.
+          env -u GH_TOKEN python3 checks/attestation.py verify "$EVIDENCE" \
+            --repo "$GITHUB_REPOSITORY" --signer-workflow "$WORKFLOW" \
+            --trusted-root "$RUNNER_TEMP/trusted_root.jsonl"
+          tampered="$RUNNER_TEMP/tampered"
+          cp -r "$EVIDENCE" "$tampered"
+          echo "edited" >> "$tampered/report.md"
+          set +e
+          env -u GH_TOKEN python3 checks/attestation.py verify "$tampered" \
+            --repo "$GITHUB_REPOSITORY" --trusted-root "$RUNNER_TEMP/trusted_root.jsonl"
+          code=$?
+          set -e
+          test "$code" = 1 || { echo "an edited pack gave exit code $code, expected 1"; exit 1; }
+          set +e
+          env -u GH_TOKEN python3 checks/attestation.py verify "$EVIDENCE" \
+            --repo octo-org/not-the-signer --trusted-root "$RUNNER_TEMP/trusted_root.jsonl"
+          code=$?
+          set -e
+          test "$code" = 1 || { echo "a wrong signer repository gave exit code $code, expected 1"; exit 1; }
+
   action-artifact:
     # comment: artifact must upload the result for the fork comment
     # workflow (on pull requests; on pushes the upload is skipped), and the
@@ -475,7 +529,8 @@ jobs:
     # purpose: on a pull request, tests/select_examples.py (the changes job)
     # decides which end-to-end jobs run, and action-code-scanning runs on
     # pull requests from this repository only (merge queue runs and forks
-    # cannot upload to code scanning). Pushes to main and the merge queue
+    # cannot upload to code scanning), and action-signed-evidence skips fork
+    # pull requests (no OIDC token). Pushes to main and the merge queue
     # run everything. Adding a job to this workflow means adding it to needs
     # here; tests/test_workflows.py checks that.
     name: required checks
@@ -491,6 +546,7 @@ jobs:
       - action-artifact
       - action-compliance
       - action-monitor
+      - action-signed-evidence
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -498,17 +554,21 @@ jobs:
       - name: Check that every job passed
         env:
           NEEDS: ${{ toJSON(needs) }}
+          FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
         run: |
           python3 - <<'PY'
           import json, os, sys
           needs = json.loads(os.environ["NEEDS"])
           selected = needs["changes"].get("outputs", {})
           may_skip = {"action-code-scanning"}
+          if os.environ["FORK_PR"] == "true":
+              may_skip.add("action-signed-evidence")  # forks get no OIDC token
           if selected.get("scope") == "none":
               may_skip |= {"maven-repo", "examples-group"}
           if selected.get("core") == "false":
               may_skip |= {"mutants", "action-hostile-output", "action-code-scanning",
-                           "action-artifact", "action-compliance", "action-monitor"}
+                           "action-artifact", "action-compliance", "action-monitor",
+                           "action-signed-evidence"}
           bad = {job: r["result"] for job, r in needs.items()
                  if r["result"] != "success"
                  and not (r["result"] == "skipped" and job in may_skip)}
