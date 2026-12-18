@@ -5,8 +5,8 @@ When checks fail, this module looks for key exchange configuration lines it
 knows how to rewrite (nginx ssl_ecdh_curve, Apache SSLOpenSSLConfCmd, HAProxy
 curves, Caddy curves, Envoy ecdh_curves, Traefik/Go CurvePreferences, Node
 ecdhCurve, Python set_ecdh_curve, Java jdk.tls.namedGroups, Erlang/Elixir
-supported_groups, OpenSSL group lists in C and openssl.cnf, OpenSSH
-KexAlgorithms), and proposes a change.
+supported_groups, PostgreSQL ssl_groups, OpenSSL group lists in C and
+openssl.cnf, OpenSSH KexAlgorithms), and proposes a change.
 
 A change is only offered as a fix after it was verified: pqassay applies it to
 a copy of the code under test, rebuilds the application and runs every check

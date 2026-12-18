@@ -9,6 +9,9 @@ section of a version as its release notes, so every release needs one.
 
 ### Added
 
+- Verified fixes for PostgreSQL 18+: `ssl_groups` in `postgresql.conf`
+  gets the hybrid group first in its own tuple (example
+  `postgres-broken-groups`).
 - STARTTLS servers: `starttls: postgres` in the `server:` section makes
   every OpenSSL probe upgrade the connection first (PostgreSQL's
   `SSLRequest`). The peer matrix, invalid key share probes and handshake
