@@ -27,6 +27,13 @@ section of a version as its release notes, so every release needs one.
   curve, so it cannot offer the hybrid group even on OpenSSL 3.5).
 - Verified fixes upgrade Node.js before 22 (bundled OpenSSL 3.0) to Node 24
   LTS. New example `node-https-broken-node20`.
+- Verified fixes upgrade `cryptography` pins before 48 in pip
+  requirements files to the newest release, keeping `--hash` pins for the
+  same platforms.
+- Verified fixes for rustls built with the `ring` crypto provider, which has
+  no ML-KEM: the Cargo.toml feature, the `rustls::crypto::ring` paths and the
+  regenerated Cargo.lock switch to `aws-lc-rs` together. Verified end to end
+  on `rust-rustls-server-broken-ring` and `rust-rustls-client-broken-ring`.
 
 ### Changed
 
