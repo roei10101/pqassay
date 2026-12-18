@@ -1946,6 +1946,28 @@ class ProxyForwardingTest(unittest.TestCase):
         self.assertEqual((up.host, up.path, up.role.startup_timeout),
                          ("backend", "/healthz?full=1", 90))
 
+    def test_separate_builds_tag_the_upstream_too(self):
+        # A proposed fix (and compare-base) builds the whole configuration
+        # again under its own tags; with an upstream that used to raise
+        # KeyError: 'upstream' before any check ran.
+        from unittest import mock
+        cfg = self.config(self.server + "upstream:\n  port: 9443\n")
+        built = []
+
+        class Stop(Exception):
+            pass
+
+        def fake_side_by_side(tasks):
+            built.extend(task[1] for task in tasks)
+            raise Stop
+        tags = pqassay.app_image_tags("fix-1", "t")
+        self.assertEqual(set(tags), set(pqassay.APP_IMAGE_ROLES))
+        with mock.patch.object(pqassay, "_run_side_by_side", fake_side_by_side), \
+                self.assertRaises(Stop):
+            pqassay.run_checks(cfg, "ref", "legacy", tags, build=True, ensure_peers=False)
+        self.assertEqual(built, ["pqassay/app-under-test:fix-1-server-t",
+                                 "pqassay/app-under-test:fix-1-upstream-t"])
+
     def test_config_errors(self):
         self.assertIn("needs a 'server:' section",
                       self.error("version: 0\nkat:\n  context: .\nupstream:\n  port: 9443\n"))
@@ -2011,6 +2033,28 @@ class ProxyForwardingTest(unittest.TestCase):
         c = self.outcome("", handshake=False)
         self.assertEqual(c.status, "fail")
         self.assertIn("server.interop", c.details)
+
+    def test_haproxy_log_lines_are_about_the_backend_only(self):
+        # Real HAProxy 3.2.28 output (examples/haproxy-proxy-broken-upstream-
+        # curves, with and without "check" on the server line). The client-side
+        # handshake failures from pqassay's own probes must not be quoted.
+        log = pqassay.upstream_log_lines(
+            (FIXTURES / "haproxy-3.2-upstream-curves.txt").read_text(), limit=10)
+        self.assertEqual(log, [
+            'Server app/app is DOWN, reason: Layer6 invalid response, info: "SSL handshake '
+            'failure", check duration: 0ms. 0 active and 0 backup servers left. 0 sessions '
+            'active, 0 requeued, 0 remaining in queue.',
+            "backend 'app' has no server available!",
+            "backend app has no server available!",
+            '172.22.0.4:46448 [18/Dec/2026:19:15:18.561] https~ app/<NOSRV> 0/-1/-1/-1/0 503 '
+            '217 - - SC-- 1/1/0/0/0 0/0 "GET / HTTP/1.1"',
+            '172.22.0.4:39654 [18/Dec/2026:19:14:56.621] https~ app/app 0/0/-1/-1/3010 503 '
+            '217 - - SC-- 1/1/0/0/3 0/0 "GET / HTTP/1.1"'])
+        self.assertEqual(pqassay.upstream_log_lines(
+            '1.2.3.4:1 [18/Dec/2026:19:14:57.001] https~ app/app 0/0/1/2/3 200 512 - - ---- '
+            '1/1/0/0/0 0/0 "GET / HTTP/1.1"\n'
+            "2026/12/17 [info] SSL_do_handshake() failed while SSL handshaking, client: 1.2.3.4"),
+            [])
 
     def test_upstream_log_lines_keep_the_last_few(self):
         lines = [f"[error] {i} connect() failed while connecting to upstream" for i in range(5)]
