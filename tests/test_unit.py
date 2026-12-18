@@ -1349,8 +1349,13 @@ class PolicyGroupTest(unittest.TestCase):
             self.assertEqual(cfg.client.require_group, self.REQ)
             self.assertEqual(cfg.server.require_group_source, "profile: cnsa2")
             self.assertEqual(cfg.client.require_group_source, "require-group")
+            self.assertEqual(cfg.server.require_cipher_suite, "TLS_AES_256_GCM_SHA384")
             path.write_text("version: 0\nprofile: cnsa2\nendpoint:\n  host: example.com\n")
-            self.assertEqual(pqassay.load_config(path).endpoint.require_group, "MLKEM1024")
+            endpoint = pqassay.load_config(path).endpoint
+            self.assertEqual(endpoint.require_group, "MLKEM1024")
+            self.assertEqual(endpoint.require_cipher_suite, "TLS_AES_256_GCM_SHA384")
+            path.write_text("version: 0\nserver:\n  port: 1\n")
+            self.assertIsNone(pqassay.load_config(path).server.require_cipher_suite)
             for text, message in (
                     ("version: 0\nprofile: cnsa2\nserver:\n  port: 1\n"
                      "  require-group: X25519MLKEM768\n", "requires ML-KEM-1024"),
@@ -1361,6 +1366,27 @@ class PolicyGroupTest(unittest.TestCase):
                 with self.assertRaises(pqassay.ConfigError) as ctx:
                     pqassay.load_config(path)
                 self.assertIn(message, str(ctx.exception))
+
+    def test_cipher_suite(self):
+        required = "TLS_AES_256_GCM_SHA384"
+        # The required suite comes last: only a server that imposes its own
+        # order selects it.
+        self.assertEqual(pqassay.cipher_offer(required),
+                         "TLS_AES_128_GCM_SHA256:TLS_CHACHA20_POLY1305_SHA256:"
+                         "TLS_AES_256_GCM_SHA384")
+        good = ok_probe("MLKEM1024")
+        good.cipher = required
+        check = pqassay.check_cipher_suite(required, good)
+        self.assertEqual((check.id, check.status), ("server.cipher-suite", "pass"))
+        self.assertIn("although the client preferred TLS_AES_128_GCM_SHA256", check.summary)
+        client_order = ok_probe("MLKEM1024")
+        client_order.cipher = "TLS_AES_128_GCM_SHA256"
+        check = pqassay.check_cipher_suite(required, client_order)
+        self.assertEqual(check.status, "fail")
+        self.assertIn("follows the client's order", check.summary)
+        self.assertIn("ssl_prefer_server_ciphers on;", check.details)
+        self.assertIn("section 7.1", check.details)
+        self.assertEqual(pqassay.check_cipher_suite(required, failed_probe()).status, "fail")
 
     def test_policy_offer(self):
         self.assertEqual(pqassay.policy_offer(self.REQ),
