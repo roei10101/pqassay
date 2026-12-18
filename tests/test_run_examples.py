@@ -65,6 +65,20 @@ class ShardTest(unittest.TestCase):
         self.assertNotIn("client.interop", text)
         self.assertLess(len(text), run_examples.MISMATCH_DETAIL_CHARS + 200)
 
+    def test_mismatch_details_include_the_probe_evidence(self):
+        result = {"checks": [
+            {"id": "client.interop", "status": "fail",
+             "summary": "The application did not start a TLS handshake.", "details": "",
+             "probe": {"errors": ["the server never received a ClientHello from the application"],
+                       "app_exit": -1,
+                       "app_output": "\n".join(f"line {i}" for i in range(30))}},
+        ]}
+        text = "\n".join(run_examples.mismatch_details(result, {"client.interop": "pass"}))
+        self.assertIn("errors: the server never received a ClientHello", text)
+        self.assertIn("application exit code: -1", text)
+        self.assertIn("line 29", text)
+        self.assertNotIn("line 19\n", text)
+
     def test_parse_shard(self):
         self.assertEqual(run_examples.parse_shard("2/4"), (2, 4))
         for bad in ("0/4", "5/4", "x", "1/0", "1"):
