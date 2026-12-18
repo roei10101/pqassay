@@ -66,6 +66,15 @@ application that was migrated to accept only `X25519MLKEM768`:
 | `proxy-broken-upstream-groups` | `proxy_ssl_conf_command Groups X25519:P-256` | every check of the proxy itself passes; proxy forwarding fails with 502 Bad Gateway, and the upstream group check warns |
 | `proxy-weak-upstream-classical` | `proxy_ssl_conf_command Groups X25519:P-256`, with an application that also accepts classical groups | requests work; the upstream group check warns (fails with `strict: true`) |
 
+PostgreSQL 18 (official `postgres:18` image, Debian trixie, OpenSSL 3.5),
+reached over STARTTLS (`starttls: postgres`):
+
+| Example | `ssl_groups` | Expected |
+| --- | --- | --- |
+| `postgres-good` | `'X25519MLKEM768 / X25519:P-256'` | all pass |
+| `postgres-broken-groups` | `'X25519:prime256v1'` (from before the migration) | interop and downgrade fail |
+| `postgres-broken-17` | PostgreSQL 17 on the same OpenSSL 3.5: no `ssl_groups`, and `ssl_ecdh_curve` takes one curve (default `prime256v1`) | interop and downgrade fail |
+
 Client role:
 
 | Example | Client groups (OpenSSL syntax) | Expected |

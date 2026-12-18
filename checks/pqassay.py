@@ -27,6 +27,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -266,6 +267,8 @@ CLIENT_PEER_PROFILES = [
 ]
 PROBE_TIMEOUT_S = 30
 READY_TIMEOUT_S = 30
+# One readiness attempt (a TCP connection from a throwaway container).
+READY_ATTEMPT_TIMEOUT_S = 20
 # Upper bound for pqassay.yml "startup-timeout": long enough for a JVM or a
 # server that loads data on start, short enough that a server that never
 # listens still fails within the job's time.
@@ -328,6 +331,9 @@ class RoleConfig:
     # and "max-handshake-ms"), see check_performance.
     max_handshake_bytes: int | None = None
     max_handshake_ms: float | None = None
+    # TLS server role only: the application protocol that upgrades to TLS
+    # (pqassay.yml "starttls"), e.g. "postgres"; None for TLS from the start.
+    starttls: str | None = None
 
 
 @dataclass
@@ -352,6 +358,7 @@ class EndpointConfig:
     require_group: str | None = None
     max_handshake_bytes: int | None = None
     max_handshake_ms: float | None = None
+    starttls: str | None = None
 
     @property
     def address(self) -> str:
@@ -486,9 +493,18 @@ def _load_role(base: Path, root: Path, name: str, section: object,
                               f"{MAX_STARTUP_TIMEOUT_S} seconds, got {startup_timeout}")
     max_bytes = _budget(section, name, "max-handshake-bytes", int, 500, 1_000_000)
     max_ms = _budget(section, name, "max-handshake-ms", float, 0.1, 60_000)
+    starttls = section.get("starttls")
+    if starttls is not None:
+        if starttls not in STARTTLS_PROTOCOLS:
+            raise ConfigError(f"'{name}.starttls' must be one of "
+                              f"{', '.join(STARTTLS_PROTOCOLS)}, got {starttls!r}")
+        if max_ms is not None:
+            raise ConfigError(f"'{name}.max-handshake-ms' cannot be combined with "
+                              "'starttls': the handshake timing client speaks TLS only")
     return RoleConfig(dockerfile=dockerfile, context=context, port=port,
                       require_group=require_group, startup_timeout=startup_timeout,
-                      max_handshake_bytes=max_bytes, max_handshake_ms=max_ms)
+                      max_handshake_bytes=max_bytes, max_handshake_ms=max_ms,
+                      starttls=starttls)
 
 
 def _budget(section: dict, role: str, key: str, kind: type, low: float, high: float):
@@ -509,7 +525,7 @@ TOP_LEVEL_KEYS = {"version", "server", "client", "ssh-server", "ssh-client", "ka
                   "endpoint", "upstream"}
 # Keys of each section; schema/pqassay.schema.json must list the same.
 ROLE_KEYS = {"server": {"dockerfile", "context", "port", "require-group", "startup-timeout",
-                        "max-handshake-bytes", "max-handshake-ms"},
+                        "max-handshake-bytes", "max-handshake-ms", "starttls"},
              "client": {"dockerfile", "context", "require-group"},
              "ssh-server": {"dockerfile", "context", "port", "startup-timeout"},
              "ssh-client": {"dockerfile", "context"},
@@ -517,6 +533,11 @@ ROLE_KEYS = {"server": {"dockerfile", "context", "port", "require-group", "start
              "upstream": {"dockerfile", "context", "port", "startup-timeout", "host", "path"},
              "endpoint": {"host", "port", "require-group", "max-handshake-bytes",
                           "max-handshake-ms"}}
+
+# Application protocols whose upgrade to TLS pqassay performs before the
+# handshake (openssl s_client -starttls). Only protocols tested end to end
+# with a real server are listed.
+STARTTLS_PROTOCOLS = ("postgres",)
 
 # A DNS name or an IPv4 address; nothing a shell or docker could read as an
 # option or a second argument.
@@ -1766,13 +1787,13 @@ SESSION_MARKER = "=== pqassay: second connection ==="
 SESSION_SCRIPT = f"""set -u
 cd /tmp
 for i in $(seq 50); do [ -s sess.pem ] && break; sleep 0.1; done |
-  openssl s_client -connect "$1:$2" -servername "$1" -sess_out sess.pem -trace 2>&1
+  openssl s_client -connect "$1:$2" -servername "$1" $3 -sess_out sess.pem -trace 2>&1
 echo "{SESSION_MARKER}"
 if [ -s sess.pem ]; then
-  openssl s_client -connect "$1:$2" -servername "$1" -sess_in sess.pem \\
+  openssl s_client -connect "$1:$2" -servername "$1" $3 -sess_in sess.pem \\
     -allow_no_dhe_kex -trace </dev/null 2>&1
 else
-  openssl s_client -connect "$1:$2" -servername "$1" -trace </dev/null 2>&1
+  openssl s_client -connect "$1:$2" -servername "$1" $3 -trace </dev/null 2>&1
 fi
 """
 
@@ -1797,11 +1818,20 @@ def parse_session_connection(output: str) -> dict:
     return info
 
 
-def run_session_probe(network: str, ref_image: str, host: str, port: int) -> tuple[Probe, list[dict]]:
+def starttls_args(protocol: str | None) -> list[str]:
+    """s_client arguments that upgrade the connection to TLS first."""
+    return ["-starttls", protocol] if protocol else []
+
+
+def run_session_probe(network: str, ref_image: str, host: str, port: int,
+                      starttls: str | None = None) -> tuple[Probe, list[dict]]:
+    # $3 of SESSION_SCRIPT, split by the shell on purpose: either empty or
+    # "-starttls <protocol>" with a protocol from STARTTLS_PROTOCOLS.
     proc = docker_run_probe("--network", network, "--cap-drop", "ALL",
                             "--security-opt", "no-new-privileges", "--read-only",
                             "--tmpfs", "/tmp", "--entrypoint", "bash", ref_image,
                             "-c", SESSION_SCRIPT, "session-probe", host, str(port),
+                            " ".join(starttls_args(starttls)),
                             timeout=PROBE_TIMEOUT_S)
     out = proc.stdout + "\n" + proc.stderr
     first, _, second = out.partition(SESSION_MARKER)
@@ -2227,9 +2257,19 @@ def wait_until_ready(network: str, probe_image: str, app: str, host: str, port: 
             logs = docker("logs", "--tail", "30", app, check=False)
             raise InfraError("the application container exited during start-up:\n"
                              + (logs.stdout + logs.stderr).strip())
-        proc = docker("run", "--rm", "--network", network, "--entrypoint", "bash",
-                      probe_image, "-c", f"exec 3<>/dev/tcp/{host}/{port}",
-                      timeout=20, check=False)
+        name = f"pqassay-ready-{uuid.uuid4().hex[:12]}"
+        try:
+            proc = docker("run", "--rm", "--name", name, "--network", network,
+                          "--entrypoint", "bash", probe_image,
+                          "-c", f"exec 3<>/dev/tcp/{host}/{port}",
+                          timeout=READY_ATTEMPT_TIMEOUT_S, check=False)
+        except DockerTimeout:
+            # One attempt can stall on a loaded runner (a slow container
+            # start, or a connection attempt the application does not answer
+            # yet). That means "not ready yet", like a refused connection:
+            # remove the attempt and try again until the deadline.
+            docker("rm", "--force", name, timeout=30, check=False)
+            continue
         if proc.returncode == 0:
             return
         time.sleep(1)
@@ -2245,12 +2285,14 @@ def _hardened_run_args() -> list[str]:
             "--pids-limit", "256", "--memory", "512m", "--read-only", "--tmpfs", "/tmp"]
 
 
-def accepted_pq_groups(network: str, ref_image: str, host: str, port: int) -> list[str]:
+def accepted_pq_groups(network: str, ref_image: str, host: str, port: int,
+                       starttls: str | None = None) -> list[str]:
     """The other post-quantum groups the server accepts, each offered alone."""
     groups = (*OTHER_HYBRID_GROUPS, *PURE_MLKEM_GROUPS)
     with ThreadPoolExecutor(max_workers=len(groups)) as pool:
         probes = list(pool.map(
-            lambda g: run_probe(network, ref_image, "reference", host, port, ["-groups", g]),
+            lambda g: run_probe(network, ref_image, "reference", host, port,
+                                [*starttls_args(starttls), "-groups", g]),
             groups))
     return [g for g, probe in zip(groups, probes)
             if probe.handshake_ok and probe.protocol == "TLSv1.3" and probe.group == g]
@@ -2495,41 +2537,50 @@ def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
                      invalid_shares: bool = True) -> list[CheckResult]:
     """Every TLS server check against host:port, reachable on network: the
     application in its container, or a live endpoint (monitor mode, where
-    invalid_shares is False so that no malformed ClientHello is sent)."""
+    invalid_shares is False so that no malformed ClientHello is sent).
+
+    With role.starttls, every OpenSSL probe first upgrades the connection
+    (s_client -starttls). The Go, rustls, Java and BoringSSL peers and the
+    hand-built ClientHellos speak TLS from the first byte, so they are left
+    out and the report's scope says so."""
+    starttls = role.starttls
+    tls = starttls_args(starttls)
     started = time.monotonic()
     interop = run_probe(network, ref_image, "reference", host, port,
-                        ["-groups", HYBRID_GROUP])
-    fallback = run_probe(network, legacy_image, "legacy", host, port, [])
-    downgrade = run_probe(network, ref_image, "reference", host, port, [])
+                        [*tls, "-groups", HYBRID_GROUP])
+    fallback = run_probe(network, legacy_image, "legacy", host, port, tls)
+    downgrade = run_probe(network, ref_image, "reference", host, port, tls)
     keyshare = run_probe(network, ref_image, "reference", host, port,
-                         ["-groups", f"X25519:{HYBRID_GROUP}"])
+                         [*tls, "-groups", f"X25519:{HYBRID_GROUP}"])
     if not interop.handshake_ok:
-        interop.accepted_pq_groups = accepted_pq_groups(network, ref_image, host, port)
+        interop.accepted_pq_groups = accepted_pq_groups(network, ref_image, host, port,
+                                                        starttls)
     policy = None
     if role.require_group:
         policy = (run_probe(network, ref_image, "reference", host, port,
-                            ["-groups", role.require_group]),
+                            [*tls, "-groups", role.require_group]),
                   run_probe(network, ref_image, "reference", host, port,
-                            ["-groups", policy_offer(role.require_group)]))
+                            [*tls, "-groups", policy_offer(role.require_group)]))
     # Only servers that sign with ML-DSA need a classical certificate too.
     cert_fallback = None
     if _is_mldsa(downgrade.signature):
         cert_fallback = run_probe(network, ref_image, "reference", host, port,
-                                  ["-sigalgs", CLASSICAL_SIGALGS])
+                                  [*tls, "-sigalgs", CLASSICAL_SIGALGS])
     log(f"server role: OpenSSL probes finished in {time.monotonic() - started:.1f}s")
     # Invalid hybrid shares only mean something for a server that accepts
     # the hybrid group at all.
     share_check = (run_hybrid_share_probes(network, host, port)
-                   if interop.handshake_ok and invalid_shares else None)
-    session = (run_session_probe(network, ref_image, host, port)
+                   if interop.handshake_ok and invalid_shares and not starttls else None)
+    session = (run_session_probe(network, ref_image, host, port, starttls)
                if interop.handshake_ok else None)
     started = time.monotonic()
+    profiles = [] if starttls else SERVER_PEER_PROFILES
     # The peers are independent of each other: run them concurrently.
     with ThreadPoolExecutor(max_workers=4) as pool:
         peer_probes = list(pool.map(
-            lambda prof: run_peer_probe(network, prof, host, port),
-            SERVER_PEER_PROFILES))
-    log(f"server role: peer matrix finished in {time.monotonic() - started:.1f}s")
+            lambda prof: run_peer_probe(network, prof, host, port), profiles))
+    if profiles:
+        log(f"server role: peer matrix finished in {time.monotonic() - started:.1f}s")
     # Timed after everything else, so no other probe competes for the CPU.
     timing = (None, None)
     if role.max_handshake_ms is not None:
@@ -2552,7 +2603,7 @@ def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
         checks.append(check_performance(downgrade, role.max_handshake_bytes,
                                         role.max_handshake_ms, *timing))
     checks += [check_peer(prof, probe, role.require_group)
-               for prof, probe in zip(SERVER_PEER_PROFILES, peer_probes)]
+               for prof, probe in zip(profiles, peer_probes)]
     if cert_fallback is not None and not cert_fallback.handshake_ok:
         _blame_mldsa_only_certificate(checks)
     return checks
@@ -2899,7 +2950,8 @@ def required_reference_images(cfg: Config) -> list[str]:
     names = []
     if cfg.server is not None or cfg.client is not None or cfg.endpoint is not None:
         names += ["reference", "legacy"]
-    serves = cfg.server is not None or cfg.endpoint is not None
+    # Over STARTTLS only the OpenSSL clients run (probe_tls_server).
+    serves = (cfg.server is not None and not cfg.server.starttls) or cfg.endpoint is not None
     profiles = (SERVER_PEER_PROFILES if serves else []) + \
         (CLIENT_PEER_PROFILES if cfg.client is not None else [])
     names += sorted({prof.image for prof in profiles})
@@ -2969,6 +3021,9 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
         environment["peers"] = peers
     if roles:
         scope.append(f"TLS 1.3, X25519MLKEM768, application as {' and '.join(roles)}")
+        if cfg.server is not None and cfg.server.starttls:
+            scope.append(f"server reached over STARTTLS ({cfg.server.starttls}): OpenSSL "
+                         "clients only, no peer matrix or invalid key share probes")
     ssh_roles = []
     if cfg.ssh_server is not None or cfg.ssh_client is not None:
         import ssh_kex  # imported here: it imports this module
@@ -3486,6 +3541,51 @@ def image_digest(ref: str) -> str | None:
     return "sha256:" + hashlib.sha256(proc.stdout).hexdigest()
 
 
+CARGO_LOCK_TIMEOUT_S = 300
+
+
+def cargo_lock(pending: dict, edits: list[tuple[int, str]]) -> list[str] | None:
+    """The Cargo.lock of a crate after the given Cargo.toml line edits
+    (cargo_bump.py), or None. cargo updates the lock file minimally when it
+    reads the changed manifest; `cargo metadata` does that and resolves
+    dependencies without running any build script or other project code.
+    It runs in the Rust image of the application's own Dockerfile, as the
+    calling user, on a copy of the crate."""
+    crate = Path(pending["dir"])
+    with tempfile.TemporaryDirectory(prefix="pqassay-cargo-") as tmp:
+        work = Path(tmp) / "crate"
+        try:
+            shutil.copytree(crate, work, symlinks=True,
+                            ignore=shutil.ignore_patterns("target", ".git"))
+            manifest = work / "Cargo.toml"
+            lines = manifest.read_text(encoding="utf-8").splitlines()
+            for line_no, new in edits:
+                lines[line_no - 1] = new
+            manifest.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        except (OSError, UnicodeDecodeError, IndexError, shutil.Error) as exc:
+            log(f"fix: could not prepare the crate for cargo: {exc}")
+            return None
+        for image in pending.get("images", []):
+            cmd = ["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}",
+                   "-e", "CARGO_HOME=/tmp/cargo-home", "-v", f"{work}:/crate", "-w", "/crate",
+                   "--entrypoint", "cargo", image,
+                   "metadata", "--format-version", "1", "--manifest-path", "/crate/Cargo.toml"]
+            try:
+                proc = subprocess.run(cmd, capture_output=True, timeout=CARGO_LOCK_TIMEOUT_S)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                log(f"fix: cargo in {image} did not finish: {exc}")
+                continue
+            if proc.returncode != 0:
+                last = proc.stderr.decode("utf-8", "replace").strip().splitlines()[-1:] or [""]
+                log(f"fix: cargo in {image} failed: {last[0][:300]}")
+                continue
+            try:
+                return (work / "Cargo.lock").read_text(encoding="utf-8").splitlines()
+            except (OSError, UnicodeDecodeError):
+                return None
+    return None
+
+
 def suggest_fixes(args: argparse.Namespace, cfg: Config, result: dict, run_tag: str,
                   started: float, head_run_s: float) -> dict:
     """Propose and verify a configuration fix (autofix.py). Never raises
@@ -3510,8 +3610,10 @@ def suggest_fixes(args: argparse.Namespace, cfg: Config, result: dict, run_tag: 
             return None
         return args.timeout_minutes * 60 - (time.monotonic() - started)
 
+    import dep_bump
     fixes = autofix.propose(cfg, result, run_fixed, time_left, head_run_s,
-                            resolve_digest=image_digest)
+                            resolve_digest=image_digest, resolve_pypi=dep_bump.newest_release,
+                            resolve_cargo_lock=cargo_lock)
     log(f"fix: {fixes['status']}")
     return fixes
 
