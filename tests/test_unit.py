@@ -254,6 +254,42 @@ class ClientCheckLogicTest(unittest.TestCase):
         self.assertEqual(check(ok_probe("X25519MLKEM768", "TLSv1.2 or older", role="client",
                                         app_exit=0)).status, "fail")
 
+    def test_no_clienthello_is_not_blamed_on_the_group_list(self):
+        # The server saw no ClientHello: the check cannot know which groups
+        # the application offers, so it must not say it lacks the hybrid one.
+        for app_exit, ended in ((pqassay.APP_TIMED_OUT, "was stopped after"),
+                                (1, "exited with code 1")):
+            p = pqassay.Probe(peer="reference", peer_args=["-groups", "X25519MLKEM768"],
+                              role="client")
+            pqassay.fill_client_probe(p, "ACCEPT\n", app_exit, "cannot connect")
+            self.assertEqual(p.client_hellos, 0)
+            for check in (pqassay.check_client_interop, pqassay.check_client_fallback,
+                          pqassay.check_client_downgrade):
+                result = check(p)
+                with self.subTest(check=result.id, app_exit=app_exit):
+                    self.assertEqual(result.status, "fail")
+                    self.assertIn("did not start a TLS handshake", result.summary)
+                    self.assertIn(ended, result.details)
+                    self.assertNotIn("does not offer", result.details)
+
+    def test_timed_out_application_is_removed(self):
+        import subprocess
+        from unittest import mock
+        calls = []
+
+        def fake_docker(*args, **kwargs):
+            calls.append(args)
+            if args[0] == "run":
+                raise pqassay.DockerTimeout("docker command timed out", "connecting...")
+            return subprocess.CompletedProcess(args, 0, "", "")
+        with mock.patch.object(pqassay, "docker", fake_docker):
+            exit_code, output = pqassay.run_client_app("net", "app", Path("/ca"))
+        self.assertEqual(exit_code, pqassay.APP_TIMED_OUT)
+        self.assertIn("connecting...", output)
+        self.assertIn("did not exit within", output)
+        name = calls[0][calls[0].index("--name") + 1]
+        self.assertEqual(calls[1], ("rm", "--force", name))
+
     def test_exit_code_must_match_handshake(self):
         check = pqassay.check_client_interop
         # Handshake completed but the app says it failed.

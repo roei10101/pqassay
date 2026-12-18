@@ -7,11 +7,25 @@ section of a version as its release notes, so every release needs one.
 
 ## [Unreleased]
 
+### Added
+
+- Verified fixes upgrade Node.js before 22 (bundled OpenSSL 3.0) to Node 24
+  LTS. New example `node-https-broken-node20`.
+
 ### Changed
 
 - When a docker command times out (a stalled image build, for example), the
   error now ends with the last 40 lines the command wrote, so it shows the
   step that stalled. It used to say only that the command timed out.
+- When a client application never sends a ClientHello to the reference
+  server (it timed out or exited first), the client checks now say so,
+  instead of saying that it does not offer X25519MLKEM768. The result
+  records the count in `probe.client_hellos`.
+
+### Fixed
+
+- A client application that ran past the probe timeout kept running after
+  pqassay stopped waiting for it; its container is now removed.
 
 ## [0.1.3] - 2026-12-18
 
@@ -94,9 +108,6 @@ section of a version as its release notes, so every release needs one.
   offers X25519MLKEM768.
 - Verified fixes move Deno before 2.4.2 (no post-quantum key exchange, no
   setting for it) to the current Deno image of the same flavour.
-- Verified fixes upgrade Node.js before 22 (bundled OpenSSL 3.0) to Node 24
-  LTS. New example `node-https-broken-node20`.
-
 - Offline verifier for evidence packs: `python3 checks/attestation.py
   verify PACK` checks that every file matches `SHA256SUMS` and, for a signed
   pack, the in-toto statement and its signature, and says which layers it
