@@ -37,12 +37,10 @@ None of these rows is a claim about how often a particular agent makes the
 mistake; we have not measured that. What we have measured is how often the
 configurations agents learn from contain them: in 669 public nginx
 configurations that enable `X25519MLKEM768`, 33% fail pqassay's checks and
-17% have no classical fallback at all ([field study](field-study.md)). The
-PQCMigrate-Bench benchmark of agent-written migrations (arXiv 2612.06106) has
-no TLS tasks and does not publish the agents' patches, but its two
-interoperability failures are examples here: a hybrid SSH secret hashed with
-SHA3-256 (`ssh-broken-hybrid-secret`) and a missing fallback for older peers
-(`ssh-broken-no-fallback`).
+17% have no classical fallback at all ([field study](field-study.md)). Two
+SSH migration mistakes are also broken examples here: a hybrid SSH secret
+hashed with SHA3-256 (`ssh-broken-hybrid-secret`) and a missing fallback for
+older peers (`ssh-broken-no-fallback`).
 
 ## Setting up the gate for agent pull requests
 
