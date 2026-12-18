@@ -1,18 +1,40 @@
 # pqassay
 
-**A pull request gate that tests whether a post-quantum migration actually
-works.** pqassay builds the application from the pull request, starts it in
-an isolated container, and connects to it (or lets it connect) with real TLS
-and SSH implementations: OpenSSL 3.5 and 3.0, Go, rustls, Java 27 and 21,
-BoringSSL (Chrome's TLS library), OpenSSH 10.2, 9.6 and 8.9, Dropbear, PuTTY
-and libssh. The verdict and the explanation land in the pull request as a
-comment.
+[![self-test](https://github.com/roei10101/pqassay/actions/workflows/self-test.yml/badge.svg?branch=main)](https://github.com/roei10101/pqassay/actions/workflows/self-test.yml?query=branch%3Amain)
+[![release](https://img.shields.io/github/v/release/roei10101/pqassay?include_prereleases&sort=semver)](https://github.com/roei10101/pqassay/releases)
+[![license](https://img.shields.io/github/license/roei10101/pqassay)](LICENSE)
+
+**A pull request gate that proves a post-quantum migration actually works,
+before it is merged.**
+
+pqassay builds the application from the pull request, starts it in an
+isolated container, and runs real TLS and SSH handshakes against it with the
+implementations your users run: OpenSSL 3.5, 4.1 and 3.0, Go, rustls,
+Java 27 and 21, BoringSSL (Chrome's TLS library), OpenSSH 10.2, 9.6 and 8.9,
+Dropbear, PuTTY and libssh. The verdict, the reason and, when it can find
+one, a fix that it has already tested land in the pull request.
 
 > **Status: beta (v0.1.3).** The checks work and are tested, but the
 > configuration format and the report layout may still change before 1.0.
 > Everything this page claims is backed by an example in [`examples/`](examples) that the
 > self-test runs on every change; anything not listed under
 > [What is tested](docs/checks.md#what-is-tested) has not been tested.
+> Items marked *(unreleased)* are on `main` and not yet in a tagged
+> release.
+
+**Contents:**
+[Why](#why) ·
+[What a report looks like](#what-a-report-looks-like) ·
+[How it works](#how-it-works) ·
+[What it checks](#what-it-checks) ·
+[Quick start](#quick-start) ·
+[Beyond the gate](#beyond-the-gate) ·
+[Configuration](#configuration) ·
+[Action inputs and outputs](#action-inputs-and-outputs) ·
+[Security](#how-it-treats-your-code) ·
+[Limits](#limits) ·
+[FAQ](#faq) ·
+[Documentation](#documentation)
 
 ## Why
 
