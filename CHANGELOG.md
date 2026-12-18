@@ -9,8 +9,22 @@ section of a version as its release notes, so every release needs one.
 
 ### Added
 
+- STARTTLS servers: `starttls: postgres` in the `server:` section makes
+  every OpenSSL probe upgrade the connection first (PostgreSQL's
+  `SSLRequest`). The peer matrix, invalid key share probes and handshake
+  time budget are left out over STARTTLS, and the report's scope says so.
+  Examples `postgres-good`, `postgres-broken-groups` (PostgreSQL 18,
+  `ssl_groups`) and `postgres-broken-17` (PostgreSQL 17 takes a single
+  curve, so it cannot offer the hybrid group even on OpenSSL 3.5).
 - Verified fixes upgrade Node.js before 22 (bundled OpenSSL 3.0) to Node 24
   LTS. New example `node-https-broken-node20`.
+- Verified fixes upgrade `cryptography` pins before 48 in pip
+  requirements files to the newest release, keeping `--hash` pins for the
+  same platforms.
+- Verified fixes for rustls built with the `ring` crypto provider, which has
+  no ML-KEM: the Cargo.toml feature, the `rustls::crypto::ring` paths and the
+  regenerated Cargo.lock switch to `aws-lc-rs` together. Verified end to end
+  on `rust-rustls-server-broken-ring` and `rust-rustls-client-broken-ring`.
 - Verified fixes for a TLS 1.2 (or older) maximum in OpenSSL C code
   (`SSL_CTX_set_max_proto_version`): hybrid key exchange needs TLS 1.3.
   Verified end to end on `broken-tls12-only`.
@@ -38,6 +52,10 @@ section of a version as its release notes, so every release needs one.
 
 - A client application that ran past the probe timeout kept running after
   pqassay stopped waiting for it; its container is now removed.
+- Waiting for a server application to accept connections no longer aborts
+  the run (exit 2) when one readiness attempt stalls for 20 s on a loaded
+  machine. A stalled attempt now counts as "not ready yet" and is removed,
+  and the wait goes on until the start-up timeout.
 
 ## [0.1.3] - 2026-12-18
 
