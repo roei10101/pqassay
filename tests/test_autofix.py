@@ -239,6 +239,17 @@ class TemplateTest(unittest.TestCase):
             "nginx.conf", '    proxy_ssl_conf_command Groups "X25519MLKEM768 / X25519:P-256";\n'),
             [])
 
+    def test_nginx_proxy_ssl_protocols(self):
+        [c] = self.changes("nginx.conf", "    proxy_ssl_protocols TLSv1.2;\n")
+        self.assertEqual(c.template, "nginx-ssl-protocols")
+        self.assertEqual(c.new, ["    proxy_ssl_protocols TLSv1.2 TLSv1.3;"])
+        self.assertIn("proxied application", c.explanation)
+        self.assertIn("older backend servers", c.explanation)
+        [c] = self.changes("nginx.conf", "    ssl_protocols TLSv1.2;\n")
+        self.assertIn("older clients", c.explanation)
+        self.assertEqual(self.changes("nginx.conf", "    proxy_ssl_protocols TLSv1.2 TLSv1.3;\n"),
+                         [])
+
     def test_haproxy_bind_line(self):
         [c] = self.changes("haproxy.cfg", "    bind :443 ssl crt /x.pem curves X25519:P-256 alpn h2\n")
         self.assertEqual(c.new, ["    bind :443 ssl crt /x.pem curves X25519MLKEM768/X25519:P-256 alpn h2"])
