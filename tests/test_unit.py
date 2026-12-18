@@ -1664,7 +1664,7 @@ class ToolVersionTest(unittest.TestCase):
 
 
 class StartTlsTest(unittest.TestCase):
-    """pqassay.yml server "starttls" (examples/postgres-*)."""
+    """pqassay.yml server "starttls" (examples/postgres-*, mysql-*, mariadb-*)."""
 
     config = StartupTimeoutTest.config
     error = StartupTimeoutTest.error
@@ -1673,7 +1673,9 @@ class StartTlsTest(unittest.TestCase):
         self.assertIsNone(self.config("version: 0\nserver:\n  port: 1\n").server.starttls)
         cfg = self.config("version: 0\nserver:\n  port: 5432\n  starttls: postgres\n")
         self.assertEqual(cfg.server.starttls, "postgres")
-        self.assertIn("must be one of postgres",
+        cfg = self.config("version: 0\nserver:\n  port: 3306\n  starttls: mysql\n")
+        self.assertEqual(cfg.server.starttls, "mysql")
+        self.assertIn("must be one of postgres, mysql",
                       self.error("version: 0\nserver:\n  port: 25\n  starttls: smtp\n"))
         self.assertIn("cannot be combined with 'starttls'",
                       self.error("version: 0\nserver:\n  port: 1\n  starttls: postgres\n"

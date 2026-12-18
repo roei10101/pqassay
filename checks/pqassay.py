@@ -583,7 +583,7 @@ ROLE_KEYS = {"server": {"dockerfile", "context", "port", "require-group", "start
 # Application protocols whose upgrade to TLS pqassay performs before the
 # handshake (openssl s_client -starttls). Only protocols tested end to end
 # with a real server are listed.
-STARTTLS_PROTOCOLS = ("postgres",)
+STARTTLS_PROTOCOLS = ("postgres", "mysql")
 
 # A DNS name or an IPv4 address; nothing a shell or docker could read as an
 # option or a second argument.
