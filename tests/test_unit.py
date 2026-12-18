@@ -496,6 +496,34 @@ class ReferenceTagTest(unittest.TestCase):
         self.assertEqual(java21.rsplit(":", 1)[1], java27.rsplit(":", 1)[1])
 
 
+class DockerTimeoutTest(unittest.TestCase):
+    """A timed-out docker command reports the end of what it wrote, so a
+    stalled build shows the step it stalled in."""
+
+    def run_timeout(self, stdout, stderr):
+        import subprocess
+        from unittest import mock
+
+        def fake_run(cmd, **kwargs):
+            raise subprocess.TimeoutExpired(cmd, kwargs["timeout"], stdout, stderr)
+        with mock.patch.object(pqassay.subprocess, "run", fake_run):
+            with self.assertRaises(pqassay.DockerTimeout) as ctx:
+                pqassay.docker("build", "--progress=plain", ".", timeout=900)
+        return str(ctx.exception)
+
+    def test_partial_output_tail_is_reported(self):
+        log = "\n".join(f"#7 step {i}" for i in range(100))
+        message = self.run_timeout(None, log.encode())
+        self.assertIn("timed out after 900s: docker build --progress=plain .", message)
+        self.assertIn("#7 step 99", message)
+        self.assertIn(f"#7 step {100 - pqassay.TIMEOUT_TAIL_LINES}", message)
+        self.assertNotIn(f"#7 step {99 - pqassay.TIMEOUT_TAIL_LINES}\n", message)
+
+    def test_no_output(self):
+        message = self.run_timeout(None, None)
+        self.assertNotIn("last output", message)
+
+
 class ProbeRetryTest(unittest.TestCase):
     """docker_run_probe retries a timed-out probe once and removes it."""
 
@@ -919,6 +947,14 @@ class BuildRetryTest(unittest.TestCase):
         with self.assertRaises(pqassay.InfraError):
             pqassay.build_image("t", Path("."))
         self.assertEqual(len(self.calls), 1)
+
+    def test_passes_named_build_contexts(self):
+        self.fake_docker([])
+        pqassay.build_image("t", Path("ctx"), build_contexts={"maven-repo": Path("/m2")})
+        args = self.calls[0]
+        self.assertIn("maven-repo=/m2", args)
+        self.assertEqual(args[args.index("maven-repo=/m2") - 1], "--build-context")
+        self.assertEqual(args[-1], "ctx")
 
     def test_does_not_retry_a_real_build_error(self):
         self.fake_docker(["error: server.c:3: expected ';'"])

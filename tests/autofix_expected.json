@@ -19,7 +19,7 @@
     "broken-no-fallback": "verified",
     "policy-broken-tuple-order": "verified",
     "broken-tls12-only": "verified",
-    "envoy-broken-1.39": "none",
+    "envoy-broken-1.39": "verified",
     "client-broken-no-fallback": "verified",
     "node-tls-client-broken-ecdh-curve": "verified",
     "client-policy-broken-not-preferred": "verified",
@@ -27,7 +27,14 @@
     "ssh-weak-no-ntru/pqassay.strict.yml": "verified",
     "ssh-client-broken-downgrade": "verified",
     "kat-broken-seed-order": "none",
-    "bun-broken-ecdh-curve": "verified"
+    "bun-broken-ecdh-curve": "verified",
+    "php-apache-broken-bookworm": "verified",
+    "ruby-puma-broken-bookworm": "verified",
+    "kotlin-spring-boot-broken-java21": "verified",
+    "elixir-ssl-broken-otp28": "verified",
+    "dotnet-kestrel-broken-default-tag": "verified",
+    "deno-broken-2.4.1": "verified",
+    "node-https-broken-node20": "verified"
   },
   "changes": {
     "baseline": [
