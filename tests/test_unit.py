@@ -1956,6 +1956,28 @@ class ProxyForwardingTest(unittest.TestCase):
         self.assertEqual(c.status, "fail")
         self.assertIn("server.interop", c.details)
 
+    def test_haproxy_log_lines_are_about_the_backend_only(self):
+        # Real HAProxy 3.2.28 output (examples/haproxy-proxy-broken-upstream-
+        # curves, with and without "check" on the server line). The client-side
+        # handshake failures from pqassay's own probes must not be quoted.
+        log = pqassay.upstream_log_lines(
+            (FIXTURES / "haproxy-3.2-upstream-curves.txt").read_text(), limit=10)
+        self.assertEqual(log, [
+            'Server app/app is DOWN, reason: Layer6 invalid response, info: "SSL handshake '
+            'failure", check duration: 0ms. 0 active and 0 backup servers left. 0 sessions '
+            'active, 0 requeued, 0 remaining in queue.',
+            "backend 'app' has no server available!",
+            "backend app has no server available!",
+            '172.22.0.4:46448 [18/Dec/2026:19:15:18.561] https~ app/<NOSRV> 0/-1/-1/-1/0 503 '
+            '217 - - SC-- 1/1/0/0/0 0/0 "GET / HTTP/1.1"',
+            '172.22.0.4:39654 [18/Dec/2026:19:14:56.621] https~ app/app 0/0/-1/-1/3010 503 '
+            '217 - - SC-- 1/1/0/0/3 0/0 "GET / HTTP/1.1"'])
+        self.assertEqual(pqassay.upstream_log_lines(
+            '1.2.3.4:1 [18/Dec/2026:19:14:57.001] https~ app/app 0/0/1/2/3 200 512 - - ---- '
+            '1/1/0/0/0 0/0 "GET / HTTP/1.1"\n'
+            "2026/12/17 [info] SSL_do_handshake() failed while SSL handshaking, client: 1.2.3.4"),
+            [])
+
     def test_upstream_log_lines_keep_the_last_few(self):
         lines = [f"[error] {i} connect() failed while connecting to upstream" for i in range(5)]
         self.assertEqual(pqassay.upstream_log_lines("\n".join(lines)), lines[-3:])

@@ -2831,11 +2831,32 @@ def http_status_line(s_client_stdout: str) -> str | None:
     return m.group(0).strip() if m else None
 
 
+# Proxy log lines about the connection to the application, never about the
+# clients' side (pqassay's own probes, including invalid key shares, make
+# the proxy log failed client handshakes too: HAProxy "https/1: SSL
+# handshake failure", nginx "while SSL handshaking" without "upstream").
+UPSTREAM_LOG_RE = re.compile(
+    # nginx: "... while SSL handshaking to upstream, client: ..."
+    r"\bupstream\b"
+    # HAProxy health checks: "Server app/app is DOWN, reason: Layer6 invalid
+    # response, info: \"SSL handshake failure\"" and what follows from it.
+    r"|\bServer \S+/\S+ is DOWN\b|\bbackend '?[^'\s]+'? has no server available"
+    # HAProxy httplog: "https~ app/app 0/0/-1/-1/3010 503 217 - - SC-- ...",
+    # a gateway error with the backend/server that was tried.
+    r"|\s\S+/\S+ (?:[-+]?\d+/){4}[-+]?\d+ 50[234] ")
+# HAProxy prints its alerts and warnings twice: with this prefix on stderr
+# and without it in the log.
+HAPROXY_LEVEL_PREFIX_RE = re.compile(r"^\[(?:NOTICE|WARNING|ALERT)\]\s+\(\d+\) : ")
+
+
 def upstream_log_lines(log_text: str, limit: int = 3) -> list[str]:
-    """The proxy's last log lines about its upstream (nginx: "while SSL
-    handshaking to upstream", HAProxy: "SSL handshake failure" on a server)."""
-    lines = [line.strip() for line in log_text.splitlines()
-             if re.search(r"upstream|backend|SSL handshake failure", line, re.I)]
+    """The proxy's last log lines about the connection to the application
+    (UPSTREAM_LOG_RE), each once."""
+    lines: list[str] = []
+    for line in log_text.splitlines():
+        line = HAPROXY_LEVEL_PREFIX_RE.sub("", line.strip())
+        if UPSTREAM_LOG_RE.search(line) and line not in lines:
+            lines.append(line)
     return [_clip_line(line) for line in lines[-limit:]]
 
 
