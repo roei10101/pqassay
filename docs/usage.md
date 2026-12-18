@@ -16,6 +16,7 @@ server:
   # startup-timeout: 120   # optional; seconds to wait for the port (default 30)
   # max-handshake-bytes: 14000   # optional performance budget (docs/checks.md)
   # max-handshake-ms: 50         # optional performance budget (docs/checks.md)
+  # starttls: postgres     # optional; the server upgrades to TLS inside its protocol
 client:                    # optional; the client role
   dockerfile: Dockerfile.client
   context: .
@@ -29,6 +30,11 @@ ssh-client:                # optional; the application as an SSH client
 kat:                       # optional; known-answer test harness
   dockerfile: Dockerfile.kat
   context: .
+upstream:                  # optional; the application behind a reverse proxy
+  dockerfile: Dockerfile.app   # (server: is then the proxy)
+  port: 9443
+  # host: app              # name the proxy uses to reach it (default: app)
+  # path: /                # HTTP path requested through the proxy
 ```
 
 At least one of `server`, `client`, `ssh-server`, `ssh-client` and `kat` is
@@ -41,6 +47,13 @@ after its container starts; raise it for servers that take long to start,
 such as a JVM or one that loads data first. The checks themselves start only
 once the port accepts connections, so a higher value costs nothing when the
 server is quick.
+`upstream` (needs `server`) is the application behind a TLS-terminating
+reverse proxy; the server role then builds the proxy, and the check
+`server.proxy-forwarding` sends a request through it; see
+[Behind a reverse proxy](checks.md#behind-a-reverse-proxy-optional).
+`starttls` (TLS server role only) is for servers that do not speak TLS from
+the first byte but upgrade inside their own protocol; see
+[STARTTLS servers](checks.md#starttls-servers-optional).
 `max-handshake-bytes` and `max-handshake-ms` (TLS server role only) set a
 performance budget and turn on the check `server.performance`; see
 [Performance budget](checks.md#performance-budget-optional).
@@ -132,6 +145,78 @@ networks it started and fails the step. Keep the job's own `timeout-minutes`
 a few minutes higher, as in the examples above (15), so the report is
 written before GitHub cancels the job. A typical run takes 2 to 6 minutes,
 most of it building the application's image.
+
+## Verified fixes
+
+When checks fail, pqassay looks for the setting that most likely causes it
+and tries to fix it (input `suggest-fixes`, on by default; `--suggest-fixes`
+on the command line). It knows the key exchange settings of nginx
+(`ssl_ecdh_curve`, `ssl_conf_command Groups`), Apache
+(`SSLOpenSSLConfCmd Curves|Groups`), HAProxy (`ssl-default-bind-curves`,
+`curves` on a `bind` line), `openssl.cnf` (`Groups =`), Caddy (`curves`),
+Envoy (`ecdh_curves`), Traefik and Go (`curvePreferences`,
+`CurvePreferences`), Node (`ecdhCurve`), Python (`set_ecdh_curve`,
+`set_groups`), Java (`jdk.tls.namedGroups`), Erlang/Elixir
+(`supported_groups`), OpenSSL group lists in C (`#define ...GROUPS`,
+`SSL_CTX_set1_groups_list`) and OpenSSH (`KexAlgorithms`, `-o
+KexAlgorithms=`).
+
+A change is offered only after it was verified: pqassay applies it to a copy
+of the code, rebuilds the application and runs every check again. It counts
+as a fix only if the run then passes and no check that passed before got
+worse. The report then shows a patch for `git apply`, and with `comment:
+"true"` pqassay also posts it as a GitHub suggested change on the line, so a
+reviewer can apply it with one click. pqassay never commits anything.
+
+- GitHub allows suggestions only on lines the pull request changed. A fix
+  for another line is only in the report.
+- If no setting matches, or the change does not make the checks pass (for
+  example because the TLS library itself is too old), the report says that
+  no verified fix was found, and shows what was tried, marked as not
+  verified.
+- Rewrites keep the classical groups you had, put `X25519MLKEM768` first in
+  its own group tuple (OpenSSL) or first in the list, and add `X25519` and
+  `P-256` (or `curve25519-sha256` and `sntrup761x25519` for SSH) when they
+  are missing. With `require-group`, the policy group goes first. If an
+  OpenSSL-style list with group tuples does not pass (BoringSSL-based stacks
+  such as Bun do not accept tuples), pqassay tries the same list once more
+  as one plain list. Lists
+  with syntax pqassay does not fully understand (`DEFAULT`, `?`, `*`, `-`,
+  OpenSSH `+`/`-`/`^`) are left alone.
+- When the TLS library in the base image is too old, pqassay upgrades the
+  `FROM` line of the role's Dockerfile: Debian bookworm tags (OpenSSL 3.0)
+  become trixie (OpenSSL 3.5); Eclipse Temurin before 25.0.5 becomes the
+  Temurin 25 line of the same variant (and the JDK in a final-stage `maven`
+  or `gradle` tag); Erlang/OTP before 29 in the `elixir` and `erlang`
+  images becomes OTP 29; Envoy before 1.40 becomes the 1.40 line; .NET 10
+  runtime images on Ubuntu 24.04, Debian or Azure Linux (OpenSSL 3.0 or
+  3.3) become `10.0-resolute` (Ubuntu 26.04, OpenSSL 3.5); Deno before
+  2.4.2 becomes the current Deno image of the same flavour; Node.js before
+  22 (bundled OpenSSL 3.0) becomes Node 24 LTS.
+- Library pins in pip requirements files are upgraded the same way:
+  `cryptography` before 48 (no ML-KEM, so paramiko silently leaves
+  `mlkem768x25519-sha256` out) becomes the newest release from PyPI.
+  Hash-pinned lines stay hash-pinned, with the hashes of the new release's
+  files for the same platforms. Rust crates that build rustls with the
+  `ring` crypto provider (no ML-KEM) switch to `aws-lc-rs`, rustls'
+  default: the Cargo.toml feature, the `rustls::crypto::ring` paths in the
+  code, and Cargo.lock, which cargo regenerates in the Dockerfile's own
+  Rust image (existing pins kept). If the lock file cannot be regenerated,
+  nothing of the switch is offered; the lock file part is only in the
+  report's patch, not posted as suggestions. A line pinned by digest stays pinned: pqassay
+  looks up the digest of the new tag in the registry (`docker buildx
+  imagetools inspect`) and drops the upgrade if it cannot. Configuration
+  changes are always tried first; the image is upgraded only if they are
+  not enough.
+- Verifying adds one more run of the checks, only when they fail. It is
+  skipped, and the report says so, when not enough of `timeout-minutes` is
+  left.
+- Pull requests from forks: the fork comment workflow says whether the run
+  found a verified fix; the patch itself stays in the job summary, because
+  the comment uses nothing from the pull request.
+
+Every fix template has a broken example it must fix, verified end to end in
+CI (`tests/autofix_expected.json`).
 
 ## Show what the pull request changed
 
@@ -244,7 +329,7 @@ you, pin the action by its full commit SHA instead, with the version in a
 comment:
 
 ```yaml
-      - uses: roei10101/pqassay@<full commit SHA>   # v0.1.1
+      - uses: roei10101/pqassay@<full commit SHA>   # v0.1.3
 ```
 
 Use `@v0` if you prefer to get fixes without updating the workflow.

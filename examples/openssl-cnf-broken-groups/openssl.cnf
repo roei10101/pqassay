@@ -1,0 +1,15 @@
+# OpenSSL configuration loaded through OPENSSL_CONF (see the Dockerfile).
+# A system-wide TLS policy like this is common in hardened base images.
+openssl_conf = openssl_init
+
+[openssl_init]
+ssl_conf = ssl_module
+
+[ssl_module]
+system_default = tls_defaults
+
+[tls_defaults]
+MinProtocol = TLSv1.2
+# BROKEN: a pre-PQC group list. Every TLS context in the image starts from
+# it, so nginx never offers X25519MLKEM768 although OpenSSL 3.5 supports it.
+Groups = X25519:prime256v1:secp384r1

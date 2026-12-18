@@ -44,11 +44,22 @@ def parallel(func, items):
         return list(pool.map(func, items))
 
 
+# A local Maven repository for the examples with a maven-repo stage
+# (tests/maven_repo.py); the self-test keeps it in the Actions cache.
+MAVEN_REPO = os.environ.get("PQASSAY_TEST_MAVEN_REPO", "")
+
+
+def build_contexts():
+    """Named build contexts for the example builds. A context that a
+    Dockerfile does not use is ignored."""
+    return {"maven-repo": Path(MAVEN_REPO)} if MAVEN_REPO else {}
+
+
 def build(tag, context):
     # Same build path as the runner: retries other base-image registries on
     # registry errors and prints the build log on failure.
     try:
-        pqassay.build_image(tag, context)
+        pqassay.build_image(tag, context, build_contexts=build_contexts())
         return None
     except pqassay.InfraError as exc:
         return f"docker build failed for {tag}:\n{exc}"
@@ -67,6 +78,65 @@ GROUPS = {"tls-server": "server", "tls-client": "client",
           "ssh-server": "ssh-server", "ssh-client": "ssh-client", "kat": "kat"}
 
 
+def upstream_tag(config):
+    return f"pqassay-example/{config_key(config).replace('/', '-').lower()}-upstream"
+
+
+def parse_shard(text):
+    """'I/N' -> (I, N), with 1 <= I <= N."""
+    try:
+        index, count = (int(part) for part in text.split("/"))
+    except ValueError:
+        raise ValueError(f"--shard must look like 2/3, not {text!r}") from None
+    if not 1 <= index <= count:
+        raise ValueError(f"--shard {text}: need 1 <= I <= N")
+    return index, count
+
+
+def select_shard(configs, index, count):
+    """The configs of the index-th of count shards. Shards split by example
+    directory, so an example's image is built in one job only, and go round
+    robin over the sorted names, which spreads examples of one stack (and
+    their slow builds, such as rust-* or swift-*) over different jobs.
+    Every config is in exactly one shard."""
+    examples = sorted({c.parent.name for c in configs})
+    mine = set(examples[index - 1::count])
+    return [c for c in configs if c.parent.name in mine]
+
+
+MISMATCH_DETAIL_CHARS = 2000
+# Lines of the application's output shown for a mismatched check.
+MISMATCH_APP_LINES = 10
+
+
+def mismatch_details(result, want):
+    """What pqassay said about each check whose status differs from the
+    expected one, with the probe's errors, the application's exit code and
+    the end of its output, so a red CI log shows why without rerunning the
+    example."""
+    lines = []
+    for check in result.get("checks", []):
+        if want.get(check["id"]) == check["status"]:
+            continue
+        probe = check.get("probe") or {}
+        evidence = []
+        if probe.get("errors"):
+            evidence.append("errors: " + "; ".join(probe["errors"][:5]))
+        if probe.get("app_exit") is not None:
+            evidence.append(f"application exit code: {probe['app_exit']}")
+        if probe.get("app_output"):
+            evidence.append("application output:\n"
+                            + "\n".join(probe["app_output"].splitlines()[-MISMATCH_APP_LINES:]))
+        text = "\n".join(part for part in (check.get("summary", ""), check.get("details", ""),
+                                            *evidence) if part).strip()
+        if len(text) > MISMATCH_DETAIL_CHARS:
+            text = text[:MISMATCH_DETAIL_CHARS] + " ..."
+        lines.append(f"     {check['id']} is {check['status']}, expected "
+                     f"{want.get(check['id'], 'absent')}:")
+        lines += [f"       {line}" for line in text.splitlines()]
+    return lines
+
+
 def config_sections(config):
     return set(pqassay.parse_config_text(config.read_text()))
 
@@ -75,9 +145,22 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--group", choices=["all", *GROUPS], default="all",
                     help="run only the examples of one role (default: all)")
+    ap.add_argument("--shard", default="1/1", metavar="I/N",
+                    help="run only the I-th of N equal parts of the selected examples, "
+                         "so a large group can be split across CI jobs (default: 1/1)")
+    ap.add_argument("--only", default="", metavar="NAME[,NAME...]",
+                    help="run only these examples (directory names under examples/); "
+                         "the self-test uses it on pull requests that change only examples")
     args = ap.parse_args(argv)
+    only = {name for name in args.only.split(",") if name}
+    try:
+        shard, shards = parse_shard(args.shard)
+    except ValueError as exc:
+        ap.error(str(exc))
     expected = {k: v for k, v in json.loads((ROOT / "tests" / "expected.json").read_text()).items()
                 if not k.startswith("_")}
+    # Examples whose fix (checks/autofix.py) is verified end to end here.
+    fix_expected = json.loads((ROOT / "tests" / "autofix_expected.json").read_text())["verify"]
     configs = sorted((ROOT / "examples").glob("*/pqassay*.yml"))
     # These checks cover the whole set in every group, so no job can miss
     # an example that no group would run.
@@ -91,8 +174,17 @@ def main(argv=None):
         return 1
     if args.group != "all":
         configs = [c for c in configs if GROUPS[args.group] in config_sections(c)]
+    if only:
+        unknown = only - {c.parent.name for c in configs}
+        if unknown:
+            print(f"--only names examples with no config in group {args.group}: {sorted(unknown)}")
+            return 1
+        configs = [c for c in configs if c.parent.name in only]
+    configs = select_shard(configs, shard, shards)
     examples = sorted({c.parent.name for c in configs})
-    say(f"group {args.group}: {len(configs)} configs, {len(examples)} example images")
+    say(f"group {args.group}, shard {shard}/{shards}"
+        f"{', only ' + ','.join(sorted(only)) if only else ''}: {len(configs)} configs, "
+        f"{len(examples)} example images")
 
     started = time.monotonic()
     # Reference peers: pulled from GHCR when an image built from exactly
@@ -117,6 +209,20 @@ def main(argv=None):
     say(f"reference images ready in {time.monotonic() - started:.0f}s")
     errors += [e for e in parallel(lambda name: build(f"pqassay-example/{name}",
                                                       ROOT / "examples" / name), examples) if e]
+    # The application behind a reverse proxy (upstream:), one image per config.
+    upstreams = {config: pqassay.load_config(config).upstream for config in configs}
+    upstreams = {c: u for c, u in upstreams.items() if u is not None}
+
+    def build_upstream(item):
+        config, upstream = item
+        try:
+            pqassay.build_image(upstream_tag(config), upstream.role.context,
+                                upstream.role.dockerfile)
+            return None
+        except pqassay.InfraError as exc:
+            return f"docker build failed for {upstream_tag(config)}:\n{exc}"
+
+    errors += [e for e in parallel(build_upstream, list(upstreams.items())) if e]
     if errors:
         for err in errors:
             say(err)
@@ -130,6 +236,12 @@ def main(argv=None):
             cbom_out = out.with_suffix(".cbom.json")
             sarif_out = out.with_suffix(".sarif")
             run_started = time.monotonic()
+            fix_args = []
+            if name in fix_expected:
+                # The fix verification builds the changed application itself,
+                # so it needs the same build contexts as the builds above.
+                fix_args = ["--suggest-fixes", *(f"--build-context={key}={path}"
+                                                 for key, path in build_contexts().items())]
             proc = subprocess.run(
                 [sys.executable, str(RUNNER), "--no-build",
                  "--config", str(config),
@@ -137,7 +249,9 @@ def main(argv=None):
                  "--ssh-image-prefix", SSH_PREFIX,
                  "--app-image", f"pqassay-example/{config.parent.name}",
                  "--json-out", str(out), "--cbom-out", str(cbom_out),
-                 "--sarif-out", str(sarif_out)],
+                 "--sarif-out", str(sarif_out), *fix_args,
+                 *(["--upstream-app-image", upstream_tag(config)]
+                   if config in upstreams else [])],
                 capture_output=True, text=True)
             result = json.loads(out.read_text())
             got = {c["id"]: c["status"] for c in result["checks"]}
@@ -148,12 +262,20 @@ def main(argv=None):
             schema_errors += [f"SARIF {e}" for e in sarif_check.validate(
                 json.loads(sarif_out.read_text()))]
             ok = proc.returncode == want["exit"] and got == want["checks"] and not schema_errors
+            fix_note = ""
+            if name in fix_expected:
+                fix_status = (result.get("fixes") or {}).get("status")
+                fix_note = f" fix={fix_status}"
+                if fix_status != fix_expected[name]:
+                    ok = False
+                    fix_note += f" (expected {fix_expected[name]})"
             lines = [f"{'ok  ' if ok else 'FAIL'} {name} ({time.monotonic() - run_started:.0f}s): "
-                     f"exit={proc.returncode} {got}"]
+                     f"exit={proc.returncode}{fix_note} {got}"]
             lines += [f"     schema: {err}" for err in schema_errors]
             if not ok:
                 lines += [f"     expected exit={want['exit']} {want['checks']}",
                           result.get("error", "")]
+                lines += mismatch_details(result, want["checks"])
             say("\n".join(lines))
             return ok
 

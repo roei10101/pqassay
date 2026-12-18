@@ -5,22 +5,36 @@ All notable changes to pqassay are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the
 section of a version as its release notes, so every release needs one.
 
+Changes not released yet are in [changelog.d/](changelog.d/), one file per
+change; `tools/changelog.py release` moves them here when a version is cut.
+
 ## [Unreleased]
+
+## [0.1.3] - 2026-12-18
+
+0.1.2 was tagged but never released: the release workflow failed to start
+(see Fixed below). 0.1.3 is the first release with these changes.
 
 ### Added
 
-- Signed evidence: action input `sign` attests the evidence pack with a
-  GitHub artifact attestation (Sigstore, `actions/attest`), covering every
-  file in `SHA256SUMS` (the CBOM included) and a predicate with the result
-  and every check status, and stores the bundle as
-  `attestation.sigstore.json`. `checks/attestation.py verify` checks
-  integrity, the signed statement and, with `gh`, the signature, offline
-  with `--trusted-root`. Trust model in `docs/signed-evidence.md`.
-- Reusable workflow `.github/workflows/pqassay.yml`: runs the gate with
-  pqassay's own steps (secure mode on `pull_request_target`) and signs the
-  pack, so the signing certificate names pqassay's workflow rather than the
-  caller's, and a verifier can require it with `--signer-workflow`.
-
+- Reverse proxy in the path: an `upstream:` section in pqassay.yml describes
+  the application behind a TLS-terminating proxy. pqassay starts it next to
+  the proxy (the `server:` section) and the new check
+  `server.proxy-forwarding` sends an HTTP request through the proxy over a
+  hybrid handshake; a gateway error (502, 503, 504) fails it and the report
+  quotes the proxy's upstream log lines. Examples `proxy-good` and
+  `proxy-broken-upstream-groups` (nginx with
+  `proxy_ssl_conf_command Groups X25519:P-256` in front of an application
+  that accepts only `X25519MLKEM768`).
+- Known-answer tests of the hybrid combiners (`kat:` harness, issue #38):
+  TLS `X25519MLKEM768` and SSH `mlkem768x25519-sha256`, client and server
+  side. 47 vectors each, with every expected value from OpenSSL 3.5's own
+  hybrid KEM (`tools/gen_combiner_vectors.py`). The broken examples
+  `kat-broken-combiner-order` and `kat-broken-ssh-sha3` fail them.
+- MCP server (`mcp-server/pqassay_mcp.py`): AI coding agents run the full
+  check matrix from their editor before opening a pull request. Tools
+  `pqassay_check`, `pqassay_explain` and `pqassay_check_endpoint`; paths are
+  confined to the workspace. See docs/mcp.md.
 - docs/ai-agents.md: gating post-quantum migrations written by AI coding
   agents (required check in secure mode, CODEOWNERS on the gate, an
   instruction-file snippet) and the mistakes that pass local tests, each
@@ -61,12 +75,76 @@ section of a version as its release notes, so every release needs one.
   GitHub code scanning as alerts on the configuration lines. In secure mode
   the alerts are filed under the pull request, not the base branch. Every
   example run validates its SARIF log against the OASIS schema.
+- Verified fixes: when checks fail, pqassay rewrites the key exchange
+  setting that causes it (nginx, Apache, HAProxy, `openssl.cnf`, Caddy,
+  Envoy, Traefik, Go, Node, Python, Java, Erlang/Elixir, OpenSSL group lists
+  in C, OpenSSH `KexAlgorithms`), rebuilds the application with the change
+  and runs every check again. Only a change that makes the run pass, with no
+  check getting worse, is offered: as a patch in the report and as GitHub
+  suggested changes on the pull request (`checks/suggest.py`). Action input
+  `suggest-fixes` (default `"true"`), `--suggest-fixes` on the command line,
+  `fixes` in the JSON result. Nothing is ever committed.
+- Examples `nginx-broken-conf-command` and `openssl-cnf-broken-groups`.
+- Verified fixes can upgrade a base image: Debian bookworm tags become
+  trixie (OpenSSL 3.0 to 3.5), keeping digest pins with the new tag's
+  digest. Configuration changes are tried first.
+- Verified fixes upgrade Eclipse Temurin images before 25.0.5 (no
+  X25519MLKEM768 by default) to the Temurin 25 line of the same variant.
+- Verified fixes upgrade Erlang/OTP before 29 (OTP 28 lists
+  x25519mlkem768 last) to OTP 29 in the `elixir` and `erlang` images.
+- Verified fixes upgrade Envoy before 1.40 (X25519 and P-256 only by
+  default) to the 1.40 release line of the same image flavour.
+- Verified fixes move .NET 10 runtime images (`aspnet`, `runtime`,
+  `runtime-deps`) to the `10.0-resolute` tags, whose system OpenSSL 3.5
+  offers X25519MLKEM768.
+- Verified fixes move Deno before 2.4.2 (no post-quantum key exchange, no
+  setting for it) to the current Deno image of the same flavour.
+- Offline verifier for evidence packs: `python3 checks/attestation.py
+  verify PACK` checks that every file matches `SHA256SUMS` and, for a signed
+  pack, the in-toto statement and its signature, and says which layers it
+  could check.
+- Examples for more languages and servers, each a good and a broken
+  variant: Swift (SwiftNIO), C++ (Boost.Asio), Dart, Perl, OpenResty,
+  Elixir/Erlang, Deno, Bun, Ruby (Puma), Kotlin/Spring Boot, HAProxy,
+  Envoy, Caddy and Traefik servers; curl, Python, PHP, Ruby, Java and .NET
+  clients. docs/support-matrix.md lists what each needs.
+
+### Changed
+
+- Reports no longer prefix the scope with the internal milestone name
+  ("MVP 0"); a report without a scope leaves the Scope line out.
 
 ### Fixed
 
 - The evidence pack recorded no pqassay version when run from the action
   (the runner leaves the action ref empty in composite actions); it now
   uses the action path like the report does.
+- A build step that crashes with SIGSEGV (exit code 139) is retried once.
+  The Swift toolchain occasionally crashed this way on loaded CI runners,
+  which turned a correct migration into an error report.
+- The pull request comment is shortened (at a line break, with open code
+  blocks and `<details>` closed) when the report exceeds GitHub's 65,536
+  character limit, instead of failing to post. The monitoring issue uses the
+  same shortening.
+- A comment that someone else started with pqassay's marker can no longer
+  keep the report off a pull request: comments written by a bot are updated
+  first, and one the token cannot edit is skipped.
+- The Java peers (`java27-default`, `java21-default`) sent a
+  `user_canceled` alert before `close_notify`, so curl-based clients failed
+  both Java peer checks although the handshake succeeded. They now send
+  only `close_notify`.
+- Every Python 3.13+ client on the standard `ssl` module failed the client
+  checks with "CA cert does not include key usage extension": pqassay's
+  test CA now has the key usage extensions that strict verification
+  requires.
+- The release workflow did not start for v0.1.2 (startup_failure): it calls
+  self-test.yml, whose code scanning job asks for `security-events: write`,
+  which the calling job did not grant. The job now grants it, and a test
+  checks that every caller grants what the workflows it calls ask for.
+
+## [0.1.2] - 2026-12-17
+
+Tagged, not released; its changes are in 0.1.3.
 
 ## [0.1.1] - 2026-12-17
 

@@ -8,7 +8,7 @@ BoringSSL (Chrome's TLS library), OpenSSH 10.2, 9.6 and 8.9, Dropbear, PuTTY
 and libssh. The verdict and the explanation land in the pull request as a
 comment.
 
-> **Status: beta (v0.1.1).** The checks work and are tested, but the
+> **Status: beta (v0.1.3).** The checks work and are tested, but the
 > configuration format and the report layout may still change before 1.0.
 > Everything this page claims is backed by an example in [`examples/`](examples) that the
 > self-test runs on every change; anything not listed under
@@ -61,6 +61,14 @@ the likely cause, the configuration lines that look responsible (also marked
 in the pull request's "Files changed" view), and the command to reproduce it
 locally.
 
+When it can, pqassay also fixes it: it rewrites the responsible setting
+(nginx, Apache, HAProxy, Caddy, Envoy, Traefik, Go, Node, Python, Java,
+Erlang/Elixir, OpenSSL, OpenSSH), rebuilds the application with the change
+and runs every check again. Only a change that makes the run pass is offered,
+as a patch in the report and as a one-click suggested change on the pull
+request. pqassay never commits. See
+[verified fixes](docs/usage.md#verified-fixes).
+
 ## Quick start
 
 1. Make sure your server builds with Docker and starts on its own
@@ -78,7 +86,7 @@ locally.
 3. Try it locally (Docker and Python 3.10+):
 
    ```sh
-   git clone --depth 1 --branch v0.1.1 https://github.com/roei10101/pqassay /tmp/pqassay
+   git clone --depth 1 --branch v0.1.3 https://github.com/roei10101/pqassay /tmp/pqassay
    python3 /tmp/pqassay/checks/pqassay.py --config pqassay.yml
    ```
 
@@ -160,6 +168,8 @@ The full list is in [docs/checks.md](docs/checks.md#known-limitations).
   with an issue while it fails
 - [docs/ai-agents.md](docs/ai-agents.md): gating migrations written by AI coding
   agents
+- [docs/mcp.md](docs/mcp.md): MCP server, so a coding agent runs the checks
+  before it opens the pull request
 - [CHANGELOG.md](CHANGELOG.md)
 
 ## License

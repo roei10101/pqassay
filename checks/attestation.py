@@ -288,7 +288,7 @@ def verify(pack: Path, repo: str | None, trusted_root: Path | None,
     gh = gh if gh is not None else shutil.which("gh")
     if not gh:
         report.note("GitHub CLI (gh) not found: the signature was NOT verified. Install gh "
-                    "and run this again")
+                    "2.49 or later and run this again")
         return EXIT_UNSIGNED, report.lines
     subject = sorted(sums)[0]
     ok, error, results = gh_verify(pack, subject, repo, trusted_root, signer_workflow, gh)
