@@ -9,6 +9,10 @@ section of a version as its release notes, so every release needs one.
 
 ### Added
 
+- `--build-context NAME=DIR` (repeatable) passes a named build context to
+  every application build, including the builds that verify a fix.
+- A build that takes two minutes or more logs its three slowest steps
+  (base image pulls included), so a slow run shows where the time went.
 - Known-answer controls before every TLS server run (server role and monitor
   mode): each client pqassay uses connects to a migrated and a
   classical-only reference server first, and a wrong answer makes the run
