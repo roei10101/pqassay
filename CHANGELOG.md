@@ -7,6 +7,17 @@ section of a version as its release notes, so every release needs one.
 
 ## [Unreleased]
 
+### Changed
+
+- When a docker command times out (a stalled image build, for example), the
+  error now ends with the last 40 lines the command wrote, so it shows the
+  step that stalled. It used to say only that the command timed out.
+
+## [0.1.3] - 2026-12-18
+
+0.1.2 was tagged but never released: the release workflow failed to start
+(see Fixed below). 0.1.3 is the first release with these changes.
+
 ### Added
 
 - Known-answer tests of the hybrid combiners (`kat:` harness, issue #38):
@@ -69,11 +80,37 @@ section of a version as its release notes, so every release needs one.
   `suggest-fixes` (default `"true"`), `--suggest-fixes` on the command line,
   `fixes` in the JSON result. Nothing is ever committed.
 - Examples `nginx-broken-conf-command` and `openssl-cnf-broken-groups`.
-- Verified fixes for Go modules whose `go.mod` go line is older than 1.24:
-  Go then keeps `tlsmlkem=0` even when a newer toolchain builds it, so the
-  default curves have no X25519MLKEM768. pqassay adds `godebug tlsmlkem=1`,
-  or flips an explicit `tlsmlkem=0` (`go.mod` or `//go:debug`). Example
-  `go-net-http-broken-gomod-1.23`.
+- Verified fixes can upgrade a base image: Debian bookworm tags become
+  trixie (OpenSSL 3.0 to 3.5), keeping digest pins with the new tag's
+  digest. Configuration changes are tried first.
+- Verified fixes upgrade Eclipse Temurin images before 25.0.5 (no
+  X25519MLKEM768 by default) to the Temurin 25 line of the same variant.
+- Verified fixes upgrade Erlang/OTP before 29 (OTP 28 lists
+  x25519mlkem768 last) to OTP 29 in the `elixir` and `erlang` images.
+- Verified fixes upgrade Envoy before 1.40 (X25519 and P-256 only by
+  default) to the 1.40 release line of the same image flavour.
+- Verified fixes move .NET 10 runtime images (`aspnet`, `runtime`,
+  `runtime-deps`) to the `10.0-resolute` tags, whose system OpenSSL 3.5
+  offers X25519MLKEM768.
+- Verified fixes move Deno before 2.4.2 (no post-quantum key exchange, no
+  setting for it) to the current Deno image of the same flavour.
+- Verified fixes upgrade Node.js before 22 (bundled OpenSSL 3.0) to Node 24
+  LTS. New example `node-https-broken-node20`.
+
+- Offline verifier for evidence packs: `python3 checks/attestation.py
+  verify PACK` checks that every file matches `SHA256SUMS` and, for a signed
+  pack, the in-toto statement and its signature, and says which layers it
+  could check.
+- Examples for more languages and servers, each a good and a broken
+  variant: Swift (SwiftNIO), C++ (Boost.Asio), Dart, Perl, OpenResty,
+  Elixir/Erlang, Deno, Bun, Ruby (Puma), Kotlin/Spring Boot, HAProxy,
+  Envoy, Caddy and Traefik servers; curl, Python, PHP, Ruby, Java and .NET
+  clients. docs/support-matrix.md lists what each needs.
+
+### Changed
+
+- Reports no longer prefix the scope with the internal milestone name
+  ("MVP 0"); a report without a scope leaves the Scope line out.
 
 ### Fixed
 
@@ -90,6 +127,22 @@ section of a version as its release notes, so every release needs one.
 - A comment that someone else started with pqassay's marker can no longer
   keep the report off a pull request: comments written by a bot are updated
   first, and one the token cannot edit is skipped.
+- The Java peers (`java27-default`, `java21-default`) sent a
+  `user_canceled` alert before `close_notify`, so curl-based clients failed
+  both Java peer checks although the handshake succeeded. They now send
+  only `close_notify`.
+- Every Python 3.13+ client on the standard `ssl` module failed the client
+  checks with "CA cert does not include key usage extension": pqassay's
+  test CA now has the key usage extensions that strict verification
+  requires.
+- The release workflow did not start for v0.1.2 (startup_failure): it calls
+  self-test.yml, whose code scanning job asks for `security-events: write`,
+  which the calling job did not grant. The job now grants it, and a test
+  checks that every caller grants what the workflows it calls ask for.
+
+## [0.1.2] - 2026-12-17
+
+Tagged, not released; its changes are in 0.1.3.
 
 ## [0.1.1] - 2026-12-17
 
