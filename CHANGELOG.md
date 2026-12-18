@@ -18,6 +18,11 @@ section of a version as its release notes, so every release needs one.
   post-quantum parameter sets of its handshake with their NIST security
   category (for example `ML-KEM-768 (NIST category 3)`), and the report
   shows it in a new Parameters column.
+- Known-answer controls before every TLS server run (server role and monitor
+  mode): each client pqassay uses connects to a migrated and a
+  classical-only reference server first, and a wrong answer makes the run
+  inconclusive (`inconclusive:` error, exit code 2) instead of passing or
+  failing the application.
 - STARTTLS servers: `starttls: postgres` in the `server:` section makes
   every OpenSSL probe upgrade the connection first (PostgreSQL's
   `SSLRequest`). The peer matrix, invalid key share probes and handshake
@@ -27,6 +32,13 @@ section of a version as its release notes, so every release needs one.
   curve, so it cannot offer the hybrid group even on OpenSSL 3.5).
 - Verified fixes upgrade Node.js before 22 (bundled OpenSSL 3.0) to Node 24
   LTS. New example `node-https-broken-node20`.
+- Verified fixes upgrade `cryptography` pins before 48 in pip
+  requirements files to the newest release, keeping `--hash` pins for the
+  same platforms.
+- Verified fixes for rustls built with the `ring` crypto provider, which has
+  no ML-KEM: the Cargo.toml feature, the `rustls::crypto::ring` paths and the
+  regenerated Cargo.lock switch to `aws-lc-rs` together. Verified end to end
+  on `rust-rustls-server-broken-ring` and `rust-rustls-client-broken-ring`.
 
 ### Changed
 

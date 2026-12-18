@@ -447,6 +447,22 @@ or SSH key exchange configuration.
 
 ## What is tested
 
+Every run starts with known-answer controls. Before the application is
+judged, each client that tests a TLS server (the OpenSSL 3.5 reference
+client, the OpenSSL 3.0 legacy client and every client of the peer matrix)
+connects to two OpenSSL 3.5 servers whose answer is known: a migrated one
+(`X25519MLKEM768 / X25519:secp256r1:secp384r1`), where hybrid-capable clients
+must get `X25519MLKEM768` and the others a classical group, and a
+classical-only one, where every client must get a classical group and the
+client that offers only `X25519MLKEM768` must fail. If any control gives
+another answer, the run stops as inconclusive (`overall: error`, the error
+starts with `inconclusive:` and lists the controls that failed) instead of
+passing or failing the application. The report lists the controls under "How
+this was tested". The servers that test the application as a client are not
+controlled yet.
+
+Tests of pqassay itself:
+
 - Unit tests for parsing real `openssl s_client` output and for each check's
   decision logic: `python3 -m unittest discover -s tests`.
 - Parsing of real `openssl s_server -trace` output from OpenSSL 3.5 and 3.0,

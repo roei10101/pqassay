@@ -27,6 +27,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -2827,6 +2828,12 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
     checks: list[CheckResult] = []
     app_log = ""
     roles = []
+    control_summary = None
+    if cfg.server is not None or cfg.endpoint is not None:
+        # Prove that the clients answer correctly on this machine before
+        # they judge the application (raises ControlError otherwise).
+        import controls  # imported here: it imports this module
+        control_summary = controls.run_controls(ref_image, legacy_image)
     if cfg.server is not None:
         server_checks, app_log = run_server_role(cfg.server, ref_image, legacy_image,
                                                  app_images["server"], cfg.strict)
@@ -2845,6 +2852,8 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
     if tls:
         environment["reference"] = openssl_version(ref_image)
         environment["legacy"] = openssl_version(legacy_image)
+    if control_summary:
+        environment["controls"] = control_summary
     # As reported by each peer matrix client or server itself.
     peers = {c.id: c.probe["peer_version"] for c in checks
              if ".peer." in c.id and c.probe["peer_version"]}
@@ -3297,7 +3306,7 @@ def render_markdown(result: dict) -> str:
     labels = {"reference": "Reference TLS peer", "legacy": "Legacy TLS peer",
               "openssh-10": "SSH client", "openssh-9.6": "SSH client",
               "openssh-8.9": "SSH client", "kat_vectors": "Known-answer test vectors",
-              "pqassay": "pqassay version"}
+              "pqassay": "pqassay version", "controls": "Known-answer controls"}
     out += ["<details><summary>How this was tested</summary>", ""]
     for key, value in env.items():
         if key == "peers":
@@ -3373,6 +3382,51 @@ def image_digest(ref: str) -> str | None:
     return "sha256:" + hashlib.sha256(proc.stdout).hexdigest()
 
 
+CARGO_LOCK_TIMEOUT_S = 300
+
+
+def cargo_lock(pending: dict, edits: list[tuple[int, str]]) -> list[str] | None:
+    """The Cargo.lock of a crate after the given Cargo.toml line edits
+    (cargo_bump.py), or None. cargo updates the lock file minimally when it
+    reads the changed manifest; `cargo metadata` does that and resolves
+    dependencies without running any build script or other project code.
+    It runs in the Rust image of the application's own Dockerfile, as the
+    calling user, on a copy of the crate."""
+    crate = Path(pending["dir"])
+    with tempfile.TemporaryDirectory(prefix="pqassay-cargo-") as tmp:
+        work = Path(tmp) / "crate"
+        try:
+            shutil.copytree(crate, work, symlinks=True,
+                            ignore=shutil.ignore_patterns("target", ".git"))
+            manifest = work / "Cargo.toml"
+            lines = manifest.read_text(encoding="utf-8").splitlines()
+            for line_no, new in edits:
+                lines[line_no - 1] = new
+            manifest.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        except (OSError, UnicodeDecodeError, IndexError, shutil.Error) as exc:
+            log(f"fix: could not prepare the crate for cargo: {exc}")
+            return None
+        for image in pending.get("images", []):
+            cmd = ["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}",
+                   "-e", "CARGO_HOME=/tmp/cargo-home", "-v", f"{work}:/crate", "-w", "/crate",
+                   "--entrypoint", "cargo", image,
+                   "metadata", "--format-version", "1", "--manifest-path", "/crate/Cargo.toml"]
+            try:
+                proc = subprocess.run(cmd, capture_output=True, timeout=CARGO_LOCK_TIMEOUT_S)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                log(f"fix: cargo in {image} did not finish: {exc}")
+                continue
+            if proc.returncode != 0:
+                last = proc.stderr.decode("utf-8", "replace").strip().splitlines()[-1:] or [""]
+                log(f"fix: cargo in {image} failed: {last[0][:300]}")
+                continue
+            try:
+                return (work / "Cargo.lock").read_text(encoding="utf-8").splitlines()
+            except (OSError, UnicodeDecodeError):
+                return None
+    return None
+
+
 def suggest_fixes(args: argparse.Namespace, cfg: Config, result: dict, run_tag: str,
                   started: float, head_run_s: float) -> dict:
     """Propose and verify a configuration fix (autofix.py). Never raises
@@ -3397,8 +3451,10 @@ def suggest_fixes(args: argparse.Namespace, cfg: Config, result: dict, run_tag: 
             return None
         return args.timeout_minutes * 60 - (time.monotonic() - started)
 
+    import dep_bump
     fixes = autofix.propose(cfg, result, run_fixed, time_left, head_run_s,
-                            resolve_digest=image_digest)
+                            resolve_digest=image_digest, resolve_pypi=dep_bump.newest_release,
+                            resolve_cargo_lock=cargo_lock)
     log(f"fix: {fixes['status']}")
     return fixes
 
@@ -3543,7 +3599,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.suggest_fixes and code == 1 and cfg.endpoint is None:
             result["fixes"] = suggest_fixes(args, cfg, result, run_tag, started, head_run_s)
     except (ConfigError, InfraError) as exc:
-        kind = "configuration error" if isinstance(exc, ConfigError) else "error"
+        kind = ("configuration error" if isinstance(exc, ConfigError)
+                else getattr(exc, "kind", "error"))
         result = {"schema_version": RESULT_SCHEMA_VERSION, "tool": "pqassay",
                   "overall": "error",
                   "scope": "",
