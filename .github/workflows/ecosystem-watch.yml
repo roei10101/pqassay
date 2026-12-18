@@ -2,6 +2,15 @@
 # BoringSSL, ...) are the newest releases. Keeps one open issue,
 # "Reference peer updates available", up to date and closes it when
 # everything is current again. See tools/ecosystem_watch.py.
+#
+# When updates exist, the bump job rewrites the pins it can
+# (tools/bump_peers.py), opens a pull request from ecosystem/bump-<date> and
+# starts the self-test on it. A pull request opened with the workflow token
+# starts no pull_request workflows, so the self-test is started with
+# workflow_dispatch, whose checks show on the pull request's commit. Needs
+# the repository setting "Allow GitHub Actions to create and approve pull
+# requests" (Settings > Actions > General); without it the job fails at
+# "Open the pull request" and the issue still lists the updates.
 name: ecosystem watch
 
 on:
@@ -22,6 +31,8 @@ jobs:
     permissions:
       contents: read
       issues: write
+    outputs:
+      code: ${{ steps.watch.outputs.code }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -61,3 +72,71 @@ jobs:
         run: |
           echo "::error::some release feeds could not be read; see the job summary"
           exit 1
+
+  bump:
+    needs: watch
+    if: ${{ needs.watch.outputs.code == '10' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write        # push the ecosystem/bump-<date> branch
+      pull-requests: write   # open the pull request
+      actions: write         # start the self-test on the branch
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Skip if a bump pull request is already open
+        id: open
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          open=$(gh pr list --state open --json headRefName \
+                   --jq '[.[] | select(.headRefName | startswith("ecosystem/bump-"))] | length')
+          echo "open=$open" >> "$GITHUB_OUTPUT"
+          if [ "$open" != 0 ]; then
+            echo "::notice::a bump pull request is already open; review that one first"
+          fi
+      - name: Rewrite the pins
+        id: bump
+        if: ${{ steps.open.outputs.open == '0' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set +e
+          python3 tools/bump_peers.py --summary-out "$RUNNER_TEMP/bump.md"
+          code=$?
+          cat "$RUNNER_TEMP/bump.md" >> "$GITHUB_STEP_SUMMARY"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          # 0 pins rewritten, 1 nothing to rewrite (left for a person).
+          [ "$code" = 0 ] || [ "$code" = 1 ]
+      - name: Push the branch
+        id: push
+        if: ${{ steps.bump.outputs.code == '0' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          branch="ecosystem/bump-$(date -u +%Y-%m-%d)"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git add reference
+          git commit -q -F - <<EOF
+          Bump reference peers (ecosystem watch)
+
+          $(grep '^- ' "$RUNNER_TEMP/bump.md")
+          EOF
+          git push "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" "$branch"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+      - name: Open the pull request
+        if: ${{ steps.push.outputs.branch }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BRANCH: ${{ steps.push.outputs.branch }}
+        run: |
+          gh pr create --base main --head "$BRANCH" \
+            --title "Bump reference peers (ecosystem watch)" --body-file "$RUNNER_TEMP/bump.md"
+          gh workflow run self-test.yml --ref "$BRANCH"
