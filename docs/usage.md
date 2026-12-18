@@ -564,3 +564,15 @@ OpenSSL, OpenSSH and Dropbear releases for information. When a peer is
 behind, it keeps one issue, "Reference peer updates available", up to date,
 and closes it once everything is current. Run it locally with
 `python3 tools/ecosystem_watch.py`.
+
+It also opens a pull request, `ecosystem/bump-<date>`, that rewrites the
+pins it can update mechanically (`tools/bump_peers.py`): Go and the two
+Temurin JDKs (tag and image digest), OpenSSL 3.5 and the newest-series peer
+within their series (version and tarball SHA-256), libssh (tag and commit)
+and BoringSSL (commit). Each checksum, commit and digest comes from the
+project's own source. `golang.org/x/crypto`, rustls (their lock files) and
+a new OpenSSL series are listed in the pull request for a person to do. The
+self-test runs on the branch, and a changed result in `tests/expected.json`
+is what to review. Only one bump pull request is open at a time. The
+repository setting "Allow GitHub Actions to create and approve pull
+requests" must be on for the pull request to be opened.
