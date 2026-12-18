@@ -112,26 +112,22 @@ flowchart LR
 
 | Role of your application | Checks | Peers |
 | --- | --- | --- |
-| TLS 1.3 server | hybrid interoperability, classic fallback, no downgrade, key-share preference, rejects invalid hybrid key shares, ClientHello split across TCP segments, ML-DSA certificate fallback, optional policy group | OpenSSL 3.5, 4.1 and 3.0, Go, rustls, Java 27 and 21, BoringSSL |
+| TLS 1.3 server | hybrid interoperability, classic fallback, no downgrade, key-share preference, rejects invalid hybrid key shares, fresh key exchange on resumption, ClientHello split across TCP segments, ML-DSA certificate fallback, certificate chain *(unreleased)*, optional policy group or CNSA 2.0 profile *(unreleased)*, optional handshake size and time budget, optional reverse proxy in the path, STARTTLS for PostgreSQL *(unreleased)* | OpenSSL 3.5, 4.1 and 3.0, Go, rustls, Java 27 and 21, BoringSSL |
 | TLS 1.3 client | interoperability, classic fallback, prefers the hybrid, rejects invalid hybrid key shares, no classical retry after a failed handshake, optional policy group; exit code must match what the server saw | the same, as servers |
 | SSH server | `mlkem768x25519-sha256` interoperability, classic fallback, no downgrade, OpenSSH 9.x clients | OpenSSH 10.2, 9.6, 8.9, Go `x/crypto/ssh`, Dropbear 2025/2020, PuTTY 0.83, libssh 0.12/0.11 |
 | SSH client | interoperability, classic fallback, prefers post-quantum | OpenSSH 10.2 and 8.9, Go, Dropbear, libssh |
-| Known-answer tests (optional) | ML-KEM-512/768/1024 and X25519 against Wycheproof vectors, through a small JSON harness | none |
+| Known-answer tests (optional) | ML-KEM-512/768/1024 and X25519 against Wycheproof vectors, and the TLS and SSH hybrid combiners, through a small JSON harness | none |
 
 Details, peer versions and the exact pass rules: [docs/checks.md](docs/checks.md).
 
-A failing report names the check, what the reference peer offered and got,
-the likely cause, the configuration lines that look responsible (also marked
-in the pull request's "Files changed" view), and the command to reproduce it
-locally.
-
-When it can, pqassay also fixes it: it rewrites the responsible setting
-(nginx, Apache, HAProxy, Caddy, Envoy, Traefik, Go, Node, Python, Java,
-Erlang/Elixir, OpenSSL, OpenSSH), rebuilds the application with the change
-and runs every check again. Only a change that makes the run pass is offered,
-as a patch in the report and as a one-click suggested change on the pull
-request. pqassay never commits. See
-[verified fixes](docs/usage.md#verified-fixes).
+pqassay does not need to know your language: anything that runs in a Linux
+container works. The [support matrix](docs/support-matrix.md) records, for
+Go, Python, Node.js, Deno, Bun, .NET, Java, Kotlin/Spring, Rust, PHP, Ruby,
+Elixir/Erlang, gRPC, Swift, C/C++, nginx, Apache, HAProxy, Envoy, Caddy,
+Traefik, OpenSSH and paramiko, from which version the hybrid is on by
+default and which setting usually removes it. Every row has a good and a
+broken example among the more than 130 in [`examples/`](examples)
+([list](docs/examples.md)).
 
 ## Quick start
 
