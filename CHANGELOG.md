@@ -25,6 +25,9 @@ section of a version as its release notes, so every release needs one.
   no ML-KEM: the Cargo.toml feature, the `rustls::crypto::ring` paths and the
   regenerated Cargo.lock switch to `aws-lc-rs` together. Verified end to end
   on `rust-rustls-server-broken-ring` and `rust-rustls-client-broken-ring`.
+- Verified fixes for a TLS 1.2 (or older) maximum in OpenSSL C code
+  (`SSL_CTX_set_max_proto_version`): hybrid key exchange needs TLS 1.3.
+  Verified end to end on `broken-tls12-only`.
 
 ### Changed
 
