@@ -1239,8 +1239,10 @@ def parse_server_trace(trace: str) -> list[dict]:
 
     Returns one dict per ClientHello the server received, in order:
     {"group": key_share group the server chose, "tls13": bool, "completed":
-    True once the client's Finished message was received}. A ClientHello that
-    answers a HelloRetryRequest is counted as part of the same handshake.
+    True once the client's Finished message was received, "offered": the
+    client's supported_groups}, plus "hello_retry_request": True when the
+    server sent one. A ClientHello that answers a HelloRetryRequest is
+    counted as part of the same handshake.
     Works with the trace formats of OpenSSL 3.0 and 3.5.
     """
     handshakes: list[dict] = []
@@ -1300,7 +1302,8 @@ def parse_server_trace(trace: str) -> list[dict]:
         # A HelloRetryRequest is traced as a ServerHello whose key_share holds
         # only the 2-byte group id, without a key.
         if re.search(r"extension_type=key_share\(51\), length=2\s*$", line):
-            handshakes[-1]["hrr"] = True
+            handshakes[-1]["hrr"] = True  # consumed by the next ClientHello
+            handshakes[-1]["hello_retry_request"] = True
         m = re.search(r"NamedGroup: (.+?) \(\d+\)\s*$", line)
         if m:
             name = m.group(1).strip()
@@ -1331,6 +1334,7 @@ def fill_client_probe(probe: Probe, trace: str, app_exit: int, app_output: str) 
         probe.handshake_ok = True
         probe.protocol = "TLSv1.3" if first["tls13"] else first.get("version", "TLSv1.2 or older")
         probe.group = first["group"]
+        probe.hello_retry_request = bool(first.get("hello_retry_request"))
         probe.other_groups = [h["group"] or "unknown" for h in completed[1:]]
     elif handshakes:
         probe.errors.append(f"the server received {len(handshakes)} ClientHello(s) but no "
@@ -2420,8 +2424,29 @@ def check_peer(profile: PeerProfile, p: Probe, policy_group: str | None = None) 
             summary = f"Negotiated {p.group or 'an unknown group'}{retry}, not {HYBRID_GROUP}."
             details = (f"This {peer_kind} supports {HYBRID_GROUP} by default, yet the "
                        "connection used a classical group. Either the application does not "
-                       "offer the hybrid group, or it prefers a classical group. "
-                       f"{profile.why}")
+                       "offer the hybrid group, or it prefers a classical group"
+                       + (", or its first ClientHello carried a key share only for a classical "
+                          "group, which this server accepts rather than asking for a hybrid "
+                          "share with a HelloRetryRequest (see the downgrade check). "
+                          if role == "client" else ". ")
+                       + profile.why)
+        elif p.hello_retry_request:
+            status = "pass"
+            summary = f"TLS 1.3 with {HYBRID_GROUP}{retry} (one extra round trip)."
+            details = (
+                f"{HYBRID_GROUP} was reached only after a HelloRetryRequest: one extra network "
+                "round trip on every new connection (RFC 8446, section 4.1.4). "
+                + ("This client sent no key share for a group in the application's first "
+                   f"group tuple. If that tuple holds {HYBRID_GROUP} and the client sent only "
+                   "a classical key share, the extra round trip is the price of post-quantum "
+                   "protection for it (see the key-share preference check). Otherwise put "
+                   f"{HYBRID_GROUP} in the first tuple, e.g. the OpenSSL group list "
+                   f"\"{HYBRID_GROUP} / X25519:P-256\"."
+                   if role == "server" else
+                   "The application's first ClientHello carried no key share that this server "
+                   f"accepts first. Send a key share for {HYBRID_GROUP} in the first "
+                   "ClientHello (OpenSSL sends one for the first group of the list, unless the "
+                   "list marks other groups with '*')."))
         else:
             status, summary, details = "pass", f"TLS 1.3 with {HYBRID_GROUP}{retry}.", ""
     else:
@@ -2477,6 +2502,26 @@ def _client_outcome(p: Probe) -> tuple[str, str, str] | None:
     return None
 
 
+# A HelloRetryRequest costs every such connection one extra round trip
+# before any application data (RFC 8446, section 4.1.4).
+HRR_CLIENT_NOTE = (
+    "The application reached {group} only after a HelloRetryRequest: its first ClientHello "
+    "carried no {group} key share, so the server had to ask for one, which costs one extra "
+    "network round trip on every new connection to a post-quantum server (RFC 8446, "
+    "section 4.1.4). Send a key share for {group} in the first ClientHello. OpenSSL sends "
+    "one for the first group of the list, unless the list marks other groups with '*': "
+    "use \"{group}:X25519:P-256\".")
+
+
+def _hrr_client_suffix(p: Probe) -> tuple[str, str]:
+    """(summary suffix, details) naming a HelloRetryRequest that the
+    application, as a client, needed to reach the hybrid group."""
+    if not p.hello_retry_request:
+        return "", ""
+    return (", after a HelloRetryRequest (one extra round trip)",
+            HRR_CLIENT_NOTE.format(group=HYBRID_GROUP))
+
+
 def check_client_interop(p: Probe) -> CheckResult:
     title = "Client: interoperability with an OpenSSL 3.5 server (hybrid only)"
     common = _client_outcome(p)
@@ -2501,7 +2546,8 @@ def check_client_interop(p: Probe) -> CheckResult:
         summary = f"Connected with {p.protocol}, group {p.group or 'unknown'}."
         details = f"The server accepts only {HYBRID_GROUP} over TLS 1.3."
     else:
-        status, summary, details = "pass", f"TLS 1.3 handshake completed with {HYBRID_GROUP}.", ""
+        suffix, details = _hrr_client_suffix(p)
+        status, summary = "pass", f"TLS 1.3 handshake completed with {HYBRID_GROUP}{suffix}."
     return CheckResult("client.interop", title, status, summary, details, asdict(p))
 
 
@@ -2548,12 +2594,25 @@ def check_client_downgrade(p: Probe) -> CheckResult:
         groups = ", ".join([p.group or "unknown", *p.other_groups])
         status = "fail"
         summary = f"Negotiated {groups} although both sides support {HYBRID_GROUP}."
-        details = ("The server was configured to follow the client's preference, and the "
-                   f"client ended up with a classical group although it supports {HYBRID_GROUP}. "
-                   "The client lists a classical group before the hybrid one (or retried with a "
-                   f"classical group). List {HYBRID_GROUP} first.")
+        if (p.offered_groups and p.offered_groups[0] == HYBRID_GROUP
+                and not p.hello_retry_request and not p.other_groups):
+            # The group list is in the right order and the server picked a
+            # classical group without a HelloRetryRequest, so it chose a group
+            # the client had already sent a key share for.
+            details = ("The server was configured to follow the client's preference. The "
+                       f"application lists {HYBRID_GROUP} first, but its first ClientHello "
+                       "carried a key share only for a classical group, so the server accepted "
+                       "that share instead of asking for a hybrid one with a HelloRetryRequest. "
+                       f"Send a key share for {HYBRID_GROUP} in the first ClientHello "
+                       "(in OpenSSL group syntax, do not mark only a classical group with '*').")
+        else:
+            details = ("The server was configured to follow the client's preference, and the "
+                       f"client ended up with a classical group although it supports "
+                       f"{HYBRID_GROUP}. The client lists a classical group before the hybrid one "
+                       f"(or retried with a classical group). List {HYBRID_GROUP} first.")
     else:
-        status, summary, details = "pass", f"Negotiated {HYBRID_GROUP}.", ""
+        suffix, details = _hrr_client_suffix(p)
+        status, summary = "pass", f"Negotiated {HYBRID_GROUP}{suffix}."
     return CheckResult("client.downgrade", title, status, summary, details, asdict(p))
 
 
@@ -2863,11 +2922,32 @@ def http_status_line(s_client_stdout: str) -> str | None:
     return m.group(0).strip() if m else None
 
 
+# Proxy log lines about the connection to the application, never about the
+# clients' side (pqassay's own probes, including invalid key shares, make
+# the proxy log failed client handshakes too: HAProxy "https/1: SSL
+# handshake failure", nginx "while SSL handshaking" without "upstream").
+UPSTREAM_LOG_RE = re.compile(
+    # nginx: "... while SSL handshaking to upstream, client: ..."
+    r"\bupstream\b"
+    # HAProxy health checks: "Server app/app is DOWN, reason: Layer6 invalid
+    # response, info: \"SSL handshake failure\"" and what follows from it.
+    r"|\bServer \S+/\S+ is DOWN\b|\bbackend '?[^'\s]+'? has no server available"
+    # HAProxy httplog: "https~ app/app 0/0/-1/-1/3010 503 217 - - SC-- ...",
+    # a gateway error with the backend/server that was tried.
+    r"|\s\S+/\S+ (?:[-+]?\d+/){4}[-+]?\d+ 50[234] ")
+# HAProxy prints its alerts and warnings twice: with this prefix on stderr
+# and without it in the log.
+HAPROXY_LEVEL_PREFIX_RE = re.compile(r"^\[(?:NOTICE|WARNING|ALERT)\]\s+\(\d+\) : ")
+
+
 def upstream_log_lines(log_text: str, limit: int = 3) -> list[str]:
-    """The proxy's last log lines about its upstream (nginx: "while SSL
-    handshaking to upstream", HAProxy: "SSL handshake failure" on a server)."""
-    lines = [line.strip() for line in log_text.splitlines()
-             if re.search(r"upstream|backend|SSL handshake failure", line, re.I)]
+    """The proxy's last log lines about the connection to the application
+    (UPSTREAM_LOG_RE), each once."""
+    lines: list[str] = []
+    for line in log_text.splitlines():
+        line = HAPROXY_LEVEL_PREFIX_RE.sub("", line.strip())
+        if UPSTREAM_LOG_RE.search(line) and line not in lines:
+            lines.append(line)
     return [_clip_line(line) for line in lines[-limit:]]
 
 
@@ -3959,12 +4039,7 @@ def run_base_checks(args: argparse.Namespace, run_tag: str) -> dict:
     try:
         base_cfg = load_config(args.config)
         return run_checks(base_cfg, args.ref_image, args.legacy_image,
-                          {"server": f"pqassay/app-under-test:base-server-{run_tag}",
-                           "client": f"pqassay/app-under-test:base-client-{run_tag}",
-                           "ssh-server": f"pqassay/app-under-test:base-ssh-server-{run_tag}",
-                           "ssh-client": f"pqassay/app-under-test:base-ssh-client-{run_tag}",
-                           "kat": f"pqassay/app-under-test:base-kat-{run_tag}",
-                           "upstream": f"pqassay/app-under-test:base-upstream-{run_tag}"},
+                          app_image_tags("base", run_tag),
                           build=True, allow_pull=not args.no_pull,
                           ssh_images=ssh_peer_images(args.ssh_image_prefix),
                           build_contexts=dict(args.build_contexts))
@@ -4055,6 +4130,17 @@ def build_context_arg(value: str) -> tuple[str, Path]:
     return name, directory
 
 
+# Every image run_checks may build for the application, by role.
+APP_IMAGE_ROLES = ("server", "client", "ssh-server", "ssh-client", "kat", "upstream")
+
+
+def app_image_tags(prefix: str, run_tag: str) -> dict[str, str]:
+    """Image tags for a separate build of the application (the base branch
+    of compare-base, or a proposed fix), one per role in APP_IMAGE_ROLES."""
+    return {role: f"pqassay/app-under-test:{prefix}-{role}-{run_tag}"
+            for role in APP_IMAGE_ROLES}
+
+
 def suggest_fixes(args: argparse.Namespace, cfg: Config, result: dict, run_tag: str,
                   started: float, head_run_s: float) -> dict:
     """Propose and verify a configuration fix (autofix.py). Never raises
@@ -4067,9 +4153,8 @@ def suggest_fixes(args: argparse.Namespace, cfg: Config, result: dict, run_tag: 
     log("looking for a verified configuration fix")
 
     def run_fixed(fixed_cfg: Config, suffix: str) -> dict:
-        tags = {role: f"pqassay/app-under-test:{suffix}-{role}-{run_tag}"
-                for role in ("server", "client", "ssh-server", "ssh-client", "kat")}
-        return run_checks(fixed_cfg, args.ref_image, args.legacy_image, tags, build=True,
+        return run_checks(fixed_cfg, args.ref_image, args.legacy_image,
+                          app_image_tags(suffix, run_tag), build=True,
                           allow_pull=not args.no_pull,
                           ssh_images=ssh_peer_images(args.ssh_image_prefix),
                           ensure_peers=False, build_contexts=dict(args.build_contexts))
