@@ -266,6 +266,8 @@ CLIENT_PEER_PROFILES = [
 ]
 PROBE_TIMEOUT_S = 30
 READY_TIMEOUT_S = 30
+# One readiness attempt (a TCP connection from a throwaway container).
+READY_ATTEMPT_TIMEOUT_S = 20
 # Upper bound for pqassay.yml "startup-timeout": long enough for a JVM or a
 # server that loads data on start, short enough that a server that never
 # listens still fails within the job's time.
@@ -2216,9 +2218,19 @@ def wait_until_ready(network: str, probe_image: str, app: str, host: str, port: 
             logs = docker("logs", "--tail", "30", app, check=False)
             raise InfraError("the application container exited during start-up:\n"
                              + (logs.stdout + logs.stderr).strip())
-        proc = docker("run", "--rm", "--network", network, "--entrypoint", "bash",
-                      probe_image, "-c", f"exec 3<>/dev/tcp/{host}/{port}",
-                      timeout=20, check=False)
+        name = f"pqassay-ready-{uuid.uuid4().hex[:12]}"
+        try:
+            proc = docker("run", "--rm", "--name", name, "--network", network,
+                          "--entrypoint", "bash", probe_image,
+                          "-c", f"exec 3<>/dev/tcp/{host}/{port}",
+                          timeout=READY_ATTEMPT_TIMEOUT_S, check=False)
+        except DockerTimeout:
+            # One attempt can stall on a loaded runner (a slow container
+            # start, or a connection attempt the application does not answer
+            # yet). That means "not ready yet", like a refused connection:
+            # remove the attempt and try again until the deadline.
+            docker("rm", "--force", name, timeout=30, check=False)
+            continue
         if proc.returncode == 0:
             return
         time.sleep(1)
