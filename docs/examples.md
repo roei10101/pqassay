@@ -27,7 +27,7 @@ workflow fails if any example's result differs from
 | `broken-clienthello-one-read` | `X25519MLKEM768 / X25519:P-256`, but the server peeks at the ClientHello once and rejects it if the record is incomplete | every OpenSSL check passes; only the Go client that splits its ClientHello fails |
 
 nginx (Ubuntu 26.04 package, system OpenSSL 3.5), configured with
-`ssl_ecdh_curve`:
+`ssl_ecdh_curve` (or, in the last two rows, another way to set the groups):
 
 | Example | `ssl_ecdh_curve` | Expected |
 | --- | --- | --- |
@@ -35,6 +35,8 @@ nginx (Ubuntu 26.04 package, system OpenSSL 3.5), configured with
 | `nginx-broken-old-curves` | `X25519:secp384r1` (a pre-PQC hardening line) | interop and downgrade fail |
 | `nginx-weak-flat-list` | `X25519MLKEM768:X25519:P-256` | passes with a key-share preference warning |
 | `nginx-weak-psk-resumption` | `"X25519MLKEM768 / X25519:P-256"`, plus `ssl_conf_command Options AllowNoDHEKEX,PreferNoDHEKEX` | passes with a session-keys warning: resumed connections skip the key exchange (`psk_ke`) |
+| `nginx-broken-conf-command` | no `ssl_ecdh_curve`, but `ssl_conf_command Groups X25519:prime256v1` | interop and downgrade fail |
+| `openssl-cnf-broken-groups` | no `ssl_ecdh_curve`; an `openssl.cnf` (via `OPENSSL_CONF`) whose `system_default` section sets `Groups = X25519:prime256v1:secp384r1` | interop and downgrade fail |
 
 Other TLS-terminating proxies and web servers, each with its defaults and
 the setting that most often undoes the migration:
@@ -136,6 +138,7 @@ the migration goes wrong in that stack (summary per stack in
 | `elixir-ssl-broken-otp28` | the same server on OTP 28.5 (ssl 11.6): `x25519mlkem768` is implemented and enabled but ranked last | downgrade fails; a client offering only the hybrid connects, but OpenSSL, Go, Java 27, BoringSSL and rustls clients get a classical group |
 | `elixir-ssl-broken-supported-groups` | OTP 29 with `supported_groups: [:x25519, :secp256r1, :secp384r1]` | interop and downgrade fail |
 | `node-https-good` | Node.js 24 LTS `https` server (bundled OpenSSL 3.5.10), default `ecdhCurve` | all pass |
+| `node-https-broken-node20` | the same server on Node.js 20 (bundled OpenSSL 3.0.19) | interop and downgrade fail; no setting can fix it, only Node 22 or 24 |
 | `node-https-broken-ecdh-curve` | Node.js, `ecdhCurve: "X25519:prime256v1:secp384r1"` (a pre-PQC hardening line) | interop and downgrade fail |
 | `node-tls-client-good` | Node.js 24 `tls.connect`, default `ecdhCurve` | all pass |
 | `node-tls-client-broken-ecdh-curve` | Node.js client, `ecdhCurve: "X25519:prime256v1:secp384r1"` | interop and downgrade fail |
