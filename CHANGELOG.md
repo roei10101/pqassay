@@ -13,6 +13,11 @@ section of a version as its release notes, so every release needs one.
   peers it can update mechanically (Go, Temurin, OpenSSL within a series,
   libssh, BoringSSL), with checksums, commits and image digests from each
   project's own source, and runs the self-test on it (issue #31).
+- Known-answer controls before every TLS server run (server role and monitor
+  mode): each client pqassay uses connects to a migrated and a
+  classical-only reference server first, and a wrong answer makes the run
+  inconclusive (`inconclusive:` error, exit code 2) instead of passing or
+  failing the application.
 - STARTTLS servers: `starttls: postgres` in the `server:` section makes
   every OpenSSL probe upgrade the connection first (PostgreSQL's
   `SSLRequest`). The peer matrix, invalid key share probes and handshake
