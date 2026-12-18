@@ -9,6 +9,9 @@ on:
   merge_group:
   # The release workflow runs the full self-test before it releases.
   workflow_call:
+  # The ecosystem watch starts it on its bump branches (a pull request
+  # opened with the workflow token starts no pull_request workflows).
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -117,6 +120,23 @@ jobs:
           key: maven-repo-v1-${{ hashFiles('examples/*/pom.xml') }}
       - if: ${{ steps.fill.outcome == 'failure' }}
         run: echo "::warning::could not fill the Maven repository; the example builds will download from Maven Central"
+
+  combiner-vectors:
+    # The hybrid combiner vectors are generated, not copied: rebuild the
+    # OpenSSL reference program and regenerate them, and fail if the vendored
+    # files differ by one byte (tools/gen_combiner_vectors.py).
+    needs: changes
+    if: ${{ needs.changes.outputs.scope != 'none' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Regenerate the combiner vectors
+        run: python3 tools/gen_combiner_vectors.py
+      - name: Compare with the vendored files
+        run: git diff --exit-code -- kat/vectors/combiner
 
   examples-group:
     # Every example must produce exactly the result in tests/expected.json:
@@ -304,6 +324,110 @@ jobs:
           echo "no matching code scanning alert after 2 minutes"
           echo "$alerts" | head -c 2000
           exit 1
+
+  action-signed-evidence:
+    # sign: "true" must attest the evidence pack, and the pack must verify
+    # offline with checks/attestation.py against this repository and this
+    # workflow; an edited copy must not. Forks get no OIDC token, so the
+    # job runs only for pushes, the merge queue and pull requests from this
+    # repository, and like the other action jobs only when the core changed.
+    needs: changes
+    if: ${{ needs.changes.outputs.core == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: pqassay
+        uses: ./
+        with:
+          config: examples/kat-good/pqassay.yml
+          comment: "false"
+          evidence: "true"
+          evidence-artifact-name: pqassay-signed-evidence
+          evidence-retention-days: "7"
+          sign: "true"
+      - name: Verify the signed pack offline
+        env:
+          EVIDENCE: ${{ steps.pqassay.outputs.evidence-path }}
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW: ${{ github.repository }}/.github/workflows/self-test.yml
+        run: |
+          test -f "$EVIDENCE/attestation.sigstore.json"
+          # Fetched once with network access, as an auditor would ...
+          gh attestation trusted-root > "$RUNNER_TEMP/trusted_root.jsonl"
+          # ... then verified without a token.
+          env -u GH_TOKEN python3 checks/attestation.py verify "$EVIDENCE" \
+            --repo "$GITHUB_REPOSITORY" --signer-workflow "$WORKFLOW" \
+            --trusted-root "$RUNNER_TEMP/trusted_root.jsonl"
+          tampered="$RUNNER_TEMP/tampered"
+          cp -r "$EVIDENCE" "$tampered"
+          echo "edited" >> "$tampered/report.md"
+          set +e
+          env -u GH_TOKEN python3 checks/attestation.py verify "$tampered" \
+            --repo "$GITHUB_REPOSITORY" --trusted-root "$RUNNER_TEMP/trusted_root.jsonl"
+          code=$?
+          set -e
+          test "$code" = 1 || { echo "an edited pack gave exit code $code, expected 1"; exit 1; }
+          set +e
+          env -u GH_TOKEN python3 checks/attestation.py verify "$EVIDENCE" \
+            --repo octo-org/not-the-signer --trusted-root "$RUNNER_TEMP/trusted_root.jsonl"
+          code=$?
+          set -e
+          test "$code" = 1 || { echo "a wrong signer repository gave exit code $code, expected 1"; exit 1; }
+
+  reusable-signed:
+    # The reusable workflow must run the gate and sign the pack, so that the
+    # certificate names .github/workflows/pqassay.yml (checked by the next
+    # job). Forks get no OIDC token, so same-repository runs only, and like
+    # the other action jobs only when the core changed.
+    needs: changes
+    if: ${{ needs.changes.outputs.core == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/pqassay.yml
+    with:
+      config: examples/kat-good/pqassay.yml
+      comment: "false"
+      evidence-artifact-name: pqassay-reusable-evidence
+      evidence-retention-days: 7
+
+  reusable-signed-verify:
+    needs: reusable-signed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pqassay-reusable-evidence
+          path: ${{ runner.temp }}/pack
+      - name: Verify that pqassay's workflow signed the pack
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACK: ${{ runner.temp }}/pack
+          RESULT: ${{ needs.reusable-signed.outputs.result }}
+        run: |
+          test "$RESULT" = pass
+          gh attestation trusted-root > "$RUNNER_TEMP/trusted_root.jsonl"
+          env -u GH_TOKEN python3 checks/attestation.py verify "$PACK" \
+            --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/pqassay.yml" \
+            --trusted-root "$RUNNER_TEMP/trusted_root.jsonl"
+          # The caller (this self-test workflow) did not sign it.
+          set +e
+          env -u GH_TOKEN python3 checks/attestation.py verify "$PACK" \
+            --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/self-test.yml" \
+            --trusted-root "$RUNNER_TEMP/trusted_root.jsonl"
+          code=$?
+          set -e
+          test "$code" = 1 || { echo "caller workflow as signer gave exit code $code, expected 1"; exit 1; }
 
   action-artifact:
     # comment: artifact must upload the result for the fork comment
@@ -508,13 +632,16 @@ jobs:
     # purpose: on a pull request, tests/select_examples.py (the changes job)
     # decides which end-to-end jobs run, and action-code-scanning runs on
     # pull requests from this repository only (merge queue runs and forks
-    # cannot upload to code scanning). Pushes to main and the merge queue
+    # cannot upload to code scanning), and the signing jobs
+    # (action-signed-evidence, reusable-signed, reusable-signed-verify) skip
+    # fork pull requests (no OIDC token). Pushes to main and the merge queue
     # run everything. Adding a job to this workflow means adding it to needs
     # here; tests/test_workflows.py checks that.
     name: required checks
     needs:
       - unit
       - changes
+      - combiner-vectors
       - maven-repo
       - examples-group
       - examples
@@ -525,6 +652,9 @@ jobs:
       - action-compliance
       - action-monitor
       - action-prebuilt-image
+      - action-signed-evidence
+      - reusable-signed
+      - reusable-signed-verify
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -532,18 +662,24 @@ jobs:
       - name: Check that every job passed
         env:
           NEEDS: ${{ toJSON(needs) }}
+          FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
         run: |
           python3 - <<'PY'
           import json, os, sys
           needs = json.loads(os.environ["NEEDS"])
           selected = needs["changes"].get("outputs", {})
           may_skip = {"action-code-scanning"}
+          if os.environ["FORK_PR"] == "true":
+              # forks get no OIDC token
+              may_skip |= {"action-signed-evidence", "reusable-signed",
+                           "reusable-signed-verify"}
           if selected.get("scope") == "none":
-              may_skip |= {"maven-repo", "examples-group"}
+              may_skip |= {"combiner-vectors", "maven-repo", "examples-group"}
           if selected.get("core") == "false":
               may_skip |= {"mutants", "action-hostile-output", "action-code-scanning",
                            "action-artifact", "action-compliance", "action-monitor",
-                           "action-prebuilt-image"}
+                           "action-prebuilt-image", "action-signed-evidence",
+                           "reusable-signed", "reusable-signed-verify"}
           bad = {job: r["result"] for job, r in needs.items()
                  if r["result"] != "success"
                  and not (r["result"] == "skipped" and job in may_skip)}
