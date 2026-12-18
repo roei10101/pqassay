@@ -29,7 +29,8 @@ class SelectTest(unittest.TestCase):
                                  ("full", se.FULL_MATRIX, True))
 
     def test_documentation_only_runs_no_end_to_end_job(self):
-        scope, matrix, core = self.select(["docs/usage.md", "README.md", "LICENSE"])
+        scope, matrix, core = self.select(["docs/usage.md", "README.md", "LICENSE",
+                                           "changelog.d/x.added.md"])
         self.assertEqual((scope, core), ("none", False))
         self.assertTrue(matrix, "an empty matrix is an error even for a skipped job")
 
