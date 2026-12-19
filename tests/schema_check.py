@@ -1,8 +1,8 @@
 """Minimal JSON Schema checker for the pqassay result schema.
 
 Supports only what the schemas in schema/ use (type, const, enum, pattern,
-minimum, maximum, required, properties, items, additionalProperties and
-local $ref), so the tests need nothing outside the standard library.
+minimum, maximum, required, properties, items, additionalProperties, anyOf,
+not and local $ref), so the tests need nothing outside the standard library.
 """
 
 import json
@@ -60,6 +60,11 @@ def validate(value, schema=None, path="$", root=None):
                 errors += validate(item, extra, f"{path}.{key}", root)
             elif extra is False:
                 errors.append(f"{path}: unexpected key {key}")
+    if "anyOf" in schema and not any(
+            not validate(value, option, path, root) for option in schema["anyOf"]):
+        errors.append(f"{path}: matches none of the anyOf options")
+    if "not" in schema and not validate(value, schema["not"], path, root):
+        errors.append(f"{path}: {schema['not'].get('description', 'matches a forbidden schema')}")
     if isinstance(value, list) and "items" in schema:
         for i, item in enumerate(value):
             errors += validate(item, schema["items"], f"{path}[{i}]", root)
