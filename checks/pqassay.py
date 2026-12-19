@@ -3966,6 +3966,43 @@ def _render_kat_problem(c: dict) -> list[str]:
     return out + [""]
 
 
+def _handshake_size_section(checks: list[dict]) -> list[str]:
+    """A collapsed table of the bytes each side sent in the OpenSSL
+    handshakes of the TLS server checks, and how much the hybrid key
+    exchange adds over the classical one. Empty when no probe counted bytes
+    (other roles, or every handshake failed)."""
+    rows = [c for c in checks
+            if c["probe"].get("handshake_bytes_written") is not None
+            and c["probe"].get("handshake_bytes_read") is not None]
+    if not rows:
+        return []
+    out = ["<details><summary>Handshake size</summary>", "",
+           "Bytes of TLS records each side sent until the handshake completed, as the "
+           "OpenSSL client counts them (`SSL handshake has read ... and written ...`). The "
+           "server's share includes its certificate chain.", "",
+           "| Check | Key exchange | Client sent | Server sent |", "| --- | --- | ---: | ---: |"]
+    for c in rows:
+        p = c["probe"]
+        out.append(f"| {c['title']} | {_md_text(p.get('group') or 'unknown')} | "
+                   f"{p['handshake_bytes_written']:,} | {p['handshake_bytes_read']:,} |")
+    by_id = {c["id"]: c["probe"] for c in rows}
+    hybrid, classical = by_id.get("server.interop"), by_id.get("server.fallback")
+    if hybrid and classical and _is_hybrid(hybrid.get("group")) \
+            and not _is_pq(classical.get("group")):
+        out += ["", f"The hybrid handshake ({HYBRID_GROUP}) is "
+                f"{hybrid['handshake_bytes_written'] - classical['handshake_bytes_written']:+,} "
+                f"bytes from the client and "
+                f"{hybrid['handshake_bytes_read'] - classical['handshake_bytes_read']:+,} bytes "
+                f"from the server compared with the classical fallback handshake "
+                f"({_md_text(classical.get('group') or 'unknown')}). That one comes from the "
+                "OpenSSL 3.0 client, whose other extensions differ too, so the difference is "
+                "mostly but not only the key shares. A hybrid ClientHello can exceed one TCP "
+                "segment (about 1,460 bytes of payload on a 1,500-byte MTU path); the "
+                "`go-split-clienthello` peer checks that the server copes with that."]
+    out += ["", "</details>", ""]
+    return out
+
+
 def render_markdown(result: dict) -> str:
     endpoint = result.get("endpoint")
     heading = (f"## pqassay: post-quantum check of {endpoint}" if endpoint
@@ -4066,6 +4103,7 @@ def render_markdown(result: dict) -> str:
         import autofix  # imported here: it imports this module
         out += autofix.render(result.get("fixes"))
 
+    out += _handshake_size_section(result["checks"])
     env = result["environment"]
     labels = {"reference": "Reference TLS peer", "legacy": "Legacy TLS peer",
               "openssh-10": "SSH client", "openssh-9.6": "SSH client",
