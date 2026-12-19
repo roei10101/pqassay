@@ -1694,6 +1694,49 @@ class RunDeadlineTest(unittest.TestCase):
             self.assertIn("did not finish", proc.stdout)
 
 
+class StartupHintsTest(unittest.TestCase):
+    # Last lines of the official nginx:1.29 image under pqassay's docker run
+    # flags (recorded 2026-12-17): first with the read-only root file
+    # system, then with only the capabilities dropped.
+    NGINX_READ_ONLY = ('nginx: [emerg] mkdir() "/var/cache/nginx/client_temp" failed '
+                       '(30: Read-only file system)')
+    NGINX_NO_CAPS = ('nginx: [emerg] chown("/var/cache/nginx/client_temp", 101) failed '
+                     '(1: Operation not permitted)')
+
+    def test_read_only_root(self):
+        hints = pqassay.startup_hints(self.NGINX_READ_ONLY, "1", False)
+        self.assertEqual(len(hints), 1)
+        self.assertIn("only /tmp is writable", hints[0])
+
+    def test_dropped_capabilities(self):
+        hints = pqassay.startup_hints(self.NGINX_NO_CAPS, "1", False)
+        self.assertEqual(len(hints), 1)
+        self.assertIn("capability dropped", hints[0])
+
+    def test_out_of_memory(self):
+        self.assertIn("512 MB", pqassay.startup_hints("", "137", True)[0])
+        self.assertIn("512 MB", pqassay.startup_hints("", "137", False)[0])
+
+    def test_wait_until_ready_reports_exit_code_and_hint(self):
+        import subprocess
+        from unittest import mock
+
+        def fake_docker(*args, **kwargs):
+            if args[0] == "inspect":
+                return subprocess.CompletedProcess(args, 0, "false 1 false\n", "")
+            return subprocess.CompletedProcess(args, 0, "", self.NGINX_READ_ONLY + "\n")
+        with mock.patch.object(pqassay, "docker", fake_docker):
+            with self.assertRaises(pqassay.InfraError) as ctx:
+                pqassay.wait_until_ready("net", "img", "app", "host", 8443, 5)
+        text = str(ctx.exception)
+        self.assertIn("exited during start-up (exit code 1)", text)
+        self.assertIn("Read-only file system", text)
+        self.assertIn("Hint: the root file system is read-only", text)
+
+    def test_an_ordinary_crash_gets_no_hint(self):
+        self.assertEqual(pqassay.startup_hints("panic: config file not found", "2", False), [])
+
+
 class DockerPreflightTest(unittest.TestCase):
     def run_with(self, outcome):
         import subprocess
