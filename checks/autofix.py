@@ -657,11 +657,23 @@ def find_changes_in_file(path: Path, rel: str, templates: dict[str, Template],
     return changes
 
 
+# Failing checks that no key exchange setting can fix: the certificate and
+# its chain, the signature schemes, handshake size or time, and session
+# resumption.
+# The templates only change key exchange settings, so these checks alone
+# must not produce suggestions.
+NOT_KEY_EXCHANGE = {"cert-fallback", "certificate-chain", "policy-signature", "performance",
+                    "session-keys"}
+
+
 def failing_kinds(result: dict) -> set[str]:
-    """"tls" and/or "ssh": which protocol had failing checks."""
+    """"tls" and/or "ssh": which protocol had failing checks that a key
+    exchange setting can affect."""
     kinds = set()
     for c in result.get("checks", []):
         if c.get("status") != "fail":
+            continue
+        if c.get("id", "").split(".", 1)[-1] in NOT_KEY_EXCHANGE:
             continue
         role = c.get("probe", {}).get("role", "")
         kinds.add("ssh" if role.startswith("ssh-") else "kat" if role == "kat" else "tls")
