@@ -1929,7 +1929,7 @@ class ToolVersionTest(unittest.TestCase):
 
 
 class StartTlsTest(unittest.TestCase):
-    """pqassay.yml server "starttls" (examples/postgres-*)."""
+    """pqassay.yml server "starttls" (examples/postgres-*, mysql-*, mariadb-*)."""
 
     config = StartupTimeoutTest.config
     error = StartupTimeoutTest.error
@@ -1938,7 +1938,9 @@ class StartTlsTest(unittest.TestCase):
         self.assertIsNone(self.config("version: 0\nserver:\n  port: 1\n").server.starttls)
         cfg = self.config("version: 0\nserver:\n  port: 5432\n  starttls: postgres\n")
         self.assertEqual(cfg.server.starttls, "postgres")
-        self.assertIn("must be one of postgres",
+        cfg = self.config("version: 0\nserver:\n  port: 3306\n  starttls: mysql\n")
+        self.assertEqual(cfg.server.starttls, "mysql")
+        self.assertIn("must be one of postgres, mysql",
                       self.error("version: 0\nserver:\n  port: 25\n  starttls: smtp\n"))
         self.assertIn("cannot be combined with 'starttls'",
                       self.error("version: 0\nserver:\n  port: 1\n  starttls: postgres\n"
@@ -1971,6 +1973,46 @@ class StartTlsTest(unittest.TestCase):
         self.assertEqual(seen, [[], pqassay.SERVER_PEER_PROFILES])
         needed = set(pqassay.required_reference_images(plain))
         self.assertEqual({p.image for p in seen[1]} - needed, set())
+
+    def test_every_protocol_has_a_refusal_hint_and_a_schema_entry(self):
+        self.assertEqual(set(pqassay.STARTTLS_REFUSAL_HINTS), set(pqassay.STARTTLS_PROTOCOLS))
+        schema = json.loads((ROOT / "schema" / "pqassay.schema.json").read_text())
+        server = schema["$defs"]["tlsServerRole"]["properties"]
+        self.assertEqual(server["starttls"]["enum"], list(pqassay.STARTTLS_PROTOCOLS))
+
+    def test_refused_upgrade(self):
+        # Real s_client 3.5 output: MariaDB refusing a client host that
+        # matches no account, and PostgreSQL with ssl = off.
+        refused = probe_from_fixture("s_client-3.5-starttls-mysql-host-refused.txt")
+        why = pqassay.starttls_refusal("mysql", [refused, refused])
+        self.assertIn("did not upgrade the connection to TLS over mysql STARTTLS", why)
+        self.assertIn("Only MySQL protocol version 10 is supported.", why)
+        self.assertIn("matches no account", why)
+        ssl_off = probe_from_fixture("s_client-3.5-starttls-postgres-ssl-off.txt")
+        why = pqassay.starttls_refusal("postgres", [ssl_off])
+        self.assertIn("ssl = on", why)
+        self.assertNotIn("s_client:", why)
+
+    def test_a_tls_level_failure_is_not_a_refused_upgrade(self):
+        # MySQL 9.7 upgrades, then rejects the hybrid-only ClientHello: that
+        # is a finding about TLS, reported by the checks.
+        alert = probe_from_fixture("s_client-3.5-starttls-mysql-no-hybrid.txt")
+        self.assertFalse(alert.handshake_ok)
+        refused = probe_from_fixture("s_client-3.5-starttls-mysql-host-refused.txt")
+        ok = probe_from_fixture("s_client-3.5-hybrid-ok.txt")
+        self.assertIsNone(pqassay.starttls_refusal("mysql", [alert]))
+        self.assertIsNone(pqassay.starttls_refusal("mysql", [refused, ok]))
+        self.assertIsNone(pqassay.starttls_refusal(None, [refused]))
+
+    def test_refused_upgrade_is_an_error_not_a_failed_check(self):
+        from unittest import mock
+        cfg = self.config("version: 0\nserver:\n  port: 3306\n  starttls: mysql\n")
+        with mock.patch.object(pqassay, "run_probe",
+                               lambda *a: probe_from_fixture(
+                                   "s_client-3.5-starttls-mysql-host-refused.txt")), \
+                self.assertRaisesRegex(pqassay.InfraError, "did not upgrade"):
+            pqassay.probe_tls_server("net", "app", 3306, cfg.server, "ref", "legacy",
+                                     strict=False)
 
     def test_peer_images_are_not_needed(self):
         cfg = self.config("version: 0\nserver:\n  port: 5432\n  starttls: postgres\n")
