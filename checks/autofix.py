@@ -5,8 +5,8 @@ When checks fail, this module looks for key exchange configuration lines it
 knows how to rewrite (nginx ssl_ecdh_curve, Apache SSLOpenSSLConfCmd, HAProxy
 curves, Caddy curves, Envoy ecdh_curves, Traefik/Go CurvePreferences, Node
 ecdhCurve, Python set_ecdh_curve, Java jdk.tls.namedGroups, Erlang/Elixir
-supported_groups, OpenSSL group lists in C and openssl.cnf, OpenSSH
-KexAlgorithms), and proposes a change.
+supported_groups, PostgreSQL ssl_groups, OpenSSL group lists in C and
+openssl.cnf, OpenSSH KexAlgorithms), and proposes a change.
 
 A change is only offered as a fix after it was verified: pqassay applies it to
 a copy of the code under test, rebuilds the application and runs every check
@@ -211,8 +211,9 @@ def _is_comment(line: str) -> bool:
 
 
 def _openssl_value_line(regex: re.Pattern, explanation: str,
-                        quote_always: bool = False) -> Template:
-    """Lines of the form <prefix><optional quote><OpenSSL group list><same quote><rest>."""
+                        quote_always: bool = False, quote_char: str = '"') -> Template:
+    """Lines of the form <prefix><optional quote><OpenSSL group list><same quote><rest>.
+    With quote_always, an unquoted value gets quote_char quotes."""
     def template(lines: list[str], i: int, path: Path,
                  prefer: str = HYBRID, flat: bool = False) -> Match | None:
         m = regex.match(lines[i])
@@ -224,7 +225,7 @@ def _openssl_value_line(regex: re.Pattern, explanation: str,
         if fixed is None:
             return None
         if quote_always and not quote:
-            quote = '"'
+            quote = quote_char
         new = f"{m.group('pre')}{quote}{fixed}{quote}{m.group('post')}"
         return i, i, [new], explanation
     return template
@@ -247,6 +248,22 @@ NGINX_PROXY_CONF_COMMAND = _openssl_value_line(re.compile(
     "nginx (connections to the proxied application): "
     + EXPLAIN_OPENSSL.replace("for clients without", "for backend servers without"),
     quote_always=True)
+
+
+# postgresql.conf (PostgreSQL 18+): ssl_groups = '<OpenSSL group list>'.
+# String values with spaces need single quotes there.
+_POSTGRES_SSL_GROUPS = _openssl_value_line(re.compile(
+    r"^(?P<pre>\s*ssl_groups\s*=?\s*)(?P<q>'?)(?P<v>[^'#\s][^'#]*?)(?P=q)(?P<post>\s*(?:#.*)?)$"),
+    "PostgreSQL (18+): " + EXPLAIN_OPENSSL, quote_always=True, quote_char="'")
+
+
+def _postgres_ssl_groups(lines: list[str], i: int, path: Path,
+                         prefer: str = HYBRID, flat: bool = False) -> Match | None:
+    if path.suffix.lower() != ".conf" or path.name == "nginx.conf":
+        return None
+    return _POSTGRES_SSL_GROUPS(lines, i, path, prefer, flat)
+
+
 # Perl IO::Socket::SSL: SSL_ecdh_curve takes one curve name or, with a ":",
 # an OpenSSL group list (SSL_CTX_set1_groups_list). The fixed value always
 # has a ":", so it takes the list path.
@@ -615,6 +632,7 @@ TLS_TEMPLATES: dict[str, Template] = {
     "traefik-curve-preferences": _traefik,
     "java-named-groups": _java_named_groups,
     "erlang-supported-groups": _erlang_supported_groups,
+    "postgres-ssl-groups": _postgres_ssl_groups,
 }
 SSH_TEMPLATES: dict[str, Template] = {"openssh-kexalgorithms": _ssh_kex}
 # Templates that write an OpenSSL group list, which can put a policy group
@@ -623,7 +641,7 @@ OPENSSL_LIST_TEMPLATES = {"nginx-ssl-ecdh-curve", "nginx-ssl-conf-command",
                           "nginx-proxy-ssl-conf-command",
                           "apache-sslopensslconfcmd", "haproxy-curves", "openssl-cnf-groups",
                           "openssl-source-group-list", "python-set-ecdh-curve",
-                          "perl-ssl-ecdh-curve"}
+                          "postgres-ssl-groups", "perl-ssl-ecdh-curve"}
 
 
 # --------------------------------------------------------------------------

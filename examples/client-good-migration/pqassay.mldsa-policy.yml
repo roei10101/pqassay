@@ -1,0 +1,11 @@
+# pqassay configuration (format version 0).
+# Paths are relative to the directory of this file.
+# The client image must connect once to $PQASSAY_HOST:$PQASSAY_PORT, trust
+# the CA in $PQASSAY_CA_FILE, and exit 0 only if the TLS handshake succeeded.
+# Signature policy: the client must verify an ML-DSA-65 certificate chain
+# (client.policy-signature). OpenSSL 3.5 does by default, so it passes.
+version: 0
+client:
+  dockerfile: Dockerfile
+  context: .
+  require-signature: mldsa65
