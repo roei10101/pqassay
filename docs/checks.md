@@ -134,13 +134,23 @@ a configuration error. The report states the profile, and every result
 names the parameter level of its handshake (for example
 `ML-KEM-1024 (NIST category 5)`).
 
+In the server role and for monitored endpoints, the profile also requires
+the cipher suite `TLS_AES_256_GCM_SHA384` (section 7.1 of the same draft):
+the check `server.cipher-suite` offers every TLS 1.3 cipher suite with
+`TLS_AES_256_GCM_SHA384` last, and passes only if the server still selects
+it. A server that follows the client's order fails; nginx needs
+`ssl_prefer_server_ciphers on;` and an `ssl_conf_command Ciphersuites` list
+that starts with `TLS_AES_256_GCM_SHA384` (example:
+`nginx-cnsa2-broken-cipher-order`).
+
 The profile checks that CNSA 2.0 clients and servers get ML-KEM-1024 while
 the others keep working (CNSA 2.0 asks web servers to "support and prefer"
 it now and to use it exclusively by 2033). It does not check exclusive use:
 the fallback checks still expect classical clients to connect. ML-DSA-87
-certificates are not part of the profile yet. Examples: `nginx-cnsa2-good`
-and `nginx-good-migration/pqassay.cnsa2.yml` (a server without ML-KEM-1024,
-which fails).
+certificates are not part of the profile yet. Examples: `nginx-cnsa2-good`,
+`nginx-cnsa2-broken-cipher-order` and `nginx-good-migration/pqassay.cnsa2.yml`
+(a server without ML-KEM-1024 that follows the client's cipher order, which
+fails both).
 
 ### Peer matrix (application as a server)
 
@@ -244,6 +254,12 @@ warnings. Reuse of the ML-KEM half cannot happen on the server side: its
 ciphertext comes from a fresh encapsulation to the client's key.
 
 ### Performance budget (optional)
+
+Every report on a TLS server also has a collapsed "Handshake size" table:
+the bytes the client and the server sent in each OpenSSL handshake, as
+`openssl s_client` counts them, and how much the hybrid handshake adds over
+the classical fallback (the OpenSSL 3.0 client, so other extensions differ
+too). It needs no configuration; the budget below turns size into a check.
 
 Post-quantum handshakes are bigger: the `X25519MLKEM768` shares add about
 2.3 KB, and an ML-DSA certificate chain adds kilobytes per certificate. Set a
