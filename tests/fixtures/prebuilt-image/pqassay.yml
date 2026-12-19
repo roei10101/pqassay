@@ -1,0 +1,6 @@
+# Used by the action-prebuilt-image self-test job: the image is built from
+# examples/broken-no-fallback in an earlier step of that job.
+version: 0
+server:
+  image: pqassay-selftest/prebuilt:broken-no-fallback
+  port: 4433
