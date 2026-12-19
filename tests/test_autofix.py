@@ -79,6 +79,14 @@ class ExampleChangesTest(InRepo):
                 self.assertEqual(tool.main([]), 0)
                 self.assertEqual(json.loads(path.read_text()), EXPECTED)
 
+    def test_failures_no_key_exchange_setting_fixes_get_no_suggestion(self):
+        cfg = example_config("nginx-weak-flat-list")
+        self.assertTrue(autofix.find_changes(cfg, failed_result({"server.interop": "fail"})))
+        for check in sorted(autofix.NOT_KEY_EXCHANGE):
+            with self.subTest(check=check):
+                result = failed_result({f"server.{check}": "fail", "server.interop": "pass"})
+                self.assertEqual(autofix.find_changes(cfg, result), [])
+
     def test_every_template_has_a_verified_example(self):
         verified_templates = set()
         for key, status in EXPECTED["verify"].items():
@@ -104,6 +112,27 @@ class ExampleChangesTest(InRepo):
                     path.write_text("\n".join(change["new"]) + "\n")
                     self.assertEqual(autofix.find_changes_in_file(path, path.name, templates,
                                                                   prefer), [])
+
+    def test_a_prebuilt_image_role_is_left_alone(self):
+        # image: has no source in the checkout to change; the built role of
+        # the same configuration still gets its fix, and verification copies
+        # and relocates only the built role.
+        from dataclasses import replace
+        cfg = example_config("nginx-broken-old-curves")
+        cfg = replace(cfg, client=pqassay.RoleConfig(dockerfile=None, context=None,
+                                                     image="prebuilt/client:1"))
+        changes = autofix.find_changes(cfg, failed_result(
+            EXAMPLES["nginx-broken-old-curves"]["checks"]))
+        self.assertEqual([c.path for c in changes],
+                         ["examples/nginx-broken-old-curves/nginx.conf"])
+        with tempfile.TemporaryDirectory() as tmp:
+            autofix._copy_sources(cfg, Path(tmp))
+            moved = autofix._relocate(cfg, Path(tmp))
+            copied = Path(tmp) / "examples" / "nginx-broken-old-curves"
+            self.assertEqual(moved.server.context, copied)
+            self.assertTrue((copied / "nginx.conf").is_file())
+        self.assertEqual(moved.client.image, "prebuilt/client:1")
+        self.assertIsNone(moved.client.context)
 
     def test_patch_applies_and_matches_changes(self):
         cfg = example_config("nginx-broken-old-curves")
@@ -220,6 +249,21 @@ class TemplateTest(unittest.TestCase):
             (Path(tmp) / "go.mod").write_text("go 1.23\n")
             self.assertEqual([p.name for p in autofix._source_files(Path(tmp))], ["go.mod"])
 
+    def test_perl_ssl_ecdh_curve(self):
+        [c] = self.changes("server.pl", "my %o = (SSL_ecdh_curve => 'X25519:prime256v1');\n")
+        self.assertEqual(c.template, "perl-ssl-ecdh-curve")
+        self.assertEqual(c.new, ["my %o = (SSL_ecdh_curve => 'X25519MLKEM768 / X25519:prime256v1');"])
+        self.assertEqual(c.alternative, ["my %o = (SSL_ecdh_curve => 'X25519MLKEM768:X25519:prime256v1');"])
+        # A single curve becomes a list (it has a ":", so IO::Socket::SSL
+        # passes it to SSL_CTX_set1_groups_list); quoted keys work too.
+        [c] = self.changes("Server.pm", '    "SSL_ecdh_curve" => "prime256v1",\n')
+        self.assertEqual(c.new, ['    "SSL_ecdh_curve" => "X25519MLKEM768 / X25519:prime256v1",'])
+        # Already hybrid, a variable, or "auto": left alone.
+        for line in ("SSL_ecdh_curve => 'X25519MLKEM768 / X25519:P-256',", "SSL_ecdh_curve => $c,",
+                     "SSL_ecdh_curve => 'auto',"):
+            with self.subTest(line=line):
+                self.assertEqual(self.changes("server.pl", line + "\n"), [])
+
 
     def test_openssl_max_proto_version(self):
         for old in ("TLS1_2_VERSION", "TLS1_1_VERSION", "TLS1_VERSION"):
@@ -249,9 +293,49 @@ class TemplateTest(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertEqual(self.changes("nginx.conf", line + "\n"), [])
 
+    def test_go_max_version(self):
+        for old in ("VersionTLS12", "VersionTLS11", "VersionTLS10"):
+            with self.subTest(old=old):
+                [c] = self.changes("main.go", f"\t\tMaxVersion: tls.{old},\n")
+                self.assertEqual((c.template, c.new), ("go-max-version", ["\t\tMaxVersion: tls.VersionTLS13,"]))
+        [c] = self.changes("tls.go", "cfg.MaxVersion = tls.VersionTLS12 // legacy\n")
+        self.assertEqual(c.new, ["cfg.MaxVersion = tls.VersionTLS13 // legacy"])
+        # TLS 1.3, MinVersion, a variable, or not Go: left alone.
+        for name, line in (("main.go", "MaxVersion: tls.VersionTLS13,"),
+                           ("main.go", "MinVersion: tls.VersionTLS12,"),
+                           ("main.go", "MaxVersion: maxVersion,"),
+                           ("main.py", "MaxVersion: tls.VersionTLS12,")):
+            with self.subTest(line=line):
+                self.assertEqual(self.changes(name, line + "\n"), [])
+
+    def test_python_max_version(self):
+        for old in ("TLSv1_2", "TLSv1_1", "TLSv1"):
+            with self.subTest(old=old):
+                [c] = self.changes("server.py", f"    ctx.maximum_version = ssl.TLSVersion.{old}\n")
+                self.assertEqual((c.template, c.new),
+                                 ("python-max-version", ["    ctx.maximum_version = ssl.TLSVersion.TLSv1_3"]))
+        [c] = self.changes("app.py", "context.maximum_version = TLSVersion.TLSv1_2  # legacy\n")
+        self.assertEqual(c.new, ["context.maximum_version = TLSVersion.TLSv1_3  # legacy"])
+        # TLS 1.3, MAXIMUM_SUPPORTED, minimum_version, or not Python: left alone.
+        for name, line in (("server.py", "ctx.maximum_version = ssl.TLSVersion.TLSv1_3"),
+                           ("server.py", "ctx.maximum_version = ssl.TLSVersion.MAXIMUM_SUPPORTED"),
+                           ("server.py", "ctx.minimum_version = ssl.TLSVersion.TLSv1_2"),
+                           ("server.rb", "ctx.maximum_version = ssl.TLSVersion.TLSv1_2")):
+            with self.subTest(line=line):
+                self.assertEqual(self.changes(name, line + "\n"), [])
+
     def test_haproxy_bind_line(self):
         [c] = self.changes("haproxy.cfg", "    bind :443 ssl crt /x.pem curves X25519:P-256 alpn h2\n")
         self.assertEqual(c.new, ["    bind :443 ssl crt /x.pem curves X25519MLKEM768/X25519:P-256 alpn h2"])
+        self.assertIn("for clients without post-quantum support", c.explanation)
+
+    def test_haproxy_backend_lines_speak_of_servers(self):
+        for line in ("    ssl-default-server-curves X25519:P-256\n",
+                     "    server app app:9443 ssl verify none curves X25519:P-256\n",
+                     "    default-server ssl curves X25519:P-256\n"):
+            [c] = self.changes("haproxy.cfg", line)
+            self.assertIn("X25519MLKEM768/X25519:P-256", c.new[0], line)
+            self.assertIn("for backend servers without post-quantum support", c.explanation)
 
     def test_yaml_flow_and_toml_lists(self):
         [c] = self.changes("dynamic.toml", 'curvePreferences = ["CurveP256"]\n')
