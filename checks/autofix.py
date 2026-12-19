@@ -240,6 +240,13 @@ NGINX = _openssl_value_line(re.compile(
 NGINX_CONF_COMMAND = _openssl_value_line(re.compile(
     r'^(?P<pre>\s*ssl_conf_command\s+(?:Groups|Curves)\s+)(?P<q>"?)(?P<v>[^";\s][^";]*?)'
     r'(?P=q)(?P<post>\s*;.*)$'), "nginx: " + EXPLAIN_OPENSSL, quote_always=True)
+# The groups nginx offers the application it proxies to (proxy_pass https://).
+NGINX_PROXY_CONF_COMMAND = _openssl_value_line(re.compile(
+    r'^(?P<pre>\s*proxy_ssl_conf_command\s+(?:Groups|Curves)\s+)(?P<q>"?)(?P<v>[^";\s][^";]*?)'
+    r'(?P=q)(?P<post>\s*;.*)$'),
+    "nginx (connections to the proxied application): "
+    + EXPLAIN_OPENSSL.replace("for clients without", "for backend servers without"),
+    quote_always=True)
 # Perl IO::Socket::SSL: SSL_ecdh_curve takes one curve name or, with a ":",
 # an OpenSSL group list (SSL_CTX_set1_groups_list). The fixed value always
 # has a ":", so it takes the list path.
@@ -591,6 +598,7 @@ def _ssh_kex(lines: list[str], i: int, path: Path,
 TLS_TEMPLATES: dict[str, Template] = {
     "nginx-ssl-ecdh-curve": NGINX,
     "nginx-ssl-conf-command": NGINX_CONF_COMMAND,
+    "nginx-proxy-ssl-conf-command": NGINX_PROXY_CONF_COMMAND,
     "apache-sslopensslconfcmd": _apache,
     "haproxy-curves": _haproxy,
     "openssl-cnf-groups": _openssl_cnf,
@@ -612,6 +620,7 @@ SSH_TEMPLATES: dict[str, Template] = {"openssh-kexalgorithms": _ssh_kex}
 # Templates that write an OpenSSL group list, which can put a policy group
 # first (see fix_openssl_groups).
 OPENSSL_LIST_TEMPLATES = {"nginx-ssl-ecdh-curve", "nginx-ssl-conf-command",
+                          "nginx-proxy-ssl-conf-command",
                           "apache-sslopensslconfcmd", "haproxy-curves", "openssl-cnf-groups",
                           "openssl-source-group-list", "python-set-ecdh-curve",
                           "perl-ssl-ecdh-curve"}
