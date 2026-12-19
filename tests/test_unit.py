@@ -106,6 +106,8 @@ class ParseServerTraceTest(unittest.TestCase):
         self.assertEqual(self.parse("s_server-3.5-hybrid-after-hrr.txt"),
                          [{"group": "X25519MLKEM768", "tls13": True, "completed": True,
                            "offered": ["X25519", "X25519MLKEM768"],
+                           # From the server's CertificateVerify.
+                           "signature": "ecdsa_secp256r1_sha256",
                            "hello_retry_request": True}])
 
     def test_hello_retry_request_reaches_the_client_probe(self):
@@ -123,7 +125,8 @@ class ParseServerTraceTest(unittest.TestCase):
                          [{"group": "X25519", "tls13": True, "completed": True,
                            # OpenSSL 3.0 prints X25519MLKEM768 as "UNKNOWN (4588)".
                            "offered": ["X25519MLKEM768", "X25519", "secp256r1", "X448",
-                                       "secp384r1", "secp521r1", "ffdhe2048", "ffdhe3072"]}])
+                                       "secp384r1", "secp521r1", "ffdhe2048", "ffdhe3072"],
+                           "signature": "ecdsa_secp256r1_sha256"}])
 
     def test_p384_on_3_0_is_a_known_classical_group(self):
         # A rustls client against the OpenSSL 3.0 fallback server: the trace
@@ -1785,6 +1788,80 @@ class SessionKeysTest(unittest.TestCase):
         self.assertIn("-sess_in sess.pem", script)
         self.assertIn("-allow_no_dhe_kex", script)
         self.assertIn(pqassay.SESSION_MARKER, script)
+
+
+class SignaturePolicyTest(unittest.TestCase):
+    """require-signature: ML-DSA server authentication in both roles."""
+
+    def config(self, text):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "Dockerfile").write_text("FROM scratch\n")
+            path = Path(d) / "pqassay.yml"
+            path.write_text(text)
+            return pqassay.load_config(path)
+
+    def test_config(self):
+        cfg = self.config("version: 0\nserver:\n  port: 1\n  require-signature: mldsa87\n"
+                          "client:\n  require-signature: mldsa65\n")
+        self.assertEqual((cfg.server.require_signature, cfg.client.require_signature),
+                         ("mldsa87", "mldsa65"))
+        self.assertIsNone(self.config("version: 0\nserver:\n  port: 1\n").server.require_signature)
+        with self.assertRaises(pqassay.ConfigError) as ctx:
+            self.config("version: 0\nserver:\n  port: 1\n  require-signature: ML-DSA-65\n")
+        self.assertEqual(str(ctx.exception),
+                         "'server.require-signature' must be one of mldsa44, mldsa65, mldsa87, "
+                         "got 'ML-DSA-65' (did you mean 'mldsa65'?)")
+        for role in ("ssh-server:\n  port: 1", "ssh-client:", "kat:"):
+            with self.assertRaises(pqassay.ConfigError):
+                self.config(f"version: 0\n{role}\n  require-signature: mldsa65\n")
+
+    def test_s_client_certificate_line(self):
+        p = pqassay.Probe(peer="reference", peer_args=[])
+        pqassay.parse_s_client(
+            "Certificate chain\n 0 s:CN=app\n   i:CN=ca\n"
+            "   a:PKEY: ML-DSA-65, 15616 (bit); sigalg: ecdsa-with-SHA256\n"
+            "Peer signature type: mldsa65\nNew, TLSv1.3, Cipher is TLS_AES_256_GCM_SHA384\n", p)
+        self.assertEqual((p.signature, p.certificate),
+                         ("mldsa65", "ML-DSA-65 key, signed with ecdsa-with-SHA256"))
+
+    def server(self, signature, certificate="", ok=True):
+        p = ok_probe("X25519MLKEM768") if ok else failed_probe()
+        p.signature, p.certificate = signature, certificate
+        return pqassay.check_policy_signature("mldsa65", p)
+
+    def test_server_pass(self):
+        c = self.server("mldsa65", "ML-DSA-65 key, signed with ecdsa-with-SHA256")
+        self.assertEqual((c.id, c.status), ("server.policy-signature", "pass"))
+        self.assertEqual(c.details, "")
+
+    def test_server_pass_notes_go_and_ml_dsa_signed_certificates(self):
+        c = self.server("mldsa65", "ML-DSA-65 key, signed with ML-DSA-65")
+        self.assertEqual(c.status, "pass")
+        self.assertIn("go.dev/issue/82536", c.details)
+
+    def test_server_classical_signature_fails(self):
+        c = self.server("ecdsa_secp256r1_sha256", "id-ecPublicKey key, signed with ecdsa-with-SHA256")
+        self.assertEqual(c.status, "fail")
+        self.assertEqual(c.summary, "The policy requires mldsa65, but the server signed with "
+                                    "ecdsa_secp256r1_sha256.")
+        self.assertIn("ML-DSA-65 certificate", c.details)
+        self.assertEqual(self.server(None, ok=False).status, "fail")
+
+    def client(self, signature, ok=True):
+        p = ok_probe("X25519MLKEM768", role="client", app_exit=0) if ok else \
+            failed_probe(role="client", app_exit=1)
+        p.signature = signature
+        return pqassay.check_client_policy_signature("mldsa65", p)
+
+    def test_client(self):
+        c = self.client("mldsa65")
+        self.assertEqual((c.id, c.status), ("client.policy-signature", "pass"))
+        c = self.client(None, ok=False)
+        self.assertEqual(c.status, "fail")
+        self.assertIn("signature_algorithms_cert", c.details)
+        self.assertIn("go.dev/issue/82536", c.details)
+        self.assertEqual(self.client("ecdsa_secp256r1_sha256").status, "fail")
 
 
 class RunDeadlineTest(unittest.TestCase):
