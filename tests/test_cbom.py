@@ -118,6 +118,15 @@ class CbomContentTest(unittest.TestCase):
                           "(built from upstream tag openssl-3.5.10))",
                           "server.fallback (OpenSSL 3.0.2 15 Mar 2022)"])
 
+    def test_client_role_signature_is_verified_not_signed(self):
+        result = {"schema_version": 1, "overall": "pass", "checks": [
+            check("client.policy-signature", "pass",
+                  probe("reference", "X25519MLKEM768", role="client", signature="mldsa65"))]}
+        mldsa = by_name(build(result))["mldsa65"]
+        self.assertEqual(props(mldsa, "pqassay:signed-for"), [])
+        self.assertEqual(len(props(mldsa, "pqassay:verified-in")), 1)
+        self.assertTrue(props(mldsa, "pqassay:verified-in")[0].startswith("client.policy-signature"))
+
     def test_protocol_component(self):
         protocol = by_name(build(SERVER_RESULT))["TLS 1.3 (application as TLS server)"]
         pp = protocol["cryptoProperties"]["protocolProperties"]

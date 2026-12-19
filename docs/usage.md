@@ -14,10 +14,11 @@ server:
   context: .
   port: 4433               # port the server listens on inside the container
   # require-group: SecP384r1MLKEM1024   # optional policy group (docs/checks.md)
+  # require-signature: mldsa87           # optional ML-DSA signature policy
   # startup-timeout: 120   # optional; seconds to wait for the port (default 30)
   # max-handshake-bytes: 14000   # optional performance budget (docs/checks.md)
   # max-handshake-ms: 50         # optional performance budget (docs/checks.md)
-  # starttls: postgres     # optional; the server upgrades to TLS inside its protocol
+  # starttls: postgres     # optional; postgres or mysql: the server upgrades to TLS inside its protocol
 client:                    # optional; the client role
   dockerfile: Dockerfile.client
   context: .
@@ -60,6 +61,8 @@ the first byte but upgrade inside their own protocol; see
 `max-handshake-bytes` and `max-handshake-ms` (TLS server role only) set a
 performance budget and turn on the check `server.performance`; see
 [Performance budget](checks.md#performance-budget-optional).
+Instead of `dockerfile` and `context`, any role can name a prebuilt image
+with `image:`; see [Testing a prebuilt image](#testing-a-prebuilt-image).
 Unknown or repeated keys are errors, with a suggestion for likely typos, so a
 misspelled option never goes unnoticed.
 
@@ -149,6 +152,45 @@ a few minutes higher, as in the examples above (15), so the report is
 written before GitHub cancels the job. A typical run takes 2 to 6 minutes,
 most of it building the application's image.
 
+## Testing a prebuilt image
+
+By default pqassay builds each role's image from `dockerfile` and `context`.
+If your image needs more than a plain `docker build` (a build system of its
+own, build arguments, a private base image, a monorepo target), build it in
+an earlier step of the same job and name it with `image:` instead:
+
+```yaml
+version: 0
+server:
+  image: my-app:pr      # instead of dockerfile/context
+  port: 8443
+```
+
+pqassay uses the image as it is on the runner's Docker daemon, or pulls it
+from its registry if it is not there, and runs it under the same
+restrictions as an image it built itself. `image` cannot be combined with
+`dockerfile` or `context` in the same role, and `compare-base` needs a build
+for the base revision, so it is refused with `image`. File and line hints
+for failing checks, and [verified fixes](#verified-fixes), come from a build
+context, so a role with `image` gets neither; the other roles of the same
+configuration still do.
+
+In secure mode, the step that builds the pull request's image runs the pull
+request's code: give it no secrets and no write token, exactly as pqassay
+does for its own builds, for example:
+
+```yaml
+      - name: Build the pull request's image (untrusted code: no secrets)
+        run: docker build --tag my-app:pr .pqassay-pr
+      - uses: roei10101/pqassay@v0
+        with:
+          source: .pqassay-pr
+```
+
+To take the network away from the build as well, build with
+`docker build --network none` (every dependency must then come from the
+build context or a cached base image).
+
 ## Verified fixes
 
 When checks fail, pqassay looks for the setting that most likely causes it
@@ -158,12 +200,13 @@ on the command line). It knows the key exchange settings of nginx
 (`SSLOpenSSLConfCmd Curves|Groups`), HAProxy (`ssl-default-bind-curves`,
 `curves` on a `bind` line), `openssl.cnf` (`Groups =`), Caddy (`curves`),
 Envoy (`ecdh_curves`), Traefik and Go (`curvePreferences`,
-`CurvePreferences`, `MaxVersion` below TLS 1.3), Node (`ecdhCurve`), Python (`set_ecdh_curve`,
-`set_groups`), Java (`jdk.tls.namedGroups`), Erlang/Elixir
-(`supported_groups`), OpenSSL group lists in C (`#define ...GROUPS`,
-`SSL_CTX_set1_groups_list`) and a TLS 1.2 maximum in C
-(`SSL_CTX_set_max_proto_version`), and OpenSSH (`KexAlgorithms`, `-o
-KexAlgorithms=`).
+`CurvePreferences`, `MaxVersion` below TLS 1.3), Node (`ecdhCurve`), Python
+(`set_ecdh_curve`, `set_groups`, `maximum_version` below TLS 1.3), Perl
+(`SSL_ecdh_curve`), Java (`jdk.tls.namedGroups`), Erlang/Elixir
+(`supported_groups`), PostgreSQL 18+ (`ssl_groups`), OpenSSL group lists in C
+(`#define ...GROUPS`, `SSL_CTX_set1_groups_list`) and a TLS 1.2 maximum in C
+(`SSL_CTX_set_max_proto_version`), and OpenSSH (`KexAlgorithms`,
+`-o KexAlgorithms=`).
 
 A change is offered only after it was verified: pqassay applies it to a copy
 of the code, rebuilds the application and runs every check again. It counts
@@ -376,8 +419,9 @@ CBOM (cryptography bill of materials) of what the run observed:
 - one `protocol` component per protocol, version and role (for example
   "TLS 1.3 (application as TLS server)"), with its cipher suites and groups;
 - one `algorithm` component per key exchange group or SSH method the
-  application negotiated, offered or accepted, and per signature scheme its
-  server signed with, with the primitive, family, parameter set, curve and
+  application negotiated, offered or accepted, and per handshake signature
+  scheme the application signed with (server role) or verified (client
+  role), with the primitive, family, parameter set, curve and
   NIST post-quantum security category (0 for classical algorithms);
 - with a `kat:` section, one `algorithm` component per algorithm the
   known-answer tests exercised (for example ML-KEM-768), listing only the
@@ -519,8 +563,11 @@ names from the pull request are escaped.
   created with `--internal`, so the running application has no route outside
   that network.
 - The container runs with all capabilities dropped, `no-new-privileges`, a
-  read-only root filesystem (with a writable `/tmp`), and memory and process
-  limits. No environment variables or secrets are passed to it.
+  read-only root filesystem (with a writable `/tmp`), and limits of 512 MB of
+  memory and 256 processes. Files written to `/tmp` are kept in memory and
+  count against the limit, so a database that keeps its data there needs
+  small buffers (see `examples/mysql-good/my.cnf`). No environment variables
+  or secrets are passed to it.
 - The GitHub token is only available to the step that writes the PR comment,
   never to the step that builds and runs your application.
 - `docker build` itself has network access (to install packages), as in any
