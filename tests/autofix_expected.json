@@ -3,6 +3,7 @@
   "verify": {
     "nginx-broken-old-curves": "verified",
     "postgres-broken-groups": "verified",
+    "ldap-broken-ecname": "verified",
     "nginx-broken-conf-command": "verified",
     "perl-io-socket-ssl-broken-ecdh-curve": "verified",
     "openresty-broken-ecdh-curve": "verified",
@@ -846,6 +847,16 @@
         "template": "postgres-ssl-groups",
         "new": [
           "ssl_groups = 'X25519MLKEM768 / X25519:prime256v1'"
+        ]
+      }
+    ],
+    "ldap-broken-ecname": [
+      {
+        "path": "examples/ldap-broken-ecname/slapd.conf",
+        "line": 13,
+        "template": "openldap-tls-ecname",
+        "new": [
+          "TLSECName \"X25519MLKEM768 / X25519:prime256v1\""
         ]
       }
     ]
