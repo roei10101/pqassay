@@ -263,6 +263,21 @@ class TemplateTest(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertEqual(self.changes(name, line + "\n"), [])
 
+    def test_python_max_version(self):
+        for old in ("TLSv1_2", "TLSv1_1", "TLSv1"):
+            with self.subTest(old=old):
+                [c] = self.changes("server.py", f"    ctx.maximum_version = ssl.TLSVersion.{old}\n")
+                self.assertEqual((c.template, c.new),
+                                 ("python-max-version", ["    ctx.maximum_version = ssl.TLSVersion.TLSv1_3"]))
+        [c] = self.changes("app.py", "context.maximum_version = TLSVersion.TLSv1_2  # legacy\n")
+        self.assertEqual(c.new, ["context.maximum_version = TLSVersion.TLSv1_3  # legacy"])
+        # TLS 1.3, MAXIMUM_SUPPORTED, minimum_version, or not Python: left alone.
+        for name, line in (("server.py", "ctx.maximum_version = ssl.TLSVersion.TLSv1_3"),
+                           ("server.py", "ctx.maximum_version = ssl.TLSVersion.MAXIMUM_SUPPORTED"),
+                           ("server.py", "ctx.minimum_version = ssl.TLSVersion.TLSv1_2"),
+                           ("server.rb", "ctx.maximum_version = ssl.TLSVersion.TLSv1_2")):
+            with self.subTest(line=line):
+                self.assertEqual(self.changes(name, line + "\n"), [])
 
     def test_haproxy_bind_line(self):
         [c] = self.changes("haproxy.cfg", "    bind :443 ssl crt /x.pem curves X25519:P-256 alpn h2\n")
