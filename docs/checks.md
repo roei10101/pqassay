@@ -47,14 +47,121 @@ client, pqassay adds one check:
 | --- | --- | --- |
 | Classical certificate for clients without ML-DSA | OpenSSL 3.5 client offering only classical signature algorithms | the handshake completes with a classical signature |
 
-Most clients cannot verify ML-DSA yet. Against a server with only an
-ML-DSA-65 certificate, the rustls 0.23 (aws-lc-rs) and BoringSSL clients
-connect, but the Go 1.27, Java 27 and 21, and OpenSSL 3.0 clients fail. Serve
+Most clients cannot verify ML-DSA yet. Against a server with only a
+self-signed ML-DSA-65 certificate, the rustls 0.23 (aws-lc-rs) and BoringSSL
+clients connect, but the Go 1.27, Java 27 and 21, and OpenSSL 3.0 clients
+fail. Go 1.27 does support ML-DSA handshake signatures, but leaves ML-DSA out
+of `signature_algorithms_cert` ([go.dev/issue/82536](https://go.dev/issue/82536)),
+so an OpenSSL server will not send it a certificate that an ML-DSA key
+signed. Checked with the pinned Go 1.27.5 peer: an ML-DSA-65 certificate
+issued by a P-256 CA works, a self-signed ML-DSA-65 one does not. Serve
 a classical certificate next to the ML-DSA one (OpenSSL keeps one per key
 type; nginx accepts several `ssl_certificate` directives), and the TLS
 library picks the one each client supports. When this check fails, the
 failed fallback and peer matrix handshakes say that the certificate alone
 explains them. Servers without an ML-DSA certificate get no extra probe.
+
+### Policy: a required ML-DSA signature (optional)
+
+A team whose policy needs post-quantum server authentication (for example
+ML-DSA-87 under CNSA 2.0) names the scheme with `require-signature` in the
+`server:` or `client:` section: `mldsa44`, `mldsa65` or `mldsa87`, the TLS 1.3
+signature scheme names (draft-ietf-tls-mldsa), which are also OpenSSL's.
+
+| Check | Reference peer | Passes when |
+| --- | --- | --- |
+| Server: policy signature | OpenSSL 3.5 client offering the required scheme first, then the classical ones | the server signs the handshake with the required scheme |
+| Client: policy signature | OpenSSL 3.5 server whose CA and certificate both use the required scheme; the application trusts only that CA | the application completes the handshake and the server's CertificateVerify used the required scheme |
+
+The server check names the certificate's key type and the algorithm its
+issuer signed it with. When the certificate was signed with ML-DSA, it adds
+the Go note above: Go 1.27 clients then get the classical certificate, if
+the server has one, which the certificate fallback check makes sure of.
+The client check fails a client that leaves ML-DSA out of its signature
+schemes (`client-mldsa-broken-sigalgs`), and, for the reason above, Go 1.27
+clients. Not covered: composite ML-DSA certificates (RFC 10073; no TLS
+peer pqassay uses supports them, and the TLS code points are still a
+draft), and SSH (OpenSSH has no ML-DSA host keys).
+
+### QUIC and HTTP/3 (optional)
+
+HTTP/3 runs TLS 1.3 inside QUIC, over UDP, and many servers set it up
+apart from their TCP listener. With `quic-port` in the `server:` section
+(the UDP port inside the container, often the same number as `port`),
+pqassay repeats three handshakes over QUIC with OpenSSL 3.5's QUIC client
+(`s_client -quic`, ALPN `h3`):
+
+| Check | Reference peer | Passes when |
+| --- | --- | --- |
+| QUIC interoperability | OpenSSL 3.5 QUIC client offering only `X25519MLKEM768` | the QUIC handshake completes with it |
+| QUIC default client gets the hybrid group | default OpenSSL 3.5 QUIC client | it gets `X25519MLKEM768` |
+| QUIC classical fallback | OpenSSL 3.5 QUIC client offering only `X25519` and `P-256` | the handshake completes |
+
+A hybrid ClientHello (about 1.4 KB) does not fit in one 1200-byte QUIC
+Initial packet, so the client sends it in two; the interoperability check
+says how many it took, and a server that cannot reassemble them fails it.
+When the TCP checks pass but a QUIC check fails, the report says that the
+QUIC listener uses other TLS settings. The probe reads the handshake from
+OpenSSL's trace and counts it as completed once the client sent its
+Finished and the server did not close the connection with an error.
+
+Two quic-go HTTP/3 clients (quic-go 0.66 on Go 1.27.5, `reference/quic-go`)
+join the peer matrix for the QUIC port: one with Go's defaults, which offer
+`X25519MLKEM768`, and one with only X25519, P-256 and P-384. They are left
+out in mutual TLS mode, as they cannot present a client certificate. Not
+covered yet: quiche and browser QUIC stacks. `caddy-broken-curves/pqassay.quic.yml`
+fails the QUIC checks as it fails the TCP ones.
+
+### Mutual TLS: client certificates (optional)
+
+With `client-certificate: required` in the `server:` section, the
+application is started with throwaway client CAs in `$PQASSAY_CLIENT_CA_FILE`
+(see [usage.md](usage.md)). Every OpenSSL probe presents a P-256 client
+certificate, so the other checks keep working, and two checks are added:
+
+| Check | Reference peer | Passes when |
+| --- | --- | --- |
+| Client certificate required | OpenSSL 3.5 client without a certificate, compared with the same client presenting the P-256 one | the client without a certificate is refused and the one with it is let in |
+| Accepts an ML-DSA client certificate | OpenSSL 3.5 client whose certificate, CA and CertificateVerify use ML-DSA-65 | it is let in like the P-256 client; a warning otherwise, a failure with `strict: true` |
+
+A server can refuse a client in the TLS handshake (an alert), or complete
+the handshake and refuse the request: nginx with `ssl_verify_client on`
+answers `400 Bad Request`. So these three probes also send an HTTP/1.0
+`GET /` and record the status line. A client counts as refused when the
+handshake fails or is followed by an alert within 3 seconds, or when its
+HTTP answer differs from the one the P-256 client got (or it gets none). A
+server that is not HTTP and refuses clients only after the handshake, in
+its own protocol, looks the same as one that let them in: the check then
+fails, and says what it saw. `nginx-mtls-broken-optional`
+(`ssl_verify_client optional`) fails the first check;
+`nginx-mtls-weak-no-mldsa` (`ssl_conf_command ClientSignatureAlgorithms`
+without ML-DSA) gets the warning.
+
+The ML-DSA check is a warning by default because few clients have ML-DSA
+certificates today; a server that cannot take one, though, blocks every
+client from moving to post-quantum authentication. rustls, Java and
+BoringSSL peers are left out of the peer matrix in this mode (the report
+lists them), since pqassay's builds of them cannot present a client
+certificate.
+
+With `client-certificate: required` in the `client:` section, the
+application gets a throwaway client certificate in
+`$PQASSAY_CLIENT_CERT_FILE` and `$PQASSAY_CLIENT_KEY_FILE`, and every OpenSSL
+reference server requires it. The trace of the server shows whether the
+application sent a certificate and how it signed:
+
+| Check | Reference peer | Passes when |
+| --- | --- | --- |
+| Client: presents its client certificate | default OpenSSL 3.5 server that requires a certificate from the P-256 client CA | the application authenticates and completes the handshake |
+| Client: authenticates with an ML-DSA client certificate | OpenSSL 3.5 server that requires a certificate from an ML-DSA-65 CA; the application gets an ML-DSA-65 certificate | the application signs its CertificateVerify with ML-DSA-65; a warning otherwise, a failure with `strict: true` |
+
+When the application sends no certificate, the failed interoperability,
+fallback and downgrade checks say so too, so they are not read as key
+exchange problems. `client-good-migration/pqassay.mtls.yml` (a client that
+ignores the certificate) fails the first check; `client-mtls-weak-no-mldsa`
+(signature algorithms without ML-DSA: OpenSSL then silently sends no
+certificate) gets the warning. The peer matrix servers do not ask for a
+client certificate in this mode.
 
 ### Certificate chain (application as a server)
 
@@ -616,13 +723,16 @@ Tests of pqassay itself:
   explanations. Neither secure mode nor the fork comment workflow has been
   exercised on a real fork pull request yet.
 - BoringSSL has no releases; the peer is a pinned commit of its main branch.
-- ML-DSA certificates are checked in the server role only, and only for the
-  handshake signature. The certificate chain check reads the chain the
-  server sends but does not validate it against a root store: it cannot tell
-  a public CA from a private one, and it does not check names or
-  revocation. Composite (hybrid) ML-DSA certificates are not covered, because
+- ML-DSA certificates: without `require-signature`, they are checked in
+  the server role only, and only for the handshake signature (the reference
+  clients do not validate the server's chain). With `require-signature`, the
+  client role is checked against a full ML-DSA chain. The certificate chain
+  check reads the chain the server sends but does not validate it against a
+  root store: it cannot tell a public CA from a private one, and it does not
+  check names or revocation. Composite (hybrid) ML-DSA certificates are not covered, because
   OpenSSL 3.5 offers only `mldsa44`, `mldsa65` and `mldsa87` in TLS. Client
-  certificates (mutual TLS) are not checked.
+  certificates (mutual TLS) are checked in both roles with
+  `client-certificate: required`.
 - Not covered yet: liboqs as a peer, and ACVP vectors. Known-answer tests
   cover ML-KEM-512, ML-KEM-768, ML-KEM-1024 and X25519, and only for
   repositories that provide a `kat:` harness.
