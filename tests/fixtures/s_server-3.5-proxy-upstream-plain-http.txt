@@ -1,0 +1,8 @@
+Using default temp DH parameters
+ACCEPT
+803718FEDB7F0000:error:0A00009C:SSL routines:tls_validate_record_header:http request:ssl/record/methods/tlsany_meth.c:68:
+Received TLS Record
+Header:
+  Version = UNKNOWN (0x4554)
+  Content Type = UNKNOWN (71)
+  Length = 8239
