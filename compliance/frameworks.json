@@ -227,7 +227,9 @@
       "requirement": "Digital signatures use ML-DSA-87 (FIPS 204, category 5).",
       "evidence": [
         {"type": "observation", "checks": ["server.downgrade"], "field": "signature", "values": ["mldsa87"], "strength": "partial",
-         "note": "The server signed the handshake with ML-DSA-87 for a default OpenSSL 3.5 client. The certificate chain is not validated."}
+         "note": "The server signed the handshake with ML-DSA-87 for a default OpenSSL 3.5 client. The certificates above the leaf are not judged by this observation."},
+        {"type": "context", "checks": ["server.certificate-chain"],
+         "note": "The certificate chain the server sends to a client without ML-DSA, with the key and signature algorithm of each certificate. A server with both an ML-DSA and a classical certificate shows its classical chain here."}
       ],
       "how_to_test": "Serve an ML-DSA-87 certificate; pqassay observes the handshake signature in the server role. Client certificates are not checked."
     },
@@ -332,9 +334,11 @@
       "deadline": "2031",
       "evidence": [
         {"type": "observation", "checks": ["server.downgrade"], "field": "signature", "regex": "^mldsa", "strength": "partial",
-         "note": "The server signed the TLS handshake with ML-DSA (FIPS 204) for a default OpenSSL 3.5 client. Certificate chains, code signing and tokens are not checked."},
+         "note": "The server signed the TLS handshake with ML-DSA (FIPS 204) for a default OpenSSL 3.5 client. Code signing and tokens are not checked."},
         {"type": "check", "checks": ["server.cert-fallback"], "strength": "partial",
-         "note": "Clients without ML-DSA still get a classical signature, so the migration does not lock them out."}
+         "note": "Clients without ML-DSA still get a classical signature, so the migration does not lock them out."},
+        {"type": "context", "checks": ["server.certificate-chain"],
+         "note": "The certificate chain a client without ML-DSA gets, with each certificate's key and signature algorithm: the classical certificates that still have to migrate."}
       ],
       "how_to_test": "Serve an ML-DSA certificate in the server role."
     },
