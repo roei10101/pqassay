@@ -1,16 +1,10 @@
 # Field study: post-quantum key exchange in public nginx configurations
 
 Issue #30 asked for evidence that pqassay catches migration mistakes that
-pass local tests. The obvious source, the PQCMigrate-Bench benchmark
-(arXiv 2612.06106, December 2026), turned out to have no TLS tasks, and its
-agents' patches are not published. Its two interoperability failures are
-already broken examples here: a hybrid SSH secret hashed with SHA3-256
-(`ssh-broken-hybrid-secret`, from the SSH.NET task) and a missing fallback
-for older peers (`ssh-broken-no-fallback`, `broken-no-fallback`).
-
-This study uses real-world settings instead: the TLS key exchange settings
-of public nginx configurations that turn on `X25519MLKEM768`. Each one ran
-through the same TLS server checks a pull request gets.
+pass local tests. Instead of synthetic cases, this study uses real-world
+settings: the TLS key exchange settings of public nginx configurations that
+turn on `X25519MLKEM768`. Each one ran through the same TLS server checks a
+pull request gets.
 
 ## Method
 
