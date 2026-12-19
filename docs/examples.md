@@ -115,6 +115,15 @@ MySQL and MariaDB from their official images, reached over STARTTLS
 | `mysql-broken-97` | MySQL 9.7 LTS on the same OpenSSL 3.5: accepts only P-256, P-384 and P-521 | interop and downgrade fail |
 | `mariadb-broken-official` | MariaDB 11.8 LTS (official image, Ubuntu 24.04, OpenSSL 3.0) | interop and downgrade fail |
 
+Redis with TLS (official `redis` images; Redis has no key exchange group
+setting, so the system OpenSSL decides):
+
+| Example | Server | Expected |
+| --- | --- | --- |
+| `redis-good` | Redis 8 (Debian trixie, OpenSSL 3.5), `tls-protocols "TLSv1.2 TLSv1.3"` | all pass |
+| `redis-broken-7.4` | Redis 7.4 (Debian bookworm, OpenSSL 3.0) | interop and downgrade fail |
+| `redis-broken-tls12` | Redis 8 with `tls-protocols "TLSv1.2"` | interop and downgrade fail, classical clients connect with TLS 1.2 (warnings) |
+
 OpenLDAP 2.6 slapd, reached with LDAP StartTLS (`starttls: ldap`):
 
 | Example | Server | Expected |
