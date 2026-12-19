@@ -1,0 +1,10 @@
+# pqassay configuration (format version 0).
+# Paths are relative to the directory of this file.
+# profile: cnsa2 requires ML-KEM-1024 (by default the pure MLKEM1024 group
+# of NSA's CNSA 2.0 TLS profile) and adds the check server.policy-group.
+version: 0
+profile: cnsa2
+server:
+  dockerfile: Dockerfile
+  context: .
+  port: 8443
