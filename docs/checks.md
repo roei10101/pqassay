@@ -210,6 +210,17 @@ from the reference server's protocol trace (`openssl s_server -trace`). The
 client's exit code must agree with it: a client that exits 0 without a
 completed handshake fails, so swallowed errors are caught.
 
+A HelloRetryRequest is named in the result in both roles: a check that passes
+only after one says "after a HelloRetryRequest (one extra round trip)" and
+explains why the first ClientHello was not enough. The client-role hybrid
+preference check also tells two causes of a classical result apart: a group
+list with a classical group first, and a list with `X25519MLKEM768` first
+whose first ClientHello still carries only a classical key share (OpenSSL
+`X25519MLKEM768:*X25519:P-256`). Servers that follow the client's order and
+avoid the extra round trip, such as an OpenSSL server with one tuple or a
+Java 27 server, accept that classical share (example:
+`client-broken-classical-keyshare`).
+
 ### Session resumption and key share freshness
 
 The other checks each make one connection. This one makes two from one
@@ -536,6 +547,19 @@ implements the hybrid itself: `kat-broken-combiner-order` and
 The result is a single comment on the pull request with pass/fail, an
 explanation for every failure, and the source lines that look like TLS group
 or SSH key exchange configuration.
+
+### Root cause: system OpenSSL too old
+
+When a TLS role is set, pqassay reads the package database of the built
+application image (dpkg, including distroless `status.d`, and apk) without
+running it, and names the system OpenSSL in the report ("How this was
+tested"). If the interop check fails and that OpenSSL is older than 3.5,
+the first release with ML-KEM and `X25519MLKEM768`, the failure says so
+and points to a newer base image. The hint is only a lead: runtimes that
+bundle their own TLS library (Go, Node.js, Java, rustls) do not use the
+system OpenSSL, and images without a package database (scratch, static
+binaries) get no hint. Example: `php-apache-broken-bookworm` (Debian 12,
+OpenSSL 3.0).
 
 ## What is tested
 
