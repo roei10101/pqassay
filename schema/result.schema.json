@@ -184,7 +184,11 @@
                   "string",
                   "null"
                 ],
-                "description": "Server role, OpenSSL clients only: the server's handshake signature, e.g. mldsa65."
+                "description": "OpenSSL peers only: the server's handshake signature, e.g. mldsa65 (server role: the application's; client role: the reference server's)."
+              },
+              "certificate": {
+                "type": "string",
+                "description": "Server role, OpenSSL clients only: the server certificate's key type and its issuer's signature algorithm, e.g. \"ML-DSA-65 key, signed with ecdsa-with-SHA256\"."
               },
               "peer_desc": {
                 "type": "string"
