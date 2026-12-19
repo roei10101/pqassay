@@ -774,7 +774,7 @@ class OpensslVersionTest(unittest.TestCase):
         text = (pqassay.REPO_ROOT / "reference" / "openssl-3.5" / "Dockerfile").read_text()
         self.assertRegex(text, r"(?m)^ARG OPENSSL_VERSION=3\.5\.\d+$")
         self.assertRegex(text, r"(?m)^ARG OPENSSL_SHA256=[0-9a-f]{64}$")
-        self.assertIn("ADD --checksum=sha256:${OPENSSL_SHA256}", text)
+        self.assertIn('echo "${OPENSSL_SHA256}  /src/openssl.tar.gz" | sha256sum -c -', text)
         self.assertIn(f'{pqassay.UPSTREAM_TAG_LABEL}="openssl-${{OPENSSL_VERSION}}"', text)
         self.assertTrue(re.search(r"enable-ssl-trace", text))
 
