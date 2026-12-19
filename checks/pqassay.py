@@ -320,8 +320,10 @@ class InfraError(Exception):
 class RoleConfig:
     """How to build (and for servers, reach) the application in one role."""
 
-    dockerfile: Path
-    context: Path
+    # Built from dockerfile and context, or, with image set (pqassay.yml
+    # "image"), a prebuilt image is used as is and both are None.
+    dockerfile: Path | None
+    context: Path | None
     port: int | None = None
     # TLS roles only: a post-quantum group the team's policy requires
     # (pqassay.yml "require-group"), e.g. SecP384r1MLKEM1024 for CNSA 2.0.
@@ -336,6 +338,7 @@ class RoleConfig:
     # and "max-handshake-ms"), see check_performance.
     max_handshake_bytes: int | None = None
     max_handshake_ms: float | None = None
+    image: str | None = None
     # TLS server role only: the application protocol that upgrades to TLS
     # (pqassay.yml "starttls"), e.g. "postgres"; None for TLS from the start.
     starttls: str | None = None
@@ -466,18 +469,16 @@ def _load_role(base: Path, root: Path, name: str, section: object,
     unknown = set(section) - allowed
     if unknown:
         raise ConfigError(_unknown_keys_message(f"in '{name}'", unknown, allowed))
-    context = (base / section.get("context", ".")).resolve()
-    dockerfile = (base / section.get("dockerfile", "Dockerfile")).resolve()
-    # resolve() follows symlinks, so a context that is (or passes through) a
-    # symlink out of the source tree is caught here. Otherwise a pull request
-    # could send arbitrary runner files to docker build as the build context.
-    for label, target in (("build context", context), ("Dockerfile", dockerfile)):
-        if not _inside(target, root):
-            raise ConfigError(f"{name}: the {label} must be inside {root}, got {target}")
-    if not context.is_dir():
-        raise ConfigError(f"{name}: build context is not a directory: {context}")
-    if not dockerfile.is_file():
-        raise ConfigError(f"{name}: Dockerfile not found: {dockerfile}")
+    image = section.get("image")
+    if image is not None:
+        if "dockerfile" in section or "context" in section:
+            raise ConfigError(f"'{name}': use either 'image' (a prebuilt image) or "
+                              "'dockerfile'/'context' (pqassay builds it), not both")
+        if not IMAGE_RE.fullmatch(image):
+            raise ConfigError(f"'{name}.image' is not a Docker image reference: {image!r}")
+        context = dockerfile = None
+    else:
+        context, dockerfile = _load_build(base, root, name, section)
     port = None
     if needs_port:
         try:
@@ -512,7 +513,30 @@ def _load_role(base: Path, root: Path, name: str, section: object,
     return RoleConfig(dockerfile=dockerfile, context=context, port=port,
                       require_group=require_group, startup_timeout=startup_timeout,
                       max_handshake_bytes=max_bytes, max_handshake_ms=max_ms,
-                      starttls=starttls)
+                      starttls=starttls, image=image)
+
+
+# A Docker image reference: [registry[:port]/]name[:tag][@sha256:digest].
+# Docker itself checks the details; this keeps out anything a shell or the
+# docker CLI could read as an option or a second argument.
+IMAGE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/:@-]{0,511}")
+
+
+def _load_build(base: Path, root: Path, name: str, section: dict) -> tuple[Path, Path]:
+    """The role's build context and Dockerfile, checked to be inside root."""
+    context = (base / section.get("context", ".")).resolve()
+    dockerfile = (base / section.get("dockerfile", "Dockerfile")).resolve()
+    # resolve() follows symlinks, so a context that is (or passes through) a
+    # symlink out of the source tree is caught here. Otherwise a pull request
+    # could send arbitrary runner files to docker build as the build context.
+    for label, target in (("build context", context), ("Dockerfile", dockerfile)):
+        if not _inside(target, root):
+            raise ConfigError(f"{name}: the {label} must be inside {root}, got {target}")
+    if not context.is_dir():
+        raise ConfigError(f"{name}: build context is not a directory: {context}")
+    if not dockerfile.is_file():
+        raise ConfigError(f"{name}: Dockerfile not found: {dockerfile}")
+    return context, dockerfile
 
 
 def _budget(section: dict, role: str, key: str, kind: type, low: float, high: float):
@@ -570,12 +594,13 @@ def _load_profile(data: dict) -> str | None:
                           "'client:' or 'endpoint:' section")
     return profile
 # Keys of each section; schema/pqassay.schema.json must list the same.
-ROLE_KEYS = {"server": {"dockerfile", "context", "port", "require-group", "startup-timeout",
-                        "max-handshake-bytes", "max-handshake-ms", "starttls"},
-             "client": {"dockerfile", "context", "require-group"},
-             "ssh-server": {"dockerfile", "context", "port", "startup-timeout"},
-             "ssh-client": {"dockerfile", "context"},
-             "kat": {"dockerfile", "context"},
+ROLE_KEYS = {"server": {"dockerfile", "context", "image", "port", "require-group",
+                        "startup-timeout", "max-handshake-bytes", "max-handshake-ms",
+                        "starttls"},
+             "client": {"dockerfile", "context", "image", "require-group"},
+             "ssh-server": {"dockerfile", "context", "image", "port", "startup-timeout"},
+             "ssh-client": {"dockerfile", "context", "image"},
+             "kat": {"dockerfile", "context", "image"},
              "upstream": {"dockerfile", "context", "port", "startup-timeout", "host", "path"},
              "endpoint": {"host", "port", "require-group", "max-handshake-bytes",
                           "max-handshake-ms"}}
@@ -961,6 +986,24 @@ def _build_image_once(tag: str, context: Path, dockerfile: Path | None,
             for seconds, step in slowest_build_steps(proc.stderr + proc.stdout):
                 log(f"  {seconds:7.1f}s  {step}")
         return
+
+
+def use_prebuilt_image(tag: str, image: str, allow_pull: bool) -> None:
+    """Make a prebuilt application image (pqassay.yml "image") available
+    under tag: from the local Docker daemon, or pulled from its registry."""
+    if docker("image", "inspect", "--format", "{{.Id}}", image, timeout=60,
+              check=False).returncode != 0:
+        if not allow_pull:
+            raise InfraError(f"the image {image} is not on this Docker daemon (and pulling "
+                             "is turned off)")
+        log(f"pulling {image}")
+        pulled = docker("pull", "--quiet", image, timeout=600, check=False)
+        if pulled.returncode != 0:
+            raise InfraError(f"the image {image} is not on this Docker daemon and could not "
+                             f"be pulled: {(pulled.stderr or pulled.stdout).strip()[-500:]}")
+    docker("tag", image, tag, timeout=60)
+    image_id = docker("image", "inspect", "--format", "{{.Id}}", image, timeout=60).stdout
+    log(f"using the prebuilt image {image} ({image_id.strip()[:19]})")
 
 
 # A build at least this slow logs its slowest steps, so that a slow CI run
@@ -3476,6 +3519,25 @@ def required_reference_images(cfg: Config) -> list[str]:
     return names
 
 
+def explain_old_openssl(cfg: Config, app_images: dict[str, str],
+                        checks: list[CheckResult], environment: dict) -> None:
+    """Name the system OpenSSL of each TLS application image in the report,
+    and point a failed interop check at it when it predates post-quantum
+    key exchange (see tls_library.py)."""
+    import tls_library  # imported here: it imports this module
+    for role_name, role in (("server", cfg.server), ("client", cfg.client)):
+        if role is None:
+            continue
+        found = tls_library.system_openssl(app_images[role_name])
+        if found is None:
+            continue
+        environment[f"{role_name}_app_openssl"] = found.describe()
+        hint = tls_library.interop_hint(found)
+        for i, check in enumerate(checks):
+            if hint and check.id == f"{role_name}.interop" and check.status == "fail":
+                checks[i] = replace(check, details=f"{check.details}\n\n{hint}".strip())
+
+
 def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                app_images: dict[str, str], build: bool, allow_pull: bool = True,
                ssh_images: dict[str, str] | None = None, ensure_peers: bool = True,
@@ -3496,7 +3558,10 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
         for role_name, role in (("server", cfg.server), ("client", cfg.client),
                                 ("ssh-server", cfg.ssh_server),
                                 ("ssh-client", cfg.ssh_client), ("kat", cfg.kat)):
-            if role is not None:
+            if role is not None and role.image is not None:
+                tasks.append((use_prebuilt_image, app_images[role_name], role.image,
+                              allow_pull))
+            elif role is not None:
                 tasks.append((build_app, app_images[role_name], role.context, role.dockerfile))
         if cfg.upstream is not None:
             tasks.append((build_app, app_images["upstream"], cfg.upstream.role.context,
@@ -3588,6 +3653,7 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
     if used_images:
         environment["reference_images"] = used_images
     environment["pqassay"] = tool_version()
+    explain_old_openssl(cfg, app_images, checks, environment)
 
     # The require-group policy of each TLS role, for reports that need to
     # know what the policy checks asked for (compliance.py).
@@ -3597,10 +3663,12 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                                  ("client", cfg.client))
               if role is not None and role.require_group}
     statuses = {c.status for c in checks}
+    # Configuration lines can only be pointed out in a build context; a
+    # prebuilt image (image:) has none in the checkout.
     upstream_role = cfg.upstream.role if cfg.upstream is not None else None
     contexts = sorted({r.context for r in (cfg.server, cfg.client, cfg.ssh_server,
                                            cfg.ssh_client, cfg.kat, upstream_role)
-                       if r is not None})
+                       if r is not None and r.context is not None})
     hints: list[str] = []
     for context in contexts:
         hints += [h for h in find_config_hints(context, cfg.source_root)
@@ -4001,7 +4069,9 @@ def render_markdown(result: dict) -> str:
     labels = {"reference": "Reference TLS peer", "legacy": "Legacy TLS peer",
               "openssh-10": "SSH client", "openssh-9.6": "SSH client",
               "openssh-8.9": "SSH client", "kat_vectors": "Known-answer test vectors",
-              "pqassay": "pqassay version", "controls": "Known-answer controls"}
+              "pqassay": "pqassay version", "controls": "Known-answer controls",
+              "server_app_openssl": "System OpenSSL in the application image (server)",
+              "client_app_openssl": "System OpenSSL in the application image (client)"}
     out += ["<details><summary>How this was tested</summary>", ""]
     for key, value in env.items():
         if key == "peers":
@@ -4279,6 +4349,12 @@ def main(argv: list[str] | None = None) -> int:
             cfg = Config(server=None, client=None, endpoint=parse_endpoint(args.endpoint))
         else:
             cfg = load_config(args.config, args.source)
+            if args.compare_base and any(
+                    r is not None and r.image is not None
+                    for r in (cfg.server, cfg.client, cfg.ssh_server, cfg.ssh_client, cfg.kat)):
+                raise ConfigError("compare-base builds the base revision, which a prebuilt "
+                                  "'image' cannot stand for; use dockerfile/context, or turn "
+                                  "compare-base off")
         server_image = args.app_image or f"pqassay/app-under-test:server-{run_tag}"
         client_image = (args.client_app_image
                         or (args.app_image if cfg.server is None else None)
