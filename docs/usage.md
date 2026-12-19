@@ -561,8 +561,10 @@ names from the pull request are escaped.
   created with `--internal`, so the running application has no route outside
   that network.
 - The container runs with all capabilities dropped, `no-new-privileges`, a
-  read-only root filesystem (with a writable `/tmp`), and memory and process
-  limits. No environment variables or secrets are passed to it.
+  read-only root filesystem (with a writable `/tmp`), a 512 MB memory limit
+  and a limit of 256 processes. `/tmp` is a memory-backed tmpfs, so files
+  written there count against the memory limit. No environment variables or
+  secrets are passed to it.
 - The GitHub token is only available to the step that writes the PR comment,
   never to the step that builds and runs your application.
 - `docker build` itself has network access (to install packages), as in any
