@@ -281,6 +281,7 @@ MAX_STARTUP_TIMEOUT_S = 600
 # never to decide pass/fail.
 CONFIG_HINT_PATTERNS = [
     r"set1_groups", r"set1_curves", r"set_groups", r"Groups\s*=",
+    r"supportedGroupsTLS13\s*=",
     r"Curves\s*=", r"-groups\b", r"-curves\b", r"ssl_ecdh_curve",
     r"ssl_conf_command\s+Groups", r"[Cc]urvePreferences", r"ecdh_curve", r"ecdhCurve",
     r"SSLOpenSSLConfCmd\s+(Groups|Curves)", r"SSL_OP_CIPHER_SERVER_PREFERENCE",
@@ -298,7 +299,7 @@ HINT_FILE_NAMES = {"Dockerfile", "sshd_config", "ssh_config", "Caddyfile"}
 HINT_FILE_SUFFIXES = {
     ".c", ".h", ".cc", ".cpp", ".hpp", ".go", ".rs", ".py", ".java", ".kt",
     ".js", ".mjs", ".cjs", ".ts", ".rb", ".php", ".cs", ".ex", ".exs", ".erl",
-    ".pl", ".pm",
+    ".pl", ".pm", ".hs",
     ".conf", ".cnf", ".cfg", ".ini",
     ".yml", ".yaml", ".toml", ".json", ".sh", ".env",
 }
