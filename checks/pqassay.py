@@ -3519,6 +3519,25 @@ def required_reference_images(cfg: Config) -> list[str]:
     return names
 
 
+def explain_old_openssl(cfg: Config, app_images: dict[str, str],
+                        checks: list[CheckResult], environment: dict) -> None:
+    """Name the system OpenSSL of each TLS application image in the report,
+    and point a failed interop check at it when it predates post-quantum
+    key exchange (see tls_library.py)."""
+    import tls_library  # imported here: it imports this module
+    for role_name, role in (("server", cfg.server), ("client", cfg.client)):
+        if role is None:
+            continue
+        found = tls_library.system_openssl(app_images[role_name])
+        if found is None:
+            continue
+        environment[f"{role_name}_app_openssl"] = found.describe()
+        hint = tls_library.interop_hint(found)
+        for i, check in enumerate(checks):
+            if hint and check.id == f"{role_name}.interop" and check.status == "fail":
+                checks[i] = replace(check, details=f"{check.details}\n\n{hint}".strip())
+
+
 def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                app_images: dict[str, str], build: bool, allow_pull: bool = True,
                ssh_images: dict[str, str] | None = None, ensure_peers: bool = True,
@@ -3634,6 +3653,7 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
     if used_images:
         environment["reference_images"] = used_images
     environment["pqassay"] = tool_version()
+    explain_old_openssl(cfg, app_images, checks, environment)
 
     # The require-group policy of each TLS role, for reports that need to
     # know what the policy checks asked for (compliance.py).
@@ -4049,7 +4069,9 @@ def render_markdown(result: dict) -> str:
     labels = {"reference": "Reference TLS peer", "legacy": "Legacy TLS peer",
               "openssh-10": "SSH client", "openssh-9.6": "SSH client",
               "openssh-8.9": "SSH client", "kat_vectors": "Known-answer test vectors",
-              "pqassay": "pqassay version", "controls": "Known-answer controls"}
+              "pqassay": "pqassay version", "controls": "Known-answer controls",
+              "server_app_openssl": "System OpenSSL in the application image (server)",
+              "client_app_openssl": "System OpenSSL in the application image (client)"}
     out += ["<details><summary>How this was tested</summary>", ""]
     for key, value in env.items():
         if key == "peers":
