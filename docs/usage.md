@@ -216,7 +216,8 @@ When checks fail, pqassay looks for the setting that most likely causes it
 and tries to fix it (input `suggest-fixes`, on by default; `--suggest-fixes`
 on the command line). It knows the key exchange settings of nginx
 (`ssl_ecdh_curve`, `ssl_conf_command Groups`, `ssl_protocols` without TLSv1.3), Apache
-(`SSLOpenSSLConfCmd Curves|Groups`, `SSLProtocol` without TLSv1.3), HAProxy
+(`SSLOpenSSLConfCmd Curves|Groups`, `SSLProtocol` without TLSv1.3), Redis and
+Valkey (`tls-protocols` without TLSv1.3), HAProxy
 (`ssl-default-bind-curves`, `curves` on a `bind` line), `openssl.cnf`
 (`Groups =`), Caddy (`curves`), Envoy (`ecdh_curves`), Traefik and Go
 (`curvePreferences`, `CurvePreferences`, `MaxVersion` below TLS 1.3), Node
