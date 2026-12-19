@@ -113,29 +113,26 @@ certificates today; a server that cannot take one, though, blocks every
 client from moving to post-quantum authentication. rustls, Java and
 BoringSSL peers are left out of the peer matrix in this mode (the report
 lists them), since pqassay's builds of them cannot present a client
-certificate. Not covered yet: the application as an mTLS client.
+certificate.
 
-### Policy: a required ML-DSA signature (optional)
-
-A team whose policy needs post-quantum server authentication (for example
-ML-DSA-87 under CNSA 2.0) names the scheme with `require-signature` in the
-`server:` or `client:` section: `mldsa44`, `mldsa65` or `mldsa87`, the TLS 1.3
-signature scheme names (draft-ietf-tls-mldsa), which are also OpenSSL's.
+With `client-certificate: required` in the `client:` section, the
+application gets a throwaway client certificate in
+`$PQASSAY_CLIENT_CERT_FILE` and `$PQASSAY_CLIENT_KEY_FILE`, and every OpenSSL
+reference server requires it. The trace of the server shows whether the
+application sent a certificate and how it signed:
 
 | Check | Reference peer | Passes when |
 | --- | --- | --- |
-| Server: policy signature | OpenSSL 3.5 client offering the required scheme first, then the classical ones | the server signs the handshake with the required scheme |
-| Client: policy signature | OpenSSL 3.5 server whose CA and certificate both use the required scheme; the application trusts only that CA | the application completes the handshake and the server's CertificateVerify used the required scheme |
+| Client: presents its client certificate | default OpenSSL 3.5 server that requires a certificate from the P-256 client CA | the application authenticates and completes the handshake |
+| Client: authenticates with an ML-DSA client certificate | OpenSSL 3.5 server that requires a certificate from an ML-DSA-65 CA; the application gets an ML-DSA-65 certificate | the application signs its CertificateVerify with ML-DSA-65; a warning otherwise, a failure with `strict: true` |
 
-The server check names the certificate's key type and the algorithm its
-issuer signed it with. When the certificate was signed with ML-DSA, it adds
-the Go note above: Go 1.27 clients then get the classical certificate, if
-the server has one, which the certificate fallback check makes sure of.
-The client check fails a client that leaves ML-DSA out of its signature
-schemes (`client-mldsa-broken-sigalgs`), and, for the reason above, Go 1.27
-clients. Not covered: composite ML-DSA certificates (RFC 10073; no TLS
-peer pqassay uses supports them, and the TLS code points are still a
-draft), client certificates, and SSH (OpenSSH has no ML-DSA host keys).
+When the application sends no certificate, the failed interoperability,
+fallback and downgrade checks say so too, so they are not read as key
+exchange problems. `client-good-migration/pqassay.mtls.yml` (a client that
+ignores the certificate) fails the first check; `client-mtls-weak-no-mldsa`
+(signature algorithms without ML-DSA: OpenSSL then silently sends no
+certificate) gets the warning. The peer matrix servers do not ask for a
+client certificate in this mode.
 
 ### Certificate chain (application as a server)
 
@@ -774,7 +771,7 @@ Tests of pqassay itself:
   root store: it cannot tell a public CA from a private one, and it does not
   check names or revocation. Composite (hybrid) ML-DSA certificates are not covered, because
   OpenSSL 3.5 offers only `mldsa44`, `mldsa65` and `mldsa87` in TLS. Client
-  certificates (mutual TLS) are checked in the server role only, with
+  certificates (mutual TLS) are checked in both roles with
   `client-certificate: required`.
 - Not covered yet: liboqs as a peer, and ACVP vectors. Known-answer tests
   cover ML-KEM-512, ML-KEM-768, ML-KEM-1024 and X25519, and only for

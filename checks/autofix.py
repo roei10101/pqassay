@@ -734,12 +734,13 @@ def find_changes_in_file(path: Path, rel: str, templates: dict[str, Template],
 
 
 # Failing checks that no key exchange setting can fix: the certificate and
-# its chain, the signature schemes, handshake size or time, and session
-# resumption.
+# its chain, the signature schemes, handshake size or time, session
+# resumption, and client certificates (mutual TLS).
 # The templates only change key exchange settings, so these checks alone
 # must not produce suggestions.
 NOT_KEY_EXCHANGE = {"cert-fallback", "certificate-chain", "policy-signature", "performance",
-                    "session-keys"}
+                    "session-keys", "client-certificate", "client-certificate-required",
+                    "mldsa-client-auth"}
 
 
 def failing_kinds(result: dict) -> set[str]:
