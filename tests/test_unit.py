@@ -813,6 +813,14 @@ class CompareBaseTest(unittest.TestCase):
         cmp = pqassay.compare_results(head, base)
         self.assertEqual(cmp["changes"]["server.keyshare-preference"]["change"], "unchanged")
 
+    def test_footer_states_what_certificates_are_checked(self):
+        footer = pqassay.render_markdown(self.result(interop="pass"))
+        self.assertIn("the chain the server sends to a client without ML-DSA is checked",
+                      footer)
+        self.assertIn("ML-DSA certificate chains and client certificates are not validated",
+                      footer)
+        self.assertNotIn("not certificate chains", footer)
+
     def test_base_error_disables_comparison(self):
         head = self.result(interop="pass")
         cmp = pqassay.compare_results(head, {"overall": "error", "error": "no config"})
@@ -1190,6 +1198,105 @@ class ConfigSchemaTest(unittest.TestCase):
             self.assertNotEqual(self.validate(data, self.schema), [], data)
 
 
+class PrebuiltImageTest(unittest.TestCase):
+    """pqassay.yml "image": test a prebuilt image instead of building one."""
+
+    def load(self, text):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "pqassay.yml"
+            path.write_text(text)
+            return pqassay.load_config(path)
+
+    def test_image_replaces_the_build(self):
+        cfg = self.load("version: 0\nserver:\n  image: registry.example.com:5000/app:pr-42\n"
+                        "  port: 8443\nclient:\n  image: app@sha256:" + "a" * 64 + "\n")
+        self.assertEqual(cfg.server.image, "registry.example.com:5000/app:pr-42")
+        self.assertIsNone(cfg.server.context)
+        self.assertIsNone(cfg.server.dockerfile)
+        self.assertEqual(cfg.client.image, "app@sha256:" + "a" * 64)
+
+    def test_image_and_a_build_are_exclusive(self):
+        for extra in ("  dockerfile: Dockerfile\n", "  context: .\n"):
+            with self.assertRaisesRegex(pqassay.ConfigError, "either 'image'"):
+                self.load("version: 0\nserver:\n  image: app:1\n  port: 1\n" + extra)
+
+    def test_image_must_be_a_reference(self):
+        for bad in ("--privileged", "app:1 --rm", "", "app;id"):
+            with self.assertRaisesRegex(pqassay.ConfigError, "not a Docker image reference"):
+                self.load(f"version: 0\nserver:\n  image: '{bad}'\n  port: 1\n")
+
+    def test_schema_agrees(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import schema_check
+        schema = json.loads((ROOT / "schema" / "pqassay.schema.json").read_text())
+        ok = {"version": 0, "server": {"image": "app:1", "port": 1}, "kat": {"image": "k:2"}}
+        self.assertEqual(schema_check.validate(ok, schema), [])
+        for bad in ({"version": 0, "server": {"image": "app:1", "dockerfile": "D", "port": 1}},
+                    {"version": 0, "client": {"image": "app:1", "context": "."}},
+                    {"version": 0, "client": {"image": "-x"}}):
+            self.assertNotEqual(schema_check.validate(bad, schema), [], bad)
+
+    def fake_docker(self, local, pull_ok=True):
+        import subprocess
+        calls = []
+
+        def docker(*args, **kwargs):
+            calls.append(args)
+            if args[:2] == ("image", "inspect"):
+                code = 0 if local or ("pull",) in [c[:1] for c in calls] else 1
+                return subprocess.CompletedProcess(args, code, "sha256:" + "b" * 64, "")
+            if args[0] == "pull":
+                return subprocess.CompletedProcess(args, 0 if pull_ok else 1, "",
+                                                   "" if pull_ok else "not found")
+            return subprocess.CompletedProcess(args, 0, "", "")
+        return docker, calls
+
+    def test_a_local_image_is_tagged_not_pulled(self):
+        from unittest import mock
+        docker, calls = self.fake_docker(local=True)
+        with mock.patch.object(pqassay, "docker", docker):
+            pqassay.use_prebuilt_image("pqassay/app-under-test:server-x", "app:1", True)
+        self.assertNotIn("pull", [c[0] for c in calls])
+        self.assertIn(("tag", "app:1", "pqassay/app-under-test:server-x"), calls)
+
+    def test_a_missing_image_is_pulled(self):
+        from unittest import mock
+        docker, calls = self.fake_docker(local=False)
+        with mock.patch.object(pqassay, "docker", docker):
+            pqassay.use_prebuilt_image("t", "ghcr.io/o/app:1", True)
+        self.assertIn(("pull", "--quiet", "ghcr.io/o/app:1"), calls)
+
+    def test_a_missing_image_that_cannot_be_pulled_is_an_error(self):
+        from unittest import mock
+        docker, _ = self.fake_docker(local=False, pull_ok=False)
+        with mock.patch.object(pqassay, "docker", docker):
+            with self.assertRaisesRegex(pqassay.InfraError, "could not be pulled: not found"):
+                pqassay.use_prebuilt_image("t", "app:1", True)
+        docker, calls = self.fake_docker(local=False)
+        with mock.patch.object(pqassay, "docker", docker):
+            with self.assertRaisesRegex(pqassay.InfraError, "pulling is turned off"):
+                pqassay.use_prebuilt_image("t", "app:1", False)
+        self.assertNotIn("pull", [c[0] for c in calls])
+
+    def test_compare_base_is_refused(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "pqassay.yml").write_text("version: 0\nserver:\n  image: app:1\n"
+                                                 "  port: 1\n")
+            out = Path(d) / "r.json"
+            cwd = os.getcwd()
+            os.chdir(d)
+            try:
+                code = pqassay.main(["--config", "pqassay.yml", "--source", d,
+                                     "--compare-base", "--json-out", str(out)])
+            finally:
+                os.chdir(cwd)
+            self.assertEqual(code, 2)
+            self.assertIn("compare-base builds the base revision",
+                          json.loads(out.read_text())["error"])
+
+
 class ConfigErrorMessageTest(unittest.TestCase):
     def load(self, text):
         import tempfile
@@ -1216,7 +1323,7 @@ class ConfigErrorMessageTest(unittest.TestCase):
     def test_suggests_the_closest_section_key(self):
         msg = self.load("version: 0\nserver:\n  prot: 4433\n")
         self.assertIn("unknown keys in 'server': 'prot' (did you mean 'port'?)", msg)
-        self.assertIn("Allowed: context, dockerfile, max-handshake-bytes", msg)
+        self.assertIn("Allowed: context, dockerfile, image, max-handshake-bytes", msg)
 
     def test_client_has_no_port(self):
         msg = self.load("version: 0\nclient:\n  port: 4433\n")
@@ -1373,8 +1480,13 @@ class PolicyGroupTest(unittest.TestCase):
             self.assertEqual(cfg.client.require_group, self.REQ)
             self.assertEqual(cfg.server.require_group_source, "profile: cnsa2")
             self.assertEqual(cfg.client.require_group_source, "require-group")
+            self.assertEqual(cfg.server.require_cipher_suite, "TLS_AES_256_GCM_SHA384")
             path.write_text("version: 0\nprofile: cnsa2\nendpoint:\n  host: example.com\n")
-            self.assertEqual(pqassay.load_config(path).endpoint.require_group, "MLKEM1024")
+            endpoint = pqassay.load_config(path).endpoint
+            self.assertEqual(endpoint.require_group, "MLKEM1024")
+            self.assertEqual(endpoint.require_cipher_suite, "TLS_AES_256_GCM_SHA384")
+            path.write_text("version: 0\nserver:\n  port: 1\n")
+            self.assertIsNone(pqassay.load_config(path).server.require_cipher_suite)
             for text, message in (
                     ("version: 0\nprofile: cnsa2\nserver:\n  port: 1\n"
                      "  require-group: X25519MLKEM768\n", "requires ML-KEM-1024"),
@@ -1385,6 +1497,27 @@ class PolicyGroupTest(unittest.TestCase):
                 with self.assertRaises(pqassay.ConfigError) as ctx:
                     pqassay.load_config(path)
                 self.assertIn(message, str(ctx.exception))
+
+    def test_cipher_suite(self):
+        required = "TLS_AES_256_GCM_SHA384"
+        # The required suite comes last: only a server that imposes its own
+        # order selects it.
+        self.assertEqual(pqassay.cipher_offer(required),
+                         "TLS_AES_128_GCM_SHA256:TLS_CHACHA20_POLY1305_SHA256:"
+                         "TLS_AES_256_GCM_SHA384")
+        good = ok_probe("MLKEM1024")
+        good.cipher = required
+        check = pqassay.check_cipher_suite(required, good)
+        self.assertEqual((check.id, check.status), ("server.cipher-suite", "pass"))
+        self.assertIn("although the client preferred TLS_AES_128_GCM_SHA256", check.summary)
+        client_order = ok_probe("MLKEM1024")
+        client_order.cipher = "TLS_AES_128_GCM_SHA256"
+        check = pqassay.check_cipher_suite(required, client_order)
+        self.assertEqual(check.status, "fail")
+        self.assertIn("follows the client's order", check.summary)
+        self.assertIn("ssl_prefer_server_ciphers on;", check.details)
+        self.assertIn("section 7.1", check.details)
+        self.assertEqual(pqassay.check_cipher_suite(required, failed_probe()).status, "fail")
 
     def test_policy_offer(self):
         self.assertEqual(pqassay.policy_offer(self.REQ),
@@ -1692,6 +1825,49 @@ class RunDeadlineTest(unittest.TestCase):
             self.assertEqual(result["overall"], "error")
             self.assertIn("did not finish within 0.02 minutes", result["error"])
             self.assertIn("did not finish", proc.stdout)
+
+
+class StartupHintsTest(unittest.TestCase):
+    # Last lines of the official nginx:1.29 image under pqassay's docker run
+    # flags (recorded 2026-12-17): first with the read-only root file
+    # system, then with only the capabilities dropped.
+    NGINX_READ_ONLY = ('nginx: [emerg] mkdir() "/var/cache/nginx/client_temp" failed '
+                       '(30: Read-only file system)')
+    NGINX_NO_CAPS = ('nginx: [emerg] chown("/var/cache/nginx/client_temp", 101) failed '
+                     '(1: Operation not permitted)')
+
+    def test_read_only_root(self):
+        hints = pqassay.startup_hints(self.NGINX_READ_ONLY, "1", False)
+        self.assertEqual(len(hints), 1)
+        self.assertIn("only /tmp is writable", hints[0])
+
+    def test_dropped_capabilities(self):
+        hints = pqassay.startup_hints(self.NGINX_NO_CAPS, "1", False)
+        self.assertEqual(len(hints), 1)
+        self.assertIn("capability dropped", hints[0])
+
+    def test_out_of_memory(self):
+        self.assertIn("512 MB", pqassay.startup_hints("", "137", True)[0])
+        self.assertIn("512 MB", pqassay.startup_hints("", "137", False)[0])
+
+    def test_wait_until_ready_reports_exit_code_and_hint(self):
+        import subprocess
+        from unittest import mock
+
+        def fake_docker(*args, **kwargs):
+            if args[0] == "inspect":
+                return subprocess.CompletedProcess(args, 0, "false 1 false\n", "")
+            return subprocess.CompletedProcess(args, 0, "", self.NGINX_READ_ONLY + "\n")
+        with mock.patch.object(pqassay, "docker", fake_docker):
+            with self.assertRaises(pqassay.InfraError) as ctx:
+                pqassay.wait_until_ready("net", "img", "app", "host", 8443, 5)
+        text = str(ctx.exception)
+        self.assertIn("exited during start-up (exit code 1)", text)
+        self.assertIn("Read-only file system", text)
+        self.assertIn("Hint: the root file system is read-only", text)
+
+    def test_an_ordinary_crash_gets_no_hint(self):
+        self.assertEqual(pqassay.startup_hints("panic: config file not found", "2", False), [])
 
 
 class DockerPreflightTest(unittest.TestCase):

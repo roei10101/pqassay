@@ -3,6 +3,7 @@
   "verify": {
     "nginx-broken-old-curves": "verified",
     "nginx-broken-conf-command": "verified",
+    "perl-io-socket-ssl-broken-ecdh-curve": "verified",
     "openresty-broken-ecdh-curve": "verified",
     "nginx-broken-tls12-only": "verified",
     "openssl-cnf-broken-groups": "verified",
@@ -18,6 +19,7 @@
     "java-https-broken-named-groups": "verified",
     "elixir-ssl-broken-supported-groups": "verified",
     "python-ssl-broken-ecdh-curve": "verified",
+    "python-ssl-broken-max-tls12": "verified",
     "node-https-broken-ecdh-curve": "verified",
     "broken-no-fallback": "verified",
     "policy-broken-tuple-order": "verified",
@@ -413,6 +415,26 @@
         ]
       }
     ],
+    "python-ssl-broken-max-tls12": [
+      {
+        "path": "examples/python-ssl-broken-max-tls12/server.py",
+        "line": 23,
+        "template": "python-max-version",
+        "new": [
+          "    ctx.maximum_version = ssl.TLSVersion.TLSv1_3"
+        ]
+      }
+    ],
+    "perl-io-socket-ssl-broken-ecdh-curve": [
+      {
+        "path": "examples/perl-io-socket-ssl-broken-ecdh-curve/server.pl",
+        "line": 13,
+        "template": "perl-ssl-ecdh-curve",
+        "new": [
+          "my %tls_groups = (SSL_ecdh_curve => 'X25519MLKEM768 / X25519:prime256v1:secp384r1');"
+        ]
+      }
+    ],
     "php-apache-broken-bookworm": [
       {
         "path": "examples/php-apache-broken-bookworm/Dockerfile",
@@ -594,6 +616,16 @@
         "template": "pip-cryptography",
         "new": [
           "cryptography==<newest>"
+        ]
+      }
+    ],
+    "java-jsch-client-broken-java21": [
+      {
+        "path": "examples/java-jsch-client-broken-java21/Dockerfile",
+        "line": 13,
+        "template": "image-temurin-25",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/eclipse-temurin:25-jre@sha256:<new digest>"
         ]
       }
     ],
@@ -784,6 +816,16 @@
         "template": "image-dotnet-resolute",
         "new": [
           "FROM mcr.microsoft.com/dotnet/aspnet:10.0-resolute@sha256:<new digest>"
+        ]
+      }
+    ],
+    "powershell-client-broken-noble": [
+      {
+        "path": "examples/powershell-client-broken-noble/Dockerfile",
+        "line": 9,
+        "template": "image-dotnet-resolute",
+        "new": [
+          "FROM mcr.microsoft.com/dotnet/runtime:10.0-resolute@sha256:<new digest>"
         ]
       }
     ],
