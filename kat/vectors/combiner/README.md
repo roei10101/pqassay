@@ -27,7 +27,9 @@ keys that fail the FIPS 203 modulus check (taken from Wycheproof).
 ## Where the values come from
 
 Inputs are SHAKE-256 of fixed labels, so the files are reproducible. Every
-expected value comes from OpenSSL 3.5 through
+expected value comes from OpenSSL 3.5, built from the upstream 3.5.10
+release tarball (checksum-pinned in
+[`kat/combiner/Dockerfile`](../../combiner/Dockerfile)), through
 [`kat/combiner/reference.c`](../../combiner/reference.c): the TLS secret
 from OpenSSL's own `X25519MLKEM768` KEM, the combiner of its TLS 1.3 stack,
 and the SSH secret from OpenSSL's SHA-256 of it. The generator also checks
@@ -36,5 +38,7 @@ secrets in the specified order, and that OpenSSL refuses every invalid
 input. pqassay never computes an expected value itself.
 
 To regenerate (Docker needed), run `python3 tools/gen_combiner_vectors.py`.
-It rewrites both files and `SHA256SUMS`; a run with the same OpenSSL gives
-identical files.
+It rewrites both files and `SHA256SUMS`. Every input is pinned, so a run
+gives identical files; the self-test job `combiner-vectors` regenerates them
+on every change and fails on any difference. Ubuntu's OpenSSL 3.5.5 package
+gave the same values; only the recorded version differed.

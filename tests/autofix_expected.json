@@ -3,12 +3,17 @@
   "verify": {
     "nginx-broken-old-curves": "verified",
     "nginx-broken-conf-command": "verified",
+    "perl-io-socket-ssl-broken-ecdh-curve": "verified",
+    "openresty-broken-ecdh-curve": "verified",
+    "nginx-broken-tls12-only": "verified",
     "openssl-cnf-broken-groups": "verified",
     "php-apache-broken-curves": "verified",
     "haproxy-broken-curves": "verified",
+    "haproxy-proxy-broken-upstream-curves": "verified",
     "caddy-broken-curves": "verified",
     "envoy-broken-ecdh-curves": "verified",
     "go-net-http-broken-curve-preferences": "verified",
+    "go-net-http-broken-max-tls12": "verified",
     "traefik-broken-curve-preferences": "verified",
     "java-https-broken-named-groups": "verified",
     "elixir-ssl-broken-supported-groups": "verified",
@@ -16,7 +21,7 @@
     "node-https-broken-ecdh-curve": "verified",
     "broken-no-fallback": "verified",
     "policy-broken-tuple-order": "verified",
-    "broken-tls12-only": "none",
+    "broken-tls12-only": "verified",
     "envoy-broken-1.39": "verified",
     "client-broken-no-fallback": "verified",
     "node-tls-client-broken-ecdh-curve": "verified",
@@ -85,6 +90,16 @@
         "template": "openssl-source-group-list",
         "new": [
           "#define TLS_GROUPS \"X25519MLKEM768:MLKEM768 / X25519:P-256\""
+        ]
+      }
+    ],
+    "broken-tls12-only": [
+      {
+        "path": "examples/broken-tls12-only/server.c",
+        "line": 38,
+        "template": "openssl-max-proto-version",
+        "new": [
+          "        || !SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION)"
         ]
       }
     ],
@@ -298,6 +313,16 @@
         ]
       }
     ],
+    "nginx-good-migration/pqassay.cnsa2.yml": [
+      {
+        "path": "examples/nginx-good-migration/nginx.conf",
+        "line": 27,
+        "template": "nginx-ssl-ecdh-curve",
+        "new": [
+          "        ssl_ecdh_curve \"MLKEM1024:X25519MLKEM768 / X25519:P-256\";"
+        ]
+      }
+    ],
     "nginx-broken-old-curves": [
       {
         "path": "examples/nginx-broken-old-curves/nginx.conf",
@@ -305,6 +330,16 @@
         "template": "nginx-ssl-ecdh-curve",
         "new": [
           "        ssl_ecdh_curve \"X25519MLKEM768 / X25519:secp384r1:P-256\";"
+        ]
+      }
+    ],
+    "nginx-broken-tls12-only": [
+      {
+        "path": "examples/nginx-broken-tls12-only/nginx.conf",
+        "line": 27,
+        "template": "nginx-ssl-protocols",
+        "new": [
+          "        ssl_protocols TLSv1.2 TLSv1.3;"
         ]
       }
     ],
@@ -348,6 +383,16 @@
         ]
       }
     ],
+    "go-net-http-broken-max-tls12": [
+      {
+        "path": "examples/go-net-http-broken-max-tls12/main.go",
+        "line": 50,
+        "template": "go-max-version",
+        "new": [
+          "\t\t\tMaxVersion: tls.VersionTLS13,"
+        ]
+      }
+    ],
     "python-client-broken-bookworm": [
       {
         "path": "examples/python-client-broken-bookworm/Dockerfile",
@@ -365,6 +410,16 @@
         "template": "python-set-ecdh-curve",
         "new": [
           "    ctx.set_groups(\"X25519MLKEM768 / X25519:prime256v1\")"
+        ]
+      }
+    ],
+    "perl-io-socket-ssl-broken-ecdh-curve": [
+      {
+        "path": "examples/perl-io-socket-ssl-broken-ecdh-curve/server.pl",
+        "line": 13,
+        "template": "perl-ssl-ecdh-curve",
+        "new": [
+          "my %tls_groups = (SSL_ecdh_curve => 'X25519MLKEM768 / X25519:prime256v1:secp384r1');"
         ]
       }
     ],
@@ -532,16 +587,6 @@
         ]
       }
     ],
-    "client-good-migration/pqassay.mtls.yml": [
-      {
-        "path": "examples/client-good-migration/client.c",
-        "line": 25,
-        "template": "openssl-source-group-list",
-        "new": [
-          "#define TLS_GROUPS \"X25519MLKEM768 / X25519:P-256\""
-        ]
-      }
-    ],
     "kotlin-spring-boot-broken-java21": [
       {
         "path": "examples/kotlin-spring-boot-broken-java21/Dockerfile",
@@ -619,6 +664,16 @@
         "template": "openssl-source-group-list",
         "new": [
           "  ecdhCurve: \"X25519MLKEM768 / X25519:prime256v1:secp384r1\","
+        ]
+      }
+    ],
+    "go-client-broken-curve-preferences": [
+      {
+        "path": "examples/go-client-broken-curve-preferences/curves.go",
+        "line": 9,
+        "template": "go-curve-preferences",
+        "new": [
+          "\tcfg.CurvePreferences = []tls.CurveID{tls.X25519MLKEM768, tls.X25519, tls.CurveP256}"
         ]
       }
     ],
@@ -739,6 +794,26 @@
         "template": "image-dotnet-resolute",
         "new": [
           "FROM mcr.microsoft.com/dotnet/aspnet:10.0-resolute@sha256:<new digest>"
+        ]
+      }
+    ],
+    "client-good-migration/pqassay.mtls.yml": [
+      {
+        "path": "examples/client-good-migration/client.c",
+        "line": 25,
+        "template": "openssl-source-group-list",
+        "new": [
+          "#define TLS_GROUPS \"X25519MLKEM768 / X25519:P-256\""
+        ]
+      }
+    ],
+    "haproxy-proxy-broken-upstream-curves": [
+      {
+        "path": "examples/haproxy-proxy-broken-upstream-curves/haproxy.cfg",
+        "line": 10,
+        "template": "haproxy-curves",
+        "new": [
+          "    ssl-default-server-curves X25519MLKEM768/X25519:P-256"
         ]
       }
     ]

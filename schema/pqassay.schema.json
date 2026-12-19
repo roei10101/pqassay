@@ -11,6 +11,10 @@
       "const": 0,
       "description": "Format version. Only 0 exists."
     },
+    "profile": {
+      "enum": ["cnsa2"],
+      "description": "A named set of requirements. cnsa2 (NSA CNSA 2.0): every TLS section requires ML-KEM-1024, by default the pure MLKEM1024 group of NSA's TLS profile; set require-group: SecP384r1MLKEM1024 to require the hybrid instead. Needs a server, client or endpoint section."
+    },
     "strict": {
       "type": "boolean",
       "description": "Treat warnings (for example a server that accepts a classical key share from a client that also supports the hybrid group) as failures. Default false."

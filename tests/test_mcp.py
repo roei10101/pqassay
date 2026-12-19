@@ -43,12 +43,15 @@ RESULT = {
 
 # Stands in for checks/pqassay.py: records its arguments and writes RESULT.
 FAKE = textwrap.dedent("""
-    import json, sys
+    import json, os, sys
     args = sys.argv[1:]
     open("args.json", "w").write(json.dumps(args))
     out = args[args.index("--json-out") + 1]
     md = args[args.index("--markdown-out") + 1]
-    json.dump(json.loads(%r), open(out, "w"))
+    result = json.loads(%r)
+    if os.path.exists("fixes.json"):
+        result["fixes"] = json.load(open("fixes.json"))
+    json.dump(result, open(out, "w"))
     open(md, "w").write("report")
 """) % json.dumps(RESULT)
 
@@ -75,8 +78,56 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual(out["where_to_look"], ["nginx.conf:3: ssl_ecdh_curve X;"])
         self.assertIn("Do not edit pqassay.yml", out["next_step"])
         args = json.loads((self.root / "args.json").read_text())
-        self.assertEqual(args[:2], ["--config", "pqassay.yml"])
+        self.assertEqual(args[:3], ["--config", "pqassay.yml", "--suggest-fixes"])
         self.assertIn("--timeout-minutes", args)
+
+    PATCH = ("--- a/nginx.conf\n+++ b/nginx.conf\n@@ -3 +3 @@\n"
+             "-ssl_ecdh_curve X25519:P-256;\n+ssl_ecdh_curve X25519MLKEM768:X25519:P-256;\n")
+    CHANGE = {"path": "nginx.conf", "start_line": 3, "end_line": 3,
+              "old": ["ssl_ecdh_curve X25519:P-256;"],
+              "new": ["ssl_ecdh_curve X25519MLKEM768:X25519:P-256;"],
+              "template": "nginx-ssl-ecdh-curve", "explanation": "Add the hybrid group."}
+
+    def write_fixes(self, fixes):
+        (self.root / "fixes.json").write_text(json.dumps(fixes))
+
+    def test_verified_fix_comes_with_a_patch_file(self):
+        self.write_fixes({"status": "verified", "message": "All checks pass with it.",
+                          "attempt": 1, "patch": self.PATCH, "changes": [self.CHANGE]})
+        out = self.ws.check("pqassay.yml", 5)
+        fix = out["fix"]
+        self.assertEqual((fix["status"], fix["message"]), ("verified", "All checks pass with it."))
+        self.assertEqual(fix["patch"], self.PATCH)
+        self.assertEqual(Path(fix["patch_path"]).read_text(), self.PATCH)
+        self.assertEqual(fix["changes"], [{"path": "nginx.conf", "lines": "3-3",
+                                           "new": self.CHANGE["new"],
+                                           "explanation": "Add the hybrid group."}])
+        self.assertIn("verified fix", out["next_step"])
+        self.assertIn("git apply", out["next_step"])
+
+    def test_unverified_fix_has_no_patch(self):
+        self.write_fixes({"status": "verified", "message": "ok", "patch": self.PATCH,
+                          "changes": [self.CHANGE]})
+        self.ws.check("pqassay.yml", 5)
+        self.write_fixes({"status": "not-verified", "message": "Still fails.",
+                          "patch": self.PATCH, "changes": [self.CHANGE]})
+        out = self.ws.check("pqassay.yml", 5)
+        self.assertEqual(out["fix"], {"status": "not-verified", "message": "Still fails."})
+        self.assertIn("Fix the failed checks", out["next_step"])
+        # A patch file from an earlier run must not survive into this one.
+        self.assertFalse((self.ws.out_dir / "fix.patch").exists())
+
+    def test_fixes_can_be_turned_off(self):
+        self.ws.check("pqassay.yml", 5, suggest_fixes=False)
+        args = json.loads((self.root / "args.json").read_text())
+        self.assertNotIn("--suggest-fixes", args)
+
+    def test_oversized_patch_stays_in_the_report(self):
+        self.write_fixes({"status": "verified", "message": "ok",
+                          "patch": "x" * (m.MAX_PATCH + 1), "changes": [self.CHANGE]})
+        fix = self.ws.check("pqassay.yml", 5)["fix"]
+        self.assertNotIn("patch", fix)
+        self.assertTrue(Path(fix["patch_path"]).is_file())
 
     def test_explain_uses_the_last_run(self):
         with self.assertRaises(m.ToolError):
