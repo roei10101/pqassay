@@ -127,8 +127,10 @@ is question 3.
    share across two connections are checked (`server.session-keys`). Not
    looked at: 0-RTT, ticket lifetime and rotation, and key reuse by clients.
 4. **TLS 1.2** is reported but not judged.
-5. **Certificates:** ML-DSA is checked for the handshake signature only;
-   chains, composite certificates and client certificates are not.
+5. **Certificates:** ML-DSA is checked for the handshake signature in the
+   server role, and, with `require-signature`, for a full ML-DSA chain in
+   the client role. Composite certificates (no peer supports them in TLS)
+   and client certificates are not.
 6. **Peer drift:** verdicts are relative to pinned peer versions. The
    ecosystem watch reports new releases weekly, but defaults can change
    between a release and our update.

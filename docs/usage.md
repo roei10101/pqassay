@@ -14,6 +14,7 @@ server:
   context: .
   port: 4433               # port the server listens on inside the container
   # require-group: SecP384r1MLKEM1024   # optional policy group (docs/checks.md)
+  # require-signature: mldsa87           # optional ML-DSA signature policy
   # startup-timeout: 120   # optional; seconds to wait for the port (default 30)
   # max-handshake-bytes: 14000   # optional performance budget (docs/checks.md)
   # max-handshake-ms: 50         # optional performance budget (docs/checks.md)
@@ -202,11 +203,11 @@ Envoy (`ecdh_curves`), Traefik and Go (`curvePreferences`,
 `CurvePreferences`, `MaxVersion` below TLS 1.3, a `go.mod` go line older than
 1.24, `tlsmlkem=0`), Node (`ecdhCurve`), Python (`set_ecdh_curve`, `set_groups`,
 `maximum_version` below TLS 1.3), Perl (`SSL_ecdh_curve`), Java
-(`jdk.tls.namedGroups`), Erlang/Elixir
-(`supported_groups`), OpenSSL group lists in C (`#define ...GROUPS`,
+(`jdk.tls.namedGroups`), Erlang/Elixir (`supported_groups`), PostgreSQL 18+
+(`ssl_groups`), OpenSSL group lists in C (`#define ...GROUPS`,
 `SSL_CTX_set1_groups_list`) and a TLS 1.2 maximum in C
-(`SSL_CTX_set_max_proto_version`), and OpenSSH (`KexAlgorithms`, `-o
-KexAlgorithms=`).
+(`SSL_CTX_set_max_proto_version`), and OpenSSH (`KexAlgorithms`,
+`-o KexAlgorithms=`).
 
 A change is offered only after it was verified: pqassay applies it to a copy
 of the code, rebuilds the application and runs every check again. It counts
@@ -419,8 +420,9 @@ CBOM (cryptography bill of materials) of what the run observed:
 - one `protocol` component per protocol, version and role (for example
   "TLS 1.3 (application as TLS server)"), with its cipher suites and groups;
 - one `algorithm` component per key exchange group or SSH method the
-  application negotiated, offered or accepted, and per signature scheme its
-  server signed with, with the primitive, family, parameter set, curve and
+  application negotiated, offered or accepted, and per handshake signature
+  scheme the application signed with (server role) or verified (client
+  role), with the primitive, family, parameter set, curve and
   NIST post-quantum security category (0 for classical algorithms);
 - with a `kat:` section, one `algorithm` component per algorithm the
   known-answer tests exercised (for example ML-KEM-768), listing only the
