@@ -813,6 +813,14 @@ class CompareBaseTest(unittest.TestCase):
         cmp = pqassay.compare_results(head, base)
         self.assertEqual(cmp["changes"]["server.keyshare-preference"]["change"], "unchanged")
 
+    def test_footer_states_what_certificates_are_checked(self):
+        footer = pqassay.render_markdown(self.result(interop="pass"))
+        self.assertIn("the chain the server sends to a client without ML-DSA is checked",
+                      footer)
+        self.assertIn("ML-DSA certificate chains and client certificates are not validated",
+                      footer)
+        self.assertNotIn("not certificate chains", footer)
+
     def test_base_error_disables_comparison(self):
         head = self.result(interop="pass")
         cmp = pqassay.compare_results(head, {"overall": "error", "error": "no config"})
