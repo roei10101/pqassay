@@ -238,6 +238,17 @@ class EvaluateTest(unittest.TestCase):
                             probe={"signature": "mldsa87"})
         self.assertEqual(evaluate(signed)["cnsa2.mldsa87"]["status"], compliance.PARTIAL)
 
+    def test_cipher_suite_check_evidences_the_cnsa_cipher(self):
+        def run(status):
+            result = copy.deepcopy(CNSA_RESULT)
+            result["checks"].append({
+                "id": "server.cipher-suite", "title": "Server: Selects TLS_AES_256_GCM_SHA384",
+                "status": status, "summary": "s", "details": "",
+                "probe": {"handshake_ok": True, "cipher": "TLS_AES_256_GCM_SHA384"}})
+            return evaluate(result)["cnsa2.tls-aes256"]["status"]
+        self.assertEqual(run("pass"), compliance.EVIDENCED)
+        self.assertEqual(run("fail"), compliance.FAILED)
+
     def test_profile_is_a_run_fact(self):
         result = dict(CNSA_RESULT, profile="cnsa2")
         report = compliance.evaluate(result, MAPPING, ["cnsa2"], True)
