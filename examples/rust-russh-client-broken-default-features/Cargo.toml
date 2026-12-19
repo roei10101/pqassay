@@ -1,0 +1,13 @@
+[package]
+name = "russh-client-example"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+# Default features turned off to avoid building aws-lc-rs (a C library), a
+# common choice for musl or cross builds. kex-mlkem is a default feature, so
+# this also drops mlkem768x25519-sha256 without any warning: add
+# "kex-mlkem" to the list to keep the hybrid.
+russh = { version = "=0.66.2", default-features = false, features = ["ring", "kex-ecdh"] }
+tokio = { version = "1", features = ["macros", "rt", "net", "time"] }
