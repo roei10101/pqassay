@@ -20,11 +20,16 @@ RUN for attempt in 1 2 3; do \
       echo "apt-get update failed (attempt $attempt), retrying in 20s"; sleep 20; \
     done \
  && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
-      gcc make perl libc6-dev \
+      ca-certificates curl gcc make perl libc6-dev \
  && rm -rf /var/lib/apt/lists/*
-ADD --checksum=sha256:${OPENSSL_SHA256} \
-    https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VERSION}/openssl-${OPENSSL_VERSION}.tar.gz \
-    /src/openssl.tar.gz
+# Downloaded with curl rather than ADD: ADD gives up on the first network
+# error (a TLS handshake timeout broke a CI run), curl retries. The tarball
+# must match the SHA-256 that OpenSSL publishes next to it.
+RUN mkdir -p /src \
+ && curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 \
+      -o /src/openssl.tar.gz \
+      "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VERSION}/openssl-${OPENSSL_VERSION}.tar.gz" \
+ && echo "${OPENSSL_SHA256}  /src/openssl.tar.gz" | sha256sum -c -
 RUN tar -xzf /src/openssl.tar.gz -C /src \
  && cd /src/openssl-${OPENSSL_VERSION} \
  && ./Configure --prefix=/opt/openssl --libdir=lib no-docs no-tests '-Wl,-rpath,/opt/openssl/lib' \
