@@ -91,8 +91,17 @@ reached over STARTTLS (`starttls: postgres`):
 | Example | `ssl_groups` | Expected |
 | --- | --- | --- |
 | `postgres-good` | `'X25519MLKEM768 / X25519:P-256'` | all pass |
-| `postgres-broken-groups` | `'X25519:prime256v1'` (from before the migration) | interop and downgrade fail |
+| `postgres-broken-groups` | `'X25519:prime256v1'` (from before the migration) | interop and downgrade fail; verified fix `'X25519MLKEM768 / X25519:prime256v1'` |
 | `postgres-broken-17` | PostgreSQL 17 on the same OpenSSL 3.5: no `ssl_groups`, and `ssl_ecdh_curve` takes one curve (default `prime256v1`) | interop and downgrade fail |
+
+MySQL and MariaDB from their official images, reached over STARTTLS
+(`starttls: mysql`):
+
+| Example | Server | Expected |
+| --- | --- | --- |
+| `mysql-good` | MySQL 26.10 (Oracle Linux 9, OpenSSL 3.5), default `tls_kex` | all pass |
+| `mysql-broken-97` | MySQL 9.7 LTS on the same OpenSSL 3.5: accepts only P-256, P-384 and P-521 | interop and downgrade fail |
+| `mariadb-broken-official` | MariaDB 11.8 LTS (official image, Ubuntu 24.04, OpenSSL 3.0) | interop and downgrade fail |
 
 Client role:
 

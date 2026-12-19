@@ -288,6 +288,8 @@ CONFIG_HINT_PATTERNS = [
     r"ServerPreference", r"\bTLS_GROUPS\b",
     # Erlang/OTP ssl (Elixir, Erlang): TLS 1.3 groups and TLS 1.2 curves.
     r"supported_groups", r"\beccs\b",
+    # PostgreSQL 18+ postgresql.conf.
+    r"\bssl_groups\b",
     # Caddyfile "curves" subdirective and HAProxy "curves" bind option.
     r"^\s*curves\s", r"\scurves\s+[A-Za-z]",
     # SSH: OpenSSH/Dropbear config, Go x/crypto/ssh, libssh, paramiko, Apache MINA.
@@ -617,7 +619,7 @@ ROLE_KEYS = {"server": {"dockerfile", "context", "image", "port", "require-group
 # Application protocols whose upgrade to TLS pqassay performs before the
 # handshake (openssl s_client -starttls). Only protocols tested end to end
 # with a real server are listed.
-STARTTLS_PROTOCOLS = ("postgres",)
+STARTTLS_PROTOCOLS = ("postgres", "mysql")
 
 # A DNS name or an IPv4 address; nothing a shell or docker could read as an
 # option or a second argument.
@@ -2273,6 +2275,45 @@ def starttls_args(protocol: str | None) -> list[str]:
     return ["-starttls", protocol] if protocol else []
 
 
+# s_client's byte count when a handshake fails. It counts the protocol's
+# upgrade request (PostgreSQL's SSLRequest is 8 bytes; the MySQL exchange is
+# not counted), but never reaches TLS_CLIENT_HELLO_MIN_BYTES unless a
+# ClientHello was sent: below it, the upgrade to TLS never happened.
+HANDSHAKE_WRITTEN_RE = re.compile(r"^SSL handshake has read \d+ bytes and written (\d+) bytes",
+                                  re.M)
+TLS_CLIENT_HELLO_MIN_BYTES = 100
+# What s_client prints when the MySQL greeting is not one it can upgrade.
+# An error packet instead of a greeting (for example "Host ... is not allowed
+# to connect") shows up as "Only MySQL protocol version 10 is supported."
+STARTTLS_MESSAGE_RE = re.compile(
+    r"^(?:Only MySQL protocol version 10 is supported\.|MySQL packet too short\.|"
+    r"MySQL server handshake packet is broken\.|MySQL server does not support SSL\.|"
+    r"Cannot confirm server version\..*)$", re.M)
+STARTTLS_REFUSAL_HINTS = {
+    "postgres": ("PostgreSQL answers the SSLRequest with \"N\" when ssl is off: check that "
+                 "the server has ssl = on and a certificate and key"),
+    "mysql": ("MySQL and MariaDB end the connection before TLS when the client's address "
+              "matches no account (\"Host ... is not allowed to connect\"): give the "
+              "test server an account for any host ('%'), as examples/mysql-good does, "
+              "and check that it has a certificate and key"),
+}
+
+
+def starttls_refusal(protocol: str | None, probes: list["Probe"]) -> str | None:
+    """Why no probe got as far as the TLS handshake, or None when at least one
+    did: then the results are about TLS, not about the upgrade."""
+    if not protocol or not probes:
+        return None
+    for p in probes:
+        m = HANDSHAKE_WRITTEN_RE.search(p.raw_tail)
+        if p.handshake_ok or not m or int(m.group(1)) >= TLS_CLIENT_HELLO_MIN_BYTES:
+            return None
+    said = sorted({m.group(0) for p in probes for m in STARTTLS_MESSAGE_RE.finditer(p.raw_tail)})
+    reason = f" (s_client: {' '.join(said)})" if said else ""
+    return (f"the server did not upgrade the connection to TLS over {protocol} STARTTLS{reason}; "
+            + STARTTLS_REFUSAL_HINTS[protocol])
+
+
 def run_session_probe(network: str, ref_image: str, host: str, port: int,
                       starttls: str | None = None) -> tuple[Probe, list[dict]]:
     # $3 of SESSION_SCRIPT, split by the shell on purpose: either empty or
@@ -3110,6 +3151,9 @@ def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
     downgrade = run_probe(network, ref_image, "reference", host, port, tls)
     keyshare = run_probe(network, ref_image, "reference", host, port,
                          [*tls, "-groups", f"X25519:{HYBRID_GROUP}"])
+    refusal = starttls_refusal(starttls, [interop, fallback, downgrade, keyshare])
+    if refusal:
+        raise InfraError(refusal)
     if not interop.handshake_ok:
         interop.accepted_pq_groups = accepted_pq_groups(network, ref_image, host, port,
                                                         starttls)
