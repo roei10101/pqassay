@@ -58,6 +58,10 @@
       "type": "string",
       "description": "Docker build context directory. Default: the directory of this file."
     },
+    "requireSignature": {
+      "enum": ["mldsa44", "mldsa65", "mldsa87"],
+      "description": "Optional policy: the ML-DSA handshake signature the application must use, for example mldsa87 for CNSA 2.0. Server role: a default OpenSSL 3.5 client, which offers ML-DSA first, must get this signature. Client role: the application must complete a handshake with a server whose whole chain uses it. Adds the check <role>.policy-signature."
+    },
     "image": {
       "type": "string",
       "pattern": "^[A-Za-z0-9][A-Za-z0-9._/:@-]*$",
@@ -116,6 +120,7 @@
         "image": {"$ref": "#/$defs/image"},
         "port": {"$ref": "#/$defs/serverRole/properties/port"},
         "require-group": {"$ref": "#/$defs/requireGroup"},
+        "require-signature": {"$ref": "#/$defs/requireSignature"},
         "startup-timeout": {"$ref": "#/$defs/startupTimeout"},
         "max-handshake-bytes": {
           "description": "Performance budget: most bytes the server may send during a full handshake with an OpenSSL 3.5 client (check server.performance).",
@@ -126,7 +131,7 @@
           "type": "number", "minimum": 0.1, "maximum": 60000
         },
         "starttls": {
-          "enum": ["postgres"],
+          "enum": ["postgres", "mysql"],
           "description": "The application protocol that upgrades the connection to TLS before the handshake, for servers that do not speak TLS from the first byte. The OpenSSL checks run over the upgrade; the peer matrix and the invalid key share probes are left out. Cannot be combined with max-handshake-ms."
         }
       }
@@ -143,6 +148,7 @@
         },
         "port": {"type": "integer", "minimum": 1, "maximum": 65535, "default": 443},
         "require-group": {"$ref": "#/$defs/requireGroup"},
+        "require-signature": {"$ref": "#/$defs/requireSignature"},
         "max-handshake-bytes": {"$ref": "#/$defs/tlsServerRole/properties/max-handshake-bytes"},
         "max-handshake-ms": {"$ref": "#/$defs/tlsServerRole/properties/max-handshake-ms"}
       }
@@ -183,7 +189,8 @@
         "dockerfile": {"$ref": "#/$defs/dockerfile"},
         "context": {"$ref": "#/$defs/context"},
         "image": {"$ref": "#/$defs/image"},
-        "require-group": {"$ref": "#/$defs/requireGroup"}
+        "require-group": {"$ref": "#/$defs/requireGroup"},
+        "require-signature": {"$ref": "#/$defs/requireSignature"}
       }
     }
   }
