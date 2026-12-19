@@ -227,6 +227,61 @@ class TemplateTest(unittest.TestCase):
                 self.assertEqual(self.changes(name, line + "\n"), [])
 
 
+    ENVOY_UPSTREAM = """clusters:
+- name: app
+  transport_socket:
+    name: envoy.transport_sockets.tls
+    typed_config:
+      "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+{rest}"""
+
+    def envoy_upstream(self, rest: str):
+        """The changes for an Envoy cluster, and the YAML after applying them."""
+        import yaml
+        text = self.ENVOY_UPSTREAM.format(rest=rest)
+        changes = self.changes("envoy.yaml", text)
+        lines = text.splitlines()
+        for c in reversed(changes):
+            lines[c.start_line - 1:c.end_line] = c.new
+        tls = yaml.safe_load("\n".join(lines))["clusters"][0]["transport_socket"]["typed_config"]
+        return changes, tls
+
+    def test_envoy_upstream_without_tls_params_gets_tls13(self):
+        for rest in ("      sni: app\n",
+                     "      sni: app\n      common_tls_context:\n"
+                     "        validation_context: {trusted_ca: {filename: /ca.pem}}\n",
+                     "      common_tls_context:\n        tls_params:\n"
+                     "          ecdh_curves: [X25519MLKEM768, X25519, P-256]\n      sni: app\n"):
+            with self.subTest(rest=rest):
+                [c], tls = self.envoy_upstream(rest)
+                self.assertEqual(c.template, "envoy-upstream-tls13")
+                self.assertEqual(tls["common_tls_context"]["tls_params"]
+                                 ["tls_maximum_protocol_version"], "TLSv1_3")
+                self.assertIn("default to TLSv1_2", c.explanation)
+        # The other keys stay where they were.
+        _, tls = self.envoy_upstream(
+            "      sni: app\n      common_tls_context:\n"
+            "        validation_context: {trusted_ca: {filename: /ca.pem}}\n")
+        self.assertEqual(tls["sni"], "app")
+        self.assertEqual(tls["common_tls_context"]["validation_context"],
+                         {"trusted_ca": {"filename": "/ca.pem"}})
+
+    def test_envoy_explicit_maximum(self):
+        [c], tls = self.envoy_upstream("      common_tls_context:\n        tls_params:\n"
+                                       "          tls_maximum_protocol_version: TLSv1_2\n")
+        self.assertEqual(c.new, ["          tls_maximum_protocol_version: TLSv1_3"])
+        changes, _ = self.envoy_upstream("      common_tls_context:\n        tls_params:\n"
+                                         "          tls_maximum_protocol_version: TLSv1_3\n")
+        self.assertEqual(changes, [])
+        # A downstream (server) context keeps Envoy's TLSv1_3 default: no change.
+        self.assertEqual(self.changes("envoy.yaml", (
+            '"@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.'
+            'DownstreamTlsContext\n')), [])
+        # JSON is not edited.
+        self.assertEqual(self.changes("envoy.json", (
+            '"@type": "type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.'
+            'UpstreamTlsContext",\n')), [])
+
     def test_haproxy_bind_line(self):
         [c] = self.changes("haproxy.cfg", "    bind :443 ssl crt /x.pem curves X25519:P-256 alpn h2\n")
         self.assertEqual(c.new, ["    bind :443 ssl crt /x.pem curves X25519MLKEM768/X25519:P-256 alpn h2"])
