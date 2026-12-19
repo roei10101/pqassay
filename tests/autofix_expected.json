@@ -2,6 +2,7 @@
   "_comment": "Fixes pqassay proposes (checks/autofix.py). 'changes': the exact change proposed for every failing example that has one (checked without Docker by tests/test_autofix.py). 'verify': examples that tests/run_examples.py runs with --suggest-fixes, and the fix status they must get. Every fix template must have a verified example here.",
   "verify": {
     "nginx-broken-old-curves": "verified",
+    "postgres-broken-groups": "verified",
     "nginx-broken-conf-command": "verified",
     "perl-io-socket-ssl-broken-ecdh-curve": "verified",
     "openresty-broken-ecdh-curve": "verified",
@@ -18,6 +19,7 @@
     "java-https-broken-named-groups": "verified",
     "elixir-ssl-broken-supported-groups": "verified",
     "python-ssl-broken-ecdh-curve": "verified",
+    "python-ssl-broken-max-tls12": "verified",
     "node-https-broken-ecdh-curve": "verified",
     "broken-no-fallback": "verified",
     "policy-broken-tuple-order": "verified",
@@ -413,6 +415,16 @@
         ]
       }
     ],
+    "python-ssl-broken-max-tls12": [
+      {
+        "path": "examples/python-ssl-broken-max-tls12/server.py",
+        "line": 23,
+        "template": "python-max-version",
+        "new": [
+          "    ctx.maximum_version = ssl.TLSVersion.TLSv1_3"
+        ]
+      }
+    ],
     "perl-io-socket-ssl-broken-ecdh-curve": [
       {
         "path": "examples/perl-io-socket-ssl-broken-ecdh-curve/server.pl",
@@ -607,6 +619,16 @@
         ]
       }
     ],
+    "java-jsch-client-broken-java21": [
+      {
+        "path": "examples/java-jsch-client-broken-java21/Dockerfile",
+        "line": 13,
+        "template": "image-temurin-25",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/eclipse-temurin:25-jre@sha256:<new digest>"
+        ]
+      }
+    ],
     "broken-drops-p256": [
       {
         "path": "examples/broken-drops-p256/server.c",
@@ -797,6 +819,16 @@
         ]
       }
     ],
+    "powershell-client-broken-noble": [
+      {
+        "path": "examples/powershell-client-broken-noble/Dockerfile",
+        "line": 9,
+        "template": "image-dotnet-resolute",
+        "new": [
+          "FROM mcr.microsoft.com/dotnet/runtime:10.0-resolute@sha256:<new digest>"
+        ]
+      }
+    ],
     "haproxy-proxy-broken-upstream-curves": [
       {
         "path": "examples/haproxy-proxy-broken-upstream-curves/haproxy.cfg",
@@ -804,6 +836,16 @@
         "template": "haproxy-curves",
         "new": [
           "    ssl-default-server-curves X25519MLKEM768/X25519:P-256"
+        ]
+      }
+    ],
+    "postgres-broken-groups": [
+      {
+        "path": "examples/postgres-broken-groups/postgresql.conf",
+        "line": 11,
+        "template": "postgres-ssl-groups",
+        "new": [
+          "ssl_groups = 'X25519MLKEM768 / X25519:prime256v1'"
         ]
       }
     ]
