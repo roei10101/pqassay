@@ -2031,80 +2031,6 @@ Received TLS Record
         self.assertNotIn("client certificate", checks[1].details)
 
 
-class SignaturePolicyTest(unittest.TestCase):
-    """require-signature: ML-DSA server authentication in both roles."""
-
-    def config(self, text):
-        import tempfile
-        with tempfile.TemporaryDirectory() as d:
-            (Path(d) / "Dockerfile").write_text("FROM scratch\n")
-            path = Path(d) / "pqassay.yml"
-            path.write_text(text)
-            return pqassay.load_config(path)
-
-    def test_config(self):
-        cfg = self.config("version: 0\nserver:\n  port: 1\n  require-signature: mldsa87\n"
-                          "client:\n  require-signature: mldsa65\n")
-        self.assertEqual((cfg.server.require_signature, cfg.client.require_signature),
-                         ("mldsa87", "mldsa65"))
-        self.assertIsNone(self.config("version: 0\nserver:\n  port: 1\n").server.require_signature)
-        with self.assertRaises(pqassay.ConfigError) as ctx:
-            self.config("version: 0\nserver:\n  port: 1\n  require-signature: ML-DSA-65\n")
-        self.assertEqual(str(ctx.exception),
-                         "'server.require-signature' must be one of mldsa44, mldsa65, mldsa87, "
-                         "got 'ML-DSA-65' (did you mean 'mldsa65'?)")
-        for role in ("ssh-server:\n  port: 1", "ssh-client:", "kat:"):
-            with self.assertRaises(pqassay.ConfigError):
-                self.config(f"version: 0\n{role}\n  require-signature: mldsa65\n")
-
-    def test_s_client_certificate_line(self):
-        p = pqassay.Probe(peer="reference", peer_args=[])
-        pqassay.parse_s_client(
-            "Certificate chain\n 0 s:CN=app\n   i:CN=ca\n"
-            "   a:PKEY: ML-DSA-65, 15616 (bit); sigalg: ecdsa-with-SHA256\n"
-            "Peer signature type: mldsa65\nNew, TLSv1.3, Cipher is TLS_AES_256_GCM_SHA384\n", p)
-        self.assertEqual((p.signature, p.certificate),
-                         ("mldsa65", "ML-DSA-65 key, signed with ecdsa-with-SHA256"))
-
-    def server(self, signature, certificate="", ok=True):
-        p = ok_probe("X25519MLKEM768") if ok else failed_probe()
-        p.signature, p.certificate = signature, certificate
-        return pqassay.check_policy_signature("mldsa65", p)
-
-    def test_server_pass(self):
-        c = self.server("mldsa65", "ML-DSA-65 key, signed with ecdsa-with-SHA256")
-        self.assertEqual((c.id, c.status), ("server.policy-signature", "pass"))
-        self.assertEqual(c.details, "")
-
-    def test_server_pass_notes_go_and_ml_dsa_signed_certificates(self):
-        c = self.server("mldsa65", "ML-DSA-65 key, signed with ML-DSA-65")
-        self.assertEqual(c.status, "pass")
-        self.assertIn("go.dev/issue/82536", c.details)
-
-    def test_server_classical_signature_fails(self):
-        c = self.server("ecdsa_secp256r1_sha256", "id-ecPublicKey key, signed with ecdsa-with-SHA256")
-        self.assertEqual(c.status, "fail")
-        self.assertEqual(c.summary, "The policy requires mldsa65, but the server signed with "
-                                    "ecdsa_secp256r1_sha256.")
-        self.assertIn("ML-DSA-65 certificate", c.details)
-        self.assertEqual(self.server(None, ok=False).status, "fail")
-
-    def client(self, signature, ok=True):
-        p = ok_probe("X25519MLKEM768", role="client", app_exit=0) if ok else \
-            failed_probe(role="client", app_exit=1)
-        p.signature = signature
-        return pqassay.check_client_policy_signature("mldsa65", p)
-
-    def test_client(self):
-        c = self.client("mldsa65")
-        self.assertEqual((c.id, c.status), ("client.policy-signature", "pass"))
-        c = self.client(None, ok=False)
-        self.assertEqual(c.status, "fail")
-        self.assertIn("signature_algorithms_cert", c.details)
-        self.assertIn("go.dev/issue/82536", c.details)
-        self.assertEqual(self.client("ecdsa_secp256r1_sha256").status, "fail")
-
-
 class RunDeadlineTest(unittest.TestCase):
     def test_tracks_and_forgets_named_resources(self):
         live = pqassay._LIVE_RESOURCES
@@ -2258,7 +2184,9 @@ class StartTlsTest(unittest.TestCase):
         self.assertEqual(cfg.server.starttls, "postgres")
         cfg = self.config("version: 0\nserver:\n  port: 3306\n  starttls: mysql\n")
         self.assertEqual(cfg.server.starttls, "mysql")
-        self.assertIn("must be one of postgres, mysql",
+        cfg = self.config("version: 0\nserver:\n  port: 3389\n  starttls: ldap\n")
+        self.assertEqual(cfg.server.starttls, "ldap")
+        self.assertIn("must be one of postgres, mysql, ldap",
                       self.error("version: 0\nserver:\n  port: 25\n  starttls: smtp\n"))
         self.assertIn("cannot be combined with 'starttls'",
                       self.error("version: 0\nserver:\n  port: 1\n  starttls: postgres\n"
@@ -2314,6 +2242,13 @@ class StartTlsTest(unittest.TestCase):
         why = pqassay.starttls_refusal("postgres", [ssl_off])
         self.assertIn("ssl = on", why)
         self.assertNotIn("s_client:", why)
+
+    def test_refused_ldap_starttls(self):
+        # Real s_client 3.5 output: OpenLDAP 2.6 without a certificate.
+        refused = probe_from_fixture("s_client-3.5-starttls-ldap-no-certificate.txt")
+        why = pqassay.starttls_refusal("ldap", [refused])
+        self.assertIn("(s_client: STARTTLS failed, LDAP Result Code: 2)", why)
+        self.assertIn("TLSCertificateFile", why)
 
     def test_a_tls_level_failure_is_not_a_refused_upgrade(self):
         # MySQL 9.7 upgrades, then rejects the hybrid-only ClientHello: that

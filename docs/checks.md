@@ -134,28 +134,6 @@ ignores the certificate) fails the first check; `client-mtls-weak-no-mldsa`
 certificate) gets the warning. The peer matrix servers do not ask for a
 client certificate in this mode.
 
-### Policy: a required ML-DSA signature (optional)
-
-A team whose policy needs post-quantum server authentication (for example
-ML-DSA-87 under CNSA 2.0) names the scheme with `require-signature` in the
-`server:` or `client:` section: `mldsa44`, `mldsa65` or `mldsa87`, the TLS 1.3
-signature scheme names (draft-ietf-tls-mldsa), which are also OpenSSL's.
-
-| Check | Reference peer | Passes when |
-| --- | --- | --- |
-| Server: policy signature | OpenSSL 3.5 client offering the required scheme first, then the classical ones | the server signs the handshake with the required scheme |
-| Client: policy signature | OpenSSL 3.5 server whose CA and certificate both use the required scheme; the application trusts only that CA | the application completes the handshake and the server's CertificateVerify used the required scheme |
-
-The server check names the certificate's key type and the algorithm its
-issuer signed it with. When the certificate was signed with ML-DSA, it adds
-the Go note above: Go 1.27 clients then get the classical certificate, if
-the server has one, which the certificate fallback check makes sure of.
-The client check fails a client that leaves ML-DSA out of its signature
-schemes (`client-mldsa-broken-sigalgs`), and, for the reason above, Go 1.27
-clients. Not covered: composite ML-DSA certificates (RFC 10073; no TLS
-peer pqassay uses supports them, and the TLS code points are still a
-draft), client certificates, and SSH (OpenSSH has no ML-DSA host keys).
-
 ### Certificate chain (application as a server)
 
 pqassay reads the certificates the server sends to a client without ML-DSA,
@@ -480,6 +458,7 @@ server:
 | --- | --- | --- |
 | `postgres` | `SSLRequest` | PostgreSQL 18 and 17 on OpenSSL 3.5: examples `postgres-good`, `postgres-broken-groups`, `postgres-broken-17` |
 | `mysql` | the SSL flag in the client's handshake response | MySQL 26.10 and 9.7 on OpenSSL 3.5, MariaDB 11.8 on OpenSSL 3.0: examples `mysql-good`, `mysql-broken-97`, `mariadb-broken-official` |
+| `ldap` | the StartTLS extended operation (RFC 4511) | OpenLDAP 2.6 on OpenSSL 3.5 and 3.0: examples `ldap-good`, `ldap-broken-ecname`, `ldap-broken-noble` |
 
 Over STARTTLS the interoperability, fallback, downgrade, key-share
 preference, session, policy and ML-DSA certificate checks run as usual. The
@@ -487,6 +466,14 @@ peer matrix (Go, rustls, Java, BoringSSL), the invalid hybrid key share
 probes and the handshake time budget are left out, because those clients
 speak TLS from the first byte; the report's scope says so. Only protocols
 pqassay has tested against a real server are accepted.
+
+OpenLDAP's `TLSECName` (`olcTLSECName` in `cn=config`) is passed to OpenSSL
+as the group list and takes the tuple syntax, quoted in `slapd.conf`:
+`TLSECName "X25519MLKEM768 / X25519:P-256"`. Without it, OpenSSL 3.5's
+defaults offer the hybrid group too. A single curve such as `prime256v1`
+turns it off (example
+`ldap-broken-ecname`), and so does a distribution with OpenSSL 3.0, such as
+Ubuntu 24.04 (example `ldap-broken-noble`).
 
 Mail servers (`smtp`, `imap`) are not supported yet. Postfix, the usual SMTP
 server, refuses to start in pqassay's container: its start-up changes file
@@ -501,7 +488,8 @@ nothing was learnt about TLS. The message says why where it can: PostgreSQL
 answers the `SSLRequest` with "N" when `ssl` is off, and MySQL and MariaDB
 end the connection before TLS when the client's address matches no account
 ("Host ... is not allowed to connect"), so a test server needs an account for
-any host (`'%'`).
+any host (`'%'`). OpenLDAP answers StartTLS with result code 2 when it has
+no certificate and key.
 
 PostgreSQL 18 takes a group list in `ssl_groups`, with OpenSSL's tuple
 syntax: `ssl_groups = 'X25519MLKEM768 / X25519:P-256'`. Before 18, the

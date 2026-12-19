@@ -830,16 +830,6 @@
         ]
       }
     ],
-    "client-good-migration/pqassay.mtls.yml": [
-      {
-        "path": "examples/client-good-migration/client.c",
-        "line": 25,
-        "template": "openssl-source-group-list",
-        "new": [
-          "#define TLS_GROUPS \"X25519MLKEM768 / X25519:P-256\""
-        ]
-      }
-    ],
     "powershell-client-broken-noble": [
       {
         "path": "examples/powershell-client-broken-noble/Dockerfile",
@@ -847,6 +837,16 @@
         "template": "image-dotnet-resolute",
         "new": [
           "FROM mcr.microsoft.com/dotnet/runtime:10.0-resolute@sha256:<new digest>"
+        ]
+      }
+    ],
+    "client-good-migration/pqassay.mtls.yml": [
+      {
+        "path": "examples/client-good-migration/client.c",
+        "line": 25,
+        "template": "openssl-source-group-list",
+        "new": [
+          "#define TLS_GROUPS \"X25519MLKEM768 / X25519:P-256\""
         ]
       }
     ],
