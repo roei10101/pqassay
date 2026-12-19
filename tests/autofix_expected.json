@@ -818,6 +818,16 @@
         ]
       }
     ],
+    "powershell-client-broken-noble": [
+      {
+        "path": "examples/powershell-client-broken-noble/Dockerfile",
+        "line": 9,
+        "template": "image-dotnet-resolute",
+        "new": [
+          "FROM mcr.microsoft.com/dotnet/runtime:10.0-resolute@sha256:<new digest>"
+        ]
+      }
+    ],
     "haproxy-proxy-broken-upstream-curves": [
       {
         "path": "examples/haproxy-proxy-broken-upstream-curves/haproxy.cfg",
