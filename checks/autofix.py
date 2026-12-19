@@ -240,6 +240,16 @@ NGINX = _openssl_value_line(re.compile(
 NGINX_CONF_COMMAND = _openssl_value_line(re.compile(
     r'^(?P<pre>\s*ssl_conf_command\s+(?:Groups|Curves)\s+)(?P<q>"?)(?P<v>[^";\s][^";]*?)'
     r'(?P=q)(?P<post>\s*;.*)$'), "nginx: " + EXPLAIN_OPENSSL, quote_always=True)
+# Perl IO::Socket::SSL: SSL_ecdh_curve takes one curve name or, with a ":",
+# an OpenSSL group list (SSL_CTX_set1_groups_list). The fixed value always
+# has a ":", so it takes the list path.
+PERL_ECDH_CURVE = _openssl_value_line(re.compile(
+    r"""^(?P<pre>.*\bSSL_ecdh_curve['"]?\s*=>\s*)(?P<q>['"])(?P<v>[^'"\s][^'"]*?)(?P=q)"""
+    r"(?P<post>.*)$"),
+    "Perl IO::Socket::SSL: " + EXPLAIN_OPENSSL + " Removing SSL_ecdh_curve also works: "
+    "OpenSSL 3.5's defaults include the hybrid group.")
+
+
 NGINX_PROTOCOLS_RE = re.compile(
     r"^(?P<pre>\s*ssl_protocols\s+)(?P<v>[^;]*?)(?P<post>\s*;.*)$")
 
@@ -567,6 +577,7 @@ TLS_TEMPLATES: dict[str, Template] = {
     "openssl-cnf-groups": _openssl_cnf,
     "openssl-source-group-list": _source_list,
     "python-set-ecdh-curve": _python_set_ecdh_curve,
+    "perl-ssl-ecdh-curve": PERL_ECDH_CURVE,
     "openssl-max-proto-version": _openssl_max_proto_version,
     "nginx-ssl-protocols": _nginx_ssl_protocols,
     "caddy-curves": _caddy,
@@ -582,7 +593,8 @@ SSH_TEMPLATES: dict[str, Template] = {"openssh-kexalgorithms": _ssh_kex}
 # first (see fix_openssl_groups).
 OPENSSL_LIST_TEMPLATES = {"nginx-ssl-ecdh-curve", "nginx-ssl-conf-command",
                           "apache-sslopensslconfcmd", "haproxy-curves", "openssl-cnf-groups",
-                          "openssl-source-group-list", "python-set-ecdh-curve"}
+                          "openssl-source-group-list", "python-set-ecdh-curve",
+                          "perl-ssl-ecdh-curve"}
 
 
 # --------------------------------------------------------------------------

@@ -2658,15 +2658,47 @@ def find_config_hints(root: Path, source_root: Path, limit: int = 15) -> list[st
 # Orchestration
 # --------------------------------------------------------------------------
 
+# Messages that a server prints when the container's restrictions stop it
+# (see _hardened_run_args), and what to change.
+READ_ONLY_RE = re.compile(r"Read-only file system", re.I)
+NOT_PERMITTED_RE = re.compile(r"Operation not permitted|setgid|setuid|chown\(", re.I)
+
+
+def startup_hints(output: str, exit_code: str, oom_killed: bool) -> list[str]:
+    """Why a container that exits during start-up may have been stopped by
+    pqassay's restrictions rather than by a bug, so the report says what to
+    change instead of leaving users to guess."""
+    hints = []
+    if oom_killed or exit_code == "137":
+        hints.append("the container was killed, most likely for running out of memory: "
+                     "pqassay limits the application to 512 MB.")
+    if READ_ONLY_RE.search(output):
+        hints.append("the root file system is read-only; only /tmp is writable. Point "
+                     "pid, cache and temporary files to /tmp (for nginx: pid, "
+                     "client_body_temp_path and the other *_temp_path directives).")
+    if NOT_PERMITTED_RE.search(output):
+        hints.append("the container runs with every Linux capability dropped, so it "
+                     "cannot switch users, change file owners or bind with special "
+                     "privileges. Run the server as an unprivileged user from the start "
+                     "(USER in the Dockerfile), e.g. the nginx-unprivileged image pattern.")
+    return hints
+
+
 def wait_until_ready(network: str, probe_image: str, app: str, host: str, port: int,
                      timeout_s: int = READY_TIMEOUT_S) -> None:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
-        state = docker("inspect", "--format", "{{.State.Running}}", app, check=False)
-        if state.stdout.strip() != "true":
+        state = docker("inspect", "--format", "{{.State.Running}} {{.State.ExitCode}} "
+                       "{{.State.OOMKilled}}", app, check=False)
+        running, _, rest = state.stdout.strip().partition(" ")
+        if running != "true":
             logs = docker("logs", "--tail", "30", app, check=False)
-            raise InfraError("the application container exited during start-up:\n"
-                             + (logs.stdout + logs.stderr).strip())
+            output = (logs.stdout + logs.stderr).strip()
+            exit_code, _, oom = rest.partition(" ")
+            hints = startup_hints(output, exit_code, oom == "true")
+            raise InfraError(f"the application container exited during start-up "
+                             f"(exit code {exit_code or 'unknown'}):\n{output}"
+                             + "".join(f"\n\nHint: {hint}" for hint in hints))
         name = f"pqassay-ready-{uuid.uuid4().hex[:12]}"
         try:
             proc = docker("run", "--rm", "--name", name, "--network", network,
