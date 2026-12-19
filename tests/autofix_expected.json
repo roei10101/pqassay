@@ -808,16 +808,6 @@
         ]
       }
     ],
-    "powershell-client-broken-noble": [
-      {
-        "path": "examples/powershell-client-broken-noble/Dockerfile",
-        "line": 9,
-        "template": "image-dotnet-resolute",
-        "new": [
-          "FROM mcr.microsoft.com/dotnet/runtime:10.0-resolute@sha256:<new digest>"
-        ]
-      }
-    ],
     "dotnet-kestrel-broken-default-tag": [
       {
         "path": "examples/dotnet-kestrel-broken-default-tag/Dockerfile",
@@ -825,6 +815,16 @@
         "template": "image-dotnet-resolute",
         "new": [
           "FROM mcr.microsoft.com/dotnet/aspnet:10.0-resolute@sha256:<new digest>"
+        ]
+      }
+    ],
+    "powershell-client-broken-noble": [
+      {
+        "path": "examples/powershell-client-broken-noble/Dockerfile",
+        "line": 9,
+        "template": "image-dotnet-resolute",
+        "new": [
+          "FROM mcr.microsoft.com/dotnet/runtime:10.0-resolute@sha256:<new digest>"
         ]
       }
     ],
