@@ -11,6 +11,10 @@
       "const": 0,
       "description": "Format version. Only 0 exists."
     },
+    "profile": {
+      "enum": ["cnsa2"],
+      "description": "A named set of requirements. cnsa2 (NSA CNSA 2.0): every TLS section requires ML-KEM-1024, by default the pure MLKEM1024 group of NSA's TLS profile; set require-group: SecP384r1MLKEM1024 to require the hybrid instead. Needs a server, client or endpoint section."
+    },
     "strict": {
       "type": "boolean",
       "description": "Treat warnings (for example a server that accepts a classical key share from a client that also supports the hybrid group) as failures. Default false."
@@ -38,8 +42,13 @@
     "endpoint": {
       "$ref": "#/$defs/endpoint",
       "description": "Monitor mode: a live TLS server to check instead of an application built from source (docs/monitoring.md). Cannot be combined with the other sections."
+    },
+    "upstream": {
+      "$ref": "#/$defs/upstream",
+      "description": "The application behind a reverse proxy. The server section then builds the proxy; pqassay starts this container first, on the same internal network under the name in host, and adds the check server.proxy-forwarding (an HTTP request through the proxy must not get a gateway error)."
     }
   },
+  "dependentRequired": {"upstream": ["server"]},
   "$defs": {
     "dockerfile": {
       "type": "string",
@@ -48,6 +57,15 @@
     "context": {
       "type": "string",
       "description": "Docker build context directory. Default: the directory of this file."
+    },
+    "image": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._/:@-]*$",
+      "description": "A prebuilt image to test instead of building one, e.g. registry.example.com/app:pr-42 or app@sha256:.... It must be on the runner's Docker daemon or pullable from its registry. Cannot be combined with dockerfile or context."
+    },
+    "imageOrBuild": {
+      "description": "image cannot be combined with dockerfile or context",
+      "anyOf": [{"required": ["image", "dockerfile"]}, {"required": ["image", "context"]}]
     },
     "requireGroup": {
       "enum": ["X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024", "MLKEM768", "MLKEM1024"],
@@ -61,11 +79,13 @@
     },
     "serverRole": {
       "type": "object",
+      "not": {"$ref": "#/$defs/imageOrBuild"},
       "required": ["port"],
       "additionalProperties": false,
       "properties": {
         "dockerfile": {"$ref": "#/$defs/dockerfile"},
         "context": {"$ref": "#/$defs/context"},
+        "image": {"$ref": "#/$defs/image"},
         "port": {
           "type": "integer",
           "minimum": 1,
@@ -77,19 +97,23 @@
     },
     "clientRole": {
       "type": "object",
+      "not": {"$ref": "#/$defs/imageOrBuild"},
       "additionalProperties": false,
       "properties": {
         "dockerfile": {"$ref": "#/$defs/dockerfile"},
-        "context": {"$ref": "#/$defs/context"}
+        "context": {"$ref": "#/$defs/context"},
+        "image": {"$ref": "#/$defs/image"}
       }
     },
     "tlsServerRole": {
       "type": "object",
+      "not": {"$ref": "#/$defs/imageOrBuild"},
       "required": ["port"],
       "additionalProperties": false,
       "properties": {
         "dockerfile": {"$ref": "#/$defs/dockerfile"},
         "context": {"$ref": "#/$defs/context"},
+        "image": {"$ref": "#/$defs/image"},
         "port": {"$ref": "#/$defs/serverRole/properties/port"},
         "require-group": {"$ref": "#/$defs/requireGroup"},
         "startup-timeout": {"$ref": "#/$defs/startupTimeout"},
@@ -123,12 +147,42 @@
         "max-handshake-ms": {"$ref": "#/$defs/tlsServerRole/properties/max-handshake-ms"}
       }
     },
-    "tlsClientRole": {
+    "upstream": {
       "type": "object",
+      "required": ["port"],
       "additionalProperties": false,
       "properties": {
         "dockerfile": {"$ref": "#/$defs/dockerfile"},
         "context": {"$ref": "#/$defs/context"},
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "description": "Port the application listens on inside its container."
+        },
+        "startup-timeout": {"$ref": "#/$defs/startupTimeout"},
+        "host": {
+          "description": "Name the proxy uses to reach the application (its network alias). Default: app.",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$",
+          "default": "app"
+        },
+        "path": {
+          "description": "HTTP path requested through the proxy. Default: /.",
+          "type": "string",
+          "pattern": "^/[A-Za-z0-9._~!$&'()*+,;=:@%/?-]{0,199}$",
+          "default": "/"
+        }
+      }
+    },
+    "tlsClientRole": {
+      "type": "object",
+      "not": {"$ref": "#/$defs/imageOrBuild"},
+      "additionalProperties": false,
+      "properties": {
+        "dockerfile": {"$ref": "#/$defs/dockerfile"},
+        "context": {"$ref": "#/$defs/context"},
+        "image": {"$ref": "#/$defs/image"},
         "require-group": {"$ref": "#/$defs/requireGroup"}
       }
     }

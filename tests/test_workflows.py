@@ -34,6 +34,14 @@ class PinnedActionsTest(unittest.TestCase):
     def test_workflows_default_to_read_only_tokens(self):
         for path in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
             text = path.read_text()
+            if re.search(r"(?m)^on:\n  workflow_call:\n(?!  \S)", text) and \
+                    not re.search(r"(?m)^  (push|pull_request\w*|schedule|workflow_dispatch|release):", text):
+                # Called only by other workflows: it inherits the caller's
+                # token, and a permissions block asking for more than the
+                # caller grants would fail the caller's workflow.
+                with self.subTest(file=path.name):
+                    self.assertNotRegex(text, r"(?m)^permissions:")
+                continue
             with self.subTest(file=path.name):
                 self.assertRegex(text, r"(?m)^permissions:", "no top-level permissions block")
                 self.assertNotRegex(text, r"(?m)^permissions:\s*write-all")
