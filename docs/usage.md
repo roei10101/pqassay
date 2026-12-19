@@ -49,8 +49,10 @@ such as a JVM or one that loads data first. The checks themselves start only
 once the port accepts connections, so a higher value costs nothing when the
 server is quick.
 `upstream` (needs `server`) is the application behind a TLS-terminating
-reverse proxy; the server role then builds the proxy, and the check
-`server.proxy-forwarding` sends a request through it; see
+reverse proxy; the server role then builds the proxy, the check
+`server.proxy-forwarding` sends a request through it, and
+`server.proxy-upstream-group` reads which groups the proxy offers the
+application; see
 [Behind a reverse proxy](checks.md#behind-a-reverse-proxy-optional).
 `starttls` (TLS server role only) is for servers that do not speak TLS from
 the first byte but upgrade inside their own protocol; see
@@ -156,8 +158,9 @@ on the command line). It knows the key exchange settings of nginx
 (`SSLOpenSSLConfCmd Curves|Groups`), HAProxy (`ssl-default-bind-curves`,
 `curves` on a `bind` line), `openssl.cnf` (`Groups =`), Caddy (`curves`),
 Envoy (`ecdh_curves`), Traefik and Go (`curvePreferences`,
-`CurvePreferences`, `MaxVersion` below TLS 1.3), Node (`ecdhCurve`), Python (`set_ecdh_curve`,
-`set_groups`, `maximum_version` below TLS 1.3), Java (`jdk.tls.namedGroups`), Erlang/Elixir
+`CurvePreferences`, `MaxVersion` below TLS 1.3), Node (`ecdhCurve`), Python
+(`set_ecdh_curve`, `set_groups`, `maximum_version` below TLS 1.3), Perl
+(`SSL_ecdh_curve`), Java (`jdk.tls.namedGroups`), Erlang/Elixir
 (`supported_groups`), OpenSSL group lists in C (`#define ...GROUPS`,
 `SSL_CTX_set1_groups_list`) and a TLS 1.2 maximum in C
 (`SSL_CTX_set_max_proto_version`), and OpenSSH (`KexAlgorithms`, `-o
@@ -447,8 +450,11 @@ not cover. See [docs/compliance.md](compliance.md).
 With `sign: "true"` (and `id-token: write`, `attestations: write`) the
 action also signs the pack with a GitHub artifact attestation and adds
 `attestation.sigstore.json`; `python3 checks/attestation.py verify <pack>`
-checks it, offline if needed. See [docs/signed-evidence.md](signed-evidence.md)
-for what a signature does and does not prove.
+checks it, offline if needed. For the strongest signature, call the
+reusable workflow `roei10101/pqassay/.github/workflows/pqassay.yml` instead
+of the action, so that pqassay's workflow, not yours, is the signer. See
+[docs/signed-evidence.md](signed-evidence.md) for both, and for what a
+signature does and does not prove.
 
 ### Code scanning (SARIF)
 

@@ -240,6 +240,16 @@ NGINX = _openssl_value_line(re.compile(
 NGINX_CONF_COMMAND = _openssl_value_line(re.compile(
     r'^(?P<pre>\s*ssl_conf_command\s+(?:Groups|Curves)\s+)(?P<q>"?)(?P<v>[^";\s][^";]*?)'
     r'(?P=q)(?P<post>\s*;.*)$'), "nginx: " + EXPLAIN_OPENSSL, quote_always=True)
+# Perl IO::Socket::SSL: SSL_ecdh_curve takes one curve name or, with a ":",
+# an OpenSSL group list (SSL_CTX_set1_groups_list). The fixed value always
+# has a ":", so it takes the list path.
+PERL_ECDH_CURVE = _openssl_value_line(re.compile(
+    r"""^(?P<pre>.*\bSSL_ecdh_curve['"]?\s*=>\s*)(?P<q>['"])(?P<v>[^'"\s][^'"]*?)(?P=q)"""
+    r"(?P<post>.*)$"),
+    "Perl IO::Socket::SSL: " + EXPLAIN_OPENSSL + " Removing SSL_ecdh_curve also works: "
+    "OpenSSL 3.5's defaults include the hybrid group.")
+
+
 NGINX_PROTOCOLS_RE = re.compile(
     r"^(?P<pre>\s*ssl_protocols\s+)(?P<v>[^;]*?)(?P<post>\s*;.*)$")
 
@@ -304,7 +314,11 @@ def _haproxy(lines: list[str], i: int, path: Path,
     fixed = fix_openssl_groups(m.group("v"), spaced=False, prefer=prefer, flat=flat)
     if fixed is None:
         return None
-    return i, i, [f"{m.group('pre')}{fixed}{m.group('post')}"], "HAProxy: " + EXPLAIN_OPENSSL
+    explanation = EXPLAIN_OPENSSL
+    if re.match(r"\s*(?:ssl-default-server-curves|server|default-server)\s", line):
+        # Settings for HAProxy's connections to its backend servers.
+        explanation = explanation.replace("for clients without", "for backend servers without")
+    return i, i, [f"{m.group('pre')}{fixed}{m.group('post')}"], "HAProxy: " + explanation
 
 
 def _openssl_cnf(lines: list[str], i: int, path: Path,
@@ -583,6 +597,7 @@ TLS_TEMPLATES: dict[str, Template] = {
     "openssl-source-group-list": _source_list,
     "python-set-ecdh-curve": _python_set_ecdh_curve,
     "python-max-version": _python_max_version,
+    "perl-ssl-ecdh-curve": PERL_ECDH_CURVE,
     "openssl-max-proto-version": _openssl_max_proto_version,
     "nginx-ssl-protocols": _nginx_ssl_protocols,
     "caddy-curves": _caddy,
@@ -598,7 +613,8 @@ SSH_TEMPLATES: dict[str, Template] = {"openssh-kexalgorithms": _ssh_kex}
 # first (see fix_openssl_groups).
 OPENSSL_LIST_TEMPLATES = {"nginx-ssl-ecdh-curve", "nginx-ssl-conf-command",
                           "apache-sslopensslconfcmd", "haproxy-curves", "openssl-cnf-groups",
-                          "openssl-source-group-list", "python-set-ecdh-curve"}
+                          "openssl-source-group-list", "python-set-ecdh-curve",
+                          "perl-ssl-ecdh-curve"}
 
 
 # --------------------------------------------------------------------------
