@@ -87,6 +87,13 @@ The same with HAProxy 3.2 LTS (`haproxy:3.2-trixie`, OpenSSL 3.5) as the proxy:
 | `haproxy-proxy-good` | none: OpenSSL 3.5 defaults offer `X25519MLKEM768` to the server | all pass |
 | `haproxy-proxy-broken-upstream-curves` | `ssl-default-server-curves X25519:P-256` | every check of the proxy itself passes; proxy forwarding fails with 503 Service Unavailable, and the upstream group check warns |
 
+And with Envoy 1.40 (`envoyproxy/envoy:v1.40.2`, BoringSSL):
+
+| Example | Cluster's `UpstreamTlsContext` | Expected |
+| --- | --- | --- |
+| `envoy-proxy-good` | `tls_maximum_protocol_version: TLSv1_3`; default `ecdh_curves` | all pass |
+| `envoy-proxy-broken-default-upstream` | no `tls_params`: upstream connections allow TLS 1.2 at most by default | every check of the proxy itself passes; proxy forwarding fails with 503, and the upstream group check warns that the proxy offered at most TLS 1.2 |
+
 PostgreSQL 18 (official `postgres:18` image, Debian trixie, OpenSSL 3.5),
 reached over STARTTLS (`starttls: postgres`):
 
@@ -184,6 +191,7 @@ the migration goes wrong in that stack (summary per stack in
 | `php-apache-good` | PHP 8.5 with mod_php on Apache httpd 2.4 (`php:8.5-apache-trixie`, system OpenSSL 3.5), no `SSLOpenSSLConfCmd Curves` line | all pass |
 | `php-apache-broken-bookworm` | the same PHP service on the `php:8.5-apache-bookworm` tag (Debian 12, OpenSSL 3.0): code, PHP version and Apache configuration are unchanged | interop and downgrade fail |
 | `php-apache-broken-curves` | the trixie image with a pre-PQC hardening line, `SSLOpenSSLConfCmd Curves X25519:prime256v1:secp384r1` | interop and downgrade fail |
+| `php-apache-broken-tls12` | PHP 8.5 on Apache (trixie, OpenSSL 3.5, default groups) with `SSLProtocol -all +TLSv1.2` | interop and downgrade fail (post-quantum key exchange needs TLS 1.3) |
 | `php-client-good` | PHP 8.5 `stream_socket_client("tls://...")` on the trixie image (OpenSSL 3.5.10) | all pass |
 | `php-client-broken-bookworm` | the same PHP client on `php:8.5-cli-bookworm` (OpenSSL 3.0.22, no post-quantum groups) | interop and downgrade fail |
 | `ruby-puma-good` | Ruby 4.0 Rack app on Puma 8.2 terminating TLS itself (`ruby:4.0-trixie`/`4.0-slim-trixie`, OpenSSL 3.5); Puma has no group setting, so OpenSSL's defaults apply | all pass |
