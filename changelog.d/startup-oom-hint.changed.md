@@ -1,3 +1,3 @@
-When the application container is killed for running out of memory during
-start-up, the error now says so and names the 512 MB limit (files written
-to `/tmp` count against it), instead of only "exited during start-up".
+The out-of-memory start-up hint now also says that files written to `/tmp`
+count against the application's 512 MB memory limit (`/tmp` is a
+memory-backed tmpfs).

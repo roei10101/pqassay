@@ -1,0 +1,11 @@
+cabal-version: 3.0
+name:          pqassay-example
+version:       0.1.0
+build-type:    Simple
+
+executable server
+  main-is:          Main.hs
+  other-modules:    TlsGroups
+  build-depends:    base, bytestring, network >=3.2 && <3.3, tls ==2.7.0
+  default-language: GHC2021
+  ghc-options:      -O1 -threaded -Wall

@@ -105,7 +105,18 @@ class ParseServerTraceTest(unittest.TestCase):
     def test_hybrid_after_hello_retry_request_is_one_handshake(self):
         self.assertEqual(self.parse("s_server-3.5-hybrid-after-hrr.txt"),
                          [{"group": "X25519MLKEM768", "tls13": True, "completed": True,
-                           "offered": ["X25519", "X25519MLKEM768"]}])
+                           "offered": ["X25519", "X25519MLKEM768"],
+                           "hello_retry_request": True}])
+
+    def test_hello_retry_request_reaches_the_client_probe(self):
+        p = pqassay.Probe(peer="reference", peer_args=[], role="client")
+        pqassay.fill_client_probe(
+            p, (FIXTURES / "s_server-3.5-hybrid-after-hrr.txt").read_text(), 0, "")
+        self.assertTrue(p.hello_retry_request)
+        p = pqassay.Probe(peer="legacy", peer_args=[], role="client")
+        pqassay.fill_client_probe(
+            p, (FIXTURES / "s_server-3.0-classic-ok.txt").read_text(), 0, "")
+        self.assertFalse(p.hello_retry_request)
 
     def test_classical_on_3_0(self):
         self.assertEqual(self.parse("s_server-3.0-classic-ok.txt"),
@@ -165,6 +176,19 @@ class ParseServerTraceTest(unittest.TestCase):
         self.assertIn("does not offer X25519MLKEM768", check.summary)
         p.offered_groups = ["X25519", "X25519MLKEM768"]
         self.assertIn("both sides support", pqassay.check_client_downgrade(p).summary)
+        self.assertIn("lists a classical group before",
+                      pqassay.check_client_downgrade(p).details)
+
+    def test_client_downgrade_names_a_classical_key_share(self):
+        # Hybrid first in supported_groups, classical result without a
+        # HelloRetryRequest: the first ClientHello had only a classical share.
+        p = pqassay.Probe(peer="reference", peer_args=[], role="client", handshake_ok=True,
+                           protocol="TLSv1.3", group="X25519", app_exit=0,
+                           offered_groups=["X25519MLKEM768", "X25519", "secp256r1"])
+        check = pqassay.check_client_downgrade(p)
+        self.assertEqual(check.status, "fail")
+        self.assertIn("key share only for a classical group", check.details)
+        self.assertNotIn("lists a classical group before", check.details)
 
     def test_exit_code_alone_is_not_trusted(self):
         p = pqassay.Probe(peer="legacy", peer_args=[], role="client")
@@ -594,17 +618,17 @@ class WaitUntilReadyTest(unittest.TestCase):
     def test_exit_during_start_up_names_an_out_of_memory_kill(self):
         import subprocess
         from unittest import mock
-        for state, want in (("false true", "because it ran out of memory (limit 512 MB; "
-                                           "files written to /tmp count against it):\n"),
-                            ("false false", "exited during start-up:\n")):
+        oom = ("Hint: the container was killed, most likely for running out of memory: "
+               "pqassay limits the application to 512 MB, and files written to /tmp")
+        for state, killed in (("false 137 true", True), ("false 1 false", False)):
             def fake_docker(*args, **kwargs):
                 out = state + "\n" if args[0] == "inspect" else "InnoDB initialization"
                 return subprocess.CompletedProcess(args, 0, out, "")
-            with mock.patch.object(pqassay, "docker", fake_docker), \
+            with self.subTest(state=state), mock.patch.object(pqassay, "docker", fake_docker), \
                     self.assertRaises(pqassay.InfraError) as ctx:
                 pqassay.wait_until_ready("net", "probe", "app", "app", 3306, 5)
-            self.assertIn(want, str(ctx.exception))
-            self.assertTrue(str(ctx.exception).endswith("InnoDB initialization"))
+            self.assertIn("InnoDB initialization", str(ctx.exception))
+            self.assertEqual(oom in str(ctx.exception), killed)
         self.assertIn("512m", pqassay._hardened_run_args())
 
     def test_deadline_still_ends_the_wait(self):
@@ -804,6 +828,14 @@ class CompareBaseTest(unittest.TestCase):
         base = self.result(keyshare_preference="pass")
         cmp = pqassay.compare_results(head, base)
         self.assertEqual(cmp["changes"]["server.keyshare-preference"]["change"], "unchanged")
+
+    def test_footer_states_what_certificates_are_checked(self):
+        footer = pqassay.render_markdown(self.result(interop="pass"))
+        self.assertIn("the chain the server sends to a client without ML-DSA is checked",
+                      footer)
+        self.assertIn("ML-DSA certificate chains and client certificates are not validated",
+                      footer)
+        self.assertNotIn("not certificate chains", footer)
 
     def test_base_error_disables_comparison(self):
         head = self.result(interop="pass")
@@ -1182,6 +1214,105 @@ class ConfigSchemaTest(unittest.TestCase):
             self.assertNotEqual(self.validate(data, self.schema), [], data)
 
 
+class PrebuiltImageTest(unittest.TestCase):
+    """pqassay.yml "image": test a prebuilt image instead of building one."""
+
+    def load(self, text):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "pqassay.yml"
+            path.write_text(text)
+            return pqassay.load_config(path)
+
+    def test_image_replaces_the_build(self):
+        cfg = self.load("version: 0\nserver:\n  image: registry.example.com:5000/app:pr-42\n"
+                        "  port: 8443\nclient:\n  image: app@sha256:" + "a" * 64 + "\n")
+        self.assertEqual(cfg.server.image, "registry.example.com:5000/app:pr-42")
+        self.assertIsNone(cfg.server.context)
+        self.assertIsNone(cfg.server.dockerfile)
+        self.assertEqual(cfg.client.image, "app@sha256:" + "a" * 64)
+
+    def test_image_and_a_build_are_exclusive(self):
+        for extra in ("  dockerfile: Dockerfile\n", "  context: .\n"):
+            with self.assertRaisesRegex(pqassay.ConfigError, "either 'image'"):
+                self.load("version: 0\nserver:\n  image: app:1\n  port: 1\n" + extra)
+
+    def test_image_must_be_a_reference(self):
+        for bad in ("--privileged", "app:1 --rm", "", "app;id"):
+            with self.assertRaisesRegex(pqassay.ConfigError, "not a Docker image reference"):
+                self.load(f"version: 0\nserver:\n  image: '{bad}'\n  port: 1\n")
+
+    def test_schema_agrees(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import schema_check
+        schema = json.loads((ROOT / "schema" / "pqassay.schema.json").read_text())
+        ok = {"version": 0, "server": {"image": "app:1", "port": 1}, "kat": {"image": "k:2"}}
+        self.assertEqual(schema_check.validate(ok, schema), [])
+        for bad in ({"version": 0, "server": {"image": "app:1", "dockerfile": "D", "port": 1}},
+                    {"version": 0, "client": {"image": "app:1", "context": "."}},
+                    {"version": 0, "client": {"image": "-x"}}):
+            self.assertNotEqual(schema_check.validate(bad, schema), [], bad)
+
+    def fake_docker(self, local, pull_ok=True):
+        import subprocess
+        calls = []
+
+        def docker(*args, **kwargs):
+            calls.append(args)
+            if args[:2] == ("image", "inspect"):
+                code = 0 if local or ("pull",) in [c[:1] for c in calls] else 1
+                return subprocess.CompletedProcess(args, code, "sha256:" + "b" * 64, "")
+            if args[0] == "pull":
+                return subprocess.CompletedProcess(args, 0 if pull_ok else 1, "",
+                                                   "" if pull_ok else "not found")
+            return subprocess.CompletedProcess(args, 0, "", "")
+        return docker, calls
+
+    def test_a_local_image_is_tagged_not_pulled(self):
+        from unittest import mock
+        docker, calls = self.fake_docker(local=True)
+        with mock.patch.object(pqassay, "docker", docker):
+            pqassay.use_prebuilt_image("pqassay/app-under-test:server-x", "app:1", True)
+        self.assertNotIn("pull", [c[0] for c in calls])
+        self.assertIn(("tag", "app:1", "pqassay/app-under-test:server-x"), calls)
+
+    def test_a_missing_image_is_pulled(self):
+        from unittest import mock
+        docker, calls = self.fake_docker(local=False)
+        with mock.patch.object(pqassay, "docker", docker):
+            pqassay.use_prebuilt_image("t", "ghcr.io/o/app:1", True)
+        self.assertIn(("pull", "--quiet", "ghcr.io/o/app:1"), calls)
+
+    def test_a_missing_image_that_cannot_be_pulled_is_an_error(self):
+        from unittest import mock
+        docker, _ = self.fake_docker(local=False, pull_ok=False)
+        with mock.patch.object(pqassay, "docker", docker):
+            with self.assertRaisesRegex(pqassay.InfraError, "could not be pulled: not found"):
+                pqassay.use_prebuilt_image("t", "app:1", True)
+        docker, calls = self.fake_docker(local=False)
+        with mock.patch.object(pqassay, "docker", docker):
+            with self.assertRaisesRegex(pqassay.InfraError, "pulling is turned off"):
+                pqassay.use_prebuilt_image("t", "app:1", False)
+        self.assertNotIn("pull", [c[0] for c in calls])
+
+    def test_compare_base_is_refused(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "pqassay.yml").write_text("version: 0\nserver:\n  image: app:1\n"
+                                                 "  port: 1\n")
+            out = Path(d) / "r.json"
+            cwd = os.getcwd()
+            os.chdir(d)
+            try:
+                code = pqassay.main(["--config", "pqassay.yml", "--source", d,
+                                     "--compare-base", "--json-out", str(out)])
+            finally:
+                os.chdir(cwd)
+            self.assertEqual(code, 2)
+            self.assertIn("compare-base builds the base revision",
+                          json.loads(out.read_text())["error"])
+
+
 class ConfigErrorMessageTest(unittest.TestCase):
     def load(self, text):
         import tempfile
@@ -1208,7 +1339,7 @@ class ConfigErrorMessageTest(unittest.TestCase):
     def test_suggests_the_closest_section_key(self):
         msg = self.load("version: 0\nserver:\n  prot: 4433\n")
         self.assertIn("unknown keys in 'server': 'prot' (did you mean 'port'?)", msg)
-        self.assertIn("Allowed: context, dockerfile, max-handshake-bytes", msg)
+        self.assertIn("Allowed: context, dockerfile, image, max-handshake-bytes", msg)
 
     def test_client_has_no_port(self):
         msg = self.load("version: 0\nclient:\n  port: 4433\n")
@@ -1365,8 +1496,13 @@ class PolicyGroupTest(unittest.TestCase):
             self.assertEqual(cfg.client.require_group, self.REQ)
             self.assertEqual(cfg.server.require_group_source, "profile: cnsa2")
             self.assertEqual(cfg.client.require_group_source, "require-group")
+            self.assertEqual(cfg.server.require_cipher_suite, "TLS_AES_256_GCM_SHA384")
             path.write_text("version: 0\nprofile: cnsa2\nendpoint:\n  host: example.com\n")
-            self.assertEqual(pqassay.load_config(path).endpoint.require_group, "MLKEM1024")
+            endpoint = pqassay.load_config(path).endpoint
+            self.assertEqual(endpoint.require_group, "MLKEM1024")
+            self.assertEqual(endpoint.require_cipher_suite, "TLS_AES_256_GCM_SHA384")
+            path.write_text("version: 0\nserver:\n  port: 1\n")
+            self.assertIsNone(pqassay.load_config(path).server.require_cipher_suite)
             for text, message in (
                     ("version: 0\nprofile: cnsa2\nserver:\n  port: 1\n"
                      "  require-group: X25519MLKEM768\n", "requires ML-KEM-1024"),
@@ -1377,6 +1513,27 @@ class PolicyGroupTest(unittest.TestCase):
                 with self.assertRaises(pqassay.ConfigError) as ctx:
                     pqassay.load_config(path)
                 self.assertIn(message, str(ctx.exception))
+
+    def test_cipher_suite(self):
+        required = "TLS_AES_256_GCM_SHA384"
+        # The required suite comes last: only a server that imposes its own
+        # order selects it.
+        self.assertEqual(pqassay.cipher_offer(required),
+                         "TLS_AES_128_GCM_SHA256:TLS_CHACHA20_POLY1305_SHA256:"
+                         "TLS_AES_256_GCM_SHA384")
+        good = ok_probe("MLKEM1024")
+        good.cipher = required
+        check = pqassay.check_cipher_suite(required, good)
+        self.assertEqual((check.id, check.status), ("server.cipher-suite", "pass"))
+        self.assertIn("although the client preferred TLS_AES_128_GCM_SHA256", check.summary)
+        client_order = ok_probe("MLKEM1024")
+        client_order.cipher = "TLS_AES_128_GCM_SHA256"
+        check = pqassay.check_cipher_suite(required, client_order)
+        self.assertEqual(check.status, "fail")
+        self.assertIn("follows the client's order", check.summary)
+        self.assertIn("ssl_prefer_server_ciphers on;", check.details)
+        self.assertIn("section 7.1", check.details)
+        self.assertEqual(pqassay.check_cipher_suite(required, failed_probe()).status, "fail")
 
     def test_policy_offer(self):
         self.assertEqual(pqassay.policy_offer(self.REQ),
@@ -1428,6 +1585,38 @@ class PolicyGroupTest(unittest.TestCase):
         check = pqassay.check_peer(profile, probe, self.REQ)
         self.assertEqual(check.status, "pass")
         self.assertIn("the group the policy requires", check.summary)
+
+
+SERVER_PEER_PROFILES_BY_ID = {prof.id: prof for prof in pqassay.SERVER_PEER_PROFILES}
+
+
+class HelloRetryRequestNamingTest(unittest.TestCase):
+    """A result reached only after a HelloRetryRequest says so."""
+
+    def hrr_probe(self, role):
+        p = ok_probe("X25519MLKEM768", role=role, app_exit=0 if role == "client" else None)
+        p.hello_retry_request = True
+        return p
+
+    def test_client_interop_and_downgrade_name_the_extra_round_trip(self):
+        for check_fn in (pqassay.check_client_interop, pqassay.check_client_downgrade):
+            check = check_fn(self.hrr_probe("client"))
+            self.assertEqual(check.status, "pass")
+            self.assertIn("after a HelloRetryRequest (one extra round trip)", check.summary)
+            self.assertIn("RFC 8446, section 4.1.4", check.details)
+            plain = check_fn(ok_probe("X25519MLKEM768", role="client", app_exit=0))
+            self.assertNotIn("HelloRetryRequest", plain.summary)
+            self.assertEqual(plain.details, "")
+
+    def test_peer_matrix_names_the_extra_round_trip_per_role(self):
+        server = pqassay.check_peer(SERVER_PEER_PROFILES_BY_ID["go-default"],
+                                    self.hrr_probe("server"))
+        client = pqassay.check_peer(CLIENT_PROFILES["go-default"], self.hrr_probe("client"))
+        for check in (server, client):
+            self.assertEqual(check.status, "pass")
+            self.assertIn("after a HelloRetryRequest (one extra round trip)", check.summary)
+        self.assertIn("first group tuple", server.details)
+        self.assertIn("first ClientHello", client.details)
 
 
 class HybridShareValidationTest(unittest.TestCase):
@@ -1635,7 +1824,8 @@ class RunDeadlineTest(unittest.TestCase):
             # A docker CLI whose builds hang and whose clean-up calls are logged.
             fake = tmp / "docker"
             fake.write_text('#!/bin/sh\necho "$@" >> "$(dirname "$0")/calls"\n'
-                            'case "$1" in rm|network) exit 0 ;; esac\nexec sleep 30\n')
+                            'case "$1" in rm|network) exit 0 ;; version) echo 29.0; exit 0 ;; esac\n'
+                            'exec sleep 30\n')
             fake.chmod(0o755)
             env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}")
             env.pop("GITHUB_STEP_SUMMARY", None)
@@ -1651,6 +1841,81 @@ class RunDeadlineTest(unittest.TestCase):
             self.assertEqual(result["overall"], "error")
             self.assertIn("did not finish within 0.02 minutes", result["error"])
             self.assertIn("did not finish", proc.stdout)
+
+
+class StartupHintsTest(unittest.TestCase):
+    # Last lines of the official nginx:1.29 image under pqassay's docker run
+    # flags (recorded 2026-12-17): first with the read-only root file
+    # system, then with only the capabilities dropped.
+    NGINX_READ_ONLY = ('nginx: [emerg] mkdir() "/var/cache/nginx/client_temp" failed '
+                       '(30: Read-only file system)')
+    NGINX_NO_CAPS = ('nginx: [emerg] chown("/var/cache/nginx/client_temp", 101) failed '
+                     '(1: Operation not permitted)')
+
+    def test_read_only_root(self):
+        hints = pqassay.startup_hints(self.NGINX_READ_ONLY, "1", False)
+        self.assertEqual(len(hints), 1)
+        self.assertIn("only /tmp is writable", hints[0])
+
+    def test_dropped_capabilities(self):
+        hints = pqassay.startup_hints(self.NGINX_NO_CAPS, "1", False)
+        self.assertEqual(len(hints), 1)
+        self.assertIn("capability dropped", hints[0])
+
+    def test_out_of_memory(self):
+        self.assertIn("512 MB", pqassay.startup_hints("", "137", True)[0])
+        self.assertIn("512 MB", pqassay.startup_hints("", "137", False)[0])
+
+    def test_wait_until_ready_reports_exit_code_and_hint(self):
+        import subprocess
+        from unittest import mock
+
+        def fake_docker(*args, **kwargs):
+            if args[0] == "inspect":
+                return subprocess.CompletedProcess(args, 0, "false 1 false\n", "")
+            return subprocess.CompletedProcess(args, 0, "", self.NGINX_READ_ONLY + "\n")
+        with mock.patch.object(pqassay, "docker", fake_docker):
+            with self.assertRaises(pqassay.InfraError) as ctx:
+                pqassay.wait_until_ready("net", "img", "app", "host", 8443, 5)
+        text = str(ctx.exception)
+        self.assertIn("exited during start-up (exit code 1)", text)
+        self.assertIn("Read-only file system", text)
+        self.assertIn("Hint: the root file system is read-only", text)
+
+    def test_an_ordinary_crash_gets_no_hint(self):
+        self.assertEqual(pqassay.startup_hints("panic: config file not found", "2", False), [])
+
+
+class DockerPreflightTest(unittest.TestCase):
+    def run_with(self, outcome):
+        import subprocess
+        from unittest import mock
+
+        def fake_run(cmd, **kwargs):
+            if isinstance(outcome, Exception):
+                raise outcome
+            return subprocess.CompletedProcess(cmd, outcome[0], outcome[1], outcome[2])
+        with mock.patch.object(pqassay.subprocess, "run", fake_run):
+            pqassay.check_docker()
+
+    def test_a_running_daemon_passes(self):
+        self.run_with((0, "29.0.1\n", ""))
+
+    def test_no_cli(self):
+        with self.assertRaisesRegex(pqassay.InfraError, "Docker is not installed"):
+            self.run_with(FileNotFoundError("docker"))
+
+    def test_daemon_not_running(self):
+        stderr = ("Client: Docker Engine\nCannot connect to the Docker daemon at "
+                  "unix:///var/run/docker.sock. Is the docker daemon running?\n")
+        with self.assertRaisesRegex(pqassay.InfraError,
+                                    "cannot reach the Docker daemon.*Is the docker daemon running"):
+            self.run_with((1, "", stderr))
+
+    def test_daemon_hangs(self):
+        import subprocess
+        with self.assertRaisesRegex(pqassay.InfraError, "did not answer"):
+            self.run_with(subprocess.TimeoutExpired("docker", 30))
 
 
 class ToolVersionTest(unittest.TestCase):
@@ -1873,6 +2138,28 @@ class ProxyForwardingTest(unittest.TestCase):
         self.assertEqual((up.host, up.path, up.role.startup_timeout),
                          ("backend", "/healthz?full=1", 90))
 
+    def test_separate_builds_tag_the_upstream_too(self):
+        # A proposed fix (and compare-base) builds the whole configuration
+        # again under its own tags; with an upstream that used to raise
+        # KeyError: 'upstream' before any check ran.
+        from unittest import mock
+        cfg = self.config(self.server + "upstream:\n  port: 9443\n")
+        built = []
+
+        class Stop(Exception):
+            pass
+
+        def fake_side_by_side(tasks):
+            built.extend(task[1] for task in tasks)
+            raise Stop
+        tags = pqassay.app_image_tags("fix-1", "t")
+        self.assertEqual(set(tags), set(pqassay.APP_IMAGE_ROLES))
+        with mock.patch.object(pqassay, "_run_side_by_side", fake_side_by_side), \
+                self.assertRaises(Stop):
+            pqassay.run_checks(cfg, "ref", "legacy", tags, build=True, ensure_peers=False)
+        self.assertEqual(built, ["pqassay/app-under-test:fix-1-server-t",
+                                 "pqassay/app-under-test:fix-1-upstream-t"])
+
     def test_config_errors(self):
         self.assertIn("needs a 'server:' section",
                       self.error("version: 0\nkat:\n  context: .\nupstream:\n  port: 9443\n"))
@@ -1939,11 +2226,78 @@ class ProxyForwardingTest(unittest.TestCase):
         self.assertEqual(c.status, "fail")
         self.assertIn("server.interop", c.details)
 
+    def test_haproxy_log_lines_are_about_the_backend_only(self):
+        # Real HAProxy 3.2.28 output (examples/haproxy-proxy-broken-upstream-
+        # curves, with and without "check" on the server line). The client-side
+        # handshake failures from pqassay's own probes must not be quoted.
+        log = pqassay.upstream_log_lines(
+            (FIXTURES / "haproxy-3.2-upstream-curves.txt").read_text(), limit=10)
+        self.assertEqual(log, [
+            'Server app/app is DOWN, reason: Layer6 invalid response, info: "SSL handshake '
+            'failure", check duration: 0ms. 0 active and 0 backup servers left. 0 sessions '
+            'active, 0 requeued, 0 remaining in queue.',
+            "backend 'app' has no server available!",
+            "backend app has no server available!",
+            '172.22.0.4:46448 [18/Dec/2026:19:15:18.561] https~ app/<NOSRV> 0/-1/-1/-1/0 503 '
+            '217 - - SC-- 1/1/0/0/0 0/0 "GET / HTTP/1.1"',
+            '172.22.0.4:39654 [18/Dec/2026:19:14:56.621] https~ app/app 0/0/-1/-1/3010 503 '
+            '217 - - SC-- 1/1/0/0/3 0/0 "GET / HTTP/1.1"'])
+        self.assertEqual(pqassay.upstream_log_lines(
+            '1.2.3.4:1 [18/Dec/2026:19:14:57.001] https~ app/app 0/0/1/2/3 200 512 - - ---- '
+            '1/1/0/0/0 0/0 "GET / HTTP/1.1"\n'
+            "2026/12/17 [info] SSL_do_handshake() failed while SSL handshaking, client: 1.2.3.4"),
+            [])
+
     def test_upstream_log_lines_keep_the_last_few(self):
         lines = [f"[error] {i} connect() failed while connecting to upstream" for i in range(5)]
         self.assertEqual(pqassay.upstream_log_lines("\n".join(lines)), lines[-3:])
         self.assertEqual(pqassay.upstream_log_lines("nothing relevant"), [])
         self.assertTrue(pqassay.upstream_log_lines("upstream " + "x" * 1000)[0].endswith(" ..."))
+
+
+class ProxyUpstreamGroupTest(unittest.TestCase):
+    """server.proxy-upstream-group, from s_server traces recorded behind nginx
+    (examples/proxy-*): what the proxy offers the application."""
+
+    upstream = ProxyForwardingTest.upstream
+    config = ProxyForwardingTest.config
+    server = ProxyForwardingTest.server
+
+    def check(self, fixture, strict=False):
+        trace = (FIXTURES / fixture).read_text() if fixture else ""
+        return pqassay.check_proxy_upstream_group(trace, self.upstream(), strict)
+
+    def test_hybrid_upstream_passes(self):
+        c = self.check("s_server-3.5-proxy-upstream-hybrid.txt")
+        self.assertEqual((c.id, c.status), ("server.proxy-upstream-group", "pass"))
+        self.assertIn("offered X25519MLKEM768", c.summary)
+        self.assertIn("agreed on X25519MLKEM768", c.summary)
+        self.assertEqual(c.probe["offered_groups"][:2], ["X25519MLKEM768", "X25519"])
+        self.assertEqual(c.probe["role"], "client")
+
+    def test_classical_upstream_warns_and_fails_when_strict(self):
+        c = self.check("s_server-3.5-proxy-upstream-classical.txt")
+        self.assertEqual(c.status, "warn")
+        self.assertIn("only classical groups", c.summary)
+        self.assertIn("X25519 and secp256r1", c.summary)
+        self.assertEqual(c.probe["group"], "X25519")
+        self.assertEqual(self.check("s_server-3.5-proxy-upstream-classical.txt",
+                                    strict=True).status, "fail")
+
+    def test_plain_http_upstream_is_named(self):
+        c = self.check("s_server-3.5-proxy-upstream-plain-http.txt")
+        self.assertEqual(c.status, "warn")
+        self.assertIn("plain HTTP", c.summary)
+        self.assertTrue(c.probe["errors"])
+        self.assertEqual(self.check("s_server-3.5-proxy-upstream-plain-http.txt",
+                                    strict=True).status, "fail")
+
+    def test_no_connection_is_a_warning_even_when_strict(self):
+        # Nothing to judge: the proxy never connected upstream.
+        for strict in (False, True):
+            c = self.check(None, strict)
+            self.assertEqual(c.status, "warn")
+            self.assertIn("did not open a connection", c.summary)
 
 
 class HandshakeSizeComparisonTest(unittest.TestCase):

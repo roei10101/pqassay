@@ -281,6 +281,7 @@ MAX_STARTUP_TIMEOUT_S = 600
 # never to decide pass/fail.
 CONFIG_HINT_PATTERNS = [
     r"set1_groups", r"set1_curves", r"set_groups", r"Groups\s*=",
+    r"supportedGroupsTLS13\s*=",
     r"Curves\s*=", r"-groups\b", r"-curves\b", r"ssl_ecdh_curve",
     r"ssl_conf_command\s+Groups", r"[Cc]urvePreferences", r"ecdh_curve", r"ecdhCurve",
     r"SSLOpenSSLConfCmd\s+(Groups|Curves)", r"SSL_OP_CIPHER_SERVER_PREFERENCE",
@@ -298,7 +299,7 @@ HINT_FILE_NAMES = {"Dockerfile", "sshd_config", "ssh_config", "Caddyfile"}
 HINT_FILE_SUFFIXES = {
     ".c", ".h", ".cc", ".cpp", ".hpp", ".go", ".rs", ".py", ".java", ".kt",
     ".js", ".mjs", ".cjs", ".ts", ".rb", ".php", ".cs", ".ex", ".exs", ".erl",
-    ".pl", ".pm",
+    ".pl", ".pm", ".hs",
     ".conf", ".cnf", ".cfg", ".ini",
     ".yml", ".yaml", ".toml", ".json", ".sh", ".env",
 }
@@ -320,8 +321,10 @@ class InfraError(Exception):
 class RoleConfig:
     """How to build (and for servers, reach) the application in one role."""
 
-    dockerfile: Path
-    context: Path
+    # Built from dockerfile and context, or, with image set (pqassay.yml
+    # "image"), a prebuilt image is used as is and both are None.
+    dockerfile: Path | None
+    context: Path | None
     port: int | None = None
     # TLS roles only: a post-quantum group the team's policy requires
     # (pqassay.yml "require-group"), e.g. SecP384r1MLKEM1024 for CNSA 2.0.
@@ -329,6 +332,10 @@ class RoleConfig:
     # Where require_group came from, for reports: "require-group" or the
     # profile that set it ("profile: cnsa2").
     require_group_source: str = "require-group"
+    # TLS server role and endpoints only: a TLS 1.3 cipher suite the server
+    # must select whenever the client offers it, set by a profile (cnsa2:
+    # TLS_AES_256_GCM_SHA384); see check_cipher_suite.
+    require_cipher_suite: str | None = None
     # Server roles only: seconds to wait for the application to accept TCP
     # connections after its container starts (pqassay.yml "startup-timeout").
     startup_timeout: int = READY_TIMEOUT_S
@@ -336,6 +343,7 @@ class RoleConfig:
     # and "max-handshake-ms"), see check_performance.
     max_handshake_bytes: int | None = None
     max_handshake_ms: float | None = None
+    image: str | None = None
     # TLS server role only: the application protocol that upgrades to TLS
     # (pqassay.yml "starttls"), e.g. "postgres"; None for TLS from the start.
     starttls: str | None = None
@@ -362,6 +370,7 @@ class EndpointConfig:
     port: int = 443
     require_group: str | None = None
     require_group_source: str = "require-group"
+    require_cipher_suite: str | None = None
     max_handshake_bytes: int | None = None
     max_handshake_ms: float | None = None
     starttls: str | None = None
@@ -466,18 +475,16 @@ def _load_role(base: Path, root: Path, name: str, section: object,
     unknown = set(section) - allowed
     if unknown:
         raise ConfigError(_unknown_keys_message(f"in '{name}'", unknown, allowed))
-    context = (base / section.get("context", ".")).resolve()
-    dockerfile = (base / section.get("dockerfile", "Dockerfile")).resolve()
-    # resolve() follows symlinks, so a context that is (or passes through) a
-    # symlink out of the source tree is caught here. Otherwise a pull request
-    # could send arbitrary runner files to docker build as the build context.
-    for label, target in (("build context", context), ("Dockerfile", dockerfile)):
-        if not _inside(target, root):
-            raise ConfigError(f"{name}: the {label} must be inside {root}, got {target}")
-    if not context.is_dir():
-        raise ConfigError(f"{name}: build context is not a directory: {context}")
-    if not dockerfile.is_file():
-        raise ConfigError(f"{name}: Dockerfile not found: {dockerfile}")
+    image = section.get("image")
+    if image is not None:
+        if "dockerfile" in section or "context" in section:
+            raise ConfigError(f"'{name}': use either 'image' (a prebuilt image) or "
+                              "'dockerfile'/'context' (pqassay builds it), not both")
+        if not IMAGE_RE.fullmatch(image):
+            raise ConfigError(f"'{name}.image' is not a Docker image reference: {image!r}")
+        context = dockerfile = None
+    else:
+        context, dockerfile = _load_build(base, root, name, section)
     port = None
     if needs_port:
         try:
@@ -512,7 +519,30 @@ def _load_role(base: Path, root: Path, name: str, section: object,
     return RoleConfig(dockerfile=dockerfile, context=context, port=port,
                       require_group=require_group, startup_timeout=startup_timeout,
                       max_handshake_bytes=max_bytes, max_handshake_ms=max_ms,
-                      starttls=starttls)
+                      starttls=starttls, image=image)
+
+
+# A Docker image reference: [registry[:port]/]name[:tag][@sha256:digest].
+# Docker itself checks the details; this keeps out anything a shell or the
+# docker CLI could read as an option or a second argument.
+IMAGE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/:@-]{0,511}")
+
+
+def _load_build(base: Path, root: Path, name: str, section: dict) -> tuple[Path, Path]:
+    """The role's build context and Dockerfile, checked to be inside root."""
+    context = (base / section.get("context", ".")).resolve()
+    dockerfile = (base / section.get("dockerfile", "Dockerfile")).resolve()
+    # resolve() follows symlinks, so a context that is (or passes through) a
+    # symlink out of the source tree is caught here. Otherwise a pull request
+    # could send arbitrary runner files to docker build as the build context.
+    for label, target in (("build context", context), ("Dockerfile", dockerfile)):
+        if not _inside(target, root):
+            raise ConfigError(f"{name}: the {label} must be inside {root}, got {target}")
+    if not context.is_dir():
+        raise ConfigError(f"{name}: build context is not a directory: {context}")
+    if not dockerfile.is_file():
+        raise ConfigError(f"{name}: Dockerfile not found: {dockerfile}")
+    return context, dockerfile
 
 
 def _budget(section: dict, role: str, key: str, kind: type, low: float, high: float):
@@ -539,6 +569,8 @@ TOP_LEVEL_KEYS = {"version", "server", "client", "ssh-server", "ssh-client", "ka
 # hybrid can set require-group: SecP384r1MLKEM1024 instead.
 PROFILES = {"cnsa2": {"groups": ("MLKEM1024", "SecP384r1MLKEM1024"),
                       "default_group": "MLKEM1024",
+                      # draft-becker-cnsa2-tls-profile, section 7.1.
+                      "cipher_suite": "TLS_AES_256_GCM_SHA384",
                       "label": "CNSA 2.0 (ML-KEM-1024)"}}
 
 
@@ -549,6 +581,7 @@ def _apply_profile(profile: str | None, name: str,
     if profile is None or role is None:
         return
     spec = PROFILES[profile]
+    role.require_cipher_suite = spec.get("cipher_suite")
     if role.require_group is None:
         role.require_group = spec["default_group"]
         role.require_group_source = f"profile: {profile}"
@@ -570,12 +603,13 @@ def _load_profile(data: dict) -> str | None:
                           "'client:' or 'endpoint:' section")
     return profile
 # Keys of each section; schema/pqassay.schema.json must list the same.
-ROLE_KEYS = {"server": {"dockerfile", "context", "port", "require-group", "startup-timeout",
-                        "max-handshake-bytes", "max-handshake-ms", "starttls"},
-             "client": {"dockerfile", "context", "require-group"},
-             "ssh-server": {"dockerfile", "context", "port", "startup-timeout"},
-             "ssh-client": {"dockerfile", "context"},
-             "kat": {"dockerfile", "context"},
+ROLE_KEYS = {"server": {"dockerfile", "context", "image", "port", "require-group",
+                        "startup-timeout", "max-handshake-bytes", "max-handshake-ms",
+                        "starttls"},
+             "client": {"dockerfile", "context", "image", "require-group"},
+             "ssh-server": {"dockerfile", "context", "image", "port", "startup-timeout"},
+             "ssh-client": {"dockerfile", "context", "image"},
+             "kat": {"dockerfile", "context", "image"},
              "upstream": {"dockerfile", "context", "port", "startup-timeout", "host", "path"},
              "endpoint": {"host", "port", "require-group", "max-handshake-bytes",
                           "max-handshake-ms"}}
@@ -811,6 +845,26 @@ def docker(*args: str, timeout: float | None = None, check: bool = True,
     return proc
 
 
+def check_docker() -> None:
+    """Fail early, with a message that says what to fix, when Docker cannot
+    be used: no CLI, or a daemon that is not running or not reachable.
+    Without this the first build fails with "docker build failed" and the
+    daemon's connection error, which reads like a problem with the
+    application's Dockerfile."""
+    try:
+        proc = subprocess.run(["docker", "version", "--format", "{{.Server.Version}}"],
+                              capture_output=True, text=True, timeout=30)
+    except FileNotFoundError:
+        raise InfraError("Docker is not installed: pqassay needs the docker CLI and a "
+                         "running Docker daemon (GitHub's Ubuntu runners have both)") from None
+    except subprocess.TimeoutExpired:
+        raise InfraError("the Docker daemon did not answer within 30 seconds") from None
+    if proc.returncode != 0 or not proc.stdout.strip():
+        detail = (proc.stderr.strip().splitlines() or ["no output"])[-1]
+        raise InfraError("cannot reach the Docker daemon; start Docker (or check "
+                         f"DOCKER_HOST and your permissions) and run again: {detail}")
+
+
 def _partial_output_tail(exc: subprocess.TimeoutExpired) -> str:
     """The last TIMEOUT_TAIL_LINES lines a timed-out command wrote, stderr
     first (docker build writes its progress there)."""
@@ -941,6 +995,24 @@ def _build_image_once(tag: str, context: Path, dockerfile: Path | None,
             for seconds, step in slowest_build_steps(proc.stderr + proc.stdout):
                 log(f"  {seconds:7.1f}s  {step}")
         return
+
+
+def use_prebuilt_image(tag: str, image: str, allow_pull: bool) -> None:
+    """Make a prebuilt application image (pqassay.yml "image") available
+    under tag: from the local Docker daemon, or pulled from its registry."""
+    if docker("image", "inspect", "--format", "{{.Id}}", image, timeout=60,
+              check=False).returncode != 0:
+        if not allow_pull:
+            raise InfraError(f"the image {image} is not on this Docker daemon (and pulling "
+                             "is turned off)")
+        log(f"pulling {image}")
+        pulled = docker("pull", "--quiet", image, timeout=600, check=False)
+        if pulled.returncode != 0:
+            raise InfraError(f"the image {image} is not on this Docker daemon and could not "
+                             f"be pulled: {(pulled.stderr or pulled.stdout).strip()[-500:]}")
+    docker("tag", image, tag, timeout=60)
+    image_id = docker("image", "inspect", "--format", "{{.Id}}", image, timeout=60).stdout
+    log(f"using the prebuilt image {image} ({image_id.strip()[:19]})")
 
 
 # A build at least this slow logs its slowest steps, so that a slow CI run
@@ -1219,8 +1291,10 @@ def parse_server_trace(trace: str) -> list[dict]:
 
     Returns one dict per ClientHello the server received, in order:
     {"group": key_share group the server chose, "tls13": bool, "completed":
-    True once the client's Finished message was received}. A ClientHello that
-    answers a HelloRetryRequest is counted as part of the same handshake.
+    True once the client's Finished message was received, "offered": the
+    client's supported_groups}, plus "hello_retry_request": True when the
+    server sent one. A ClientHello that answers a HelloRetryRequest is
+    counted as part of the same handshake.
     Works with the trace formats of OpenSSL 3.0 and 3.5.
     """
     handshakes: list[dict] = []
@@ -1280,7 +1354,8 @@ def parse_server_trace(trace: str) -> list[dict]:
         # A HelloRetryRequest is traced as a ServerHello whose key_share holds
         # only the 2-byte group id, without a key.
         if re.search(r"extension_type=key_share\(51\), length=2\s*$", line):
-            handshakes[-1]["hrr"] = True
+            handshakes[-1]["hrr"] = True  # consumed by the next ClientHello
+            handshakes[-1]["hello_retry_request"] = True
         m = re.search(r"NamedGroup: (.+?) \(\d+\)\s*$", line)
         if m:
             name = m.group(1).strip()
@@ -1311,6 +1386,7 @@ def fill_client_probe(probe: Probe, trace: str, app_exit: int, app_output: str) 
         probe.handshake_ok = True
         probe.protocol = "TLSv1.3" if first["tls13"] else first.get("version", "TLSv1.2 or older")
         probe.group = first["group"]
+        probe.hello_retry_request = bool(first.get("hello_retry_request"))
         probe.other_groups = [h["group"] or "unknown" for h in completed[1:]]
     elif handshakes:
         probe.errors.append(f"the server received {len(handshakes)} ClientHello(s) but no "
@@ -1470,6 +1546,49 @@ def policy_offer(required: str) -> str:
     the required group first (with the only key share), then the usual ones."""
     groups = [required] + [g for g in (HYBRID_GROUP, "X25519") if g != required]
     return ":".join(groups)
+
+
+# The TLS 1.3 cipher suites of RFC 8446 that OpenSSL enables by default.
+TLS13_CIPHER_SUITES = ("TLS_AES_128_GCM_SHA256", "TLS_CHACHA20_POLY1305_SHA256",
+                       "TLS_AES_256_GCM_SHA384")
+
+
+def cipher_offer(required: str) -> str:
+    """Cipher suite list of a client that supports the required suite but
+    prefers every other one: only a server that imposes its own order
+    selects the required suite."""
+    return ":".join([*(c for c in TLS13_CIPHER_SUITES if c != required), required])
+
+
+def check_cipher_suite(required: str, p: Probe) -> CheckResult:
+    """The server selects the required cipher suite when the client offers
+    it, even as the client's last choice (CNSA 2.0 TLS profile, section 7.1)."""
+    title = f"Server: Selects {required} when the client offers it"
+    offer = cipher_offer(required)
+    preferred = offer.split(":")[0]
+    if not p.handshake_ok:
+        return CheckResult(
+            "server.cipher-suite", title, "fail",
+            f"Could not connect offering {offer.replace(':', ', ')}.",
+            "The client offered every TLS 1.3 cipher suite, with the required one last, and "
+            "the policy group, X25519MLKEM768 and X25519 as groups; the other checks show "
+            "whether the server accepts those groups."
+            + (f" Errors: {'; '.join(p.errors[:3])}" if p.errors else ""), asdict(p))
+    if p.cipher == required:
+        return CheckResult(
+            "server.cipher-suite", title, "pass",
+            f"Selected {required} although the client preferred {preferred}.", "", asdict(p))
+    return CheckResult(
+        "server.cipher-suite", title, "fail",
+        f"Selected {p.cipher or 'an unknown cipher suite'}: the server follows the client's "
+        f"order, so a client that prefers {preferred} does not get {required}.",
+        f"The profile requires {required} whenever the client offers it (NSA's CNSA 2.0 TLS "
+        "profile, draft-becker-cnsa2-tls-profile, section 7.1). The client offered "
+        f"{offer.replace(':', ', ')}. Make the server impose its own order with {required} "
+        "first, or allow only that suite. nginx: `ssl_prefer_server_ciphers on;` and "
+        f"`ssl_conf_command Ciphersuites {required}:TLS_CHACHA20_POLY1305_SHA256:"
+        "TLS_AES_128_GCM_SHA256;`. OpenSSL API: SSL_OP_CIPHER_SERVER_PREFERENCE with "
+        f"SSL_CTX_set_ciphersuites(\"{required}:...\").", asdict(p))
 
 
 def check_policy_group(required: str, only: Probe, preferred: Probe,
@@ -2400,8 +2519,29 @@ def check_peer(profile: PeerProfile, p: Probe, policy_group: str | None = None) 
             summary = f"Negotiated {p.group or 'an unknown group'}{retry}, not {HYBRID_GROUP}."
             details = (f"This {peer_kind} supports {HYBRID_GROUP} by default, yet the "
                        "connection used a classical group. Either the application does not "
-                       "offer the hybrid group, or it prefers a classical group. "
-                       f"{profile.why}")
+                       "offer the hybrid group, or it prefers a classical group"
+                       + (", or its first ClientHello carried a key share only for a classical "
+                          "group, which this server accepts rather than asking for a hybrid "
+                          "share with a HelloRetryRequest (see the downgrade check). "
+                          if role == "client" else ". ")
+                       + profile.why)
+        elif p.hello_retry_request:
+            status = "pass"
+            summary = f"TLS 1.3 with {HYBRID_GROUP}{retry} (one extra round trip)."
+            details = (
+                f"{HYBRID_GROUP} was reached only after a HelloRetryRequest: one extra network "
+                "round trip on every new connection (RFC 8446, section 4.1.4). "
+                + ("This client sent no key share for a group in the application's first "
+                   f"group tuple. If that tuple holds {HYBRID_GROUP} and the client sent only "
+                   "a classical key share, the extra round trip is the price of post-quantum "
+                   "protection for it (see the key-share preference check). Otherwise put "
+                   f"{HYBRID_GROUP} in the first tuple, e.g. the OpenSSL group list "
+                   f"\"{HYBRID_GROUP} / X25519:P-256\"."
+                   if role == "server" else
+                   "The application's first ClientHello carried no key share that this server "
+                   f"accepts first. Send a key share for {HYBRID_GROUP} in the first "
+                   "ClientHello (OpenSSL sends one for the first group of the list, unless the "
+                   "list marks other groups with '*')."))
         else:
             status, summary, details = "pass", f"TLS 1.3 with {HYBRID_GROUP}{retry}.", ""
     else:
@@ -2457,6 +2597,26 @@ def _client_outcome(p: Probe) -> tuple[str, str, str] | None:
     return None
 
 
+# A HelloRetryRequest costs every such connection one extra round trip
+# before any application data (RFC 8446, section 4.1.4).
+HRR_CLIENT_NOTE = (
+    "The application reached {group} only after a HelloRetryRequest: its first ClientHello "
+    "carried no {group} key share, so the server had to ask for one, which costs one extra "
+    "network round trip on every new connection to a post-quantum server (RFC 8446, "
+    "section 4.1.4). Send a key share for {group} in the first ClientHello. OpenSSL sends "
+    "one for the first group of the list, unless the list marks other groups with '*': "
+    "use \"{group}:X25519:P-256\".")
+
+
+def _hrr_client_suffix(p: Probe) -> tuple[str, str]:
+    """(summary suffix, details) naming a HelloRetryRequest that the
+    application, as a client, needed to reach the hybrid group."""
+    if not p.hello_retry_request:
+        return "", ""
+    return (", after a HelloRetryRequest (one extra round trip)",
+            HRR_CLIENT_NOTE.format(group=HYBRID_GROUP))
+
+
 def check_client_interop(p: Probe) -> CheckResult:
     title = "Client: interoperability with an OpenSSL 3.5 server (hybrid only)"
     common = _client_outcome(p)
@@ -2481,7 +2641,8 @@ def check_client_interop(p: Probe) -> CheckResult:
         summary = f"Connected with {p.protocol}, group {p.group or 'unknown'}."
         details = f"The server accepts only {HYBRID_GROUP} over TLS 1.3."
     else:
-        status, summary, details = "pass", f"TLS 1.3 handshake completed with {HYBRID_GROUP}.", ""
+        suffix, details = _hrr_client_suffix(p)
+        status, summary = "pass", f"TLS 1.3 handshake completed with {HYBRID_GROUP}{suffix}."
     return CheckResult("client.interop", title, status, summary, details, asdict(p))
 
 
@@ -2528,12 +2689,25 @@ def check_client_downgrade(p: Probe) -> CheckResult:
         groups = ", ".join([p.group or "unknown", *p.other_groups])
         status = "fail"
         summary = f"Negotiated {groups} although both sides support {HYBRID_GROUP}."
-        details = ("The server was configured to follow the client's preference, and the "
-                   f"client ended up with a classical group although it supports {HYBRID_GROUP}. "
-                   "The client lists a classical group before the hybrid one (or retried with a "
-                   f"classical group). List {HYBRID_GROUP} first.")
+        if (p.offered_groups and p.offered_groups[0] == HYBRID_GROUP
+                and not p.hello_retry_request and not p.other_groups):
+            # The group list is in the right order and the server picked a
+            # classical group without a HelloRetryRequest, so it chose a group
+            # the client had already sent a key share for.
+            details = ("The server was configured to follow the client's preference. The "
+                       f"application lists {HYBRID_GROUP} first, but its first ClientHello "
+                       "carried a key share only for a classical group, so the server accepted "
+                       "that share instead of asking for a hybrid one with a HelloRetryRequest. "
+                       f"Send a key share for {HYBRID_GROUP} in the first ClientHello "
+                       "(in OpenSSL group syntax, do not mark only a classical group with '*').")
+        else:
+            details = ("The server was configured to follow the client's preference, and the "
+                       f"client ended up with a classical group although it supports "
+                       f"{HYBRID_GROUP}. The client lists a classical group before the hybrid one "
+                       f"(or retried with a classical group). List {HYBRID_GROUP} first.")
     else:
-        status, summary, details = "pass", f"Negotiated {HYBRID_GROUP}.", ""
+        suffix, details = _hrr_client_suffix(p)
+        status, summary = "pass", f"Negotiated {HYBRID_GROUP}{suffix}."
     return CheckResult("client.downgrade", title, status, summary, details, asdict(p))
 
 
@@ -2579,19 +2753,48 @@ def find_config_hints(root: Path, source_root: Path, limit: int = 15) -> list[st
 # Orchestration
 # --------------------------------------------------------------------------
 
+# Messages that a server prints when the container's restrictions stop it
+# (see _hardened_run_args), and what to change.
+READ_ONLY_RE = re.compile(r"Read-only file system", re.I)
+NOT_PERMITTED_RE = re.compile(r"Operation not permitted|setgid|setuid|chown\(", re.I)
+
+
+def startup_hints(output: str, exit_code: str, oom_killed: bool) -> list[str]:
+    """Why a container that exits during start-up may have been stopped by
+    pqassay's restrictions rather than by a bug, so the report says what to
+    change instead of leaving users to guess."""
+    hints = []
+    if oom_killed or exit_code == "137":
+        hints.append("the container was killed, most likely for running out of memory: "
+                     f"pqassay limits the application to {APP_MEMORY_LIMIT_MB} MB, and files "
+                     "written to /tmp (a memory-backed tmpfs) count against that limit.")
+    if READ_ONLY_RE.search(output):
+        hints.append("the root file system is read-only; only /tmp is writable. Point "
+                     "pid, cache and temporary files to /tmp (for nginx: pid, "
+                     "client_body_temp_path and the other *_temp_path directives).")
+    if NOT_PERMITTED_RE.search(output):
+        hints.append("the container runs with every Linux capability dropped, so it "
+                     "cannot switch users, change file owners or bind with special "
+                     "privileges. Run the server as an unprivileged user from the start "
+                     "(USER in the Dockerfile), e.g. the nginx-unprivileged image pattern.")
+    return hints
+
+
 def wait_until_ready(network: str, probe_image: str, app: str, host: str, port: int,
                      timeout_s: int = READY_TIMEOUT_S) -> None:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
-        state = docker("inspect", "--format", "{{.State.Running}} {{.State.OOMKilled}}", app,
-                       check=False)
-        running, _, oom_killed = state.stdout.strip().partition(" ")
+        state = docker("inspect", "--format", "{{.State.Running}} {{.State.ExitCode}} "
+                       "{{.State.OOMKilled}}", app, check=False)
+        running, _, rest = state.stdout.strip().partition(" ")
         if running != "true":
             logs = docker("logs", "--tail", "30", app, check=False)
-            why = (f" because it ran out of memory (limit {APP_MEMORY_LIMIT_MB} MB; files "
-                   "written to /tmp count against it)" if oom_killed == "true" else "")
-            raise InfraError(f"the application container exited during start-up{why}:\n"
-                             + (logs.stdout + logs.stderr).strip())
+            output = (logs.stdout + logs.stderr).strip()
+            exit_code, _, oom = rest.partition(" ")
+            hints = startup_hints(output, exit_code, oom == "true")
+            raise InfraError(f"the application container exited during start-up "
+                             f"(exit code {exit_code or 'unknown'}):\n{output}"
+                             + "".join(f"\n\nHint: {hint}" for hint in hints))
         name = f"pqassay-ready-{uuid.uuid4().hex[:12]}"
         try:
             proc = docker("run", "--rm", "--name", name, "--network", network,
@@ -2684,7 +2887,110 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
         docker("rm", "--force", app, *([behind] if upstream is not None else []),
                check=False)
         docker("network", "rm", network, check=False)
+    if upstream is not None:
+        trace = run_proxy_upstream_probe(role, upstream, ref_image, app_image)
+        checks.append(check_proxy_upstream_group(trace, upstream, strict))
     return checks, log_text
+
+
+def run_proxy_upstream_probe(role: RoleConfig, upstream: UpstreamConfig, ref_image: str,
+                             proxy_image: str) -> str:
+    """The proxy again, this time with OpenSSL 3.5 `s_server -trace` in the
+    application's place, under the same name and port. One request through
+    the proxy makes it connect upstream; returns the reference server's trace,
+    which shows what the proxy offered (or that it did not speak TLS)."""
+    run_id = uuid.uuid4().hex[:12]
+    # A network of its own: Docker's DNS could otherwise still resolve the
+    # upstream name to the application's removed container for a moment.
+    network = f"pqassay-{run_id}"
+    proxy, reference = f"pqassay-app-{run_id}", f"pqassay-upstream-{run_id}"
+    with tempfile.TemporaryDirectory(prefix="pqassay-") as tmp:
+        server_dir, ca_dir = Path(tmp) / "server", Path(tmp) / "ca"
+        server_dir.mkdir()
+        ca_dir.mkdir()
+        make_server_certificate(ref_image, server_dir, ca_dir, host=upstream.host)
+        docker("network", "create", "--internal", network)
+        try:
+            docker("run", "--detach", "--name", reference, "--network", network,
+                   "--network-alias", upstream.host, "--cap-drop", "ALL",
+                   "--security-opt", "no-new-privileges",
+                   "--volume", f"{server_dir}:/pqassay:ro",
+                   # Unbuffered, so the whole trace reaches the logs.
+                   "--entrypoint", "stdbuf", ref_image, "-o0", "-e0", "openssl",
+                   "s_server", "-accept", str(upstream.role.port), "-www", "-trace",
+                   "-cert", "/pqassay/cert.pem", "-key", "/pqassay/key.pem", timeout=60)
+            wait_for_listening_server(reference)
+            docker("run", "--detach", "--name", proxy, "--network", network,
+                   "--network-alias", "app-under-test", *_hardened_run_args(), proxy_image,
+                   timeout=120)
+            wait_until_ready(network, ref_image, proxy, "app-under-test", role.port,
+                             role.startup_timeout)
+            run_forwarding_probe(network, ref_image, "app-under-test", role.port,
+                                 upstream.path)
+            logs = docker("logs", reference, check=False)
+            return logs.stdout + logs.stderr
+        finally:
+            docker("rm", "--force", proxy, reference, check=False)
+            docker("network", "rm", network, check=False)
+
+
+def check_proxy_upstream_group(trace: str, upstream: UpstreamConfig,
+                               strict: bool = False) -> CheckResult:
+    title = "Server: Proxy uses a post-quantum group towards the application"
+    target = f"{upstream.host}:{upstream.role.port}"
+    handshakes = parse_server_trace(trace)
+    offered = handshakes[0]["offered"] if handshakes else []
+    negotiated = handshakes[0]["group"] if handshakes else None
+    first = handshakes[0] if handshakes else {}
+    # On this leg the proxy is the TLS client, so the probe is a client one.
+    p = Probe(peer="reference", peer_args=[], role="client",
+              handshake_ok=bool(first.get("completed")), group=negotiated,
+              protocol=("TLSv1.3" if first.get("tls13") else first.get("version")),
+              offered_groups=offered,
+              peer_desc="OpenSSL 3.5 `s_server -trace` in place of the application",
+              raw_tail="\n".join(trace.strip().splitlines()[-25:]))
+    p.errors = [line.strip() for line in trace.splitlines() if ":error:" in line]
+    probe = asdict(p)
+    weak = "fail" if strict else "warn"
+    severity = ("This repository sets 'strict: true' in pqassay.yml, so this is a failure."
+                if strict else "Requests still work, so this is a warning; set 'strict: true' "
+                "in pqassay.yml to treat it as a failure.")
+    how = (f"pqassay started the proxy again with an OpenSSL 3.5 server in place of the "
+           f"application ({target}, default groups, {HYBRID_GROUP} preferred) and sent one "
+           "request through it.")
+    if any(_is_pq(g) for g in offered):
+        got = f"; they agreed on {negotiated}" if negotiated else ""
+        return CheckResult(
+            "server.proxy-upstream-group", title, "pass",
+            f"The proxy offered {_join([g for g in offered if _is_pq(g)])} to the "
+            f"application{got}.", how, probe)
+    if offered:
+        return CheckResult(
+            "server.proxy-upstream-group", title, weak,
+            f"The proxy offered only classical groups to the application "
+            f"({_join(offered)}), so the connection behind it has no post-quantum key "
+            "exchange.",
+            how + " Its ClientHello listed no post-quantum group: traffic between the "
+            "proxy and the application can be recorded now and decrypted later, even "
+            "though clients reach the proxy with the hybrid group. Look at the proxy's "
+            "upstream TLS settings (nginx proxy_ssl_conf_command Groups, HAProxy curves "
+            "on the server line, Envoy upstream ecdh_curves) and at the TLS library it "
+            "uses. " + severity, probe)
+    if re.search(r":http request:", trace):
+        return CheckResult(
+            "server.proxy-upstream-group", title, weak,
+            "The proxy sends requests to the application as plain HTTP, without TLS.",
+            how + " The server received an HTTP request instead of a TLS ClientHello. "
+            "That is common when the proxy and the application share a host or a "
+            "trusted network; otherwise the connection behind the proxy has no "
+            "protection at all, post-quantum or classical. " + severity, probe)
+    return CheckResult(
+        "server.proxy-upstream-group", title, "warn",
+        "The proxy did not open a connection to the application during the probe, so "
+        "its upstream groups are unknown.",
+        how + " The reference server received no ClientHello. The proxy may route this "
+        f"path ({upstream.path}) elsewhere, or reach the application under another "
+        "name than 'upstream.host'.", probe)
 
 
 # Status line of an HTTP/1.x response: s_client prints what it received
@@ -2718,11 +3024,32 @@ def http_status_line(s_client_stdout: str) -> str | None:
     return m.group(0).strip() if m else None
 
 
+# Proxy log lines about the connection to the application, never about the
+# clients' side (pqassay's own probes, including invalid key shares, make
+# the proxy log failed client handshakes too: HAProxy "https/1: SSL
+# handshake failure", nginx "while SSL handshaking" without "upstream").
+UPSTREAM_LOG_RE = re.compile(
+    # nginx: "... while SSL handshaking to upstream, client: ..."
+    r"\bupstream\b"
+    # HAProxy health checks: "Server app/app is DOWN, reason: Layer6 invalid
+    # response, info: \"SSL handshake failure\"" and what follows from it.
+    r"|\bServer \S+/\S+ is DOWN\b|\bbackend '?[^'\s]+'? has no server available"
+    # HAProxy httplog: "https~ app/app 0/0/-1/-1/3010 503 217 - - SC-- ...",
+    # a gateway error with the backend/server that was tried.
+    r"|\s\S+/\S+ (?:[-+]?\d+/){4}[-+]?\d+ 50[234] ")
+# HAProxy prints its alerts and warnings twice: with this prefix on stderr
+# and without it in the log.
+HAPROXY_LEVEL_PREFIX_RE = re.compile(r"^\[(?:NOTICE|WARNING|ALERT)\]\s+\(\d+\) : ")
+
+
 def upstream_log_lines(log_text: str, limit: int = 3) -> list[str]:
-    """The proxy's last log lines about its upstream (nginx: "while SSL
-    handshaking to upstream", HAProxy: "SSL handshake failure" on a server)."""
-    lines = [line.strip() for line in log_text.splitlines()
-             if re.search(r"upstream|backend|SSL handshake failure", line, re.I)]
+    """The proxy's last log lines about the connection to the application
+    (UPSTREAM_LOG_RE), each once."""
+    lines: list[str] = []
+    for line in log_text.splitlines():
+        line = HAPROXY_LEVEL_PREFIX_RE.sub("", line.strip())
+        if UPSTREAM_LOG_RE.search(line) and line not in lines:
+            lines.append(line)
     return [_clip_line(line) for line in lines[-limit:]]
 
 
@@ -2799,6 +3126,16 @@ def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
                             [*tls, "-groups", role.require_group]),
                   run_probe(network, ref_image, "reference", host, port,
                             [*tls, "-groups", policy_offer(role.require_group)]))
+    # A client that offers the required cipher suite last: the server must
+    # still select it (server preference). It offers the policy group first
+    # and the usual groups after it, so that a missing group (the policy
+    # group check) does not hide how the server picks cipher suites.
+    cipher = None
+    if role.require_cipher_suite:
+        groups = policy_offer(role.require_group) if role.require_group else None
+        cipher = run_probe(network, ref_image, "reference", host, port,
+                           [*tls, *(["-groups", groups] if groups else []),
+                            "-ciphersuites", cipher_offer(role.require_cipher_suite)])
     # Only servers that sign with ML-DSA need a classical certificate too.
     cert_fallback = None
     if _is_mldsa(downgrade.signature):
@@ -2837,6 +3174,8 @@ def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
     if policy is not None:
         checks.append(check_policy_group(role.require_group, *policy,
                                          source=role.require_group_source))
+    if cipher is not None:
+        checks.append(check_cipher_suite(role.require_cipher_suite, cipher))
     if cert_fallback is not None:
         checks.append(check_cert_fallback(cert_fallback, downgrade.signature))
     if chain_needs_check(chain.chain):
@@ -3107,7 +3446,8 @@ def run_client_share_probe(mode: str, app_image: str, ca_dir: Path) -> tuple[str
     return mode, data, app_exit, (output.stdout + output.stderr).strip()
 
 
-def make_server_certificate(ref_image: str, server_dir: Path, ca_dir: Path) -> None:
+def make_server_certificate(ref_image: str, server_dir: Path, ca_dir: Path,
+                            host: str = SERVER_HOST) -> None:
     """Create a throwaway P-256 CA and a server certificate it signed.
 
     The client trusts the CA (ca_dir/ca.pem); the reference servers use the
@@ -3131,7 +3471,7 @@ def make_server_certificate(ref_image: str, server_dir: Path, ca_dir: Path) -> N
         docker(*run_as, "req", "-x509", "-CA", "/ca/ca.pem", "-CAkey", "/ca/ca-key.pem",
                "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
                "-keyout", "/out/key.pem", "-out", "/out/cert.pem", "-days", "2",
-               "-subj", f"/CN={SERVER_HOST}", "-addext", f"subjectAltName=DNS:{SERVER_HOST}",
+               "-subj", f"/CN={host}", "-addext", f"subjectAltName=DNS:{host}",
                "-addext", "basicConstraints=critical,CA:FALSE",
                "-addext", "keyUsage=critical,digitalSignature",
                "-addext", "extendedKeyUsage=serverAuth", timeout=60)
@@ -3250,6 +3590,25 @@ def required_reference_images(cfg: Config) -> list[str]:
     return names
 
 
+def explain_old_openssl(cfg: Config, app_images: dict[str, str],
+                        checks: list[CheckResult], environment: dict) -> None:
+    """Name the system OpenSSL of each TLS application image in the report,
+    and point a failed interop check at it when it predates post-quantum
+    key exchange (see tls_library.py)."""
+    import tls_library  # imported here: it imports this module
+    for role_name, role in (("server", cfg.server), ("client", cfg.client)):
+        if role is None:
+            continue
+        found = tls_library.system_openssl(app_images[role_name])
+        if found is None:
+            continue
+        environment[f"{role_name}_app_openssl"] = found.describe()
+        hint = tls_library.interop_hint(found)
+        for i, check in enumerate(checks):
+            if hint and check.id == f"{role_name}.interop" and check.status == "fail":
+                checks[i] = replace(check, details=f"{check.details}\n\n{hint}".strip())
+
+
 def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                app_images: dict[str, str], build: bool, allow_pull: bool = True,
                ssh_images: dict[str, str] | None = None, ensure_peers: bool = True,
@@ -3270,7 +3629,10 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
         for role_name, role in (("server", cfg.server), ("client", cfg.client),
                                 ("ssh-server", cfg.ssh_server),
                                 ("ssh-client", cfg.ssh_client), ("kat", cfg.kat)):
-            if role is not None:
+            if role is not None and role.image is not None:
+                tasks.append((use_prebuilt_image, app_images[role_name], role.image,
+                              allow_pull))
+            elif role is not None:
                 tasks.append((build_app, app_images[role_name], role.context, role.dockerfile))
         if cfg.upstream is not None:
             tasks.append((build_app, app_images["upstream"], cfg.upstream.role.context,
@@ -3362,6 +3724,7 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
     if used_images:
         environment["reference_images"] = used_images
     environment["pqassay"] = tool_version()
+    explain_old_openssl(cfg, app_images, checks, environment)
 
     # The require-group policy of each TLS role, for reports that need to
     # know what the policy checks asked for (compliance.py).
@@ -3371,10 +3734,12 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                                  ("client", cfg.client))
               if role is not None and role.require_group}
     statuses = {c.status for c in checks}
+    # Configuration lines can only be pointed out in a build context; a
+    # prebuilt image (image:) has none in the checkout.
     upstream_role = cfg.upstream.role if cfg.upstream is not None else None
     contexts = sorted({r.context for r in (cfg.server, cfg.client, cfg.ssh_server,
                                            cfg.ssh_client, cfg.kat, upstream_role)
-                       if r is not None})
+                       if r is not None and r.context is not None})
     hints: list[str] = []
     for context in contexts:
         hints += [h for h in find_config_hints(context, cfg.source_root)
@@ -3671,6 +4036,43 @@ def _render_kat_problem(c: dict) -> list[str]:
     return out + [""]
 
 
+def _handshake_size_section(checks: list[dict]) -> list[str]:
+    """A collapsed table of the bytes each side sent in the OpenSSL
+    handshakes of the TLS server checks, and how much the hybrid key
+    exchange adds over the classical one. Empty when no probe counted bytes
+    (other roles, or every handshake failed)."""
+    rows = [c for c in checks
+            if c["probe"].get("handshake_bytes_written") is not None
+            and c["probe"].get("handshake_bytes_read") is not None]
+    if not rows:
+        return []
+    out = ["<details><summary>Handshake size</summary>", "",
+           "Bytes of TLS records each side sent until the handshake completed, as the "
+           "OpenSSL client counts them (`SSL handshake has read ... and written ...`). The "
+           "server's share includes its certificate chain.", "",
+           "| Check | Key exchange | Client sent | Server sent |", "| --- | --- | ---: | ---: |"]
+    for c in rows:
+        p = c["probe"]
+        out.append(f"| {c['title']} | {_md_text(p.get('group') or 'unknown')} | "
+                   f"{p['handshake_bytes_written']:,} | {p['handshake_bytes_read']:,} |")
+    by_id = {c["id"]: c["probe"] for c in rows}
+    hybrid, classical = by_id.get("server.interop"), by_id.get("server.fallback")
+    if hybrid and classical and _is_hybrid(hybrid.get("group")) \
+            and not _is_pq(classical.get("group")):
+        out += ["", f"The hybrid handshake ({HYBRID_GROUP}) is "
+                f"{hybrid['handshake_bytes_written'] - classical['handshake_bytes_written']:+,} "
+                f"bytes from the client and "
+                f"{hybrid['handshake_bytes_read'] - classical['handshake_bytes_read']:+,} bytes "
+                f"from the server compared with the classical fallback handshake "
+                f"({_md_text(classical.get('group') or 'unknown')}). That one comes from the "
+                "OpenSSL 3.0 client, whose other extensions differ too, so the difference is "
+                "mostly but not only the key shares. A hybrid ClientHello can exceed one TCP "
+                "segment (about 1,460 bytes of payload on a 1,500-byte MTU path); the "
+                "`go-split-clienthello` peer checks that the server copes with that."]
+    out += ["", "</details>", ""]
+    return out
+
+
 def render_markdown(result: dict) -> str:
     endpoint = result.get("endpoint")
     heading = (f"## pqassay: post-quantum check of {endpoint}" if endpoint
@@ -3771,11 +4173,14 @@ def render_markdown(result: dict) -> str:
         import autofix  # imported here: it imports this module
         out += autofix.render(result.get("fixes"))
 
+    out += _handshake_size_section(result["checks"])
     env = result["environment"]
     labels = {"reference": "Reference TLS peer", "legacy": "Legacy TLS peer",
               "openssh-10": "SSH client", "openssh-9.6": "SSH client",
               "openssh-8.9": "SSH client", "kat_vectors": "Known-answer test vectors",
-              "pqassay": "pqassay version", "controls": "Known-answer controls"}
+              "pqassay": "pqassay version", "controls": "Known-answer controls",
+              "server_app_openssl": "System OpenSSL in the application image (server)",
+              "client_app_openssl": "System OpenSSL in the application image (client)"}
     out += ["<details><summary>How this was tested</summary>", ""]
     for key, value in env.items():
         if key == "peers":
@@ -3795,8 +4200,11 @@ def render_markdown(result: dict) -> str:
          "outside network access and no secrets."),
         "- The downgrade checks look at which key exchange honest peers end up with. "
         "They do not simulate an active attacker on the network.",
-        "- ML-DSA: only the server's handshake signature is checked, not certificate "
-        "chains or client certificates.",
+        "- Certificates: the chain the server sends to a client without ML-DSA is "
+        "checked (expiry, weak keys and signatures, ECDSA P-256 CA keys), unless it is a "
+        "single self-signed certificate. For ML-DSA, only the server's handshake "
+        "signature is checked; ML-DSA certificate chains and client certificates are "
+        "not validated.",
     ]
     if "kat_vectors" not in env:
         out.append("- Known-answer tests of ML-KEM and X25519 run only when pqassay.yml "
@@ -3813,12 +4221,7 @@ def run_base_checks(args: argparse.Namespace, run_tag: str) -> dict:
     try:
         base_cfg = load_config(args.config)
         return run_checks(base_cfg, args.ref_image, args.legacy_image,
-                          {"server": f"pqassay/app-under-test:base-server-{run_tag}",
-                           "client": f"pqassay/app-under-test:base-client-{run_tag}",
-                           "ssh-server": f"pqassay/app-under-test:base-ssh-server-{run_tag}",
-                           "ssh-client": f"pqassay/app-under-test:base-ssh-client-{run_tag}",
-                           "kat": f"pqassay/app-under-test:base-kat-{run_tag}",
-                           "upstream": f"pqassay/app-under-test:base-upstream-{run_tag}"},
+                          app_image_tags("base", run_tag),
                           build=True, allow_pull=not args.no_pull,
                           ssh_images=ssh_peer_images(args.ssh_image_prefix),
                           build_contexts=dict(args.build_contexts))
@@ -3909,6 +4312,17 @@ def build_context_arg(value: str) -> tuple[str, Path]:
     return name, directory
 
 
+# Every image run_checks may build for the application, by role.
+APP_IMAGE_ROLES = ("server", "client", "ssh-server", "ssh-client", "kat", "upstream")
+
+
+def app_image_tags(prefix: str, run_tag: str) -> dict[str, str]:
+    """Image tags for a separate build of the application (the base branch
+    of compare-base, or a proposed fix), one per role in APP_IMAGE_ROLES."""
+    return {role: f"pqassay/app-under-test:{prefix}-{role}-{run_tag}"
+            for role in APP_IMAGE_ROLES}
+
+
 def suggest_fixes(args: argparse.Namespace, cfg: Config, result: dict, run_tag: str,
                   started: float, head_run_s: float) -> dict:
     """Propose and verify a configuration fix (autofix.py). Never raises
@@ -3921,9 +4335,8 @@ def suggest_fixes(args: argparse.Namespace, cfg: Config, result: dict, run_tag: 
     log("looking for a verified configuration fix")
 
     def run_fixed(fixed_cfg: Config, suffix: str) -> dict:
-        tags = {role: f"pqassay/app-under-test:{suffix}-{role}-{run_tag}"
-                for role in ("server", "client", "ssh-server", "ssh-client", "kat")}
-        return run_checks(fixed_cfg, args.ref_image, args.legacy_image, tags, build=True,
+        return run_checks(fixed_cfg, args.ref_image, args.legacy_image,
+                          app_image_tags(suffix, run_tag), build=True,
                           allow_pull=not args.no_pull,
                           ssh_images=ssh_peer_images(args.ssh_image_prefix),
                           ensure_peers=False, build_contexts=dict(args.build_contexts))
@@ -4048,6 +4461,12 @@ def main(argv: list[str] | None = None) -> int:
             cfg = Config(server=None, client=None, endpoint=parse_endpoint(args.endpoint))
         else:
             cfg = load_config(args.config, args.source)
+            if args.compare_base and any(
+                    r is not None and r.image is not None
+                    for r in (cfg.server, cfg.client, cfg.ssh_server, cfg.ssh_client, cfg.kat)):
+                raise ConfigError("compare-base builds the base revision, which a prebuilt "
+                                  "'image' cannot stand for; use dockerfile/context, or turn "
+                                  "compare-base off")
         server_image = args.app_image or f"pqassay/app-under-test:server-{run_tag}"
         client_image = (args.client_app_image
                         or (args.app_image if cfg.server is None else None)
@@ -4079,6 +4498,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.no_build and cfg.upstream and not args.upstream_app_image:
             raise ConfigError("--no-build with an upstream: section requires "
                               "--upstream-app-image")
+        check_docker()
         result = run_checks(cfg, args.ref_image, args.legacy_image,
                             {"server": server_image, "client": client_image,
                              "ssh-server": ssh_image, "ssh-client": ssh_client_image,
