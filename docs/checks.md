@@ -25,6 +25,7 @@ Application as a server:
 | Rejects invalid hybrid key shares (warning; failure with `strict: true`; only if interoperability passes) | hand-built ClientHellos offering only `X25519MLKEM768`: a valid share (control), an ML-KEM key with a coefficient of 4095, and a share one byte short | the server answers both invalid shares with an alert |
 | Fresh key exchange on every connection (warning; failure with `strict: true`; only if interoperability passes) | two OpenSSL 3.5 connections: the second resumes the first's session ticket and also allows resumption without a key exchange (`psk_ke`) | a resumed connection still runs a key exchange, and the server's ephemeral X25519 share differs between the connections |
 | Proxy forwarding (only with an `upstream:` section, see [Behind a reverse proxy](#behind-a-reverse-proxy-optional)) | OpenSSL 3.5 client offering only `X25519MLKEM768`, sending one HTTP/1.1 request | the proxy answers with something other than a gateway error (502, 503, 504) |
+| Proxy upstream group (only with `upstream:`; warning, failure with `strict: true`) | OpenSSL 3.5 server with default groups in the application's place | the proxy's ClientHello to the application offers a post-quantum group |
 
 When the interoperability check fails, pqassay also offers each other
 post-quantum group OpenSSL 3.5 implements (`SecP256r1MLKEM768`,
@@ -133,13 +134,23 @@ a configuration error. The report states the profile, and every result
 names the parameter level of its handshake (for example
 `ML-KEM-1024 (NIST category 5)`).
 
+In the server role and for monitored endpoints, the profile also requires
+the cipher suite `TLS_AES_256_GCM_SHA384` (section 7.1 of the same draft):
+the check `server.cipher-suite` offers every TLS 1.3 cipher suite with
+`TLS_AES_256_GCM_SHA384` last, and passes only if the server still selects
+it. A server that follows the client's order fails; nginx needs
+`ssl_prefer_server_ciphers on;` and an `ssl_conf_command Ciphersuites` list
+that starts with `TLS_AES_256_GCM_SHA384` (example:
+`nginx-cnsa2-broken-cipher-order`).
+
 The profile checks that CNSA 2.0 clients and servers get ML-KEM-1024 while
 the others keep working (CNSA 2.0 asks web servers to "support and prefer"
 it now and to use it exclusively by 2033). It does not check exclusive use:
 the fallback checks still expect classical clients to connect. ML-DSA-87
-certificates are not part of the profile yet. Examples: `nginx-cnsa2-good`
-and `nginx-good-migration/pqassay.cnsa2.yml` (a server without ML-KEM-1024,
-which fails).
+certificates are not part of the profile yet. Examples: `nginx-cnsa2-good`,
+`nginx-cnsa2-broken-cipher-order` and `nginx-good-migration/pqassay.cnsa2.yml`
+(a server without ML-KEM-1024 that follows the client's cipher order, which
+fails both).
 
 ### Peer matrix (application as a server)
 
@@ -209,6 +220,17 @@ from the reference server's protocol trace (`openssl s_server -trace`). The
 client's exit code must agree with it: a client that exits 0 without a
 completed handshake fails, so swallowed errors are caught.
 
+A HelloRetryRequest is named in the result in both roles: a check that passes
+only after one says "after a HelloRetryRequest (one extra round trip)" and
+explains why the first ClientHello was not enough. The client-role hybrid
+preference check also tells two causes of a classical result apart: a group
+list with a classical group first, and a list with `X25519MLKEM768` first
+whose first ClientHello still carries only a classical key share (OpenSSL
+`X25519MLKEM768:*X25519:P-256`). Servers that follow the client's order and
+avoid the extra round trip, such as an OpenSSL server with one tuple or a
+Java 27 server, accept that classical share (example:
+`client-broken-classical-keyshare`).
+
 ### Session resumption and key share freshness
 
 The other checks each make one connection. This one makes two from one
@@ -232,6 +254,12 @@ warnings. Reuse of the ML-KEM half cannot happen on the server side: its
 ciphertext comes from a fresh encapsulation to the client's key.
 
 ### Performance budget (optional)
+
+Every report on a TLS server also has a collapsed "Handshake size" table:
+the bytes the client and the server sent in each OpenSSL handshake, as
+`openssl s_client` counts them, and how much the hybrid handshake adds over
+the classical fallback (the OpenSSL 3.0 client, so other extensions differ
+too). It needs no configuration; the budget below turns size into a check.
 
 Post-quantum handshakes are bigger: the `X25519MLKEM768` shares add about
 2.3 KB, and an ML-DSA certificate chain adds kilobytes per certificate. Set a
@@ -309,9 +337,29 @@ hybrid TLS 1.3 handshake through it:
   handshake.
 
 The request is plain HTTP/1.1, so proxies for other protocols (gRPC, raw TCP)
-are not supported yet. The check does not look at which group the proxy and
-the application agree on, only whether the request gets through. Examples:
-`proxy-good` and `proxy-broken-upstream-groups`.
+are not supported yet.
+
+`server.proxy-forwarding` only shows that requests get through. To see what
+the proxy itself offers on the second leg, pqassay then starts the proxy a
+second time, with an OpenSSL 3.5 `s_server -trace` (default groups,
+`X25519MLKEM768` preferred) in the application's place under the same name
+and port, and sends one more request. `server.proxy-upstream-group` reads the
+proxy's ClientHello from the trace:
+
+- **Pass**: the proxy offered a post-quantum group (the report names it and
+  the group they agreed on).
+- **Warning** (failure with `strict: true`): it offered only classical
+  groups, so traffic behind the proxy can be recorded now and decrypted
+  later; or it sent plain HTTP instead of TLS, which can be fine when the
+  proxy and the application share a host or a trusted network.
+- **Warning, also with `strict: true`**: no connection reached the reference
+  server, so there is nothing to judge (for example `path` is routed
+  elsewhere).
+
+The reference server's certificate is a throwaway one for `host`: a proxy
+that verifies its upstream's certificate rejects it, but its ClientHello,
+and so the result, comes before that. Examples: `proxy-good`,
+`proxy-broken-upstream-groups` and `proxy-weak-upstream-classical`.
 
 ### STARTTLS servers (optional)
 
@@ -542,6 +590,19 @@ implements the hybrid itself: `kat-broken-combiner-order` and
 The result is a single comment on the pull request with pass/fail, an
 explanation for every failure, and the source lines that look like TLS group
 or SSH key exchange configuration.
+
+### Root cause: system OpenSSL too old
+
+When a TLS role is set, pqassay reads the package database of the built
+application image (dpkg, including distroless `status.d`, and apk) without
+running it, and names the system OpenSSL in the report ("How this was
+tested"). If the interop check fails and that OpenSSL is older than 3.5,
+the first release with ML-KEM and `X25519MLKEM768`, the failure says so
+and points to a newer base image. The hint is only a lead: runtimes that
+bundle their own TLS library (Go, Node.js, Java, rustls) do not use the
+system OpenSSL, and images without a package database (scratch, static
+binaries) get no hint. Example: `php-apache-broken-bookworm` (Debian 12,
+OpenSSL 3.0).
 
 ## What is tested
 

@@ -1,0 +1,11 @@
+[NOTICE]   (1) : Initializing new worker (7)
+[NOTICE]   (1) : Loading success.
+172.22.0.5:56618 [18/Dec/2026:19:14:34.126] https/1: SSL handshake failure (error:1C80009E:Provider routines::invalid key)
+172.22.0.4:56958 [18/Dec/2026:19:14:34.130] https/1: SSL handshake failure
+[WARNING]  (7) : Server app/app is DOWN, reason: Layer6 invalid response, info: "SSL handshake failure", check duration: 0ms. 0 active and 0 backup servers left. 0 sessions active, 0 requeued, 0 remaining in queue.
+Server app/app is DOWN, reason: Layer6 invalid response, info: "SSL handshake failure", check duration: 0ms. 0 active and 0 backup servers left. 0 sessions active, 0 requeued, 0 remaining in queue.
+[ALERT]    (7) : backend 'app' has no server available!
+backend app has no server available!
+172.22.0.6:41072 [18/Dec/2026:19:14:34.139] https/1: SSL handshake failure (error:1C80009E:Provider routines::invalid key)
+172.22.0.4:46448 [18/Dec/2026:19:15:18.561] https~ app/<NOSRV> 0/-1/-1/-1/0 503 217 - - SC-- 1/1/0/0/0 0/0 "GET / HTTP/1.1"
+172.22.0.4:39654 [18/Dec/2026:19:14:56.621] https~ app/app 0/0/-1/-1/3010 503 217 - - SC-- 1/1/0/0/3 0/0 "GET / HTTP/1.1"
