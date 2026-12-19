@@ -1,0 +1,12 @@
+# Python 3.15 HTTPS service (http.server + ssl, OpenSSL 3.5 from Debian 13),
+# capped at TLS 1.2 by maximum_version.
+ARG PQASSAY_BASE_REGISTRY=mirror.gcr.io/library
+FROM ${PQASSAY_BASE_REGISTRY}/python:3.15-slim@sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d
+WORKDIR /app
+RUN openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+      -keyout key.pem -out cert.pem -subj /CN=python-ssl-example -days 3650 \
+ && chmod 0444 key.pem
+COPY server.py .
+USER nobody
+EXPOSE 8443
+ENTRYPOINT ["python", "-u", "/app/server.py"]

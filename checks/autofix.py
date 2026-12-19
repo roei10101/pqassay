@@ -240,6 +240,16 @@ NGINX = _openssl_value_line(re.compile(
 NGINX_CONF_COMMAND = _openssl_value_line(re.compile(
     r'^(?P<pre>\s*ssl_conf_command\s+(?:Groups|Curves)\s+)(?P<q>"?)(?P<v>[^";\s][^";]*?)'
     r'(?P=q)(?P<post>\s*;.*)$'), "nginx: " + EXPLAIN_OPENSSL, quote_always=True)
+# Perl IO::Socket::SSL: SSL_ecdh_curve takes one curve name or, with a ":",
+# an OpenSSL group list (SSL_CTX_set1_groups_list). The fixed value always
+# has a ":", so it takes the list path.
+PERL_ECDH_CURVE = _openssl_value_line(re.compile(
+    r"""^(?P<pre>.*\bSSL_ecdh_curve['"]?\s*=>\s*)(?P<q>['"])(?P<v>[^'"\s][^'"]*?)(?P=q)"""
+    r"(?P<post>.*)$"),
+    "Perl IO::Socket::SSL: " + EXPLAIN_OPENSSL + " Removing SSL_ecdh_curve also works: "
+    "OpenSSL 3.5's defaults include the hybrid group.")
+
+
 NGINX_PROTOCOLS_RE = re.compile(
     r"^(?P<pre>\s*ssl_protocols\s+)(?P<v>[^;]*?)(?P<post>\s*;.*)$")
 
@@ -304,7 +314,11 @@ def _haproxy(lines: list[str], i: int, path: Path,
     fixed = fix_openssl_groups(m.group("v"), spaced=False, prefer=prefer, flat=flat)
     if fixed is None:
         return None
-    return i, i, [f"{m.group('pre')}{fixed}{m.group('post')}"], "HAProxy: " + EXPLAIN_OPENSSL
+    explanation = EXPLAIN_OPENSSL
+    if re.match(r"\s*(?:ssl-default-server-curves|server|default-server)\s", line):
+        # Settings for HAProxy's connections to its backend servers.
+        explanation = explanation.replace("for clients without", "for backend servers without")
+    return i, i, [f"{m.group('pre')}{fixed}{m.group('post')}"], "HAProxy: " + explanation
 
 
 def _openssl_cnf(lines: list[str], i: int, path: Path,
@@ -365,6 +379,25 @@ def _python_set_ecdh_curve(lines: list[str], i: int, path: Path,
         "Python ssl: set_ecdh_curve() replaces all groups with one curve. set_groups() "
         "(Python 3.15+) takes an OpenSSL group list; " + EXPLAIN_OPENSSL[0].lower()
         + EXPLAIN_OPENSSL[1:])
+
+
+PYTHON_MAX_VERSION_RE = re.compile(
+    r"^(?P<pre>.*\.maximum_version\s*=\s*(?:ssl\.)?TLSVersion\.)"
+    r"(?:TLSv1_2|TLSv1_1|TLSv1)(?P<post>\b.*)$")
+
+
+def _python_max_version(lines: list[str], i: int, path: Path,
+                        prefer: str = HYBRID) -> Match | None:
+    """ssl.SSLContext.maximum_version below TLS 1.3 -> TLSv1_3."""
+    if path.suffix != ".py":
+        return None
+    m = PYTHON_MAX_VERSION_RE.match(lines[i])
+    if not m:
+        return None
+    return i, i, [f"{m.group('pre')}TLSv1_3{m.group('post')}"], (
+        "Python ssl: post-quantum key exchange exists only in TLS 1.3, and maximum_version "
+        "caps the connection below it. Allow TLS 1.3, or leave maximum_version unset; "
+        "minimum_version still lets older clients in.")
 
 
 def _caddy(lines: list[str], i: int, path: Path,
@@ -563,6 +596,8 @@ TLS_TEMPLATES: dict[str, Template] = {
     "openssl-cnf-groups": _openssl_cnf,
     "openssl-source-group-list": _source_list,
     "python-set-ecdh-curve": _python_set_ecdh_curve,
+    "python-max-version": _python_max_version,
+    "perl-ssl-ecdh-curve": PERL_ECDH_CURVE,
     "openssl-max-proto-version": _openssl_max_proto_version,
     "nginx-ssl-protocols": _nginx_ssl_protocols,
     "caddy-curves": _caddy,
@@ -578,7 +613,8 @@ SSH_TEMPLATES: dict[str, Template] = {"openssh-kexalgorithms": _ssh_kex}
 # first (see fix_openssl_groups).
 OPENSSL_LIST_TEMPLATES = {"nginx-ssl-ecdh-curve", "nginx-ssl-conf-command",
                           "apache-sslopensslconfcmd", "haproxy-curves", "openssl-cnf-groups",
-                          "openssl-source-group-list", "python-set-ecdh-curve"}
+                          "openssl-source-group-list", "python-set-ecdh-curve",
+                          "perl-ssl-ecdh-curve"}
 
 
 # --------------------------------------------------------------------------
@@ -659,6 +695,8 @@ def find_changes(cfg: "pqassay.Config", result: dict) -> list[Change]:
         roles += [(r, TLS_TEMPLATES) for r in (cfg.server, cfg.client) if r is not None]
     if "ssh" in kinds:
         roles += [(r, SSH_TEMPLATES) for r in (cfg.ssh_server, cfg.ssh_client) if r is not None]
+    # A prebuilt image (image:) has no source in the checkout to change.
+    roles = [(role, templates) for role, templates in roles if role.context is not None]
     changes: list[Change] = []
     seen: set[tuple[str, int]] = set()
     for role, templates in roles:
@@ -897,8 +935,10 @@ def _copy_sources(cfg: "pqassay.Config", dst: Path) -> None:
     """Copy what the builds use (each role's build context and Dockerfile) to
     the same relative paths under dst. Symlinks are copied as links, never
     followed; .git is left out."""
+    # Roles with a prebuilt image (image:) have nothing to copy; the re-run
+    # tests the same image again.
     roles = [r for r in (cfg.server, cfg.client, cfg.ssh_server, cfg.ssh_client, cfg.kat)
-             if r is not None]
+             if r is not None and r.context is not None]
     copied: list[Path] = []
     for context in sorted({r.context for r in roles}, key=lambda p: len(p.parts)):
         if any(pqassay._inside(context, done) for done in copied):
@@ -915,8 +955,8 @@ def _copy_sources(cfg: "pqassay.Config", dst: Path) -> None:
 
 def _relocate(cfg: "pqassay.Config", new_root: Path) -> "pqassay.Config":
     def move(role):
-        if role is None:
-            return None
+        if role is None or role.context is None:
+            return role
         return replace(role, context=new_root / role.context.relative_to(cfg.source_root),
                        dockerfile=new_root / role.dockerfile.relative_to(cfg.source_root))
     return replace(cfg, source_root=new_root, server=move(cfg.server), client=move(cfg.client),
