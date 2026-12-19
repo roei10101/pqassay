@@ -169,8 +169,8 @@ func tlsCombine(kMLKEM, kX25519 []byte) []byte {
 	return append(append([]byte{}, kMLKEM...), kX25519...)
 }
 
-// BROKEN on purpose: SHA3-256 instead of SHA-256, the mistake of the
-// SSH.NET migration in PQCMigrate-Bench. Every handshake with OpenSSH would
+// BROKEN on purpose: SHA3-256 instead of SHA-256 (mlkem768x25519-sha256
+// requires SHA-256, RFC 10042). Every handshake with OpenSSH would
 // fail; here the SSH known-answer checks fail without one.
 func sshCombine(kMLKEM, kX25519 []byte) []byte {
 	sum := sha3.Sum256(tlsCombine(kMLKEM, kX25519))

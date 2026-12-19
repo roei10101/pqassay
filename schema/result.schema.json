@@ -37,6 +37,12 @@
     "strict": {
       "type": "boolean"
     },
+    "profile": {
+      "enum": [
+        "cnsa2"
+      ],
+      "description": "The profile pqassay.yml set, if any."
+    },
     "error": {
       "type": "string",
       "description": "Present when overall is error."
@@ -74,6 +80,13 @@
           },
           "details": {
             "type": "string"
+          },
+          "level": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Post-quantum parameter sets of the check's handshake with their NIST security categories, e.g. \"ML-KEM-768 (NIST category 3), ML-DSA-65 (NIST category 3)\", or \"classical key exchange (X25519)\"; null when no handshake completed or for kat.* checks."
           },
           "probe": {
             "type": "object",
