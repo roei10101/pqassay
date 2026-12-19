@@ -1,0 +1,11 @@
+# pqassay configuration (format version 0, MVP 0).
+# Paths are relative to the directory of this file.
+# Signature policy: the server must sign with ML-DSA-65 for clients that
+# support it (server.policy-signature). It has an ML-DSA-65 certificate next
+# to the classical one, so it passes.
+version: 0
+server:
+  dockerfile: Dockerfile
+  context: .
+  port: 4433
+  require-signature: mldsa65

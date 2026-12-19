@@ -58,6 +58,10 @@
       "type": "string",
       "description": "Docker build context directory. Default: the directory of this file."
     },
+    "requireSignature": {
+      "enum": ["mldsa44", "mldsa65", "mldsa87"],
+      "description": "Optional policy: the ML-DSA handshake signature the application must use, for example mldsa87 for CNSA 2.0. Server role: a default OpenSSL 3.5 client, which offers ML-DSA first, must get this signature. Client role: the application must complete a handshake with a server whose whole chain uses it. Adds the check <role>.policy-signature."
+    },
     "requireGroup": {
       "enum": ["X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024", "MLKEM768", "MLKEM1024"],
       "description": "Optional policy: a post-quantum group the application must accept and use whenever the peer leaves the choice to it, for example SecP384r1MLKEM1024 for a CNSA 2.0-style policy. Adds the check <role>.policy-group."
@@ -101,6 +105,11 @@
         "context": {"$ref": "#/$defs/context"},
         "port": {"$ref": "#/$defs/serverRole/properties/port"},
         "require-group": {"$ref": "#/$defs/requireGroup"},
+        "require-signature": {"$ref": "#/$defs/requireSignature"},
+        "client-certificate": {
+          "const": "required",
+          "description": "The server requires client certificates (mTLS). pqassay mounts a CA bundle at $PQASSAY_CLIENT_CA_FILE, which the server must trust for client certificates, and every reference client presents a certificate issued by it. Adds the checks server.client-certificate-required and server.mldsa-client-auth; the peer matrix is limited to the Go and OpenSSL 4.1 clients."
+        },
         "startup-timeout": {"$ref": "#/$defs/startupTimeout"},
         "max-handshake-bytes": {
           "description": "Performance budget: most bytes the server may send during a full handshake with an OpenSSL 3.5 client (check server.performance).",
@@ -128,6 +137,7 @@
         },
         "port": {"type": "integer", "minimum": 1, "maximum": 65535, "default": 443},
         "require-group": {"$ref": "#/$defs/requireGroup"},
+        "require-signature": {"$ref": "#/$defs/requireSignature"},
         "max-handshake-bytes": {"$ref": "#/$defs/tlsServerRole/properties/max-handshake-bytes"},
         "max-handshake-ms": {"$ref": "#/$defs/tlsServerRole/properties/max-handshake-ms"}
       }
@@ -166,7 +176,12 @@
       "properties": {
         "dockerfile": {"$ref": "#/$defs/dockerfile"},
         "context": {"$ref": "#/$defs/context"},
-        "require-group": {"$ref": "#/$defs/requireGroup"}
+        "require-group": {"$ref": "#/$defs/requireGroup"},
+        "require-signature": {"$ref": "#/$defs/requireSignature"},
+        "client-certificate": {
+          "const": "required",
+          "description": "The application authenticates with a client certificate (mTLS). It gets one in $PQASSAY_CLIENT_CERT_FILE and $PQASSAY_CLIENT_KEY_FILE and must present it; the OpenSSL reference servers require it. Adds the checks client.client-certificate and client.mldsa-client-auth."
+        }
       }
     }
   }
