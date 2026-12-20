@@ -239,6 +239,7 @@ on the command line). It knows these key exchange settings:
 - Python: `set_ecdh_curve`, `set_groups`, `maximum_version` below TLS 1.3
 - Perl: `SSL_ecdh_curve`
 - Java: `jdk.tls.namedGroups`
+- OpenLDAP: `TLSECName`, `olcTLSECName`
 - Erlang/Elixir: `supported_groups`
 - PostgreSQL 18+: `ssl_groups`
 - Redis and Valkey: `tls-protocols` without TLSv1.3
