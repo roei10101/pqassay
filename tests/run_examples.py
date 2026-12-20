@@ -137,6 +137,18 @@ def mismatch_details(result, want):
     return lines
 
 
+def duplicate_check_ids(result):
+    """Check ids that appear more than once in a result. Every check id must
+    be unique: the comparison with tests/expected.json keys on it, so a
+    check that runs twice would otherwise go unnoticed."""
+    seen, duplicates = set(), []
+    for check in result.get("checks", []):
+        if check["id"] in seen and check["id"] not in duplicates:
+            duplicates.append(check["id"])
+        seen.add(check["id"])
+    return duplicates
+
+
 def config_sections(config):
     return set(pqassay.parse_config_text(config.read_text()))
 
@@ -261,6 +273,8 @@ def main(argv=None):
                 json.loads(cbom_out.read_text()))]
             schema_errors += [f"SARIF {e}" for e in sarif_check.validate(
                 json.loads(sarif_out.read_text()))]
+            schema_errors += [f"check id {check_id} appears more than once"
+                              for check_id in duplicate_check_ids(result)]
             ok = proc.returncode == want["exit"] and got == want["checks"] and not schema_errors
             fix_note = ""
             if name in fix_expected:
