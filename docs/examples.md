@@ -270,6 +270,14 @@ the migration goes wrong in that stack (summary per stack in
 | `go-ssh-client-good` | Go SSH client on `golang.org/x/crypto/ssh` v0.62.0: `mlkem768x25519-sha256` first by default from v0.38.0 (with Go 1.24 or later) | all pass |
 | `go-ssh-client-broken-x-crypto-0.37` | the same client with `go.mod` still pinning `golang.org/x/crypto` v0.37.0, which has no post-quantum key exchange | interop and downgrade fail |
 
+RabbitMQ (AMQP over TLS on port 5671; TLS is Erlang's own `ssl` application,
+so the Erlang/OTP version decides, not the image's OpenSSL):
+
+| Example | Server | Expected |
+| --- | --- | --- |
+| `rabbitmq-good` | RabbitMQ 4.4 (official image, Erlang/OTP 29) | passes; key share preference warns like every Erlang server: a client that sends an X25519 share first gets X25519 |
+| `rabbitmq-broken-4.1` | RabbitMQ 4.1 (official image, Erlang/OTP 27, although its OpenSSL is 3.5) | interop and downgrade fail |
+
 Known-answer test harnesses (Go standard library, with one deliberate bug
 each):
 

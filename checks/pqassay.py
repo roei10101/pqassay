@@ -294,6 +294,8 @@ CONFIG_HINT_PATTERNS = [
     r"supported_groups", r"\beccs\b",
     # PostgreSQL 18+ postgresql.conf.
     r"\bssl_groups\b",
+    # Redis / Valkey redis.conf.
+    r"^\s*tls-protocols\s",
     # Caddyfile "curves" subdirective and HAProxy "curves" bind option.
     r"^\s*curves\s", r"\scurves\s+[A-Za-z]",
     # SSH: OpenSSH/Dropbear config, Go x/crypto/ssh, libssh, paramiko, Apache MINA.
@@ -1225,10 +1227,6 @@ class Probe:
     # Server role, mTLS client certificate probes only: the first line of the
     # application's answer to an HTTP/1.0 request, e.g. "HTTP/1.1 200 OK".
     app_response: str = ""
-    # Server role, OpenSSL clients only: the server certificate's key type
-    # and the algorithm its issuer signed it with, as s_client shows them,
-    # e.g. "ML-DSA-65 key, signed with ecdsa-with-SHA256".
-    certificate: str = ""
     peer_desc: str = ""
     # Peer matrix only: what the peer reported about itself, e.g.
     # "go1.27.5 crypto/tls", and whether a HelloRetryRequest was needed.
@@ -3841,13 +3839,6 @@ def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
         signature_policy = run_probe(
             network, ref_image, "reference", host, port,
             [*tls, "-sigalgs", f"{role.require_signature}:{CLASSICAL_SIGALGS}"])
-    # A client that follows the signature policy: the required ML-DSA scheme
-    # first, then the classical ones it can also verify.
-    signature_policy = None
-    if role.require_signature:
-        signature_policy = run_probe(
-            network, ref_image, "reference", host, port,
-            [*tls, "-sigalgs", f"{role.require_signature}:{CLASSICAL_SIGALGS}"])
     # A client that offers the required cipher suite last: the server must
     # still select it (server preference). It offers the policy group first
     # and the usual groups after it, so that a missing group (the policy
@@ -3911,8 +3902,6 @@ def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
     if policy is not None:
         checks.append(check_policy_group(role.require_group, *policy,
                                          source=role.require_group_source))
-    if signature_policy is not None:
-        checks.append(check_policy_signature(role.require_signature, signature_policy))
     if signature_policy is not None:
         checks.append(check_policy_signature(role.require_signature, signature_policy))
     if cipher is not None:
@@ -5052,9 +5041,9 @@ def render_markdown(result: dict) -> str:
         "They do not simulate an active attacker on the network.",
         "- Certificates: the chain the server sends to a client without ML-DSA is "
         "checked (expiry, weak keys and signatures, ECDSA P-256 CA keys), unless it is a "
-        "single self-signed certificate. For ML-DSA, only the server's handshake "
-        "signature is checked; ML-DSA certificate chains and client certificates are "
-        "not validated.",
+        "single self-signed certificate. For ML-DSA, the handshake signature is "
+        "checked; ML-DSA certificate chains are not validated. Client certificates are "
+        "tested only with `client-certificate: required` (mutual TLS).",
     ]
     if "kat_vectors" not in env:
         out.append("- Known-answer tests of ML-KEM and X25519 run only when pqassay.yml "
