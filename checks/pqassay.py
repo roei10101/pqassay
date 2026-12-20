@@ -298,6 +298,10 @@ CONFIG_HINT_PATTERNS = [
     r"supported_groups", r"\beccs\b",
     # PostgreSQL 18+ postgresql.conf.
     r"\bssl_groups\b",
+    # OpenLDAP slapd.conf / cn=config.
+    r"\bTLSECName\b",
+    # Redis / Valkey redis.conf.
+    r"^\s*tls-protocols\s",
     # Caddyfile "curves" subdirective and HAProxy "curves" bind option.
     r"^\s*curves\s", r"\scurves\s+[A-Za-z]",
     # SSH: OpenSSH/Dropbear config, Go x/crypto/ssh, libssh, paramiko, Apache MINA.
@@ -310,7 +314,7 @@ HINT_FILE_SUFFIXES = {
     ".c", ".h", ".cc", ".cpp", ".hpp", ".go", ".rs", ".py", ".java", ".kt",
     ".js", ".mjs", ".cjs", ".ts", ".rb", ".php", ".cs", ".ex", ".exs", ".erl",
     ".pl", ".pm", ".hs",
-    ".conf", ".cnf", ".cfg", ".ini",
+    ".conf", ".cnf", ".cfg", ".ini", ".ldif",
     ".yml", ".yaml", ".toml", ".json", ".sh", ".env",
 }
 
@@ -345,6 +349,9 @@ class RoleConfig:
     # TLS roles only: an ML-DSA signature scheme the policy requires
     # (pqassay.yml "require-signature"), e.g. mldsa87.
     require_signature: str | None = None
+    # Where require_signature came from, for reports: "require-signature" or
+    # the profile that set it ("profile: cnsa2").
+    require_signature_source: str = "require-signature"
     # TLS server role only: the server requires client certificates (mTLS),
     # pqassay.yml "client-certificate: required".
     client_certificate: bool = False
@@ -395,6 +402,7 @@ class EndpointConfig:
     require_group: str | None = None
     require_group_source: str = "require-group"
     require_signature: str | None = None
+    require_signature_source: str = "require-signature"
     require_cipher_suite: str | None = None
     quic_port: int | None = None
     max_handshake_bytes: int | None = None
@@ -628,13 +636,15 @@ PROFILES = {"cnsa2": {"groups": ("MLKEM1024", "SecP384r1MLKEM1024"),
                       "default_group": "MLKEM1024",
                       # draft-becker-cnsa2-tls-profile, section 7.1.
                       "cipher_suite": "TLS_AES_256_GCM_SHA384",
+                      # Section 8, and the CNSA 2.0 algorithm table.
+                      "signature": "mldsa87",
                       "label": "CNSA 2.0 (ML-KEM-1024)"}}
 
 
 def _apply_profile(profile: str | None, name: str,
                    role: RoleConfig | EndpointConfig | None) -> None:
-    """Give a TLS role the profile's required group, or check that the
-    group it sets itself meets the profile."""
+    """Give a TLS role the profile's required group and signature, or check
+    that the ones it sets itself meet the profile."""
     if profile is None or role is None:
         return
     spec = PROFILES[profile]
@@ -647,6 +657,13 @@ def _apply_profile(profile: str | None, name: str,
                           f"is {role.require_group}; use {' or '.join(spec['groups'])}, or "
                           "remove require-group to get the profile's default "
                           f"({spec['default_group']})")
+    if role.require_signature is None:
+        role.require_signature = spec["signature"]
+        role.require_signature_source = f"profile: {profile}"
+    elif role.require_signature != spec["signature"]:
+        raise ConfigError(f"'profile: {profile}' requires {spec['signature']}, but "
+                          f"'{name}.require-signature' is {role.require_signature}; set "
+                          f"{spec['signature']} or remove require-signature")
 
 
 def _load_profile(data: dict) -> str | None:
@@ -1250,10 +1267,6 @@ class Probe:
     # Server role, mTLS client certificate probes only: the first line of the
     # application's answer to an HTTP/1.0 request, e.g. "HTTP/1.1 200 OK".
     app_response: str = ""
-    # Server role, OpenSSL clients only: the server certificate's key type
-    # and the algorithm its issuer signed it with, as s_client shows them,
-    # e.g. "ML-DSA-65 key, signed with ecdsa-with-SHA256".
-    certificate: str = ""
     peer_desc: str = ""
     # Peer matrix only: what the peer reported about itself, e.g.
     # "go1.27.5 crypto/tls", and whether a HelloRetryRequest was needed.
@@ -2047,12 +2060,21 @@ def _certificate_signed_with_mldsa(certificate: str) -> bool:
     return signer.startswith("mldsa")
 
 
-def check_policy_signature(required: str, p: Probe) -> CheckResult:
+def check_policy_signature(required: str, p: Probe,
+                           source: str = "require-signature",
+                           default_signature: str | None = None) -> CheckResult:
     """Server role: an OpenSSL 3.5 client that lists the required ML-DSA
     scheme first, then classical ones, must get that handshake signature
-    (pqassay.yml "require-signature")."""
+    (pqassay.yml "require-signature"). default_signature is what a default
+    OpenSSL 3.5 client got, to name an ML-DSA certificate of another
+    parameter set."""
     title = f"Server: Policy signature {required}"
     certificate = f" The server's certificate: {p.certificate}." if p.certificate else ""
+    other_set = ""
+    if _is_mldsa(default_signature) and default_signature != required:
+        other_set = (f" A default OpenSSL 3.5 client got {default_signature}: the server has an "
+                     "ML-DSA certificate, but for another parameter set than the policy "
+                     "requires.")
     if not p.handshake_ok:
         status = "fail"
         summary = f"Handshake failed for a client that offers {required} first."
@@ -2063,10 +2085,11 @@ def check_policy_signature(required: str, p: Probe) -> CheckResult:
         status = "fail"
         summary = (f"The policy requires {required}, but the server signed with "
                    f"{p.signature or 'an unknown algorithm'}.")
-        details = (f"pqassay.yml requires {required} (require-signature). An OpenSSL 3.5 "
+        details = (f"pqassay.yml requires {required} ({source}). An OpenSSL 3.5 "
                    f"client offering {required} first and classical signature schemes after it "
                    f"got {p.signature or 'an unknown signature'}."
-                   + certificate + f" Load an {required.upper().replace('MLDSA', 'ML-DSA-')} "
+                   + certificate + other_set
+                   + f" Load an {required.upper().replace('MLDSA', 'ML-DSA-')} "
                    "certificate and key next to the classical ones (OpenSSL: once more "
                    "SSL_CTX_use_certificate_chain_file and SSL_CTX_use_PrivateKey_file; nginx: "
                    "a second ssl_certificate and ssl_certificate_key pair); the TLS library "
@@ -2082,7 +2105,8 @@ def check_policy_signature(required: str, p: Probe) -> CheckResult:
     return CheckResult("server.policy-signature", title, status, summary, details, asdict(p))
 
 
-def check_client_policy_signature(required: str, p: Probe) -> CheckResult:
+def check_client_policy_signature(required: str, p: Probe,
+                                  source: str = "require-signature") -> CheckResult:
     """Client role: the application must complete a handshake with a server
     whose CA and certificate both use the required ML-DSA parameter set."""
     title = f"Client: Policy signature {required}"
@@ -2093,7 +2117,7 @@ def check_client_policy_signature(required: str, p: Probe) -> CheckResult:
         status = "fail"
         summary = (f"The policy requires {required}, but the client could not connect to a "
                    f"server whose certificate chain uses {required}.")
-        details = (f"pqassay.yml requires {required} (require-signature). An OpenSSL 3.5 server "
+        details = (f"pqassay.yml requires {required} ({source}). An OpenSSL 3.5 server "
                    f"with a {required} certificate, issued by a {required} CA that the "
                    "application was told to trust ($PQASSAY_CA_FILE), could not complete a "
                    "handshake with it. The client must offer "
@@ -3880,13 +3904,6 @@ def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
         signature_policy = run_probe(
             network, ref_image, "reference", host, port,
             [*tls, "-sigalgs", f"{role.require_signature}:{CLASSICAL_SIGALGS}"])
-    # A client that follows the signature policy: the required ML-DSA scheme
-    # first, then the classical ones it can also verify.
-    signature_policy = None
-    if role.require_signature:
-        signature_policy = run_probe(
-            network, ref_image, "reference", host, port,
-            [*tls, "-sigalgs", f"{role.require_signature}:{CLASSICAL_SIGALGS}"])
     # A client that offers the required cipher suite last: the server must
     # still select it (server preference). It offers the policy group first
     # and the usual groups after it, so that a missing group (the policy
@@ -3957,9 +3974,9 @@ def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
         checks.append(check_policy_group(role.require_group, *policy,
                                          source=role.require_group_source))
     if signature_policy is not None:
-        checks.append(check_policy_signature(role.require_signature, signature_policy))
-    if signature_policy is not None:
-        checks.append(check_policy_signature(role.require_signature, signature_policy))
+        checks.append(check_policy_signature(role.require_signature, signature_policy,
+                                             source=role.require_signature_source,
+                                             default_signature=downgrade.signature))
     if cipher is not None:
         checks.append(check_cipher_suite(role.require_cipher_suite, cipher))
     if cert_fallback is not None:
@@ -4341,7 +4358,9 @@ def run_client_role(ref_image: str, legacy_image: str, app_image: str,
                     require_group: str | None = None, strict: bool = False,
                     require_group_source: str = "require-group",
                     require_signature: str | None = None,
-                    client_certificate: bool = False) -> list[CheckResult]:
+                    client_certificate: bool = False,
+                    require_signature_source: str = "require-signature"
+                    ) -> list[CheckResult]:
     with tempfile.TemporaryDirectory(prefix="pqassay-") as tmp:
         server_dir, ca_dir = Path(tmp) / "server", Path(tmp) / "ca"
         server_dir.mkdir()
@@ -4436,7 +4455,8 @@ def run_client_role(ref_image: str, legacy_image: str, app_image: str,
         checks.append(check_client_policy_group(require_group, *policy,
                                                 source=require_group_source))
     if signature_probe is not None:
-        checks.append(check_client_policy_signature(require_signature, signature_probe))
+        checks.append(check_client_policy_signature(require_signature, signature_probe,
+                                                    source=require_signature_source))
     checks += [check_peer(prof, probe, require_group)
                for prof, probe in zip(CLIENT_PEER_PROFILES, peer_probes)]
     if mldsa_auth is not None and downgrade.client_auth == "no certificate":
@@ -4698,7 +4718,8 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                                   cfg.client.require_group, cfg.strict,
                                   cfg.client.require_group_source,
                                   cfg.client.require_signature,
-                                  cfg.client.client_certificate)
+                                  cfg.client.client_certificate,
+                                  cfg.client.require_signature_source)
         roles.append("client")
     scope = []
     if cfg.endpoint is not None:
@@ -4753,13 +4774,17 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
     environment["pqassay"] = tool_version()
     explain_old_openssl(cfg, app_images, checks, environment)
 
-    # The require-group policy of each TLS role, for reports that need to
-    # know what the policy checks asked for (compliance.py).
-    # A monitored endpoint runs the server checks (server.* ids).
-    policy = {name: {"require_group": role.require_group}
-              for name, role in (("server", cfg.server or cfg.endpoint),
-                                 ("client", cfg.client))
-              if role is not None and role.require_group}
+    # The require-group and require-signature policy of each TLS role, for
+    # reports that need to know what the policy checks asked for
+    # (compliance.py). A monitored endpoint runs the server checks (server.*
+    # ids).
+    policy = {}
+    for name, role in (("server", cfg.server or cfg.endpoint), ("client", cfg.client)):
+        entry = {key: value for key, value in (("require_group", role.require_group),
+                                               ("require_signature", role.require_signature))
+                 if value} if role is not None else {}
+        if entry:
+            policy[name] = entry
     statuses = {c.status for c in checks}
     # Configuration lines can only be pointed out in a build context; a
     # prebuilt image (image:) has none in the checkout.
@@ -5229,9 +5254,9 @@ def render_markdown(result: dict) -> str:
         "They do not simulate an active attacker on the network.",
         "- Certificates: the chain the server sends to a client without ML-DSA is "
         "checked (expiry, weak keys and signatures, ECDSA P-256 CA keys), unless it is a "
-        "single self-signed certificate. For ML-DSA, only the server's handshake "
-        "signature is checked; ML-DSA certificate chains and client certificates are "
-        "not validated.",
+        "single self-signed certificate. For ML-DSA, the handshake signature is "
+        "checked; ML-DSA certificate chains are not validated. Client certificates are "
+        "tested only with `client-certificate: required` (mutual TLS).",
     ]
     if "kat_vectors" not in env:
         out.append("- Known-answer tests of ML-KEM and X25519 run only when pqassay.yml "

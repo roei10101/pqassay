@@ -287,6 +287,21 @@ class TemplateTest(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertEqual(self.changes(name, line + "\n"), [])
 
+    def test_openldap_tls_ecname(self):
+        [c] = self.changes("slapd.conf", "TLSECName prime256v1\n")
+        self.assertEqual((c.template, c.new),
+                         ("openldap-tls-ecname", ['TLSECName "X25519MLKEM768 / X25519:prime256v1"']))
+        [c] = self.changes("slapd.conf", 'TLSECName "X25519:P-256"\n')
+        self.assertEqual(c.new, ['TLSECName "X25519MLKEM768 / X25519:P-256"'])
+        [c] = self.changes("config.ldif", "olcTLSECName: prime256v1\n")
+        self.assertEqual(c.new, ["olcTLSECName: X25519MLKEM768/X25519:prime256v1"])
+        self.assertIn("OpenLDAP", c.explanation)
+        for name, line in (("slapd.conf", 'TLSECName "X25519MLKEM768 / X25519:P-256"\n'),
+                           ("config.ldif", "olcTLSECName:: cHJpbWUyNTZ2MQ==\n"),
+                           ("nginx.conf", "TLSECName prime256v1\n"),
+                           ("app.py", "TLSECName prime256v1\n")):
+            self.assertEqual(self.changes(name, line), [], (name, line))
+
     def test_apache_ssl_protocol(self):
         # mod_ssl: "+x" adds, "-x" removes, a bare "x" replaces the set, so
         # "+TLSv1.3" goes last, where it always applies.
@@ -303,6 +318,19 @@ class TemplateTest(unittest.TestCase):
                      "SSLProtocol TLSv1.3", "SSLProtocol ${TLS_PROTOCOLS}", "# SSLProtocol TLSv1.2"):
             with self.subTest(line=line):
                 self.assertEqual(self.changes("ssl.conf", line + "\n"), [])
+
+    def test_redis_tls_protocols(self):
+        for line, want in (('tls-protocols "TLSv1.2"', 'tls-protocols "TLSv1.2 TLSv1.3"'),
+                           ("tls-protocols TLSv1.2", 'tls-protocols "TLSv1.2 TLSv1.3"'),
+                           ('tls-protocols "TLSv1.1 TLSv1.2"  # old',
+                            'tls-protocols "TLSv1.1 TLSv1.2 TLSv1.3"  # old')):
+            [c] = self.changes("redis.conf", line + "\n")
+            self.assertEqual((c.template, c.new), ("redis-tls-protocols", [want]), line)
+        self.assertIn("Redis/Valkey", c.explanation)
+        for name, line in (("redis.conf", 'tls-protocols "TLSv1.2 TLSv1.3"'),
+                           ("redis.conf", 'tls-protocols "$PROTOCOLS"'),
+                           ("redis.yaml", 'tls-protocols "TLSv1.2"')):
+            self.assertEqual(self.changes(name, line + "\n"), [], (name, line))
 
     def test_haproxy_bind_line(self):
         [c] = self.changes("haproxy.cfg", "    bind :443 ssl crt /x.pem curves X25519:P-256 alpn h2\n")
@@ -541,6 +569,22 @@ class ImageBumpTest(unittest.TestCase):
         self.assertIsNone(image_bump.debian_trixie("node", "24-bookworm-slim"))
         [(_, template, new, _, _)] = image_bump.find_upgrades(["FROM node:20-bookworm-slim"])
         self.assertEqual((template, new), ("image-node-lts", "FROM node:24-bookworm-slim"))
+
+    def test_redis_8(self):
+        f = image_bump.redis_8
+        self.assertEqual(f("redis", "7.4"), "8")
+        self.assertEqual(f("redis", "7.4.7-bookworm"), "8-trixie")
+        self.assertEqual(f("redis", "6.2.20"), "8")
+        self.assertIsNone(f("redis", "8.2"))
+        self.assertIsNone(f("redis", "latest"))
+        # Alpine's OpenSSL follows the Alpine release, not Redis.
+        self.assertIsNone(f("redis", "7.4-alpine"))
+        self.assertIsNone(f("redis", "7.2-alpine3.21"))
+        self.assertIsNone(f("valkey", "7.2"))
+        # No 7.x trixie tags exist: the Redis template wins over the
+        # generic Debian one.
+        [(_, template, new, _, _)] = image_bump.find_upgrades(["FROM redis:7.4-bookworm"])
+        self.assertEqual((template, new), ("image-redis-8", "FROM redis:8-trixie"))
 
     def test_image_digest_is_the_hash_of_the_manifest_bytes(self):
         raw = b'{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json"}'

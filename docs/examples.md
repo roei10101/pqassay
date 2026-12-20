@@ -46,9 +46,10 @@ nginx (Ubuntu 26.04 package, system OpenSSL 3.5), configured with
 | `nginx-mtls-good` | as `nginx-good-migration`, plus `ssl_verify_client on` with `$PQASSAY_CLIENT_CA_FILE` (`client-certificate: required`) | all pass, including both mutual TLS checks |
 | `nginx-mtls-broken-optional` | `ssl_verify_client optional` | fails: clients without a certificate are let in |
 | `nginx-mtls-weak-no-mldsa` | `ssl_verify_client on`, plus `ssl_conf_command ClientSignatureAlgorithms` without ML-DSA | passes with a warning: ML-DSA client certificates are refused (fails with `pqassay.strict.yml`) |
-| `nginx-cnsa2-good` | `"MLKEM1024:X25519MLKEM768 / X25519:P-256"`, `TLS_AES_256_GCM_SHA384` first with `ssl_prefer_server_ciphers on`, `profile: cnsa2` | all pass, including the policy group check for `MLKEM1024` and the cipher suite check |
+| `nginx-cnsa2-good` | `"MLKEM1024:X25519MLKEM768 / X25519:P-256"`, `TLS_AES_256_GCM_SHA384` first with `ssl_prefer_server_ciphers on`, an ML-DSA-87 certificate next to the P-256 one, `profile: cnsa2` | all pass, including the policy group check for `MLKEM1024`, the cipher suite check and the policy signature check for `mldsa87` |
 | `nginx-cnsa2-broken-cipher-order` | same, but nginx follows the client's order of cipher suites | only the cipher suite check fails: a client that prefers `TLS_AES_128_GCM_SHA256` gets it |
-| `nginx-good-migration/pqassay.cnsa2.yml` | `"X25519MLKEM768 / X25519:P-256"`, `profile: cnsa2` | the policy group check fails (no ML-KEM-1024), and so does the cipher suite check |
+| `nginx-cnsa2-broken-mldsa65` | same as the good one, but the ML-DSA certificate is ML-DSA-65 | only the policy signature check fails: a client that offers ML-DSA-87 gets a P-256 signature |
+| `nginx-good-migration/pqassay.cnsa2.yml` | `"X25519MLKEM768 / X25519:P-256"`, `profile: cnsa2` | the policy group check fails (no ML-KEM-1024), and so do the cipher suite and policy signature checks |
 | `nginx-cert-chain-good` | `"X25519MLKEM768 / X25519:P-256"`, P-256 leaf from a P-384 issuing CA | all pass, including the certificate chain check |
 | `nginx-cert-chain-weak-p256-ca` | same, but the issuing CA has a P-256 key | passes with a certificate chain warning (Chrome distrusts P-256 CA keys from 2027-03-15); `pqassay.strict.yml` fails |
 | `nginx-cert-chain-broken-expired` | same as the good one, but the issuing CA certificate expired on 2025-01-01 | the certificate chain check fails |
@@ -125,6 +126,13 @@ setting, so the system OpenSSL decides):
 | `redis-good` | Redis 8 (Debian trixie, OpenSSL 3.5), `tls-protocols "TLSv1.2 TLSv1.3"` | all pass |
 | `redis-broken-7.4` | Redis 7.4 (Debian bookworm, OpenSSL 3.0) | interop and downgrade fail |
 | `redis-broken-tls12` | Redis 8 with `tls-protocols "TLSv1.2"` | interop and downgrade fail, classical clients connect with TLS 1.2 (warnings) |
+
+MongoDB with `net.tls.mode: requireTLS` (official `mongo` image; mongod uses
+the system OpenSSL):
+
+| Example | Server | Expected |
+| --- | --- | --- |
+| `mongodb-broken-official` | MongoDB 8 (official image, Ubuntu 24.04, OpenSSL 3.0) | interop and downgrade fail |
 
 OpenLDAP 2.6 slapd, reached with LDAP StartTLS (`starttls: ldap`):
 
@@ -266,6 +274,14 @@ the migration goes wrong in that stack (summary per stack in
 | `dotnet-ssh-client-broken-2024.2` | the same client on SSH.NET 2024.2.0, which has no post-quantum key exchange | interop and downgrade fail |
 | `go-ssh-client-good` | Go SSH client on `golang.org/x/crypto/ssh` v0.62.0: `mlkem768x25519-sha256` first by default from v0.38.0 (with Go 1.24 or later) | all pass |
 | `go-ssh-client-broken-x-crypto-0.37` | the same client with `go.mod` still pinning `golang.org/x/crypto` v0.37.0, which has no post-quantum key exchange | interop and downgrade fail |
+
+RabbitMQ (AMQP over TLS on port 5671; TLS is Erlang's own `ssl` application,
+so the Erlang/OTP version decides, not the image's OpenSSL):
+
+| Example | Server | Expected |
+| --- | --- | --- |
+| `rabbitmq-good` | RabbitMQ 4.4 (official image, Erlang/OTP 29) | passes; key share preference warns like every Erlang server: a client that sends an X25519 share first gets X25519 |
+| `rabbitmq-broken-4.1` | RabbitMQ 4.1 (official image, Erlang/OTP 27, although its OpenSSL is 3.5) | interop and downgrade fail |
 
 Known-answer test harnesses (Go standard library, with one deliberate bug
 each):

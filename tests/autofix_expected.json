@@ -3,10 +3,13 @@
   "verify": {
     "nginx-broken-old-curves": "verified",
     "postgres-broken-groups": "verified",
+    "ldap-broken-ecname": "verified",
     "nginx-broken-conf-command": "verified",
     "perl-io-socket-ssl-broken-ecdh-curve": "verified",
     "openresty-broken-ecdh-curve": "verified",
     "nginx-broken-tls12-only": "verified",
+    "redis-broken-tls12": "verified",
+    "redis-broken-7.4": "verified",
     "openssl-cnf-broken-groups": "verified",
     "php-apache-broken-curves": "verified",
     "php-apache-broken-tls12": "verified",
@@ -633,7 +636,7 @@
     "java-jsch-client-broken-java21": [
       {
         "path": "examples/java-jsch-client-broken-java21/Dockerfile",
-        "line": 13,
+        "line": 32,
         "template": "image-temurin-25",
         "new": [
           "FROM ${PQASSAY_BASE_REGISTRY}/eclipse-temurin:25-jre@sha256:<new digest>"
@@ -887,6 +890,36 @@
         "template": "postgres-ssl-groups",
         "new": [
           "ssl_groups = 'X25519MLKEM768 / X25519:prime256v1'"
+        ]
+      }
+    ],
+    "redis-broken-7.4": [
+      {
+        "path": "examples/redis-broken-7.4/Dockerfile",
+        "line": 17,
+        "template": "image-redis-8",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/redis:8@sha256:<new digest>"
+        ]
+      }
+    ],
+    "redis-broken-tls12": [
+      {
+        "path": "examples/redis-broken-tls12/redis.conf",
+        "line": 10,
+        "template": "redis-tls-protocols",
+        "new": [
+          "tls-protocols \"TLSv1.2 TLSv1.3\""
+        ]
+      }
+    ],
+    "ldap-broken-ecname": [
+      {
+        "path": "examples/ldap-broken-ecname/slapd.conf",
+        "line": 13,
+        "template": "openldap-tls-ecname",
+        "new": [
+          "TLSECName \"X25519MLKEM768 / X25519:prime256v1\""
         ]
       }
     ]

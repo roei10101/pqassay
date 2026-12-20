@@ -8,7 +8,7 @@ Add `pqassay.yml` to your repository:
 ```yaml
 version: 0
 strict: false              # optional; true turns warnings into failures
-# profile: cnsa2           # optional; requires ML-KEM-1024 (docs/checks.md)
+# profile: cnsa2           # optional; requires ML-KEM-1024 and ML-DSA-87 (docs/checks.md)
 server:
   dockerfile: Dockerfile   # builds an image that starts your TLS server
   context: .
@@ -241,8 +241,10 @@ on the command line). It knows these key exchange settings:
 - Python: `set_ecdh_curve`, `set_groups`, `maximum_version` below TLS 1.3
 - Perl: `SSL_ecdh_curve`
 - Java: `jdk.tls.namedGroups`
+- OpenLDAP: `TLSECName`, `olcTLSECName`
 - Erlang/Elixir: `supported_groups`
 - PostgreSQL 18+: `ssl_groups`
+- Redis and Valkey: `tls-protocols` without TLSv1.3
 - C: OpenSSL group lists (`#define ...GROUPS`, `SSL_CTX_set1_groups_list`), a
   TLS 1.2 maximum (`SSL_CTX_set_max_proto_version`)
 - OpenSSH: `KexAlgorithms`, `-o KexAlgorithms=`
@@ -278,7 +280,8 @@ reviewer can apply it with one click. pqassay never commits anything.
   runtime images on Ubuntu 24.04, Debian or Azure Linux (OpenSSL 3.0 or
   3.3) become `10.0-resolute` (Ubuntu 26.04, OpenSSL 3.5); Deno before
   2.4.2 becomes the current Deno image of the same flavour; Node.js before
-  22 (bundled OpenSSL 3.0) becomes Node 24 LTS.
+  22 (bundled OpenSSL 3.0) becomes Node 24 LTS; Debian `redis` images
+  before 8 (bookworm, OpenSSL 3.0) become Redis 8 (trixie, OpenSSL 3.5).
 - Library pins in pip requirements files are upgraded the same way:
   `cryptography` before 48 (no ML-KEM, so paramiko silently leaves
   `mlkem768x25519-sha256` out) becomes the newest release from PyPI.
