@@ -2031,6 +2031,87 @@ Received TLS Record
         self.assertNotIn("client certificate", checks[1].details)
 
 
+class QuicTest(unittest.TestCase):
+    """quic-port: QUIC (HTTP/3) probes read from s_client -quic -trace."""
+
+    HELLO = """Sent TLS Record
+    ClientHello, Length=1426
+            NamedGroup: X25519MLKEM768 (4588)
+Sent Frame: Crypto
+Sent Datagram
+  Length: 1200
+Sent Datagram
+  Length: 1200
+Received Datagram
+"""
+    DONE = """Received TLS Record
+    ServerHello, Length=1174
+        extension_type=key_share(51), length=1124
+            NamedGroup: %s
+Received TLS Record
+    Finished, Length=32
+Sent TLS Record
+    Finished, Length=32
+Sent Datagram
+Received Frame: Handshake done
+"""
+    CLOSE = """Received Frame: Connection close (transport)
+    Error Code: 296
+    Reason: 
+"""
+
+    def parse(self, text):
+        p = pqassay.Probe(peer="reference-quic", peer_args=[])
+        pqassay.parse_quic_trace(text, p)
+        return p
+
+    def test_config(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "Dockerfile").write_text("FROM scratch\n")
+            path = Path(d) / "pqassay.yml"
+            path.write_text("version: 0\nserver:\n  port: 443\n  quic-port: 443\n")
+            self.assertEqual(pqassay.load_config(path).server.quic_port, 443)
+            path.write_text("version: 0\nserver:\n  port: 443\n  quic-port: udp\n")
+            with self.assertRaises(pqassay.ConfigError):
+                pqassay.load_config(path)
+
+    def test_hybrid(self):
+        p = self.parse(self.HELLO + self.DONE % "X25519MLKEM768 (4588)")
+        self.assertEqual((p.handshake_ok, p.group, p.initial_datagrams, p.protocol),
+                         (True, "X25519MLKEM768", 2, "TLSv1.3"))
+        c = pqassay.check_quic_interop(p, True)
+        self.assertEqual((c.id, c.status), ("server.quic-interop", "pass"))
+        self.assertIn("2 Initial datagrams", c.details)
+        self.assertEqual(pqassay.check_quic_downgrade(p, True).status, "pass")
+
+    def test_classical(self):
+        p = self.parse(self.HELLO + self.DONE % "ecdh_x25519 (29)")
+        self.assertEqual(p.group, "X25519")
+        self.assertEqual(pqassay.check_quic_fallback(p).status, "pass")
+        c = pqassay.check_quic_downgrade(p, True)
+        self.assertEqual(c.status, "fail")
+        self.assertIn("Over TCP the same client succeeded", c.details)
+        self.assertNotIn("Over TCP", pqassay.check_quic_downgrade(p, False).details)
+
+    def test_handshake_failure(self):
+        p = self.parse(self.HELLO + self.CLOSE +
+                       "4087:error:0A0000CF:SSL routines:quic_do_handshake:protocol is shutdown\n")
+        self.assertFalse(p.handshake_ok)
+        self.assertEqual(p.errors[0], "the server closed the QUIC connection: TLS alert "
+                                      "handshake_failure")
+        self.assertTrue(p.errors[1].startswith("error:0A0000CF:"))
+        c = pqassay.check_quic_interop(p, True)
+        self.assertEqual(c.status, "fail")
+        self.assertIn("The client saw: the server closed", c.details)
+        self.assertEqual(pqassay.check_quic_fallback(p).status, "fail")
+
+    def test_no_answer(self):
+        p = self.parse("Sent TLS Record\n    ClientHello, Length=1426\nSent Datagram\n")
+        self.assertFalse(p.handshake_ok)
+        self.assertIn("no QUIC answer", p.errors[0])
+
+
 class RunDeadlineTest(unittest.TestCase):
     def test_tracks_and_forgets_named_resources(self):
         live = pqassay._LIVE_RESOURCES
@@ -2197,6 +2278,9 @@ class StartTlsTest(unittest.TestCase):
         self.assertIn("'server.client-certificate' cannot be combined with 'starttls'",
                       self.error("version: 0\nserver:\n  port: 1\n  starttls: postgres\n"
                                  "  client-certificate: required\n"))
+        self.assertIn("'server.quic-port' cannot be combined with 'starttls'",
+                      self.error("version: 0\nserver:\n  port: 1\n  starttls: postgres\n"
+                                 "  quic-port: 443\n"))
 
     def test_controls_run_the_same_clients_as_the_checks(self):
         # The controls must not run peers whose images were not pulled.
