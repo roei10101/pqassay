@@ -229,7 +229,6 @@ on the command line). It knows these key exchange settings:
      edit the same lines. -->
 - nginx: `ssl_ecdh_curve`, `ssl_conf_command Groups`, `ssl_protocols` without TLSv1.3
 - Apache: `SSLOpenSSLConfCmd Curves|Groups`, `SSLProtocol` without TLSv1.3
-- OpenLDAP: `TLSECName`, `olcTLSECName`
 - HAProxy: `ssl-default-bind-curves`, `curves` on a `bind` line
 - `openssl.cnf`: `Groups =`
 - Caddy: `curves`
@@ -240,6 +239,7 @@ on the command line). It knows these key exchange settings:
 - Python: `set_ecdh_curve`, `set_groups`, `maximum_version` below TLS 1.3
 - Perl: `SSL_ecdh_curve`
 - Java: `jdk.tls.namedGroups`
+- OpenLDAP: `TLSECName`, `olcTLSECName`
 - Erlang/Elixir: `supported_groups`
 - PostgreSQL 18+: `ssl_groups`
 - C: OpenSSL group lists (`#define ...GROUPS`, `SSL_CTX_set1_groups_list`), a
