@@ -300,12 +300,13 @@ PERL_ECDH_CURVE = _openssl_value_line(re.compile(
 
 
 NGINX_PROTOCOLS_RE = re.compile(
-    r"^(?P<pre>\s*ssl_protocols\s+)(?P<v>[^;]*?)(?P<post>\s*;.*)$")
+    r"^(?P<pre>\s*(?P<proxy>proxy_)?ssl_protocols\s+)(?P<v>[^;]*?)(?P<post>\s*;.*)$")
 
 
 def _nginx_ssl_protocols(lines: list[str], i: int, path: Path,
                          prefer: str = HYBRID) -> Match | None:
-    """nginx ssl_protocols without TLSv1.3 -> add it, keep the rest."""
+    """nginx ssl_protocols (clients) or proxy_ssl_protocols (the proxied
+    application) without TLSv1.3 -> add it, keep the rest."""
     m = NGINX_PROTOCOLS_RE.match(lines[i])
     if not m:
         return None
@@ -313,7 +314,14 @@ def _nginx_ssl_protocols(lines: list[str], i: int, path: Path,
     if not protocols or "TLSv1.3" in protocols or any(
             not re.fullmatch(r"SSLv[23]|TLSv1(?:\.[0-3])?", p) for p in protocols):
         return None  # already there, or a variable/unknown token: leave it
-    return i, i, [f"{m.group('pre')}{' '.join(protocols + ['TLSv1.3'])}{m.group('post')}"], (
+    new = f"{m.group('pre')}{' '.join(protocols + ['TLSv1.3'])}{m.group('post')}"
+    if m.group("proxy"):
+        return i, i, [new], (
+            "nginx: post-quantum key exchange exists only in TLS 1.3, and "
+            "proxy_ssl_protocols leaves it out of the connections to the proxied "
+            "application. Add TLSv1.3; the versions already listed keep working for older "
+            "backend servers.")
+    return i, i, [new], (
         "nginx: post-quantum key exchange exists only in TLS 1.3, and ssl_protocols leaves "
         "it out. Add TLSv1.3; the versions already listed keep working for older clients.")
 
@@ -695,6 +703,25 @@ def _go_mod_tlsmlkem(lines: list[str], i: int, path: Path,
                   "godebug tlsmlkem=1"], EXPLAIN_GO_MOD
 
 
+DOCKERFILE_GODEBUG_RE = re.compile(
+    r"""^(?P<pre>\s*ENV\s+(?:\S+=\S+\s+)*GODEBUG(?:=|\s+)["']?(?:[\w.-]+=[\w.-]+,)*)"""
+    r"tlsmlkem=0(?P<post>(?:,[\w.-]+=[\w.-]+)*[\"']?(?:\s.*)?)$", re.IGNORECASE)
+
+
+def _dockerfile_godebug(lines: list[str], i: int, path: Path,
+                        prefer: str = HYBRID) -> Match | None:
+    """Dockerfile ENV GODEBUG=...tlsmlkem=0... -> tlsmlkem=1."""
+    if path.name != "Dockerfile" and not path.name.endswith(".Dockerfile"):
+        return None
+    m = DOCKERFILE_GODEBUG_RE.match(lines[i])
+    if not m:
+        return None
+    return i, i, [f"{m.group('pre')}tlsmlkem=1{m.group('post')}"], (
+        "Go crypto/tls: GODEBUG=tlsmlkem=0 removes X25519MLKEM768 from the default curves at "
+        "run time (Go 1.24+). Set it to 1, or drop the setting. If it was added for a "
+        "middlebox that drops large ClientHellos, fix or test that path first.")
+
+
 def _in_godebug(lines: list[str], i: int) -> bool:
     """Whether go.mod line i is a godebug directive or inside a godebug block."""
     if re.match(r"^\s*godebug\s+\S", lines[i]):
@@ -856,8 +883,7 @@ TLS_TEMPLATES: dict[str, Template] = {
     "envoy-upstream-tls13": _envoy_upstream_tls13,
     "go-curve-preferences": _go_curve_preferences,
     "go-mod-tlsmlkem": _go_mod_tlsmlkem,
-
-
+    "dockerfile-godebug-tlsmlkem": _dockerfile_godebug,
     "go-max-version": _go_max_version,
     "traefik-curve-preferences": _traefik,
     "java-named-groups": _java_named_groups,
