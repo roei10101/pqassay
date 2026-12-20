@@ -198,6 +198,25 @@ def node_lts(name: str, tag: str, final: bool = True) -> str | None:
     return f"{NODE_TARGET_MAJOR}{rest}"
 
 
+# Ubuntu LTS releases before 26.04 ship OpenSSL 3.0 (22.04, 24.04) or 1.1.1
+# (20.04) and OpenSSH before 10.0; Ubuntu 26.04 "resolute" ships OpenSSL 3.5
+# and OpenSSH 10.2 (checked: 3.5.5 and 10.2p1 in the 26.04 archive).
+UBUNTU_OLD_LTS = {"20.04": "focal", "22.04": "jammy", "24.04": "noble"}
+
+
+def ubuntu_resolute(name: str, tag: str, final: bool = True) -> str | None:
+    """ubuntu LTS tags before 26.04 ("24.04", "jammy", "noble-20251013")
+    -> 26.04 in the same spelling ("26.04", "resolute"). Only the ubuntu
+    image itself: images built on Ubuntu have their own tags."""
+    if name != "ubuntu":
+        return None
+    release, _, _ = tag.partition("-")
+    if release in UBUNTU_OLD_LTS:
+        return "26.04"
+    if release in UBUNTU_OLD_LTS.values():
+        return "resolute"
+    return None
+
 @dataclass(frozen=True)
 class Upgrade:
     upgrade: Callable[[str, str, bool], "str | None"]
@@ -237,6 +256,14 @@ UPGRADES: dict[str, Upgrade] = {
         "Node.js bundles its own OpenSSL, independent of the operating system: Node 20 and "
         "earlier have OpenSSL 3.0, which has no post-quantum groups. Node 24 (Active LTS) has "
         "OpenSSL 3.5 and offers X25519MLKEM768 by default."),
+    "image-ubuntu-26.04": Upgrade(
+        ubuntu_resolute,
+        "Ubuntu 22.04 and 24.04 ship OpenSSL 3.0 and OpenSSH 8.9 or 9.6 (20.04: OpenSSL "
+        "1.1.1, OpenSSH 8.2): no post-quantum TLS groups and no ML-KEM SSH key exchange. "
+        "Ubuntu 26.04 LTS ships OpenSSL 3.5 and OpenSSH 10.2, which offer X25519MLKEM768 "
+        "and mlkem768x25519-sha256 by default. This moves the image to Ubuntu 26.04; "
+        "package versions change with the release, so check that the packages the "
+        "Dockerfile installs still behave the same."),
     # Generic, so last: a more specific template above wins for its images
     # (Node, for example, does not use the system OpenSSL at all).
     "image-debian-trixie": Upgrade(
