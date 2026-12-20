@@ -18,6 +18,7 @@
     "proxy-broken-upstream-groups": "verified",
     "caddy-broken-curves": "verified",
     "envoy-broken-ecdh-curves": "verified",
+    "envoy-proxy-broken-default-upstream": "verified",
     "go-net-http-broken-curve-preferences": "verified",
     "go-net-http-broken-max-tls12": "verified",
     "traefik-broken-curve-preferences": "verified",
@@ -901,6 +902,19 @@
         "template": "haproxy-curves",
         "new": [
           "    ssl-default-server-curves X25519MLKEM768/X25519:P-256"
+        ]
+      }
+    ],
+    "envoy-proxy-broken-default-upstream": [
+      {
+        "path": "examples/envoy-proxy-broken-default-upstream/envoy.yaml",
+        "line": 58,
+        "template": "envoy-upstream-tls13",
+        "new": [
+          "        \"@type\": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext",
+          "        common_tls_context:",
+          "          tls_params:",
+          "            tls_maximum_protocol_version: TLSv1_3"
         ]
       }
     ],
