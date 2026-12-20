@@ -161,6 +161,8 @@ Client role:
 | `client-mtls-weak-no-mldsa` | as `client-mtls-good`, signature schemes limited to ECDSA and RSA-PSS | passes with a warning: cannot authenticate with an ML-DSA certificate (fails with `pqassay.strict.yml`) |
 | `quic-go-client-good` | HTTP/3 client on quic-go 0.66 (Go 1.27.5), default `tls.Config` (`quic: true`) | all pass |
 | `quic-go-client-broken-curve-preferences` | the same client with `CurvePreferences: X25519, P-256` | QUIC interop and QUIC downgrade fail |
+| `python-grpc-client-good` | gRPC client on grpcio 1.86.1, default `grpc.ssl_channel_credentials` (`grpc: true`) | all pass |
+| `python-grpc-client-broken-1.82` | the same client on grpcio 1.82.0 | gRPC interop and gRPC downgrade fail: it offers only P-256 |
 | `client-policy-cnsa-good` | `SecP384r1MLKEM1024:X25519MLKEM768:X25519:P-256`, `require-group: SecP384r1MLKEM1024` | all pass; the Go server agrees on `SecP384r1MLKEM1024` (the policy group, so no warning) |
 | `client-policy-broken-not-preferred` | `X25519MLKEM768:SecP384r1MLKEM1024:X25519:P-256`, `require-group: SecP384r1MLKEM1024` | only the policy check fails: the client takes `X25519MLKEM768` when the server lets it choose |
 | `client-hostile-output` | `X25519MLKEM768`, prints text that tries to break out of the report and issue workflow commands | fallback fails; the text shows up only inside a code block |
