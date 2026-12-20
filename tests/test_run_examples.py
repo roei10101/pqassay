@@ -79,6 +79,14 @@ class ShardTest(unittest.TestCase):
         self.assertIn("line 29", text)
         self.assertNotIn("line 19\n", text)
 
+    def test_duplicate_check_ids_are_reported_once_each(self):
+        result = {"checks": [{"id": "server.interop"}, {"id": "server.policy-signature"},
+                             {"id": "server.policy-signature"}, {"id": "server.interop"},
+                             {"id": "server.policy-signature"}]}
+        self.assertEqual(run_examples.duplicate_check_ids(result),
+                         ["server.policy-signature", "server.interop"])
+        self.assertEqual(run_examples.duplicate_check_ids({"checks": [{"id": "a"}]}), [])
+
     def test_parse_shard(self):
         self.assertEqual(run_examples.parse_shard("2/4"), (2, 4))
         for bad in ("0/4", "5/4", "x", "1/0", "1"):

@@ -21,6 +21,8 @@ and review the diff: it is the change pqassay will suggest to users.
 | `broken-drops-p256` | `X25519MLKEM768 / X25519` (classical fallback trimmed to X25519) | every OpenSSL check passes; only the NIST-curves-only client fails |
 | `broken-openssl-only-fallback` | `X25519MLKEM768 / X448` | all OpenSSL checks pass; the Go and rustls clients without PQC fail (only the peer matrix catches it) |
 | `good-mldsa-dual-cert` | `X25519MLKEM768 / X25519:P-256`, ML-DSA-65 and ECDSA P-256 certificates | all pass; ML-DSA for clients that support it, ECDSA for the rest |
+| `good-mldsa-dual-cert/pqassay.mldsa-policy.yml` | the same, with `require-signature: mldsa65` | all pass, including the signature policy |
+| `good-migration/pqassay.mldsa-policy.yml` | `good-migration` (ECDSA certificate only) with `require-signature: mldsa65` | only the signature policy check fails |
 | `perf-good-mldsa-leaf` | `good-mldsa-dual-cert` with a budget of 14,000 bytes and 50 ms | all pass; the handshake is about 10.2 KB |
 | `perf-broken-mldsa-chain` | as above, but the ML-DSA-65 certificate comes with an ML-DSA-65 intermediate | performance fails: about 15.8 KB, over the budget and a TCP initial window |
 | `perf-broken-slow-handshake` | `good-mldsa-dual-cert` doing 100 ms of blocking work per connection, budget 50 ms | performance fails: median handshake about 100 ms |
@@ -41,8 +43,13 @@ nginx (Ubuntu 26.04 package, system OpenSSL 3.5), configured with
 | `nginx-broken-tls12-only` | nginx on OpenSSL 3.5 with default groups, `ssl_protocols TLSv1.2;` | interop and downgrade fail (post-quantum key exchange needs TLS 1.3) |
 | `nginx-weak-flat-list` | `X25519MLKEM768:X25519:P-256` | passes with a key-share preference warning |
 | `nginx-weak-psk-resumption` | `"X25519MLKEM768 / X25519:P-256"`, plus `ssl_conf_command Options AllowNoDHEKEX,PreferNoDHEKEX` | passes with a session-keys warning: resumed connections skip the key exchange (`psk_ke`) |
-| `nginx-cnsa2-good` | `"MLKEM1024:X25519MLKEM768 / X25519:P-256"`, `profile: cnsa2` | all pass, including the policy group check for `MLKEM1024` |
-| `nginx-good-migration/pqassay.cnsa2.yml` | `"X25519MLKEM768 / X25519:P-256"`, `profile: cnsa2` | only the policy group check fails: no ML-KEM-1024 |
+| `nginx-mtls-good` | as `nginx-good-migration`, plus `ssl_verify_client on` with `$PQASSAY_CLIENT_CA_FILE` (`client-certificate: required`) | all pass, including both mutual TLS checks |
+| `nginx-mtls-broken-optional` | `ssl_verify_client optional` | fails: clients without a certificate are let in |
+| `nginx-mtls-weak-no-mldsa` | `ssl_verify_client on`, plus `ssl_conf_command ClientSignatureAlgorithms` without ML-DSA | passes with a warning: ML-DSA client certificates are refused (fails with `pqassay.strict.yml`) |
+| `nginx-cnsa2-good` | `"MLKEM1024:X25519MLKEM768 / X25519:P-256"`, `TLS_AES_256_GCM_SHA384` first with `ssl_prefer_server_ciphers on`, an ML-DSA-87 certificate next to the P-256 one, `profile: cnsa2` | all pass, including the policy group check for `MLKEM1024`, the cipher suite check and the policy signature check for `mldsa87` |
+| `nginx-cnsa2-broken-cipher-order` | same, but nginx follows the client's order of cipher suites | only the cipher suite check fails: a client that prefers `TLS_AES_128_GCM_SHA256` gets it |
+| `nginx-cnsa2-broken-mldsa65` | same as the good one, but the ML-DSA certificate is ML-DSA-65 | only the policy signature check fails: a client that offers ML-DSA-87 gets a P-256 signature |
+| `nginx-good-migration/pqassay.cnsa2.yml` | `"X25519MLKEM768 / X25519:P-256"`, `profile: cnsa2` | the policy group check fails (no ML-KEM-1024), and so do the cipher suite and policy signature checks |
 | `nginx-cert-chain-good` | `"X25519MLKEM768 / X25519:P-256"`, P-256 leaf from a P-384 issuing CA | all pass, including the certificate chain check |
 | `nginx-cert-chain-weak-p256-ca` | same, but the issuing CA has a P-256 key | passes with a certificate chain warning (Chrome distrusts P-256 CA keys from 2027-03-15); `pqassay.strict.yml` fails |
 | `nginx-cert-chain-broken-expired` | same as the good one, but the issuing CA certificate expired on 2025-01-01 | the certificate chain check fails |
@@ -61,6 +68,8 @@ the setting that most often undoes the migration:
 | `envoy-broken-ecdh-curves` | Envoy 1.40 with `ecdh_curves: [X25519, P-256]` | interop and downgrade fail |
 | `caddy-good` | Caddy 2.11, no `curves`: Caddy's own defaults are `x25519mlkem768`, `x25519`, `secp256r1` since 2.10 | all pass |
 | `caddy-broken-curves` | `curves x25519 secp256r1 secp384r1` in the `tls` block | interop and downgrade fail |
+| `caddy-good/pqassay.quic.yml` | the same Caddy, also checked over QUIC (`quic-port: 8443`; Caddy serves HTTP/3 on the same port) | all pass, including the three QUIC checks |
+| `caddy-broken-curves/pqassay.quic.yml` | the same broken Caddy over QUIC | QUIC interop and QUIC downgrade fail too: Caddy uses one TLS config for TCP and QUIC |
 | `traefik-good` | Traefik 3.8, no `curvePreferences`: Go's defaults apply | all pass |
 | `traefik-broken-curve-preferences` | `curvePreferences: [CurveP256, X25519]` | interop and downgrade fail |
 | `traefik-broken-pq-only` | `minVersion: VersionTLS13` and `curvePreferences: [X25519MLKEM768]`, which is what Traefik's own start-up warning recommends | fallback fails: clients without post-quantum support are locked out |
@@ -85,14 +94,54 @@ The same with HAProxy 3.2 LTS (`haproxy:3.2-trixie`, OpenSSL 3.5) as the proxy:
 | `haproxy-proxy-good` | none: OpenSSL 3.5 defaults offer `X25519MLKEM768` to the server | all pass |
 | `haproxy-proxy-broken-upstream-curves` | `ssl-default-server-curves X25519:P-256` | every check of the proxy itself passes; proxy forwarding fails with 503 Service Unavailable, and the upstream group check warns |
 
+And with Envoy 1.40 (`envoyproxy/envoy:v1.40.2`, BoringSSL):
+
+| Example | Cluster's `UpstreamTlsContext` | Expected |
+| --- | --- | --- |
+| `envoy-proxy-good` | `tls_maximum_protocol_version: TLSv1_3`; default `ecdh_curves` | all pass |
+| `envoy-proxy-broken-default-upstream` | no `tls_params`: upstream connections allow TLS 1.2 at most by default | every check of the proxy itself passes; proxy forwarding fails with 503, and the upstream group check warns that the proxy offered at most TLS 1.2 |
+
 PostgreSQL 18 (official `postgres:18` image, Debian trixie, OpenSSL 3.5),
 reached over STARTTLS (`starttls: postgres`):
 
 | Example | `ssl_groups` | Expected |
 | --- | --- | --- |
 | `postgres-good` | `'X25519MLKEM768 / X25519:P-256'` | all pass |
-| `postgres-broken-groups` | `'X25519:prime256v1'` (from before the migration) | interop and downgrade fail |
+| `postgres-broken-groups` | `'X25519:prime256v1'` (from before the migration) | interop and downgrade fail; verified fix `'X25519MLKEM768 / X25519:prime256v1'` |
 | `postgres-broken-17` | PostgreSQL 17 on the same OpenSSL 3.5: no `ssl_groups`, and `ssl_ecdh_curve` takes one curve (default `prime256v1`) | interop and downgrade fail |
+
+MySQL and MariaDB from their official images, reached over STARTTLS
+(`starttls: mysql`):
+
+| Example | Server | Expected |
+| --- | --- | --- |
+| `mysql-good` | MySQL 26.10 (Oracle Linux 9, OpenSSL 3.5), default `tls_kex` | all pass |
+| `mysql-broken-97` | MySQL 9.7 LTS on the same OpenSSL 3.5: accepts only P-256, P-384 and P-521 | interop and downgrade fail |
+| `mariadb-broken-official` | MariaDB 11.8 LTS (official image, Ubuntu 24.04, OpenSSL 3.0) | interop and downgrade fail |
+
+Redis with TLS (official `redis` images; Redis has no key exchange group
+setting, so the system OpenSSL decides):
+
+| Example | Server | Expected |
+| --- | --- | --- |
+| `redis-good` | Redis 8 (Debian trixie, OpenSSL 3.5), `tls-protocols "TLSv1.2 TLSv1.3"` | all pass |
+| `redis-broken-7.4` | Redis 7.4 (Debian bookworm, OpenSSL 3.0) | interop and downgrade fail |
+| `redis-broken-tls12` | Redis 8 with `tls-protocols "TLSv1.2"` | interop and downgrade fail, classical clients connect with TLS 1.2 (warnings) |
+
+MongoDB with `net.tls.mode: requireTLS` (official `mongo` image; mongod uses
+the system OpenSSL):
+
+| Example | Server | Expected |
+| --- | --- | --- |
+| `mongodb-broken-official` | MongoDB 8 (official image, Ubuntu 24.04, OpenSSL 3.0) | interop and downgrade fail |
+
+OpenLDAP 2.6 slapd, reached with LDAP StartTLS (`starttls: ldap`):
+
+| Example | Server | Expected |
+| --- | --- | --- |
+| `ldap-good` | Ubuntu 26.04 (OpenSSL 3.5), `TLSECName "X25519MLKEM768 / X25519:P-256"` | all pass |
+| `ldap-broken-ecname` | the same with `TLSECName prime256v1` | interop and downgrade fail |
+| `ldap-broken-noble` | Ubuntu 24.04 (OpenSSL 3.0), no `TLSECName` | interop and downgrade fail |
 
 Client role:
 
@@ -106,6 +155,15 @@ Client role:
 | `client-broken-ignores-errors` | `X25519MLKEM768`, always exits 0 | fallback fails despite exit code 0 |
 | `client-broken-openssl-only-fallback` | `X25519MLKEM768:X448` | all OpenSSL checks pass; the Go and rustls servers without PQC are unreachable (only the peer matrix catches it) |
 | `client-broken-nist-hybrid-only` | `SecP256r1MLKEM768:X25519:P-256` | interop and downgrade fail, listing the groups the client offered; the Go server agrees on `SecP256r1MLKEM768` (warning), the rustls, Java 27 and BoringSSL servers fall back to `X25519` |
+| `client-good-migration/pqassay.mldsa-policy.yml` | the same client with `require-signature: mldsa65` | all pass: OpenSSL 3.5 verifies an ML-DSA-65 chain by default |
+| `client-mldsa-broken-sigalgs` | `X25519MLKEM768:X25519:P-256`, signature schemes limited to ECDSA and RSA-PSS (`SSL_CTX_set1_sigalgs_list`), `require-signature: mldsa65` | only the signature policy check fails |
+| `client-mtls-good` | `X25519MLKEM768:X25519:P-256`, loads `$PQASSAY_CLIENT_CERT_FILE` (`client-certificate: required`) | all pass, including both client certificate checks |
+| `client-good-migration/pqassay.mtls.yml` | the same client as `client-good-migration`, which ignores the client certificate | fails: no client certificate, so every OpenSSL handshake fails |
+| `client-mtls-weak-no-mldsa` | as `client-mtls-good`, signature schemes limited to ECDSA and RSA-PSS | passes with a warning: cannot authenticate with an ML-DSA certificate (fails with `pqassay.strict.yml`) |
+| `quic-go-client-good` | HTTP/3 client on quic-go 0.66 (Go 1.27.5), default `tls.Config` (`quic: true`) | all pass |
+| `quic-go-client-broken-curve-preferences` | the same client with `CurvePreferences: X25519, P-256` | QUIC interop and QUIC downgrade fail |
+| `python-grpc-client-good` | gRPC client on grpcio 1.86.1, default `grpc.ssl_channel_credentials` (`grpc: true`) | all pass |
+| `python-grpc-client-broken-1.82` | the same client on grpcio 1.82.0 | gRPC interop and gRPC downgrade fail: it offers only P-256 |
 | `client-policy-cnsa-good` | `SecP384r1MLKEM1024:X25519MLKEM768:X25519:P-256`, `require-group: SecP384r1MLKEM1024` | all pass; the Go server agrees on `SecP384r1MLKEM1024` (the policy group, so no warning) |
 | `client-policy-broken-not-preferred` | `X25519MLKEM768:SecP384r1MLKEM1024:X25519:P-256`, `require-group: SecP384r1MLKEM1024` | only the policy check fails: the client takes `X25519MLKEM768` when the server lets it choose |
 | `client-hostile-output` | `X25519MLKEM768`, prints text that tries to break out of the report and issue workflow commands | fallback fails; the text shows up only inside a code block |
@@ -146,6 +204,7 @@ the migration goes wrong in that stack (summary per stack in
 | --- | --- | --- |
 | `go-net-http-good` | Go 1.27 `net/http` server, default `tls.Config` | all pass |
 | `go-net-http-broken-curve-preferences` | Go, `CurvePreferences: []tls.CurveID{tls.CurveP256, tls.X25519}` left over from older hardening | interop and downgrade fail |
+| `go-net-http-broken-gomod-1.23` | Go 1.27 `net/http` server with default `tls.Config`, but `go.mod` still says `go 1.23`, so `tlsmlkem` defaults to 0 | interop and downgrade fail |
 | `go-net-http-broken-max-tls12` | Go 1.27 `net/http` server with default curves but `MaxVersion: tls.VersionTLS12` | interop and downgrade fail (post-quantum key exchange needs TLS 1.3) |
 | `cpp-asio-good` | C++ on Boost.Asio (`asio::ssl`, Ubuntu 26.04 packages, OpenSSL 3.5), no groups call | all pass |
 | `cpp-asio-broken-groups` | the same service with `SSL_CTX_set1_groups_list(ctx.native_handle(), "X25519:P-256:P-384")` | interop and downgrade fail |
@@ -153,13 +212,17 @@ the migration goes wrong in that stack (summary per stack in
 | `go-client-broken-curve-preferences` | the same client with `CurvePreferences: []tls.CurveID{tls.X25519, tls.CurveP256}` | interop and downgrade fail |
 | `python-ssl-good` | Python 3.15 `ssl` server, default groups | all pass |
 | `python-ssl-broken-ecdh-curve` | Python, `ctx.set_ecdh_curve("prime256v1")` | interop and downgrade fail |
+| `python-ssl-broken-max-tls12` | Python 3.15 `ssl` server with default groups but `maximum_version = TLSVersion.TLSv1_2` | interop and downgrade fail (post-quantum key exchange needs TLS 1.3) |
 | `perl-io-socket-ssl-good` | Perl 5.40 `IO::Socket::SSL` server on Ubuntu 26.04 (OpenSSL 3.5), no `SSL_ecdh_curve` | all pass |
 | `perl-io-socket-ssl-broken-ecdh-curve` | the same Perl server with `SSL_ecdh_curve => 'X25519:prime256v1:secp384r1'` | interop and downgrade fail |
+| `haskell-tls-good` | Haskell `tls` 2.7 server (pure Haskell, no OpenSSL), default groups: hybrid first from `tls` 2.5.2 (2.4.18 on the 2.4 line) | all pass |
+| `haskell-tls-broken-groups` | the same server with `supportedGroupsTLS13 = [[X25519, P256]]`; setting only `supportedGroups` does not change TLS 1.3 | interop and downgrade fail |
 | `python-grpc-good` | Python gRPC service on grpcio 1.86.1, default `grpc.ssl_server_credentials` | passes with a key-share warning: gRPC core puts all groups in one list, so a client that sends an X25519 key share gets X25519 |
 | `python-grpc-broken-1.82` | the same service on grpcio 1.82.0 | interop and downgrade fail: up to 1.82, gRPC core accepts only P-256 |
 | `php-apache-good` | PHP 8.5 with mod_php on Apache httpd 2.4 (`php:8.5-apache-trixie`, system OpenSSL 3.5), no `SSLOpenSSLConfCmd Curves` line | all pass |
 | `php-apache-broken-bookworm` | the same PHP service on the `php:8.5-apache-bookworm` tag (Debian 12, OpenSSL 3.0): code, PHP version and Apache configuration are unchanged | interop and downgrade fail |
 | `php-apache-broken-curves` | the trixie image with a pre-PQC hardening line, `SSLOpenSSLConfCmd Curves X25519:prime256v1:secp384r1` | interop and downgrade fail |
+| `php-apache-broken-tls12` | PHP 8.5 on Apache (trixie, OpenSSL 3.5, default groups) with `SSLProtocol -all +TLSv1.2` | interop and downgrade fail (post-quantum key exchange needs TLS 1.3) |
 | `php-client-good` | PHP 8.5 `stream_socket_client("tls://...")` on the trixie image (OpenSSL 3.5.10) | all pass |
 | `php-client-broken-bookworm` | the same PHP client on `php:8.5-cli-bookworm` (OpenSSL 3.0.22, no post-quantum groups) | interop and downgrade fail |
 | `ruby-puma-good` | Ruby 4.0 Rack app on Puma 8.2 terminating TLS itself (`ruby:4.0-trixie`/`4.0-slim-trixie`, OpenSSL 3.5); Puma has no group setting, so OpenSSL's defaults apply | all pass |
@@ -194,6 +257,8 @@ the migration goes wrong in that stack (summary per stack in
 | `dotnet-kestrel-broken-default-tag` | the same code on `aspnet:10.0`, the default tag (Ubuntu 24.04, OpenSSL 3.0): .NET on Linux uses the system OpenSSL | interop and downgrade fail |
 | `dotnet-client-good` | .NET 10 TLS client (`SslStream`, as used by `HttpClient` and gRPC) on `runtime:10.0-resolute` (OpenSSL 3.5) | all pass |
 | `dotnet-client-broken-default-tag` | the same client on `runtime:10.0`, the default tag (Ubuntu 24.04, OpenSSL 3.0) | interop and downgrade fail |
+| `powershell-client-good` | PowerShell 7.6 `Invoke-WebRequest` on the .NET 10 `-resolute` images (Ubuntu 26.04, OpenSSL 3.5) | all pass |
+| `powershell-client-broken-noble` | the same script on the default .NET 10 tags (Ubuntu 24.04, OpenSSL 3.0.13, no post-quantum groups) | interop and downgrade fail |
 | `java-https-good` | Java 27 `HttpsServer`, default SunJSSE groups | passes with a key-share preference warning: SunJSSE accepts a client's first `X25519` key share instead of asking for the hybrid; also warns on invalid hybrid shares (SunJSSE answers a share one byte short with a ServerHello) |
 | `java-https-broken-named-groups` | Java, `-Djdk.tls.namedGroups=x25519,secp256r1,secp384r1` | interop and downgrade fail |
 | `java-client-good` | Java TLS client (SunJSSE defaults, as used by `java.net.http.HttpClient`, Apache HttpClient and OkHttp) on Java 25.0.5 LTS | all pass |
@@ -203,8 +268,22 @@ the migration goes wrong in that stack (summary per stack in
 | `kotlin-spring-boot-good-java25-openssl` | the same service with Tomcat terminating TLS through OpenSSL 3.5 (`tomcat-coyote-ffm`, Java 22+), independent of SunJSSE | all pass, without the SunJSSE warnings |
 | `python-paramiko-client-good` | paramiko 5.1 SSH client with cryptography 51 | all pass |
 | `python-paramiko-client-broken-old-cryptography` | paramiko 5.1, but the lock file still pins cryptography 47 (no ML-KEM); paramiko then drops the hybrid without any error | interop and downgrade fail, Go and Dropbear 2025 fall back to `curve25519` |
+| `java-jsch-client-good` | JSch 2.28.9 (`com.github.mwiede:jsch`) on Java 25.0.5: `mlkem768x25519-sha256` first (JSch 0.2.25 and later), ML-KEM from the JDK | all pass |
+| `java-jsch-client-broken-java21` | the same JSch client on Java 21 without Bouncy Castle: JSch silently drops the hybrid, because nothing implements ML-KEM | interop and downgrade fail |
+| `rust-russh-client-good` | Rust SSH client on russh 0.66.2 with default features: `mlkem768x25519-sha256` first (from 0.54.6 and 0.55) | all pass |
+| `rust-russh-client-broken-default-features` | the same client with `default-features = false` and the `ring` backend: the default `kex-mlkem` feature is gone and the client offers only `curve25519-sha256` | interop and downgrade fail |
+| `dotnet-ssh-client-good` | .NET 10 SSH client on SSH.NET 2026.0.1 (own key exchange code, no OpenSSL): `mlkem768x25519-sha256` from 2025.0.0 | all pass |
+| `dotnet-ssh-client-broken-2024.2` | the same client on SSH.NET 2024.2.0, which has no post-quantum key exchange | interop and downgrade fail |
 | `go-ssh-client-good` | Go SSH client on `golang.org/x/crypto/ssh` v0.62.0: `mlkem768x25519-sha256` first by default from v0.38.0 (with Go 1.24 or later) | all pass |
 | `go-ssh-client-broken-x-crypto-0.37` | the same client with `go.mod` still pinning `golang.org/x/crypto` v0.37.0, which has no post-quantum key exchange | interop and downgrade fail |
+
+RabbitMQ (AMQP over TLS on port 5671; TLS is Erlang's own `ssl` application,
+so the Erlang/OTP version decides, not the image's OpenSSL):
+
+| Example | Server | Expected |
+| --- | --- | --- |
+| `rabbitmq-good` | RabbitMQ 4.4 (official image, Erlang/OTP 29) | passes; key share preference warns like every Erlang server: a client that sends an X25519 share first gets X25519 |
+| `rabbitmq-broken-4.1` | RabbitMQ 4.1 (official image, Erlang/OTP 27, although its OpenSSL is 3.5) | interop and downgrade fail |
 
 Known-answer test harnesses (Go standard library, with one deliberate bug
 each):

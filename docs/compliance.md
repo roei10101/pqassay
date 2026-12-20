@@ -105,8 +105,8 @@ Coverage is the strongest evidence a run can give: `direct`, `partial`,
 | `cnsa2.web-prefer-2025` | CNSA 2.0 FAQ, Timeframe for web browsers/servers and cloud services (p. 10) | direct | `client.policy-group`, `server.policy-group` |
 | `cnsa2.web-exclusive-2033` | CNSA 2.0 FAQ, Timeframe for web browsers/servers and cloud services (p. 10); CNSA TLS profile section 7.2.1 | not covered | pqassay tests transition deployments: its classic fallback checks require that clients without post-quantum support still connect, which an exclusive CNSA 2.0 endpoint must refuse. An exclusive-mode profile is not implemented yet. |
 | `cnsa2.tls13` | CNSA 2.0 TLS profile (draft-06), Section 6 | partial | `client.policy-group`, `server.policy-group` |
-| `cnsa2.tls-aes256` | CNSA 2.0 TLS profile (draft-06), Section 7.1 | partial | `server.policy-group` |
-| `cnsa2.mldsa87` | CNSA 2.0 FAQ, CNSA 2.0 algorithm table (p. 3); CNSA TLS profile section 8 | partial | `server.certificate-chain` (context), `server.downgrade` |
+| `cnsa2.tls-aes256` | CNSA 2.0 TLS profile (draft-06), Section 7.1 | direct | `server.cipher-suite`, `server.policy-group` |
+| `cnsa2.mldsa87` | CNSA 2.0 FAQ, CNSA 2.0 algorithm table (p. 3); CNSA TLS profile section 8 | direct | `client.policy-signature`, `server.certificate-chain` (context), `server.downgrade`, `server.policy-signature` |
 | `cnsa2.no-psk-ke` | CNSA 2.0 TLS profile (draft-06), Sections 9 and 10 | partial | `server.session-keys` |
 | `cnsa2.niap-validation` | CNSA 2.0 FAQ, Validation questions (pp. 4, 15-16) | not covered | Product certification (NIAP, CMVP/FIPS 140-3) is done by accredited labs. pqassay produces engineering evidence, not certification. |
 | `omb.tls13` | OMB M-26-15, Appendix A, section 4 | direct | `client.downgrade`, `client.fallback`, `client.interop`, `server.downgrade`, `server.fallback`, `server.interop` |

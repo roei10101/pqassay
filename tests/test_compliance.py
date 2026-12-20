@@ -210,6 +210,20 @@ class EvaluateTest(unittest.TestCase):
         failed = with_check(signed, "server.downgrade", probe={"handshake_ok": False})
         self.assertEqual(evaluate(failed)["cnsa2.mldsa87"]["status"], compliance.NOT_SHOWN)
 
+    def test_policy_signature_check_evidences_mldsa87(self):
+        def run(status, required="mldsa87"):
+            result = copy.deepcopy(CNSA_RESULT)
+            result.setdefault("policy", {}).setdefault("server", {})["require_signature"] = required
+            result["checks"].append({
+                "id": "server.policy-signature", "title": f"Server: Policy signature {required}",
+                "status": status, "summary": "s", "details": "",
+                "probe": {"handshake_ok": True, "signature": required}})
+            return evaluate(result)["cnsa2.mldsa87"]["status"]
+        self.assertEqual(run("pass"), compliance.EVIDENCED)
+        self.assertEqual(run("fail"), compliance.FAILED)
+        # A policy for another parameter set says nothing about ML-DSA-87.
+        self.assertEqual(run("pass", "mldsa65"), compliance.NOT_SHOWN)
+
     def test_mldsa65_is_not_cnsa(self):
         reqs = evaluate(with_check(CNSA_RESULT, "server.downgrade",
                                    probe={"signature": "mldsa65"}))
@@ -237,6 +251,17 @@ class EvaluateTest(unittest.TestCase):
         signed = with_check(self.with_chain(status="fail"), "server.downgrade",
                             probe={"signature": "mldsa87"})
         self.assertEqual(evaluate(signed)["cnsa2.mldsa87"]["status"], compliance.PARTIAL)
+
+    def test_cipher_suite_check_evidences_the_cnsa_cipher(self):
+        def run(status):
+            result = copy.deepcopy(CNSA_RESULT)
+            result["checks"].append({
+                "id": "server.cipher-suite", "title": "Server: Selects TLS_AES_256_GCM_SHA384",
+                "status": status, "summary": "s", "details": "",
+                "probe": {"handshake_ok": True, "cipher": "TLS_AES_256_GCM_SHA384"}})
+            return evaluate(result)["cnsa2.tls-aes256"]["status"]
+        self.assertEqual(run("pass"), compliance.EVIDENCED)
+        self.assertEqual(run("fail"), compliance.FAILED)
 
     def test_profile_is_a_run_fact(self):
         result = dict(CNSA_RESULT, profile="cnsa2")

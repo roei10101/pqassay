@@ -2,23 +2,32 @@
   "_comment": "Fixes pqassay proposes (checks/autofix.py). 'changes': the exact change proposed for every failing example that has one (checked without Docker by tests/test_autofix.py). 'verify': examples that tests/run_examples.py runs with --suggest-fixes, and the fix status they must get. Every fix template must have a verified example here.",
   "verify": {
     "nginx-broken-old-curves": "verified",
+    "postgres-broken-groups": "verified",
+    "ldap-broken-ecname": "verified",
     "nginx-broken-conf-command": "verified",
+    "perl-io-socket-ssl-broken-ecdh-curve": "verified",
     "openresty-broken-ecdh-curve": "verified",
     "nginx-broken-tls12-only": "verified",
+    "redis-broken-tls12": "verified",
+    "redis-broken-7.4": "verified",
     "openssl-cnf-broken-groups": "verified",
     "php-apache-broken-curves": "verified",
+    "php-apache-broken-tls12": "verified",
     "haproxy-broken-curves": "verified",
     "haproxy-proxy-broken-upstream-curves": "verified",
     "proxy-broken-upstream-groups": "verified",
     "proxy-broken-upstream-tls12": "verified",
     "caddy-broken-curves": "verified",
     "envoy-broken-ecdh-curves": "verified",
+    "envoy-proxy-broken-default-upstream": "verified",
     "go-net-http-broken-curve-preferences": "verified",
+    "go-net-http-broken-gomod-1.23": "verified",
     "go-net-http-broken-max-tls12": "verified",
     "traefik-broken-curve-preferences": "verified",
     "java-https-broken-named-groups": "verified",
     "elixir-ssl-broken-supported-groups": "verified",
     "python-ssl-broken-ecdh-curve": "verified",
+    "python-ssl-broken-max-tls12": "verified",
     "node-https-broken-ecdh-curve": "verified",
     "broken-no-fallback": "verified",
     "policy-broken-tuple-order": "verified",
@@ -384,6 +393,19 @@
         ]
       }
     ],
+    "go-net-http-broken-gomod-1.23": [
+      {
+        "path": "examples/go-net-http-broken-gomod-1.23/go.mod",
+        "line": 6,
+        "template": "go-mod-tlsmlkem",
+        "new": [
+          "go 1.23",
+          "",
+          "// X25519MLKEM768 in crypto/tls defaults (on by default from go 1.24).",
+          "godebug tlsmlkem=1"
+        ]
+      }
+    ],
     "go-net-http-broken-max-tls12": [
       {
         "path": "examples/go-net-http-broken-max-tls12/main.go",
@@ -414,6 +436,26 @@
         ]
       }
     ],
+    "python-ssl-broken-max-tls12": [
+      {
+        "path": "examples/python-ssl-broken-max-tls12/server.py",
+        "line": 23,
+        "template": "python-max-version",
+        "new": [
+          "    ctx.maximum_version = ssl.TLSVersion.TLSv1_3"
+        ]
+      }
+    ],
+    "perl-io-socket-ssl-broken-ecdh-curve": [
+      {
+        "path": "examples/perl-io-socket-ssl-broken-ecdh-curve/server.pl",
+        "line": 13,
+        "template": "perl-ssl-ecdh-curve",
+        "new": [
+          "my %tls_groups = (SSL_ecdh_curve => 'X25519MLKEM768 / X25519:prime256v1:secp384r1');"
+        ]
+      }
+    ],
     "php-apache-broken-bookworm": [
       {
         "path": "examples/php-apache-broken-bookworm/Dockerfile",
@@ -431,6 +473,16 @@
         "template": "apache-sslopensslconfcmd",
         "new": [
           "    SSLOpenSSLConfCmd Curves \"X25519MLKEM768 / X25519:prime256v1:secp384r1\""
+        ]
+      }
+    ],
+    "php-apache-broken-tls12": [
+      {
+        "path": "examples/php-apache-broken-tls12/httpd.conf",
+        "line": 34,
+        "template": "apache-sslprotocol",
+        "new": [
+          "    SSLProtocol -all +TLSv1.2 +TLSv1.3"
         ]
       }
     ],
@@ -595,6 +647,16 @@
         "template": "pip-cryptography",
         "new": [
           "cryptography==<newest>"
+        ]
+      }
+    ],
+    "java-jsch-client-broken-java21": [
+      {
+        "path": "examples/java-jsch-client-broken-java21/Dockerfile",
+        "line": 32,
+        "template": "image-temurin-25",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/eclipse-temurin:25-jre@sha256:<new digest>"
         ]
       }
     ],
@@ -788,6 +850,46 @@
         ]
       }
     ],
+    "powershell-client-broken-noble": [
+      {
+        "path": "examples/powershell-client-broken-noble/Dockerfile",
+        "line": 9,
+        "template": "image-dotnet-resolute",
+        "new": [
+          "FROM mcr.microsoft.com/dotnet/runtime:10.0-resolute@sha256:<new digest>"
+        ]
+      }
+    ],
+    "client-good-migration/pqassay.mtls.yml": [
+      {
+        "path": "examples/client-good-migration/client.c",
+        "line": 25,
+        "template": "openssl-source-group-list",
+        "new": [
+          "#define TLS_GROUPS \"X25519MLKEM768 / X25519:P-256\""
+        ]
+      }
+    ],
+    "caddy-broken-curves/pqassay.quic.yml": [
+      {
+        "path": "examples/caddy-broken-curves/Caddyfile",
+        "line": 12,
+        "template": "caddy-curves",
+        "new": [
+          "\t\tcurves x25519mlkem768 x25519 secp256r1 secp384r1"
+        ]
+      }
+    ],
+    "quic-go-client-broken-curve-preferences": [
+      {
+        "path": "examples/quic-go-client-broken-curve-preferences/main.go",
+        "line": 26,
+        "template": "go-curve-preferences",
+        "new": [
+          "\t\tCurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.X25519, tls.CurveP256}}"
+        ]
+      }
+    ],
     "proxy-broken-upstream-groups": [
       {
         "path": "examples/proxy-broken-upstream-groups/nginx.conf",
@@ -825,6 +927,59 @@
         "template": "haproxy-curves",
         "new": [
           "    ssl-default-server-curves X25519MLKEM768/X25519:P-256"
+        ]
+      }
+    ],
+    "envoy-proxy-broken-default-upstream": [
+      {
+        "path": "examples/envoy-proxy-broken-default-upstream/envoy.yaml",
+        "line": 58,
+        "template": "envoy-upstream-tls13",
+        "new": [
+          "        \"@type\": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext",
+          "        common_tls_context:",
+          "          tls_params:",
+          "            tls_maximum_protocol_version: TLSv1_3"
+        ]
+      }
+    ],
+    "postgres-broken-groups": [
+      {
+        "path": "examples/postgres-broken-groups/postgresql.conf",
+        "line": 11,
+        "template": "postgres-ssl-groups",
+        "new": [
+          "ssl_groups = 'X25519MLKEM768 / X25519:prime256v1'"
+        ]
+      }
+    ],
+    "redis-broken-7.4": [
+      {
+        "path": "examples/redis-broken-7.4/Dockerfile",
+        "line": 17,
+        "template": "image-redis-8",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/redis:8@sha256:<new digest>"
+        ]
+      }
+    ],
+    "redis-broken-tls12": [
+      {
+        "path": "examples/redis-broken-tls12/redis.conf",
+        "line": 10,
+        "template": "redis-tls-protocols",
+        "new": [
+          "tls-protocols \"TLSv1.2 TLSv1.3\""
+        ]
+      }
+    ],
+    "ldap-broken-ecname": [
+      {
+        "path": "examples/ldap-broken-ecname/slapd.conf",
+        "line": 13,
+        "template": "openldap-tls-ecname",
+        "new": [
+          "TLSECName \"X25519MLKEM768 / X25519:prime256v1\""
         ]
       }
     ]
