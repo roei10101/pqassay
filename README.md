@@ -69,6 +69,11 @@ A person or an AI coding agent can write the migration; the gate is the same
 
 ## What a report looks like
 
+Full reports on real pull requests are in the public
+[demo repository](https://github.com/roei10101/pqassay-demo): three
+one-line migrations of an nginx server, one that passes, one that fails and
+one that passes with a warning.
+
 An excerpt of a real report, from the self-test run of the
 [`broken-no-fallback`](examples/broken-no-fallback) example on
 2026-12-18 (a server that offers only `X25519MLKEM768`, checked in
@@ -147,10 +152,13 @@ pqassay does not need to know your language: anything that runs in a Linux
 container works. The [support matrix](docs/support-matrix.md) records, for
 Go, Python, Node.js, Deno, Bun, .NET, Java, Kotlin/Spring, Rust, PHP, Ruby,
 Elixir/Erlang, gRPC, Swift, C/C++, nginx, Apache, HAProxy, Envoy, Caddy,
-Traefik, OpenSSH and paramiko, from which version the hybrid is on by
-default and which setting usually removes it. Every row has a good and a
-broken example among the more than 180 in [`examples/`](examples)
-([list](docs/examples.md)).
+Traefik, PostgreSQL, MySQL, MariaDB, Redis, RabbitMQ, MongoDB, OpenLDAP,
+OpenSSH and paramiko, from which version the hybrid is on by default and
+which setting usually removes it. Rows link to their examples among the
+more than 180 in [`examples/`](examples) ([list](docs/examples.md)): a good
+and a broken one wherever a version with the hybrid exists, only broken ones
+where none does yet (the official MariaDB and MongoDB images), and none for
+the two rows read from source only (Zig, Node.js `ssh2`).
 
 ## Quick start
 
@@ -206,6 +214,11 @@ broken example among the more than 180 in [`examples/`](examples)
            with:
              source: .pqassay-pr
    ```
+
+   On a public repository, GitHub blocks `pull_request_target` by default
+   since 2 December 2026: allow it for this workflow first
+   ([how](docs/usage.md#public-repositories-allow-pull_request_target-first)),
+   or the run ends with `startup_failure` and no comment.
 
    Every pull request then gets one comment with the result, updated on each
    push. A run takes 2 to 6 minutes, most of it building your image. To
