@@ -8,6 +8,8 @@
     "openresty-broken-ecdh-curve": "verified",
     "nginx-broken-tls12-only": "verified",
     "redis-broken-tls12": "verified",
+    "ldap-broken-noble": "verified",
+    "ssh-baseline": "verified",
     "openssl-cnf-broken-groups": "verified",
     "php-apache-broken-curves": "verified",
     "php-apache-broken-tls12": "verified",
@@ -207,6 +209,16 @@
         ]
       }
     ],
+    "curl-client-broken-ubuntu24": [
+      {
+        "path": "examples/curl-client-broken-ubuntu24/Dockerfile",
+        "line": 6,
+        "template": "image-ubuntu-26.04",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/ubuntu:26.04@sha256:<new digest>"
+        ]
+      }
+    ],
     "client-hostile-output": [
       {
         "path": "examples/client-hostile-output/client.c",
@@ -214,6 +226,16 @@
         "template": "openssl-source-group-list",
         "new": [
           "#define TLS_GROUPS \"X25519MLKEM768 / X25519:P-256\""
+        ]
+      }
+    ],
+    "ssh-baseline": [
+      {
+        "path": "examples/ssh-baseline/Dockerfile",
+        "line": 9,
+        "template": "image-ubuntu-26.04",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/ubuntu:26.04@sha256:<new digest>"
         ]
       }
     ],
@@ -254,6 +276,16 @@
         "template": "openssh-kexalgorithms",
         "new": [
           "KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256"
+        ]
+      }
+    ],
+    "ssh-client-baseline": [
+      {
+        "path": "examples/ssh-client-baseline/Dockerfile",
+        "line": 7,
+        "template": "image-ubuntu-26.04",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/ubuntu:26.04@sha256:<new digest>"
         ]
       }
     ],
@@ -691,6 +723,16 @@
         ]
       }
     ],
+    "swift-nio-broken-curves": [
+      {
+        "path": "examples/swift-nio-broken-curves/Dockerfile",
+        "line": 24,
+        "template": "image-ubuntu-26.04",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/ubuntu:26.04@sha256:<new digest>"
+        ]
+      }
+    ],
     "node-tls-client-broken-ecdh-curve": [
       {
         "path": "examples/node-tls-client-broken-ecdh-curve/client.js",
@@ -888,6 +930,16 @@
         "template": "redis-tls-protocols",
         "new": [
           "tls-protocols \"TLSv1.2 TLSv1.3\""
+        ]
+      }
+    ],
+    "ldap-broken-noble": [
+      {
+        "path": "examples/ldap-broken-noble/Dockerfile",
+        "line": 7,
+        "template": "image-ubuntu-26.04",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/ubuntu:26.04@sha256:<new digest>"
         ]
       }
     ]
