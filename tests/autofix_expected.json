@@ -4,6 +4,8 @@
     "nginx-broken-old-curves": "verified",
     "postgres-broken-groups": "verified",
     "ldap-broken-ecname": "verified",
+    "imap-broken-curve-list": "verified",
+    "smtp-broken-curve-list": "verified",
     "nginx-broken-conf-command": "verified",
     "perl-io-socket-ssl-broken-ecdh-curve": "verified",
     "openresty-broken-ecdh-curve": "verified",
@@ -1002,6 +1004,26 @@
         "template": "openldap-tls-ecname",
         "new": [
           "TLSECName \"X25519MLKEM768 / X25519:prime256v1\""
+        ]
+      }
+    ],
+    "imap-broken-curve-list": [
+      {
+        "path": "examples/imap-broken-curve-list/dovecot.conf",
+        "line": 20,
+        "template": "dovecot-ssl-curve-list",
+        "new": [
+          "ssl_curve_list = X25519MLKEM768/X25519:prime256v1"
+        ]
+      }
+    ],
+    "smtp-broken-curve-list": [
+      {
+        "path": "examples/smtp-broken-curve-list/dovecot.conf",
+        "line": 20,
+        "template": "dovecot-ssl-curve-list",
+        "new": [
+          "ssl_curve_list = X25519MLKEM768/X25519:prime256v1"
         ]
       }
     ]
