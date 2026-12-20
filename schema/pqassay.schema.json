@@ -11,6 +11,10 @@
       "const": 0,
       "description": "Format version. Only 0 exists."
     },
+    "profile": {
+      "enum": ["cnsa2"],
+      "description": "A named set of requirements. cnsa2 (NSA CNSA 2.0): every TLS section requires ML-KEM-1024, by default the pure MLKEM1024 group of NSA's TLS profile; set require-group: SecP384r1MLKEM1024 to require the hybrid instead. Needs a server, client or endpoint section."
+    },
     "strict": {
       "type": "boolean",
       "description": "Treat warnings (for example a server that accepts a classical key share from a client that also supports the hybrid group) as failures. Default false."
@@ -54,6 +58,19 @@
       "type": "string",
       "description": "Docker build context directory. Default: the directory of this file."
     },
+    "requireSignature": {
+      "enum": ["mldsa44", "mldsa65", "mldsa87"],
+      "description": "Optional policy: the ML-DSA handshake signature the application must use, for example mldsa87 for CNSA 2.0. Server role: a default OpenSSL 3.5 client, which offers ML-DSA first, must get this signature. Client role: the application must complete a handshake with a server whose whole chain uses it. Adds the check <role>.policy-signature."
+    },
+    "image": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._/:@-]*$",
+      "description": "A prebuilt image to test instead of building one, e.g. registry.example.com/app:pr-42 or app@sha256:.... It must be on the runner's Docker daemon or pullable from its registry. Cannot be combined with dockerfile or context."
+    },
+    "imageOrBuild": {
+      "description": "image cannot be combined with dockerfile or context",
+      "anyOf": [{"required": ["image", "dockerfile"]}, {"required": ["image", "context"]}]
+    },
     "requireGroup": {
       "enum": ["X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024", "MLKEM768", "MLKEM1024"],
       "description": "Optional policy: a post-quantum group the application must accept and use whenever the peer leaves the choice to it, for example SecP384r1MLKEM1024 for a CNSA 2.0-style policy. Adds the check <role>.policy-group."
@@ -66,11 +83,13 @@
     },
     "serverRole": {
       "type": "object",
+      "not": {"$ref": "#/$defs/imageOrBuild"},
       "required": ["port"],
       "additionalProperties": false,
       "properties": {
         "dockerfile": {"$ref": "#/$defs/dockerfile"},
         "context": {"$ref": "#/$defs/context"},
+        "image": {"$ref": "#/$defs/image"},
         "port": {
           "type": "integer",
           "minimum": 1,
@@ -82,21 +101,36 @@
     },
     "clientRole": {
       "type": "object",
+      "not": {"$ref": "#/$defs/imageOrBuild"},
       "additionalProperties": false,
       "properties": {
         "dockerfile": {"$ref": "#/$defs/dockerfile"},
-        "context": {"$ref": "#/$defs/context"}
+        "context": {"$ref": "#/$defs/context"},
+        "image": {"$ref": "#/$defs/image"}
       }
     },
     "tlsServerRole": {
       "type": "object",
+      "not": {"$ref": "#/$defs/imageOrBuild"},
       "required": ["port"],
       "additionalProperties": false,
       "properties": {
         "dockerfile": {"$ref": "#/$defs/dockerfile"},
         "context": {"$ref": "#/$defs/context"},
+        "image": {"$ref": "#/$defs/image"},
         "port": {"$ref": "#/$defs/serverRole/properties/port"},
         "require-group": {"$ref": "#/$defs/requireGroup"},
+        "require-signature": {"$ref": "#/$defs/requireSignature"},
+        "client-certificate": {
+          "const": "required",
+          "description": "The server requires client certificates (mTLS). pqassay mounts a CA bundle at $PQASSAY_CLIENT_CA_FILE, which the server must trust for client certificates, and every reference client presents a certificate issued by it. Adds the checks server.client-certificate-required and server.mldsa-client-auth; the peer matrix is limited to the Go and OpenSSL 4.1 clients."
+        },
+        "quic-port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "description": "UDP port of the server's QUIC (HTTP/3) listener inside its container, often the same number as port. Adds the QUIC checks server.quic-interop, server.quic-downgrade and server.quic-fallback."
+        },
         "startup-timeout": {"$ref": "#/$defs/startupTimeout"},
         "max-handshake-bytes": {
           "description": "Performance budget: most bytes the server may send during a full handshake with an OpenSSL 3.5 client (check server.performance).",
@@ -107,7 +141,7 @@
           "type": "number", "minimum": 0.1, "maximum": 60000
         },
         "starttls": {
-          "enum": ["postgres"],
+          "enum": ["postgres", "mysql", "ldap"],
           "description": "The application protocol that upgrades the connection to TLS before the handshake, for servers that do not speak TLS from the first byte. The OpenSSL checks run over the upgrade; the peer matrix and the invalid key share probes are left out. Cannot be combined with max-handshake-ms."
         }
       }
@@ -124,6 +158,8 @@
         },
         "port": {"type": "integer", "minimum": 1, "maximum": 65535, "default": 443},
         "require-group": {"$ref": "#/$defs/requireGroup"},
+        "require-signature": {"$ref": "#/$defs/requireSignature"},
+        "quic-port": {"$ref": "#/$defs/tlsServerRole/properties/quic-port"},
         "max-handshake-bytes": {"$ref": "#/$defs/tlsServerRole/properties/max-handshake-bytes"},
         "max-handshake-ms": {"$ref": "#/$defs/tlsServerRole/properties/max-handshake-ms"}
       }
@@ -158,11 +194,26 @@
     },
     "tlsClientRole": {
       "type": "object",
+      "not": {"$ref": "#/$defs/imageOrBuild"},
       "additionalProperties": false,
       "properties": {
         "dockerfile": {"$ref": "#/$defs/dockerfile"},
         "context": {"$ref": "#/$defs/context"},
-        "require-group": {"$ref": "#/$defs/requireGroup"}
+        "image": {"$ref": "#/$defs/image"},
+        "require-group": {"$ref": "#/$defs/requireGroup"},
+        "require-signature": {"$ref": "#/$defs/requireSignature"},
+        "client-certificate": {
+          "const": "required",
+          "description": "The application authenticates with a client certificate (mTLS). It gets one in $PQASSAY_CLIENT_CERT_FILE and $PQASSAY_CLIENT_KEY_FILE and must present it; the OpenSSL reference servers require it. Adds the checks client.client-certificate and client.mldsa-client-auth."
+        },
+        "quic": {
+          "type": "boolean",
+          "description": "The application is a QUIC (HTTP/3) client. Instead of the TCP checks, it connects to quic-go HTTP/3 servers at $PQASSAY_HOST, UDP port $PQASSAY_PORT: checks client.quic-interop, client.quic-fallback and client.quic-downgrade."
+        },
+        "grpc": {
+          "type": "boolean",
+          "description": "The application is a gRPC client (gRPC over TLS, HTTP/2). Instead of the OpenSSL servers, it connects to grpc-go servers at $PQASSAY_HOST:$PQASSAY_PORT; every method returns an empty response. Checks client.grpc-interop, client.grpc-fallback and client.grpc-downgrade."
+        }
       }
     }
   }

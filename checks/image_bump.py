@@ -53,8 +53,9 @@ def parse_ref(ref: str) -> ImageRef | None:
 
 
 # --------------------------------------------------------------------------
-# Upgrade templates: (image name without registry, tag, whether the FROM
-# line starts the final stage) -> new tag or None
+# Upgrade templates: (image name without registry, tag, whether the stage
+# is one the application runs on: the final stage or a stage it is built
+# FROM, see runtime_stages) -> new tag or None
 # --------------------------------------------------------------------------
 
 def _repository(name: str) -> str:
@@ -197,6 +198,28 @@ def node_lts(name: str, tag: str, final: bool = True) -> str | None:
     return f"{NODE_TARGET_MAJOR}{rest}"
 
 
+# First Redis major release whose default (Debian) images ship OpenSSL 3.5:
+# Redis 8 is built on trixie, Redis 7 on bookworm (OpenSSL 3.0). Redis has
+# no setting for the key exchange groups, so the system OpenSSL decides.
+REDIS_HYBRID_MAJOR = 8
+
+
+def redis_8(name: str, tag: str, final: bool = True) -> str | None:
+    """Debian redis tags before 8 ("7.4", "7.4.7-bookworm") -> Redis 8 of
+    the same variant ("8", "8-trixie": no 7.x trixie tags exist). Alpine
+    tags are left alone: their OpenSSL follows the Alpine release
+    (redis:7.4-alpine is Alpine 3.22 with OpenSSL 3.5), not the Redis
+    version."""
+    if name != "redis":
+        return None
+    m = re.match(r"^(?P<major>\d+)(?:\.\d+)*(?P<rest>-.*)?$", tag)
+    if not m or int(m.group("major")) >= REDIS_HYBRID_MAJOR:
+        return None
+    rest = (m.group("rest") or "").split("-")
+    if any(p.startswith("alpine") for p in rest):
+        return None
+    return str(REDIS_HYBRID_MAJOR) + "-".join("trixie" if p == "bookworm" else p for p in rest)
+
 @dataclass(frozen=True)
 class Upgrade:
     upgrade: Callable[[str, str, bool], "str | None"]
@@ -236,6 +259,13 @@ UPGRADES: dict[str, Upgrade] = {
         "Node.js bundles its own OpenSSL, independent of the operating system: Node 20 and "
         "earlier have OpenSSL 3.0, which has no post-quantum groups. Node 24 (Active LTS) has "
         "OpenSSL 3.5 and offers X25519MLKEM768 by default."),
+    "image-redis-8": Upgrade(
+        redis_8,
+        "Redis has no setting for the key exchange groups, so the image's OpenSSL decides. "
+        "The Redis 7 Debian images are bookworm with OpenSSL 3.0, which has no post-quantum "
+        "groups. The Redis 8 Debian images are trixie with OpenSSL 3.5, which offers "
+        "X25519MLKEM768 by default. This moves the image to Redis 8 of the same variant; "
+        "check the Redis 8 release notes for other changes."),
     # Generic, so last: a more specific template above wins for its images
     # (Node, for example, does not use the system OpenSSL at all).
     "image-debian-trixie": Upgrade(
@@ -246,16 +276,53 @@ UPGRADES: dict[str, Upgrade] = {
 }
 
 
+def runtime_stages(lines: list[str]) -> set[int]:
+    """Line indexes of the FROM lines whose image the built image runs on:
+    the final stage, plus the stages it is built FROM by name, recursively.
+    A stage whose files are only copied (COPY --from) is a build stage: its
+    system TLS library is not the one the application uses."""
+    stages: list[tuple[int, str, str]] = []  # (line index, base, stage name)
+    for i, line in enumerate(lines):
+        m = FROM_RE.match(line)
+        if m:
+            alias = m.group("post").split()
+            stages.append((i, m.group("ref").lower(),
+                           alias[1].lower() if len(alias) == 2 else ""))
+    if not stages:
+        return set()
+    by_name = {name: (i, base) for i, base, name in stages if name}
+    i, base, _ = stages[-1]
+    chain = {i}
+    while base in by_name and by_name[base][0] not in chain:
+        i, base = by_name[base]
+        chain.add(i)
+    return chain
+
+
 def find_upgrades(lines: list[str]) -> list[tuple[int, str, str, str, ImageRef]]:
     """(line index, template id, new line, explanation, new image) for each
-    FROM line of a Dockerfile that a template upgrades."""
+    FROM line of a Dockerfile that a template upgrades.
+
+    A build stage (one whose files are only copied into the image) is
+    upgraded only together with a runtime stage under the same template, so
+    the two stay on one distribution release (native extensions built in
+    the one are loaded in the other). On its own its TLS library does not
+    matter: a Haskell or Go build on bookworm copied onto another runtime
+    image is not upgraded."""
+    found = _candidate_upgrades(lines)
+    runtime = runtime_stages(lines)
+    runtime_templates = {template for i, template, *_ in found if i in runtime}
+    return [u for u in found if u[0] in runtime or u[1] in runtime_templates]
+
+
+def _candidate_upgrades(lines: list[str]) -> list[tuple[int, str, str, str, ImageRef]]:
     out = []
-    from_lines = [i for i, line in enumerate(lines) if FROM_RE.match(line)]
+    runtime = runtime_stages(lines)
     for i, line in enumerate(lines):
         m = FROM_RE.match(line)
         if not m:
             continue
-        final = i == from_lines[-1]
+        final = i in runtime
         ref = parse_ref(m.group("ref"))
         if ref is None or ref.tag is None:
             continue

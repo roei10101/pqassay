@@ -215,9 +215,11 @@
       "requirement": "The cipher suite is TLS_AES_256_GCM_SHA384, and a CNSA server selects it when the client offers it.",
       "evidence": [
         {"type": "observation", "checks": ["server.policy-group"], "field": "cipher", "values": ["TLS_AES_256_GCM_SHA384"], "strength": "partial",
-         "note": "The server selected TLS_AES_256_GCM_SHA384 for an OpenSSL 3.5 client offering its default cipher suites, which include it."}
+         "note": "The server selected TLS_AES_256_GCM_SHA384 for an OpenSSL 3.5 client offering its default cipher suites, which include it."},
+        {"type": "check", "checks": ["server.cipher-suite"], "strength": "direct",
+         "note": "A client offering every TLS 1.3 cipher suite with TLS_AES_256_GCM_SHA384 last still gets it: the server selects it whenever it is offered."}
       ],
-      "how_to_test": "Set require-group: MLKEM1024 in the server section of pqassay.yml. The cipher suite is observed in the server role only."
+      "how_to_test": "Set profile: cnsa2 in pqassay.yml; it adds the check server.cipher-suite in the server role and for endpoints."
     },
     {
       "id": "cnsa2.mldsa87",
@@ -226,10 +228,14 @@
       "citation": "CNSA 2.0 algorithm table (p. 3); CNSA TLS profile section 8",
       "requirement": "Digital signatures use ML-DSA-87 (FIPS 204, category 5).",
       "evidence": [
+        {"type": "check", "checks": ["server.policy-signature", "client.policy-signature"], "policy_signature": ["mldsa87"], "strength": "direct",
+         "note": "The policy requires mldsa87 (require-signature, or profile: cnsa2). Server role: a client that offers ML-DSA-87 first gets an ML-DSA-87 handshake signature. Client role: the application connects to a server whose CA and certificate use ML-DSA-87."},
         {"type": "observation", "checks": ["server.downgrade"], "field": "signature", "values": ["mldsa87"], "strength": "partial",
-         "note": "The server signed the handshake with ML-DSA-87 for a default OpenSSL 3.5 client. The certificate chain is not validated."}
+         "note": "The server signed the handshake with ML-DSA-87 for a default OpenSSL 3.5 client. The certificates above the leaf are not judged by this observation."},
+        {"type": "context", "checks": ["server.certificate-chain"],
+         "note": "The certificate chain the server sends to a client without ML-DSA, with the key and signature algorithm of each certificate. A server with both an ML-DSA and a classical certificate shows its classical chain here."}
       ],
-      "how_to_test": "Serve an ML-DSA-87 certificate; pqassay observes the handshake signature in the server role. Client certificates are not checked."
+      "how_to_test": "Set profile: cnsa2 (or require-signature: mldsa87) and serve an ML-DSA-87 certificate next to the classical one. Without a policy, pqassay only observes which signature a default OpenSSL 3.5 client gets."
     },
     {
       "id": "cnsa2.no-psk-ke",
@@ -332,9 +338,11 @@
       "deadline": "2031",
       "evidence": [
         {"type": "observation", "checks": ["server.downgrade"], "field": "signature", "regex": "^mldsa", "strength": "partial",
-         "note": "The server signed the TLS handshake with ML-DSA (FIPS 204) for a default OpenSSL 3.5 client. Certificate chains, code signing and tokens are not checked."},
+         "note": "The server signed the TLS handshake with ML-DSA (FIPS 204) for a default OpenSSL 3.5 client. Code signing and tokens are not checked."},
         {"type": "check", "checks": ["server.cert-fallback"], "strength": "partial",
-         "note": "Clients without ML-DSA still get a classical signature, so the migration does not lock them out."}
+         "note": "Clients without ML-DSA still get a classical signature, so the migration does not lock them out."},
+        {"type": "context", "checks": ["server.certificate-chain"],
+         "note": "The certificate chain a client without ML-DSA gets, with each certificate's key and signature algorithm: the classical certificates that still have to migrate."}
       ],
       "how_to_test": "Serve an ML-DSA certificate in the server role."
     },

@@ -26,21 +26,12 @@ import suggest  # noqa: E402
 import fork_comment  # noqa: E402
 import cargo_bump  # noqa: E402
 
+sys.path.insert(0, str(ROOT / "tests"))
+from update_autofix_expected import example_config, failed_result, changes_for  # noqa: E402
+
 EXPECTED = json.loads((ROOT / "tests" / "autofix_expected.json").read_text())
 EXAMPLES = {k: v for k, v in json.loads((ROOT / "tests" / "expected.json").read_text()).items()
             if not k.startswith("_")}
-
-
-def failed_result(checks: dict) -> dict:
-    """A result with these check statuses; the role is the id's prefix."""
-    return {"overall": "fail" if "fail" in checks.values() else "pass",
-            "checks": [{"id": cid, "status": status, "probe": {"role": cid.split(".")[0]}}
-                       for cid, status in checks.items()]}
-
-
-def example_config(key: str) -> "pqassay.Config":
-    example, _, name = key.partition("/")
-    return pqassay.load_config(Path("examples") / example / (name or "pqassay.yml"))
 
 
 class InRepo(unittest.TestCase):
@@ -61,11 +52,40 @@ class ExampleChangesTest(InRepo):
             if want["exit"] != 1:
                 continue
             with self.subTest(example=key):
-                changes = autofix.find_changes(example_config(key),
-                                               failed_result(want["checks"]))
-                got = [{"path": c.path, "line": c.start_line, "template": c.template,
-                        "new": c.new} for c in changes]
-                self.assertEqual(got, EXPECTED["changes"].get(key, []))
+                self.assertEqual(
+                    changes_for(key, want["checks"]), EXPECTED["changes"].get(key, []),
+                    "tests/autofix_expected.json does not match the fix pqassay proposes "
+                    "for this example; run python3 tests/update_autofix_expected.py "
+                    "and review the diff")
+
+    def test_update_script_leaves_the_file_unchanged(self):
+        # The committed file is exactly what the regeneration script writes,
+        # so running it after adding an example shows only the new entries.
+        import update_autofix_expected
+        with mock.patch("sys.stdout"):
+            self.assertEqual(update_autofix_expected.main(["--check"]), 0)
+
+    def test_update_script_check_and_write(self):
+        import update_autofix_expected as tool
+        stale = json.loads(tool.EXPECTED_FILE.read_text())
+        removed = next(iter(stale["changes"]))
+        del stale["changes"][removed]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "autofix_expected.json"
+            path.write_text(tool.render(stale))
+            with mock.patch.object(tool, "EXPECTED_FILE", path), mock.patch("sys.stdout"):
+                self.assertEqual(tool.main(["--check"]), 1)
+                self.assertNotIn(removed, json.loads(path.read_text())["changes"])
+                self.assertEqual(tool.main([]), 0)
+                self.assertEqual(json.loads(path.read_text()), EXPECTED)
+
+    def test_failures_no_key_exchange_setting_fixes_get_no_suggestion(self):
+        cfg = example_config("nginx-weak-flat-list")
+        self.assertTrue(autofix.find_changes(cfg, failed_result({"server.interop": "fail"})))
+        for check in sorted(autofix.NOT_KEY_EXCHANGE):
+            with self.subTest(check=check):
+                result = failed_result({f"server.{check}": "fail", "server.interop": "pass"})
+                self.assertEqual(autofix.find_changes(cfg, result), [])
 
     def test_every_template_has_a_verified_example(self):
         verified_templates = set()
@@ -92,6 +112,27 @@ class ExampleChangesTest(InRepo):
                     path.write_text("\n".join(change["new"]) + "\n")
                     self.assertEqual(autofix.find_changes_in_file(path, path.name, templates,
                                                                   prefer), [])
+
+    def test_a_prebuilt_image_role_is_left_alone(self):
+        # image: has no source in the checkout to change; the built role of
+        # the same configuration still gets its fix, and verification copies
+        # and relocates only the built role.
+        from dataclasses import replace
+        cfg = example_config("nginx-broken-old-curves")
+        cfg = replace(cfg, client=pqassay.RoleConfig(dockerfile=None, context=None,
+                                                     image="prebuilt/client:1"))
+        changes = autofix.find_changes(cfg, failed_result(
+            EXAMPLES["nginx-broken-old-curves"]["checks"]))
+        self.assertEqual([c.path for c in changes],
+                         ["examples/nginx-broken-old-curves/nginx.conf"])
+        with tempfile.TemporaryDirectory() as tmp:
+            autofix._copy_sources(cfg, Path(tmp))
+            moved = autofix._relocate(cfg, Path(tmp))
+            copied = Path(tmp) / "examples" / "nginx-broken-old-curves"
+            self.assertEqual(moved.server.context, copied)
+            self.assertTrue((copied / "nginx.conf").is_file())
+        self.assertEqual(moved.client.image, "prebuilt/client:1")
+        self.assertIsNone(moved.client.context)
 
     def test_patch_applies_and_matches_changes(self):
         cfg = example_config("nginx-broken-old-curves")
@@ -225,9 +266,193 @@ class TemplateTest(unittest.TestCase):
             (Path(tmp) / "go.mod").write_text("go 1.23\n")
             self.assertEqual([p.name for p in autofix._source_files(Path(tmp))], ["go.mod"])
 
+    def test_perl_ssl_ecdh_curve(self):
+        [c] = self.changes("server.pl", "my %o = (SSL_ecdh_curve => 'X25519:prime256v1');\n")
+        self.assertEqual(c.template, "perl-ssl-ecdh-curve")
+        self.assertEqual(c.new, ["my %o = (SSL_ecdh_curve => 'X25519MLKEM768 / X25519:prime256v1');"])
+        self.assertEqual(c.alternative, ["my %o = (SSL_ecdh_curve => 'X25519MLKEM768:X25519:prime256v1');"])
+        # A single curve becomes a list (it has a ":", so IO::Socket::SSL
+        # passes it to SSL_CTX_set1_groups_list); quoted keys work too.
+        [c] = self.changes("Server.pm", '    "SSL_ecdh_curve" => "prime256v1",\n')
+        self.assertEqual(c.new, ['    "SSL_ecdh_curve" => "X25519MLKEM768 / X25519:prime256v1",'])
+        # Already hybrid, a variable, or "auto": left alone.
+        for line in ("SSL_ecdh_curve => 'X25519MLKEM768 / X25519:P-256',", "SSL_ecdh_curve => $c,",
+                     "SSL_ecdh_curve => 'auto',"):
+            with self.subTest(line=line):
+                self.assertEqual(self.changes("server.pl", line + "\n"), [])
+
+
+    def test_openssl_max_proto_version(self):
+        for old in ("TLS1_2_VERSION", "TLS1_1_VERSION", "TLS1_VERSION"):
+            with self.subTest(old=old):
+                [c] = self.changes("server.c", f"    || !SSL_CTX_set_max_proto_version(ctx, {old})\n")
+                self.assertEqual(c.template, "openssl-max-proto-version")
+                self.assertEqual(c.new, ["    || !SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION)"])
+        [c] = self.changes("conn.cpp", "SSL_set_max_proto_version(ssl.get(), TLS1_2_VERSION);\n")
+        self.assertEqual(c.new, ["SSL_set_max_proto_version(ssl.get(), TLS1_3_VERSION);"])
+        # The minimum, TLS 1.3 already, "highest" (0) and other languages: left alone.
+        for name, line in (("server.c", "SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);"),
+                           ("server.c", "SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION);"),
+                           ("server.c", "SSL_CTX_set_max_proto_version(ctx, 0);"),
+                           ("server.py", "SSL_CTX_set_max_proto_version(ctx, TLS1_2_VERSION)")):
+            with self.subTest(line=line):
+                self.assertEqual(self.changes(name, line + "\n"), [])
+
+    def test_nginx_ssl_protocols(self):
+        [c] = self.changes("nginx.conf", "    ssl_protocols TLSv1.2;\n")
+        self.assertEqual(c.template, "nginx-ssl-protocols")
+        self.assertEqual(c.new, ["    ssl_protocols TLSv1.2 TLSv1.3;"])
+        [c] = self.changes("site.conf", "ssl_protocols TLSv1 TLSv1.1 TLSv1.2; # legacy\n")
+        self.assertEqual(c.new, ["ssl_protocols TLSv1 TLSv1.1 TLSv1.2 TLSv1.3; # legacy"])
+        # TLS 1.3 already allowed, a variable, or a comment: left alone.
+        for line in ("ssl_protocols TLSv1.2 TLSv1.3;", "ssl_protocols TLSv1.3;",
+                     "ssl_protocols $protocols;", "# ssl_protocols TLSv1.2;"):
+            with self.subTest(line=line):
+                self.assertEqual(self.changes("nginx.conf", line + "\n"), [])
+
+    def test_go_max_version(self):
+        for old in ("VersionTLS12", "VersionTLS11", "VersionTLS10"):
+            with self.subTest(old=old):
+                [c] = self.changes("main.go", f"\t\tMaxVersion: tls.{old},\n")
+                self.assertEqual((c.template, c.new), ("go-max-version", ["\t\tMaxVersion: tls.VersionTLS13,"]))
+        [c] = self.changes("tls.go", "cfg.MaxVersion = tls.VersionTLS12 // legacy\n")
+        self.assertEqual(c.new, ["cfg.MaxVersion = tls.VersionTLS13 // legacy"])
+        # TLS 1.3, MinVersion, a variable, or not Go: left alone.
+        for name, line in (("main.go", "MaxVersion: tls.VersionTLS13,"),
+                           ("main.go", "MinVersion: tls.VersionTLS12,"),
+                           ("main.go", "MaxVersion: maxVersion,"),
+                           ("main.py", "MaxVersion: tls.VersionTLS12,")):
+            with self.subTest(line=line):
+                self.assertEqual(self.changes(name, line + "\n"), [])
+
+    def test_python_max_version(self):
+        for old in ("TLSv1_2", "TLSv1_1", "TLSv1"):
+            with self.subTest(old=old):
+                [c] = self.changes("server.py", f"    ctx.maximum_version = ssl.TLSVersion.{old}\n")
+                self.assertEqual((c.template, c.new),
+                                 ("python-max-version", ["    ctx.maximum_version = ssl.TLSVersion.TLSv1_3"]))
+        [c] = self.changes("app.py", "context.maximum_version = TLSVersion.TLSv1_2  # legacy\n")
+        self.assertEqual(c.new, ["context.maximum_version = TLSVersion.TLSv1_3  # legacy"])
+        # TLS 1.3, MAXIMUM_SUPPORTED, minimum_version, or not Python: left alone.
+        for name, line in (("server.py", "ctx.maximum_version = ssl.TLSVersion.TLSv1_3"),
+                           ("server.py", "ctx.maximum_version = ssl.TLSVersion.MAXIMUM_SUPPORTED"),
+                           ("server.py", "ctx.minimum_version = ssl.TLSVersion.TLSv1_2"),
+                           ("server.rb", "ctx.maximum_version = ssl.TLSVersion.TLSv1_2")):
+            with self.subTest(line=line):
+                self.assertEqual(self.changes(name, line + "\n"), [])
+
+    def test_openldap_tls_ecname(self):
+        [c] = self.changes("slapd.conf", "TLSECName prime256v1\n")
+        self.assertEqual((c.template, c.new),
+                         ("openldap-tls-ecname", ['TLSECName "X25519MLKEM768 / X25519:prime256v1"']))
+        [c] = self.changes("slapd.conf", 'TLSECName "X25519:P-256"\n')
+        self.assertEqual(c.new, ['TLSECName "X25519MLKEM768 / X25519:P-256"'])
+        [c] = self.changes("config.ldif", "olcTLSECName: prime256v1\n")
+        self.assertEqual(c.new, ["olcTLSECName: X25519MLKEM768/X25519:prime256v1"])
+        self.assertIn("OpenLDAP", c.explanation)
+        for name, line in (("slapd.conf", 'TLSECName "X25519MLKEM768 / X25519:P-256"\n'),
+                           ("config.ldif", "olcTLSECName:: cHJpbWUyNTZ2MQ==\n"),
+                           ("nginx.conf", "TLSECName prime256v1\n"),
+                           ("app.py", "TLSECName prime256v1\n")):
+            self.assertEqual(self.changes(name, line), [], (name, line))
+
+    def test_apache_ssl_protocol(self):
+        # mod_ssl: "+x" adds, "-x" removes, a bare "x" replaces the set, so
+        # "+TLSv1.3" goes last, where it always applies.
+        for old, new in (("    SSLProtocol -all +TLSv1.2", "    SSLProtocol -all +TLSv1.2 +TLSv1.3"),
+                         ("SSLProtocol TLSv1.2", "SSLProtocol TLSv1.2 +TLSv1.3"),
+                         ("SSLProtocol all -TLSv1.3", "SSLProtocol all +TLSv1.3"),
+                         ("SSLProtocol +TLSv1.3 +TLSv1.2 -all +TLSv1.2",
+                          "SSLProtocol +TLSv1.3 +TLSv1.2 -all +TLSv1.2 +TLSv1.3")):
+            with self.subTest(line=old):
+                [c] = self.changes("httpd.conf", old + "\n")
+                self.assertEqual((c.template, c.new), ("apache-sslprotocol", [new]))
+        # TLS 1.3 already allowed ("all" includes it), a variable, or a comment: left alone.
+        for line in ("SSLProtocol -all +TLSv1.2 +TLSv1.3", "SSLProtocol all -SSLv3 -TLSv1 -TLSv1.1",
+                     "SSLProtocol TLSv1.3", "SSLProtocol ${TLS_PROTOCOLS}", "# SSLProtocol TLSv1.2"):
+            with self.subTest(line=line):
+                self.assertEqual(self.changes("ssl.conf", line + "\n"), [])
+
+    ENVOY_UPSTREAM = """clusters:
+- name: app
+  transport_socket:
+    name: envoy.transport_sockets.tls
+    typed_config:
+      "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+{rest}"""
+
+    def envoy_upstream(self, rest: str):
+        """The changes for an Envoy cluster, and the YAML after applying them."""
+        import yaml
+        text = self.ENVOY_UPSTREAM.format(rest=rest)
+        changes = self.changes("envoy.yaml", text)
+        lines = text.splitlines()
+        for c in reversed(changes):
+            lines[c.start_line - 1:c.end_line] = c.new
+        tls = yaml.safe_load("\n".join(lines))["clusters"][0]["transport_socket"]["typed_config"]
+        return changes, tls
+
+    def test_envoy_upstream_without_tls_params_gets_tls13(self):
+        for rest in ("      sni: app\n",
+                     "      sni: app\n      common_tls_context:\n"
+                     "        validation_context: {trusted_ca: {filename: /ca.pem}}\n",
+                     "      common_tls_context:\n        tls_params:\n"
+                     "          ecdh_curves: [X25519MLKEM768, X25519, P-256]\n      sni: app\n"):
+            with self.subTest(rest=rest):
+                [c], tls = self.envoy_upstream(rest)
+                self.assertEqual(c.template, "envoy-upstream-tls13")
+                self.assertEqual(tls["common_tls_context"]["tls_params"]
+                                 ["tls_maximum_protocol_version"], "TLSv1_3")
+                self.assertIn("default to TLSv1_2", c.explanation)
+        # The other keys stay where they were.
+        _, tls = self.envoy_upstream(
+            "      sni: app\n      common_tls_context:\n"
+            "        validation_context: {trusted_ca: {filename: /ca.pem}}\n")
+        self.assertEqual(tls["sni"], "app")
+        self.assertEqual(tls["common_tls_context"]["validation_context"],
+                         {"trusted_ca": {"filename": "/ca.pem"}})
+
+    def test_envoy_explicit_maximum(self):
+        [c], tls = self.envoy_upstream("      common_tls_context:\n        tls_params:\n"
+                                       "          tls_maximum_protocol_version: TLSv1_2\n")
+        self.assertEqual(c.new, ["          tls_maximum_protocol_version: TLSv1_3"])
+        changes, _ = self.envoy_upstream("      common_tls_context:\n        tls_params:\n"
+                                         "          tls_maximum_protocol_version: TLSv1_3\n")
+        self.assertEqual(changes, [])
+        # A downstream (server) context keeps Envoy's TLSv1_3 default: no change.
+        self.assertEqual(self.changes("envoy.yaml", (
+            '"@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.'
+            'DownstreamTlsContext\n')), [])
+        # JSON is not edited.
+        self.assertEqual(self.changes("envoy.json", (
+            '"@type": "type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.'
+            'UpstreamTlsContext",\n')), [])
+
+    def test_redis_tls_protocols(self):
+        for line, want in (('tls-protocols "TLSv1.2"', 'tls-protocols "TLSv1.2 TLSv1.3"'),
+                           ("tls-protocols TLSv1.2", 'tls-protocols "TLSv1.2 TLSv1.3"'),
+                           ('tls-protocols "TLSv1.1 TLSv1.2"  # old',
+                            'tls-protocols "TLSv1.1 TLSv1.2 TLSv1.3"  # old')):
+            [c] = self.changes("redis.conf", line + "\n")
+            self.assertEqual((c.template, c.new), ("redis-tls-protocols", [want]), line)
+        self.assertIn("Redis/Valkey", c.explanation)
+        for name, line in (("redis.conf", 'tls-protocols "TLSv1.2 TLSv1.3"'),
+                           ("redis.conf", 'tls-protocols "$PROTOCOLS"'),
+                           ("redis.yaml", 'tls-protocols "TLSv1.2"')):
+            self.assertEqual(self.changes(name, line + "\n"), [], (name, line))
+
     def test_haproxy_bind_line(self):
         [c] = self.changes("haproxy.cfg", "    bind :443 ssl crt /x.pem curves X25519:P-256 alpn h2\n")
         self.assertEqual(c.new, ["    bind :443 ssl crt /x.pem curves X25519MLKEM768/X25519:P-256 alpn h2"])
+        self.assertIn("for clients without post-quantum support", c.explanation)
+
+    def test_haproxy_backend_lines_speak_of_servers(self):
+        for line in ("    ssl-default-server-curves X25519:P-256\n",
+                     "    server app app:9443 ssl verify none curves X25519:P-256\n",
+                     "    default-server ssl curves X25519:P-256\n"):
+            [c] = self.changes("haproxy.cfg", line)
+            self.assertIn("X25519MLKEM768/X25519:P-256", c.new[0], line)
+            self.assertIn("for backend servers without post-quantum support", c.explanation)
 
     def test_yaml_flow_and_toml_lists(self):
         [c] = self.changes("dynamic.toml", 'curvePreferences = ["CurveP256"]\n')
@@ -341,8 +566,9 @@ class ProposeTest(InRepo):
         self.fail("verification must not run")
 
     def test_nothing_to_change_and_not_needed(self):
-        cfg = example_config("broken-tls12-only")
-        fixes = autofix.propose(cfg, failed_result(EXAMPLES["broken-tls12-only"]["checks"]),
+        # The certificate, not a key exchange setting, is what fails here.
+        cfg = example_config("broken-mldsa-only")
+        fixes = autofix.propose(cfg, failed_result(EXAMPLES["broken-mldsa-only"]["checks"]),
                                 self.fail_if_called)
         self.assertEqual(fixes["status"], "none")
         self.assertEqual(autofix.propose(self.cfg, {"overall": "pass", "checks": []},
@@ -453,6 +679,22 @@ class ImageBumpTest(unittest.TestCase):
         [(_, template, new, _, _)] = image_bump.find_upgrades(["FROM node:20-bookworm-slim"])
         self.assertEqual((template, new), ("image-node-lts", "FROM node:24-bookworm-slim"))
 
+    def test_redis_8(self):
+        f = image_bump.redis_8
+        self.assertEqual(f("redis", "7.4"), "8")
+        self.assertEqual(f("redis", "7.4.7-bookworm"), "8-trixie")
+        self.assertEqual(f("redis", "6.2.20"), "8")
+        self.assertIsNone(f("redis", "8.2"))
+        self.assertIsNone(f("redis", "latest"))
+        # Alpine's OpenSSL follows the Alpine release, not Redis.
+        self.assertIsNone(f("redis", "7.4-alpine"))
+        self.assertIsNone(f("redis", "7.2-alpine3.21"))
+        self.assertIsNone(f("valkey", "7.2"))
+        # No 7.x trixie tags exist: the Redis template wins over the
+        # generic Debian one.
+        [(_, template, new, _, _)] = image_bump.find_upgrades(["FROM redis:7.4-bookworm"])
+        self.assertEqual((template, new), ("image-redis-8", "FROM redis:8-trixie"))
+
     def test_image_digest_is_the_hash_of_the_manifest_bytes(self):
         raw = b'{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json"}'
         done = mock.Mock(returncode=0, stdout=raw)
@@ -469,13 +711,35 @@ class ImageBumpTest(unittest.TestCase):
     def test_from_lines(self):
         lines = ["ARG REG=mirror.gcr.io/library",
                  f"FROM --platform=linux/amd64 ${{REG}}/php:8.5-bookworm@{self.PINNED} AS base",
-                 "RUN true", "FROM base", "FROM php:8.5-cli-bookworm"]
+                 "RUN true", "FROM php:8.5-cli-bookworm AS tools", "FROM base AS app",
+                 "COPY --from=tools /usr/local/bin/php /tools/php", "FROM app"]
         found = image_bump.find_upgrades(lines)
+        # base is under the final stage (FROM app, FROM base). tools is only
+        # copied from, and moves with base so both stay on one release.
         self.assertEqual([(i, new) for i, _, new, _, _ in found], [
             (1, "FROM --platform=linux/amd64 ${REG}/php:8.5-trixie@"
                 + image_bump.DIGEST_PLACEHOLDER + " AS base"),
-            (4, "FROM php:8.5-cli-trixie")])
+            (3, "FROM php:8.5-cli-trixie AS tools")])
+        self.assertEqual(image_bump.runtime_stages(lines), {1, 4, 6})
         self.assertEqual(image_bump.arg_defaults(lines), {"REG": "mirror.gcr.io/library"})
+
+    def test_build_stage_on_bookworm_is_not_upgraded(self):
+        # A Haskell (or Go, Rust) build on a bookworm image whose binary is
+        # copied onto another runtime image: the runtime's OpenSSL counts.
+        lines = ["FROM haskell:9.14.1-slim-bookworm AS build", "RUN cabal build",
+                 "FROM ubuntu:26.04", "COPY --from=build /out/server /app/server"]
+        self.assertEqual(image_bump.find_upgrades(lines), [])
+        self.assertEqual(image_bump.runtime_stages(lines), {2})
+        self.assertEqual(image_bump.runtime_stages(["RUN true"]), set())
+
+    def test_build_stage_follows_its_runtime_stage(self):
+        # Gems with C extensions built on bookworm and run on trixie: both
+        # stages move to trixie together.
+        lines = ["FROM ruby:4.0-bookworm AS build", "RUN bundle install",
+                 "FROM ruby:4.0-slim-bookworm",
+                 "COPY --from=build /usr/local/bundle /usr/local/bundle"]
+        self.assertEqual([(i, new) for i, _, new, _, _ in image_bump.find_upgrades(lines)],
+                         [(0, "FROM ruby:4.0-trixie AS build"), (2, "FROM ruby:4.0-slim-trixie")])
 
     def test_lookup_names(self):
         regs = ["mirror.gcr.io/library", "public.ecr.aws/docker/library"]

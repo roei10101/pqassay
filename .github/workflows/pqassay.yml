@@ -1,0 +1,133 @@
+# The pqassay gate as a reusable workflow. Call it instead of the action
+# when the evidence pack is signed: the signing certificate then names this
+# workflow (roei10101/pqassay/.github/workflows/pqassay.yml@<ref>), not the
+# caller's, so a verifier knows that pqassay's own steps produced and signed
+# the pack. See docs/signed-evidence.md.
+#
+#   jobs:
+#     pqassay:
+#       permissions:
+#         contents: read
+#         pull-requests: write   # PR comment
+#         id-token: write        # signing
+#         attestations: write    # signing
+#       uses: roei10101/pqassay/.github/workflows/pqassay.yml@v0
+#       with:
+#         config: pqassay.yml
+#
+# It runs the action from this repository at exactly the commit of this
+# workflow file (job.workflow_sha), so workflow and action cannot drift.
+# The code under test is always checked out separately (.pqassay-source)
+# and passed as the action's source, so pqassay's own checkout never mixes
+# with it. On pull_request_target that is secure mode: the base revision
+# supplies pqassay.yml, the pull request's code only the build context.
+#
+# No permissions block: a called workflow inherits the caller's token, and
+# asking for more than the caller grants would fail the whole workflow.
+name: pqassay (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      config:
+        description: Path of pqassay.yml in the calling repository.
+        type: string
+        default: pqassay.yml
+      compare-base:
+        description: On pull_request_target, also check the base branch and compare (ignored otherwise).
+        type: boolean
+        default: false
+      comment:
+        description: '"true", "false" or "artifact", as the action''s comment input.'
+        type: string
+        default: "true"
+      timeout-minutes:
+        description: The action's own time limit for the checks.
+        type: number
+        default: 12
+      job-timeout-minutes:
+        description: GitHub's limit for the whole job; keep it a few minutes above timeout-minutes.
+        type: number
+        default: 15
+      runs-on:
+        description: Runner label.
+        type: string
+        default: ubuntu-24.04
+      evidence:
+        description: Upload the evidence pack as a workflow artifact.
+        type: boolean
+        default: true
+      evidence-artifact-name:
+        type: string
+        default: pqassay-evidence
+      evidence-retention-days:
+        type: number
+        default: 90
+      sign:
+        description: Sign the evidence pack (needs id-token and attestations write).
+        type: boolean
+        default: true
+      compliance:
+        description: Compliance frameworks for the report, e.g. cnsa2,omb or all.
+        type: string
+        default: ""
+      compliance-pdf:
+        type: boolean
+        default: true
+      code-scanning:
+        description: Upload findings to code scanning (needs security-events write).
+        type: boolean
+        default: false
+    outputs:
+      result:
+        description: '"pass", "fail" or "error".'
+        value: ${{ jobs.pqassay.outputs.result }}
+
+jobs:
+  pqassay:
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.job-timeout-minutes }}
+    outputs:
+      result: ${{ steps.pqassay.outputs.result }}
+    steps:
+      - name: Check out the calling repository (trusted configuration)
+        # The base revision on pull_request_target; otherwise the commit
+        # that triggered the run.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check out the code under test
+        # Always a separate directory, used only as the docker build
+        # context (the action's source input): pqassay's own checkout below
+        # can then never become part of the application's build context or
+        # of the configuration hints. On pull_request_target this is the
+        # untrusted pull request (secure mode).
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.sha || github.sha }}
+          path: .pqassay-source
+          persist-credentials: false
+      - name: Check out pqassay at this workflow's commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .pqassay-tool
+          persist-credentials: false
+      - id: pqassay
+        uses: ./.pqassay-tool
+        with:
+          config: ${{ inputs.config }}
+          source: .pqassay-source
+          # Only meaningful when the base revision differs from the code
+          # under test, i.e. on pull_request_target.
+          compare-base: ${{ github.event_name == 'pull_request_target' && inputs.compare-base }}
+          comment: ${{ inputs.comment }}
+          timeout-minutes: ${{ inputs.timeout-minutes }}
+          evidence: ${{ inputs.evidence }}
+          evidence-artifact-name: ${{ inputs.evidence-artifact-name }}
+          evidence-retention-days: ${{ inputs.evidence-retention-days }}
+          sign: ${{ inputs.sign }}
+          compliance: ${{ inputs.compliance }}
+          compliance-pdf: ${{ inputs.compliance-pdf }}
+          code-scanning: ${{ inputs.code-scanning }}

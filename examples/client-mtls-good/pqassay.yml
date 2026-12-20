@@ -1,0 +1,10 @@
+# pqassay configuration (format version 0).
+# Paths are relative to the directory of this file.
+# client-certificate: required: the application gets a client certificate in
+# $PQASSAY_CLIENT_CERT_FILE and $PQASSAY_CLIENT_KEY_FILE, and the reference
+# servers require it (mutual TLS).
+version: 0
+client:
+  dockerfile: Dockerfile
+  context: .
+  client-certificate: required

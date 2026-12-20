@@ -143,6 +143,12 @@ def policy_group(result: dict, role: str) -> str | None:
     return None
 
 
+def policy_signature(result: dict, role: str) -> str | None:
+    """The require-signature of a TLS role in this run (set in pqassay.yml or
+    by a profile), or None."""
+    return result.get("policy", {}).get(role, {}).get("require_signature")
+
+
 def _safe(value: object) -> str:
     """An observed value (a group, protocol, cipher suite or signature name)
     as plain text: anything but name characters is dropped."""
@@ -175,6 +181,10 @@ def _evidence_rows(entry: dict, result: dict, has_cbom: bool) -> list[dict]:
             if "policy_group" in entry:
                 role = c["id"].split(".", 1)[0]
                 if policy_group(result, role) not in entry["policy_group"]:
+                    continue
+            if "policy_signature" in entry:
+                role = c["id"].split(".", 1)[0]
+                if policy_signature(result, role) not in entry["policy_signature"]:
                     continue
             if "match" in entry and not _value_matches(probe.get(entry["match"]["field"]),
                                                        entry["match"]):
@@ -220,6 +230,10 @@ def evaluate_requirement(req: dict, result: dict, has_cbom: bool) -> dict:
             status = EVIDENCED
         elif graded:
             status = PARTIAL
+        elif any(e["type"] != "context" for e in req["evidence"]):
+            # Only context was found, but the requirement can be evidenced
+            # by other results that this run did not produce.
+            status = NOT_SHOWN
         else:
             status = CONTEXT
     if status in (NOT_SHOWN, PARTIAL) and req.get("how_to_test"):
@@ -251,6 +265,7 @@ def evaluate(result: dict, mapping: dict, frameworks: list[str], has_cbom: bool)
         "mapping_verified": mapping["verified"],
         "run_overall": result.get("overall", "error"),
         "run_scope": result.get("scope", ""),
+        **({"run_profile": _safe(result["profile"])} if result.get("profile") else {}),
         "frameworks": out_frameworks,
         "documents": docs,
         "statuses": STATUS_LABELS,
@@ -266,11 +281,21 @@ def _cell(text: object) -> str:
     return re.sub(r"\s+", " ", str(text)).replace("|", "\\|").strip()
 
 
+def _profile_fact(report: dict) -> str | None:
+    """The pqassay.yml "profile" of the run, or None without one."""
+    profile = report.get("run_profile")
+    if not profile:
+        return None
+    return (f"profile: {profile} in pqassay.yml; the policy group checks show the key "
+            "establishment it required")
+
+
 def _run_facts(report: dict, run: dict) -> list[tuple[str, str]]:
     overall = {"pass": "All required checks passed", "fail": "At least one check failed",
                "error": "The checks could not run; nothing was verified"}
     facts = [("Run result", overall.get(report["run_overall"], report["run_overall"])),
              ("Scope", report["run_scope"]),
+             ("Profile", _profile_fact(report)),
              ("Repository", run.get("repository")), ("Commit", run.get("commit")),
              ("Ref", run.get("ref")), ("Workflow run", run.get("run_url")),
              ("Generated (UTC)", run.get("generated_at")),

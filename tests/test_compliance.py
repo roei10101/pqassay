@@ -210,11 +210,71 @@ class EvaluateTest(unittest.TestCase):
         failed = with_check(signed, "server.downgrade", probe={"handshake_ok": False})
         self.assertEqual(evaluate(failed)["cnsa2.mldsa87"]["status"], compliance.NOT_SHOWN)
 
+    def test_policy_signature_check_evidences_mldsa87(self):
+        def run(status, required="mldsa87"):
+            result = copy.deepcopy(CNSA_RESULT)
+            result.setdefault("policy", {}).setdefault("server", {})["require_signature"] = required
+            result["checks"].append({
+                "id": "server.policy-signature", "title": f"Server: Policy signature {required}",
+                "status": status, "summary": "s", "details": "",
+                "probe": {"handshake_ok": True, "signature": required}})
+            return evaluate(result)["cnsa2.mldsa87"]["status"]
+        self.assertEqual(run("pass"), compliance.EVIDENCED)
+        self.assertEqual(run("fail"), compliance.FAILED)
+        # A policy for another parameter set says nothing about ML-DSA-87.
+        self.assertEqual(run("pass", "mldsa65"), compliance.NOT_SHOWN)
+
     def test_mldsa65_is_not_cnsa(self):
         reqs = evaluate(with_check(CNSA_RESULT, "server.downgrade",
                                    probe={"signature": "mldsa65"}))
         self.assertEqual(reqs["cnsa2.mldsa87"]["status"], compliance.NOT_SHOWN)
         self.assertEqual(reqs["omb.signatures-2031"]["status"], compliance.PARTIAL)
+
+    def with_chain(self, result=CNSA_RESULT, status="warn"):
+        result = copy.deepcopy(result)
+        result["checks"].append({
+            "id": "server.certificate-chain", "title": "Server: Certificate chain",
+            "status": status, "summary": "#2 (CA, CN=Issuing CA) is a CA with an ECDSA P-256 key.",
+            "details": "", "probe": {"handshake_ok": True, "signature": "ecdsa_secp256r1_sha256"}})
+        return result
+
+    def test_certificate_chain_is_context_for_signature_requirements(self):
+        reqs = evaluate(self.with_chain())
+        for rid in ("cnsa2.mldsa87", "omb.signatures-2031"):
+            # A chain warning (Chrome's P-256 CA distrust) is no verdict on
+            # the signature migration, and the chain alone evidences nothing.
+            self.assertEqual(reqs[rid]["status"], compliance.NOT_SHOWN, rid)
+            rows = [r for e in reqs[rid]["evidence"] if e["type"] == "context"
+                    for r in e["results"]]
+            self.assertEqual([r["source"] for r in rows], ["server.certificate-chain"], rid)
+            self.assertTrue(reqs[rid]["how_to_test"], rid)
+        signed = with_check(self.with_chain(status="fail"), "server.downgrade",
+                            probe={"signature": "mldsa87"})
+        self.assertEqual(evaluate(signed)["cnsa2.mldsa87"]["status"], compliance.PARTIAL)
+
+    def test_cipher_suite_check_evidences_the_cnsa_cipher(self):
+        def run(status):
+            result = copy.deepcopy(CNSA_RESULT)
+            result["checks"].append({
+                "id": "server.cipher-suite", "title": "Server: Selects TLS_AES_256_GCM_SHA384",
+                "status": status, "summary": "s", "details": "",
+                "probe": {"handshake_ok": True, "cipher": "TLS_AES_256_GCM_SHA384"}})
+            return evaluate(result)["cnsa2.tls-aes256"]["status"]
+        self.assertEqual(run("pass"), compliance.EVIDENCED)
+        self.assertEqual(run("fail"), compliance.FAILED)
+
+    def test_profile_is_a_run_fact(self):
+        result = dict(CNSA_RESULT, profile="cnsa2")
+        report = compliance.evaluate(result, MAPPING, ["cnsa2"], True)
+        self.assertEqual(report["run_profile"], "cnsa2")
+        text = compliance.render_markdown(report, RUN)
+        self.assertIn("| Profile | profile: cnsa2 in pqassay.yml;", text)
+        hostile = compliance.evaluate(dict(CNSA_RESULT, profile="<b>x|y</b>"), MAPPING,
+                                      ["cnsa2"], True)
+        self.assertEqual(hostile["run_profile"], "bxyb")
+        plain = compliance.evaluate(CNSA_RESULT, MAPPING, ["cnsa2"], True)
+        self.assertNotIn("run_profile", plain)
+        self.assertNotIn("| Profile |", compliance.render_markdown(plain, RUN))
 
     def test_no_cbom_no_inventory_evidence(self):
         self.assertEqual(evaluate(CNSA_RESULT, cbom=False)["omb.cbom"]["status"],

@@ -8,18 +8,25 @@ Add `pqassay.yml` to your repository:
 ```yaml
 version: 0
 strict: false              # optional; true turns warnings into failures
+# profile: cnsa2           # optional; requires ML-KEM-1024 and ML-DSA-87 (docs/checks.md)
 server:
   dockerfile: Dockerfile   # builds an image that starts your TLS server
   context: .
   port: 4433               # port the server listens on inside the container
   # require-group: SecP384r1MLKEM1024   # optional policy group (docs/checks.md)
+  # require-signature: mldsa87           # optional ML-DSA signature policy
+  # client-certificate: required         # optional; mutual TLS (see below)
+  # quic-port: 4433        # optional; UDP port of an HTTP/3 (QUIC) listener
   # startup-timeout: 120   # optional; seconds to wait for the port (default 30)
   # max-handshake-bytes: 14000   # optional performance budget (docs/checks.md)
   # max-handshake-ms: 50         # optional performance budget (docs/checks.md)
-  # starttls: postgres     # optional; the server upgrades to TLS inside its protocol
+  # starttls: postgres     # optional; postgres, mysql or ldap: the server upgrades to TLS inside its protocol
 client:                    # optional; the client role
   dockerfile: Dockerfile.client
   context: .
+  # client-certificate: required         # optional; mutual TLS (see below)
+  # quic: true             # optional; the application is an HTTP/3 (QUIC) client
+  # grpc: true             # optional; the application is a gRPC client
 ssh-server:                # optional; the application as an SSH server
   dockerfile: Dockerfile.ssh
   context: .
@@ -48,15 +55,21 @@ such as a JVM or one that loads data first. The checks themselves start only
 once the port accepts connections, so a higher value costs nothing when the
 server is quick.
 `upstream` (needs `server`) is the application behind a TLS-terminating
-reverse proxy; the server role then builds the proxy, and the check
-`server.proxy-forwarding` sends a request through it; see
+reverse proxy; the server role then builds the proxy, the check
+`server.proxy-forwarding` sends a request through it, and
+`server.proxy-upstream-group` reads which groups the proxy offers the
+application; see
 [Behind a reverse proxy](checks.md#behind-a-reverse-proxy-optional).
 `starttls` (TLS server role only) is for servers that do not speak TLS from
 the first byte but upgrade inside their own protocol; see
-[STARTTLS servers](checks.md#starttls-servers-optional).
+[STARTTLS servers](checks.md#starttls-servers-optional). It cannot be
+combined with `max-handshake-ms`, `client-certificate` or `quic-port`, whose
+probes speak TLS (and, for mutual TLS, HTTP) from the first byte or over QUIC.
 `max-handshake-bytes` and `max-handshake-ms` (TLS server role only) set a
 performance budget and turn on the check `server.performance`; see
 [Performance budget](checks.md#performance-budget-optional).
+Instead of `dockerfile` and `context`, any role can name a prebuilt image
+with `image:`; see [Testing a prebuilt image](#testing-a-prebuilt-image).
 Unknown or repeated keys are errors, with a suggestion for likely typos, so a
 misspelled option never goes unnoticed.
 
@@ -67,6 +80,21 @@ For completion and checking in editors that use the YAML language server
 # yaml-language-server: $schema=https://raw.githubusercontent.com/roei10101/pqassay/main/schema/pqassay.schema.json
 ```
 
+With `client-certificate: required` (server role), pqassay tests a server
+that requires client certificates (mutual TLS). It creates throwaway client
+CAs for each run and starts the server with them:
+
+| Variable | Value |
+| --- | --- |
+| `PQASSAY_CLIENT_CA_FILE` | PEM file with the client CAs to trust (`/pqassay/client-ca.pem`): one P-256 CA and one ML-DSA-65 CA |
+
+Configure the server to trust exactly that file as its client CA list (for
+nginx: `ssl_client_certificate /pqassay/client-ca.pem;`). Every OpenSSL probe
+then presents a P-256 client certificate, two checks are added (see
+[checks.md](checks.md#mutual-tls-client-certificates-optional)), and the
+peer matrix keeps only the peers that can present a certificate (Go and
+OpenSSL 4.1).
+
 The client image is run
 once per check with these environment variables, and must connect once and
 exit 0 only if the TLS handshake succeeded:
@@ -76,6 +104,14 @@ exit 0 only if the TLS handshake succeeded:
 | `PQASSAY_HOST` | host name of the reference server (matches its certificate) |
 | `PQASSAY_PORT` | its port |
 | `PQASSAY_CA_FILE` | PEM file with the certificate to trust |
+| `PQASSAY_CLIENT_CERT_FILE`, `PQASSAY_CLIENT_KEY_FILE` | only with `client-certificate: required`: PEM client certificate and key to authenticate with (mutual TLS) |
+
+With `client-certificate: required` in the `client:` section, every OpenSSL
+reference server requires a client certificate, the application gets a
+throwaway P-256 one, and one more run gives it an ML-DSA-65 one. In TLS 1.3
+the client's handshake ends before the server checks the certificate, so
+exit 0 only after the server has answered (the first read succeeded), not
+right after the handshake.
 
 The SSH client image is also run once per check. It must connect, verify the
 host key, log in with the given key, and exit 0 only if that succeeded:
@@ -146,20 +182,74 @@ a few minutes higher, as in the examples above (15), so the report is
 written before GitHub cancels the job. A typical run takes 2 to 6 minutes,
 most of it building the application's image.
 
+## Testing a prebuilt image
+
+By default pqassay builds each role's image from `dockerfile` and `context`.
+If your image needs more than a plain `docker build` (a build system of its
+own, build arguments, a private base image, a monorepo target), build it in
+an earlier step of the same job and name it with `image:` instead:
+
+```yaml
+version: 0
+server:
+  image: my-app:pr      # instead of dockerfile/context
+  port: 8443
+```
+
+pqassay uses the image as it is on the runner's Docker daemon, or pulls it
+from its registry if it is not there, and runs it under the same
+restrictions as an image it built itself. `image` cannot be combined with
+`dockerfile` or `context` in the same role, and `compare-base` needs a build
+for the base revision, so it is refused with `image`. File and line hints
+for failing checks, and [verified fixes](#verified-fixes), come from a build
+context, so a role with `image` gets neither; the other roles of the same
+configuration still do.
+
+In secure mode, the step that builds the pull request's image runs the pull
+request's code: give it no secrets and no write token, exactly as pqassay
+does for its own builds, for example:
+
+```yaml
+      - name: Build the pull request's image (untrusted code: no secrets)
+        run: docker build --tag my-app:pr .pqassay-pr
+      - uses: roei10101/pqassay@v0
+        with:
+          source: .pqassay-pr
+```
+
+To take the network away from the build as well, build with
+`docker build --network none` (every dependency must then come from the
+build context or a cached base image).
+
 ## Verified fixes
 
 When checks fail, pqassay looks for the setting that most likely causes it
 and tries to fix it (input `suggest-fixes`, on by default; `--suggest-fixes`
-on the command line). It knows the key exchange settings of nginx
-(`ssl_ecdh_curve`, `ssl_conf_command Groups`), Apache
-(`SSLOpenSSLConfCmd Curves|Groups`), HAProxy (`ssl-default-bind-curves`,
-`curves` on a `bind` line), `openssl.cnf` (`Groups =`), Caddy (`curves`),
-Envoy (`ecdh_curves`), Traefik and Go (`curvePreferences`,
-`CurvePreferences`, a `go.mod` go line older than 1.24, `tlsmlkem=0` in `go.mod`, `//go:debug` or a Dockerfile `ENV GODEBUG`), Node (`ecdhCurve`), Python (`set_ecdh_curve`,
-`set_groups`), Java (`jdk.tls.namedGroups`), Erlang/Elixir
-(`supported_groups`), OpenSSL group lists in C (`#define ...GROUPS`,
-`SSL_CTX_set1_groups_list`) and OpenSSH (`KexAlgorithms`, `-o
-KexAlgorithms=`).
+on the command line). It knows these key exchange settings:
+
+<!-- One line per stack, in this order, so that new fix templates do not
+     edit the same lines. -->
+- nginx: `ssl_ecdh_curve`, `ssl_conf_command Groups`, `ssl_protocols` without TLSv1.3
+- Apache: `SSLOpenSSLConfCmd Curves|Groups`, `SSLProtocol` without TLSv1.3
+- HAProxy: `ssl-default-bind-curves`, `curves` on a `bind` line
+- `openssl.cnf`: `Groups =`
+- Caddy: `curves`
+- Envoy: `ecdh_curves`, and a TLS 1.3 maximum for upstream connections in YAML
+  (`tls_maximum_protocol_version`)
+- Traefik: `curvePreferences`
+- Go: `CurvePreferences`, `MaxVersion` below TLS 1.3, a `go.mod` go line older than 1.24,
+  `tlsmlkem=0` in `go.mod`, `//go:debug` or a Dockerfile `ENV GODEBUG`
+- Node: `ecdhCurve`
+- Python: `set_ecdh_curve`, `set_groups`, `maximum_version` below TLS 1.3
+- Perl: `SSL_ecdh_curve`
+- Java: `jdk.tls.namedGroups`
+- OpenLDAP: `TLSECName`, `olcTLSECName`
+- Erlang/Elixir: `supported_groups`
+- PostgreSQL 18+: `ssl_groups`
+- Redis and Valkey: `tls-protocols` without TLSv1.3
+- C: OpenSSL group lists (`#define ...GROUPS`, `SSL_CTX_set1_groups_list`), a
+  TLS 1.2 maximum (`SSL_CTX_set_max_proto_version`)
+- OpenSSH: `KexAlgorithms`, `-o KexAlgorithms=`
 
 A change is offered only after it was verified: pqassay applies it to a copy
 of the code, rebuilds the application and runs every check again. It counts
@@ -192,7 +282,8 @@ reviewer can apply it with one click. pqassay never commits anything.
   runtime images on Ubuntu 24.04, Debian or Azure Linux (OpenSSL 3.0 or
   3.3) become `10.0-resolute` (Ubuntu 26.04, OpenSSL 3.5); Deno before
   2.4.2 becomes the current Deno image of the same flavour; Node.js before
-  22 (bundled OpenSSL 3.0) becomes Node 24 LTS.
+  22 (bundled OpenSSL 3.0) becomes Node 24 LTS; Debian `redis` images
+  before 8 (bookworm, OpenSSL 3.0) become Redis 8 (trixie, OpenSSL 3.5).
 - Library pins in pip requirements files are upgraded the same way:
   `cryptography` before 48 (no ML-KEM, so paramiko silently leaves
   `mlkem768x25519-sha256` out) becomes the newest release from PyPI.
@@ -357,6 +448,13 @@ follows [`schema/result.schema.json`](../schema/result.schema.json) and carries
 meaning, so tools can rely on it. Check ids such as `server.interop` and
 `client.fallback` are stable.
 
+Every check also carries `level`: the post-quantum parameter sets its
+handshake used, with their NIST security categories (FIPS 203 and FIPS 204),
+for example `ML-KEM-768 (NIST category 3), ML-DSA-65 (NIST category 3)`, or
+`classical key exchange (X25519)` for a classical handshake. The Markdown
+report shows it in the Parameters column. It is `null` when no handshake
+completed and for known-answer tests.
+
 ### CBOM
 
 `cbom-path` points to a [CycloneDX 1.7](https://cyclonedx.org/docs/1.7/json/)
@@ -365,8 +463,9 @@ CBOM (cryptography bill of materials) of what the run observed:
 - one `protocol` component per protocol, version and role (for example
   "TLS 1.3 (application as TLS server)"), with its cipher suites and groups;
 - one `algorithm` component per key exchange group or SSH method the
-  application negotiated, offered or accepted, and per signature scheme its
-  server signed with, with the primitive, family, parameter set, curve and
+  application negotiated, offered or accepted, and per handshake signature
+  scheme the application signed with (server role) or verified (client
+  role), with the primitive, family, parameter set, curve and
   NIST post-quantum security category (0 for classical algorithms);
 - with a `kat:` section, one `algorithm` component per algorithm the
   known-answer tests exercised (for example ML-KEM-768), listing only the
@@ -435,6 +534,15 @@ where Chrome is installed, `.pdf`): every requirement of the chosen
 frameworks with what this run evidences, what failed, and what pqassay does
 not cover. See [docs/compliance.md](compliance.md).
 
+With `sign: "true"` (and `id-token: write`, `attestations: write`) the
+action also signs the pack with a GitHub artifact attestation and adds
+`attestation.sigstore.json`; `python3 checks/attestation.py verify <pack>`
+checks it, offline if needed. For the strongest signature, call the
+reusable workflow `roei10101/pqassay/.github/workflows/pqassay.yml` instead
+of the action, so that pqassay's workflow, not yours, is the signer. See
+[docs/signed-evidence.md](signed-evidence.md) for both, and for what a
+signature does and does not prove.
+
 ### Code scanning (SARIF)
 
 Every run writes a [SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html)
@@ -499,8 +607,11 @@ names from the pull request are escaped.
   created with `--internal`, so the running application has no route outside
   that network.
 - The container runs with all capabilities dropped, `no-new-privileges`, a
-  read-only root filesystem (with a writable `/tmp`), and memory and process
-  limits. No environment variables or secrets are passed to it.
+  read-only root filesystem (with a writable `/tmp`), and limits of 512 MB of
+  memory and 256 processes. Files written to `/tmp` are kept in memory and
+  count against the limit, so a database that keeps its data there needs
+  small buffers (see `examples/mysql-good/my.cnf`). No environment variables
+  or secrets are passed to it.
 - The GitHub token is only available to the step that writes the PR comment,
   never to the step that builds and runs your application.
 - `docker build` itself has network access (to install packages), as in any
@@ -550,3 +661,15 @@ OpenSSL, OpenSSH and Dropbear releases for information. When a peer is
 behind, it keeps one issue, "Reference peer updates available", up to date,
 and closes it once everything is current. Run it locally with
 `python3 tools/ecosystem_watch.py`.
+
+It also opens a pull request, `ecosystem/bump-<date>`, that rewrites the
+pins it can update mechanically (`tools/bump_peers.py`): Go and the two
+Temurin JDKs (tag and image digest), OpenSSL 3.5 and the newest-series peer
+within their series (version and tarball SHA-256), libssh (tag and commit)
+and BoringSSL (commit). Each checksum, commit and digest comes from the
+project's own source. `golang.org/x/crypto`, rustls (their lock files) and
+a new OpenSSL series are listed in the pull request for a person to do. The
+self-test runs on the branch, and a changed result in `tests/expected.json`
+is what to review. Only one bump pull request is open at a time. The
+repository setting "Allow GitHub Actions to create and approve pull
+requests" must be on for the pull request to be opened.
