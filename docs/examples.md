@@ -43,6 +43,9 @@ nginx (Ubuntu 26.04 package, system OpenSSL 3.5), configured with
 | `nginx-broken-tls12-only` | nginx on OpenSSL 3.5 with default groups, `ssl_protocols TLSv1.2;` | interop and downgrade fail (post-quantum key exchange needs TLS 1.3) |
 | `nginx-weak-flat-list` | `X25519MLKEM768:X25519:P-256` | passes with a key-share preference warning |
 | `nginx-weak-psk-resumption` | `"X25519MLKEM768 / X25519:P-256"`, plus `ssl_conf_command Options AllowNoDHEKEX,PreferNoDHEKEX` | passes with a session-keys warning: resumed connections skip the key exchange (`psk_ke`) |
+| `nginx-mtls-good` | as `nginx-good-migration`, plus `ssl_verify_client on` with `$PQASSAY_CLIENT_CA_FILE` (`client-certificate: required`) | all pass, including both mutual TLS checks |
+| `nginx-mtls-broken-optional` | `ssl_verify_client optional` | fails: clients without a certificate are let in |
+| `nginx-mtls-weak-no-mldsa` | `ssl_verify_client on`, plus `ssl_conf_command ClientSignatureAlgorithms` without ML-DSA | passes with a warning: ML-DSA client certificates are refused (fails with `pqassay.strict.yml`) |
 | `nginx-cnsa2-good` | `"MLKEM1024:X25519MLKEM768 / X25519:P-256"`, `TLS_AES_256_GCM_SHA384` first with `ssl_prefer_server_ciphers on`, `profile: cnsa2` | all pass, including the policy group check for `MLKEM1024` and the cipher suite check |
 | `nginx-cnsa2-broken-cipher-order` | same, but nginx follows the client's order of cipher suites | only the cipher suite check fails: a client that prefers `TLS_AES_128_GCM_SHA256` gets it |
 | `nginx-good-migration/pqassay.cnsa2.yml` | `"X25519MLKEM768 / X25519:P-256"`, `profile: cnsa2` | the policy group check fails (no ML-KEM-1024), and so does the cipher suite check |
@@ -87,6 +90,13 @@ The same with HAProxy 3.2 LTS (`haproxy:3.2-trixie`, OpenSSL 3.5) as the proxy:
 | `haproxy-proxy-good` | none: OpenSSL 3.5 defaults offer `X25519MLKEM768` to the server | all pass |
 | `haproxy-proxy-broken-upstream-curves` | `ssl-default-server-curves X25519:P-256` | every check of the proxy itself passes; proxy forwarding fails with 503 Service Unavailable, and the upstream group check warns |
 
+And with Envoy 1.40 (`envoyproxy/envoy:v1.40.2`, BoringSSL):
+
+| Example | Cluster's `UpstreamTlsContext` | Expected |
+| --- | --- | --- |
+| `envoy-proxy-good` | `tls_maximum_protocol_version: TLSv1_3`; default `ecdh_curves` | all pass |
+| `envoy-proxy-broken-default-upstream` | no `tls_params`: upstream connections allow TLS 1.2 at most by default | every check of the proxy itself passes; proxy forwarding fails with 503, and the upstream group check warns that the proxy offered at most TLS 1.2 |
+
 PostgreSQL 18 (official `postgres:18` image, Debian trixie, OpenSSL 3.5),
 reached over STARTTLS (`starttls: postgres`):
 
@@ -104,6 +114,15 @@ MySQL and MariaDB from their official images, reached over STARTTLS
 | `mysql-good` | MySQL 26.10 (Oracle Linux 9, OpenSSL 3.5), default `tls_kex` | all pass |
 | `mysql-broken-97` | MySQL 9.7 LTS on the same OpenSSL 3.5: accepts only P-256, P-384 and P-521 | interop and downgrade fail |
 | `mariadb-broken-official` | MariaDB 11.8 LTS (official image, Ubuntu 24.04, OpenSSL 3.0) | interop and downgrade fail |
+
+Redis with TLS (official `redis` images; Redis has no key exchange group
+setting, so the system OpenSSL decides):
+
+| Example | Server | Expected |
+| --- | --- | --- |
+| `redis-good` | Redis 8 (Debian trixie, OpenSSL 3.5), `tls-protocols "TLSv1.2 TLSv1.3"` | all pass |
+| `redis-broken-7.4` | Redis 7.4 (Debian bookworm, OpenSSL 3.0) | interop and downgrade fail |
+| `redis-broken-tls12` | Redis 8 with `tls-protocols "TLSv1.2"` | interop and downgrade fail, classical clients connect with TLS 1.2 (warnings) |
 
 OpenLDAP 2.6 slapd, reached with LDAP StartTLS (`starttls: ldap`):
 
@@ -127,6 +146,9 @@ Client role:
 | `client-broken-nist-hybrid-only` | `SecP256r1MLKEM768:X25519:P-256` | interop and downgrade fail, listing the groups the client offered; the Go server agrees on `SecP256r1MLKEM768` (warning), the rustls, Java 27 and BoringSSL servers fall back to `X25519` |
 | `client-good-migration/pqassay.mldsa-policy.yml` | the same client with `require-signature: mldsa65` | all pass: OpenSSL 3.5 verifies an ML-DSA-65 chain by default |
 | `client-mldsa-broken-sigalgs` | `X25519MLKEM768:X25519:P-256`, signature schemes limited to ECDSA and RSA-PSS (`SSL_CTX_set1_sigalgs_list`), `require-signature: mldsa65` | only the signature policy check fails |
+| `client-mtls-good` | `X25519MLKEM768:X25519:P-256`, loads `$PQASSAY_CLIENT_CERT_FILE` (`client-certificate: required`) | all pass, including both client certificate checks |
+| `client-good-migration/pqassay.mtls.yml` | the same client as `client-good-migration`, which ignores the client certificate | fails: no client certificate, so every OpenSSL handshake fails |
+| `client-mtls-weak-no-mldsa` | as `client-mtls-good`, signature schemes limited to ECDSA and RSA-PSS | passes with a warning: cannot authenticate with an ML-DSA certificate (fails with `pqassay.strict.yml`) |
 | `client-policy-cnsa-good` | `SecP384r1MLKEM1024:X25519MLKEM768:X25519:P-256`, `require-group: SecP384r1MLKEM1024` | all pass; the Go server agrees on `SecP384r1MLKEM1024` (the policy group, so no warning) |
 | `client-policy-broken-not-preferred` | `X25519MLKEM768:SecP384r1MLKEM1024:X25519:P-256`, `require-group: SecP384r1MLKEM1024` | only the policy check fails: the client takes `X25519MLKEM768` when the server lets it choose |
 | `client-hostile-output` | `X25519MLKEM768`, prints text that tries to break out of the report and issue workflow commands | fallback fails; the text shows up only inside a code block |
@@ -184,6 +206,7 @@ the migration goes wrong in that stack (summary per stack in
 | `php-apache-good` | PHP 8.5 with mod_php on Apache httpd 2.4 (`php:8.5-apache-trixie`, system OpenSSL 3.5), no `SSLOpenSSLConfCmd Curves` line | all pass |
 | `php-apache-broken-bookworm` | the same PHP service on the `php:8.5-apache-bookworm` tag (Debian 12, OpenSSL 3.0): code, PHP version and Apache configuration are unchanged | interop and downgrade fail |
 | `php-apache-broken-curves` | the trixie image with a pre-PQC hardening line, `SSLOpenSSLConfCmd Curves X25519:prime256v1:secp384r1` | interop and downgrade fail |
+| `php-apache-broken-tls12` | PHP 8.5 on Apache (trixie, OpenSSL 3.5, default groups) with `SSLProtocol -all +TLSv1.2` | interop and downgrade fail (post-quantum key exchange needs TLS 1.3) |
 | `php-client-good` | PHP 8.5 `stream_socket_client("tls://...")` on the trixie image (OpenSSL 3.5.10) | all pass |
 | `php-client-broken-bookworm` | the same PHP client on `php:8.5-cli-bookworm` (OpenSSL 3.0.22, no post-quantum groups) | interop and downgrade fail |
 | `ruby-puma-good` | Ruby 4.0 Rack app on Puma 8.2 terminating TLS itself (`ruby:4.0-trixie`/`4.0-slim-trixie`, OpenSSL 3.5); Puma has no group setting, so OpenSSL's defaults apply | all pass |
