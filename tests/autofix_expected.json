@@ -864,6 +864,16 @@
         ]
       }
     ],
+    "quic-go-client-broken-curve-preferences": [
+      {
+        "path": "examples/quic-go-client-broken-curve-preferences/main.go",
+        "line": 26,
+        "template": "go-curve-preferences",
+        "new": [
+          "\t\tCurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.X25519, tls.CurveP256}}"
+        ]
+      }
+    ],
     "haproxy-proxy-broken-upstream-curves": [
       {
         "path": "examples/haproxy-proxy-broken-upstream-curves/haproxy.cfg",
