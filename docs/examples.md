@@ -126,6 +126,13 @@ setting, so the system OpenSSL decides):
 | `redis-broken-7.4` | Redis 7.4 (Debian bookworm, OpenSSL 3.0) | interop and downgrade fail |
 | `redis-broken-tls12` | Redis 8 with `tls-protocols "TLSv1.2"` | interop and downgrade fail, classical clients connect with TLS 1.2 (warnings) |
 
+MongoDB with `net.tls.mode: requireTLS` (official `mongo` image; mongod uses
+the system OpenSSL):
+
+| Example | Server | Expected |
+| --- | --- | --- |
+| `mongodb-broken-official` | MongoDB 8 (official image, Ubuntu 24.04, OpenSSL 3.0) | interop and downgrade fail |
+
 OpenLDAP 2.6 slapd, reached with LDAP StartTLS (`starttls: ldap`):
 
 | Example | Server | Expected |
