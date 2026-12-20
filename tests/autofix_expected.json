@@ -7,6 +7,7 @@
     "perl-io-socket-ssl-broken-ecdh-curve": "verified",
     "openresty-broken-ecdh-curve": "verified",
     "nginx-broken-tls12-only": "verified",
+    "redis-broken-tls12": "verified",
     "openssl-cnf-broken-groups": "verified",
     "php-apache-broken-curves": "verified",
     "php-apache-broken-tls12": "verified",
@@ -891,6 +892,16 @@
         "template": "postgres-ssl-groups",
         "new": [
           "ssl_groups = 'X25519MLKEM768 / X25519:prime256v1'"
+        ]
+      }
+    ],
+    "redis-broken-tls12": [
+      {
+        "path": "examples/redis-broken-tls12/redis.conf",
+        "line": 10,
+        "template": "redis-tls-protocols",
+        "new": [
+          "tls-protocols \"TLSv1.2 TLSv1.3\""
         ]
       }
     ]
