@@ -165,10 +165,10 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet --require-hashes --only-binary :all: \
             -r tests/requirements-schema.txt
-      # The Maven examples are TLS servers (tests/test_maven_repo.py checks
-      # that), so only those jobs need the repository.
+      # Only the groups with Maven examples need the repository
+      # (tests/test_maven_repo.py checks that this list covers them).
       - id: maven-repo
-        if: ${{ matrix.group == 'tls-server' }}
+        if: ${{ contains(fromJSON('["tls-server", "ssh-client"]'), matrix.group) }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/maven-repo
