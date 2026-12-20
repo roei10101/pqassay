@@ -244,6 +244,23 @@ class TemplateTest(unittest.TestCase):
         self.assertEqual(self.changes("main.go", 'package main\nvar s = "tlsmlkem=0"\n'
                                                  "// tlsmlkem=0\n"), [])
 
+    def test_dockerfile_godebug(self):
+        for old, new in (("ENV GODEBUG=tlsmlkem=0", "ENV GODEBUG=tlsmlkem=1"),
+                         ("ENV GODEBUG=x509sha1=1,tlsmlkem=0,http2client=0",
+                          "ENV GODEBUG=x509sha1=1,tlsmlkem=1,http2client=0"),
+                         ('ENV PORT=8443 GODEBUG="tlsmlkem=0"', 'ENV PORT=8443 GODEBUG="tlsmlkem=1"'),
+                         ("ENV GODEBUG tlsmlkem=0", "ENV GODEBUG tlsmlkem=1")):
+            with self.subTest(line=old):
+                [c] = self.changes("Dockerfile", old + "\n")
+                self.assertEqual((c.template, c.new), ("dockerfile-godebug-tlsmlkem", [new]))
+        # Already on, a variable, a RUN line, a comment, or not a Dockerfile: left alone.
+        for name, line in (("Dockerfile", "ENV GODEBUG=tlsmlkem=1"), ("Dockerfile", "ENV GODEBUG=$X"),
+                           ("Dockerfile", "RUN GODEBUG=tlsmlkem=0 go test ./..."),
+                           ("Dockerfile", "# ENV GODEBUG=tlsmlkem=0"),
+                           ("notes.yml", "ENV GODEBUG=tlsmlkem=0")):
+            with self.subTest(name=name, line=line):
+                self.assertEqual(self.changes(name, line + "\n"), [])
+
     def test_go_mod_is_searched(self):
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "go.mod").write_text("go 1.23\n")
@@ -335,6 +352,17 @@ class TemplateTest(unittest.TestCase):
         self.assertEqual(self.changes(
             "nginx.conf", '    proxy_ssl_conf_command Groups "X25519MLKEM768 / X25519:P-256";\n'),
             [])
+
+    def test_nginx_proxy_ssl_protocols(self):
+        [c] = self.changes("nginx.conf", "    proxy_ssl_protocols TLSv1.2;\n")
+        self.assertEqual(c.template, "nginx-ssl-protocols")
+        self.assertEqual(c.new, ["    proxy_ssl_protocols TLSv1.2 TLSv1.3;"])
+        self.assertIn("proxied application", c.explanation)
+        self.assertIn("older backend servers", c.explanation)
+        [c] = self.changes("nginx.conf", "    ssl_protocols TLSv1.2;\n")
+        self.assertIn("older clients", c.explanation)
+        self.assertEqual(self.changes("nginx.conf", "    proxy_ssl_protocols TLSv1.2 TLSv1.3;\n"),
+                         [])
 
     def test_openldap_tls_ecname(self):
         [c] = self.changes("slapd.conf", "TLSECName prime256v1\n")
@@ -524,6 +552,23 @@ class ProposeTest(InRepo):
         self.assertIn("got worse: `server.fallback`", report)
         self.assertIn("not verified as a fix; do not apply blindly", report)
 
+    def test_not_verified_when_the_change_stops_the_application(self):
+        def does_not_start(cfg, suffix):
+            raise pqassay.InfraError(
+                "the application container exited during start-up (exit code 1):\n"
+                "FATAL:  unrecognized configuration parameter \"ssl_groups\"\n"
+                "``` not a fence")
+        fixes = autofix.propose(self.cfg, self.result, does_not_start)
+        self.assertEqual(fixes["status"], "not-verified")
+        self.assertEqual(fixes["message"], "the changed application could not be checked: the "
+                         "application container exited during start-up (exit code 1)")
+        self.assertEqual(fixes["error_output"][0],
+                         'FATAL:  unrecognized configuration parameter "ssl_groups"')
+        report = "\n".join(autofix.render(fixes))
+        self.assertIn("(exit code 1).\n\nOutput with the change:\n\n````\nFATAL:", report)
+        self.assertNotIn("TLS library", report)
+        self.assertIn("not verified as a fix; do not apply blindly", report)
+
     def test_flat_list_is_the_second_attempt(self):
         seen = []
 
@@ -674,6 +719,18 @@ class ImageBumpTest(unittest.TestCase):
         [(_, template, new, _, _)] = image_bump.find_upgrades(["FROM node:20-bookworm-slim"])
         self.assertEqual((template, new), ("image-node-lts", "FROM node:24-bookworm-slim"))
 
+    def test_rabbitmq_4_4(self):
+        f = image_bump.rabbitmq_4_4
+        self.assertEqual(f("rabbitmq", "4.1"), "4.4")
+        self.assertEqual(f("rabbitmq", "4.1.8"), "4.4")
+        self.assertEqual(f("rabbitmq", "4.2-management-alpine"), "4.4-management-alpine")
+        self.assertEqual(f("rabbitmq", "4.3.1-management"), "4.4-management")
+        self.assertIsNone(f("rabbitmq", "4.4"))
+        self.assertIsNone(f("rabbitmq", "4"))
+        self.assertIsNone(f("rabbitmq", "management"))
+        # 3.x to 4.x needs feature flags enabled first: not a FROM change.
+        self.assertIsNone(f("rabbitmq", "3.13-management"))
+        self.assertIsNone(f("erlang", "4.1"))
     def test_redis_8(self):
         f = image_bump.redis_8
         self.assertEqual(f("redis", "7.4"), "8")
@@ -689,6 +746,18 @@ class ImageBumpTest(unittest.TestCase):
         # generic Debian one.
         [(_, template, new, _, _)] = image_bump.find_upgrades(["FROM redis:7.4-bookworm"])
         self.assertEqual((template, new), ("image-redis-8", "FROM redis:8-trixie"))
+
+    def test_ubuntu_resolute(self):
+        f = image_bump.ubuntu_resolute
+        self.assertEqual(f("ubuntu", "24.04"), "26.04")
+        self.assertEqual(f("ubuntu", "22.04"), "26.04")
+        self.assertEqual(f("ubuntu", "20.04"), "26.04")
+        self.assertEqual(f("ubuntu", "noble"), "resolute")
+        self.assertEqual(f("ubuntu", "jammy-20251013"), "resolute")
+        self.assertIsNone(f("ubuntu", "26.04"))
+        self.assertIsNone(f("ubuntu", "25.10"))  # not an LTS release
+        self.assertIsNone(f("ubuntu", "latest"))
+        self.assertIsNone(f("swift", "6.4.4-noble"))
 
     def test_image_digest_is_the_hash_of_the_manifest_bytes(self):
         raw = b'{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json"}'

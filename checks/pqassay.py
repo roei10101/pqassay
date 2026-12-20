@@ -35,6 +35,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
@@ -5042,7 +5043,7 @@ def _kex_list(names: list) -> str:
 
 TOOL_REPOSITORY = "roei10101/pqassay"
 # Newest release; a test keeps it equal to the newest CHANGELOG version.
-TOOL_VERSION = "0.1.3"
+TOOL_VERSION = "0.2.0"
 # Version of the JSON result format (schema/result.schema.json). Bump only
 # when a field is removed or changes meaning.
 RESULT_SCHEMA_VERSION = 1
@@ -5449,7 +5450,14 @@ def suggest_fixes(args: argparse.Namespace, cfg: Config, result: dict, run_tag: 
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["init"]:
+        import init_config  # imported here: it imports this module
+        return init_config.main(argv[1:])
+    ap = argparse.ArgumentParser(
+        description=__doc__.splitlines()[0],
+        epilog="'pqassay.py init' writes a first pqassay.yml from the repository's "
+               "Dockerfiles (see 'pqassay.py init --help').")
     ap.add_argument("--config", default="pqassay.yml", type=Path,
                     help="path to pqassay.yml (default: ./pqassay.yml)")
     ap.add_argument("--endpoint", default=None, metavar="HOST[:PORT]",
@@ -5621,6 +5629,18 @@ def main(argv: list[str] | None = None) -> int:
                 result["endpoint"] = parse_endpoint(args.endpoint).address
             except ConfigError:
                 pass
+    except Exception as exc:
+        # An unexpected exception is a pqassay bug. Report it as an error
+        # instead of ending without a result, so the pull request still
+        # gets a report and the log keeps the traceback for the bug report.
+        traceback.print_exc()
+        remove_live_resources()
+        result = {"schema_version": RESULT_SCHEMA_VERSION, "tool": "pqassay",
+                  "overall": "error", "scope": "", "checks": [],
+                  "error": (f"internal error: {type(exc).__name__}: {exc}. This is a bug "
+                            "in pqassay, not in the code under test; the log above has "
+                            "the traceback to include in a bug report.")}
+        code = 2
 
     with _OUTPUT_LOCK:
         if deadline is not None:
