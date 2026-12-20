@@ -1,0 +1,8 @@
+# pqassay configuration (format version 0).
+# MySQL negotiates TLS inside its own protocol (the client sets the SSL flag
+# in its handshake response), so the checks upgrade each connection first.
+version: 0
+server:
+  dockerfile: Dockerfile
+  port: 3306
+  starttls: mysql

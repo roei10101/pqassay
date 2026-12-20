@@ -5,8 +5,8 @@ When checks fail, this module looks for key exchange configuration lines it
 knows how to rewrite (nginx ssl_ecdh_curve, Apache SSLOpenSSLConfCmd, HAProxy
 curves, Caddy curves, Envoy ecdh_curves, Traefik/Go CurvePreferences, Node
 ecdhCurve, Python set_ecdh_curve, Java jdk.tls.namedGroups, Erlang/Elixir
-supported_groups, OpenSSL group lists in C and openssl.cnf, OpenSSH
-KexAlgorithms), and proposes a change.
+supported_groups, PostgreSQL ssl_groups, OpenSSL group lists in C and
+openssl.cnf, OpenSSH KexAlgorithms), and proposes a change.
 
 A change is only offered as a fix after it was verified: pqassay applies it to
 a copy of the code under test, rebuilds the application and runs every check
@@ -211,8 +211,9 @@ def _is_comment(line: str) -> bool:
 
 
 def _openssl_value_line(regex: re.Pattern, explanation: str,
-                        quote_always: bool = False) -> Template:
-    """Lines of the form <prefix><optional quote><OpenSSL group list><same quote><rest>."""
+                        quote_always: bool = False, quote_char: str = '"') -> Template:
+    """Lines of the form <prefix><optional quote><OpenSSL group list><same quote><rest>.
+    With quote_always, an unquoted value gets quote_char quotes."""
     def template(lines: list[str], i: int, path: Path,
                  prefer: str = HYBRID, flat: bool = False) -> Match | None:
         m = regex.match(lines[i])
@@ -224,7 +225,7 @@ def _openssl_value_line(regex: re.Pattern, explanation: str,
         if fixed is None:
             return None
         if quote_always and not quote:
-            quote = '"'
+            quote = quote_char
         new = f"{m.group('pre')}{quote}{fixed}{quote}{m.group('post')}"
         return i, i, [new], explanation
     return template
@@ -240,6 +241,30 @@ NGINX = _openssl_value_line(re.compile(
 NGINX_CONF_COMMAND = _openssl_value_line(re.compile(
     r'^(?P<pre>\s*ssl_conf_command\s+(?:Groups|Curves)\s+)(?P<q>"?)(?P<v>[^";\s][^";]*?)'
     r'(?P=q)(?P<post>\s*;.*)$'), "nginx: " + EXPLAIN_OPENSSL, quote_always=True)
+# postgresql.conf (PostgreSQL 18+): ssl_groups = '<OpenSSL group list>'.
+# String values with spaces need single quotes there.
+_POSTGRES_SSL_GROUPS = _openssl_value_line(re.compile(
+    r"^(?P<pre>\s*ssl_groups\s*=?\s*)(?P<q>'?)(?P<v>[^'#\s][^'#]*?)(?P=q)(?P<post>\s*(?:#.*)?)$"),
+    "PostgreSQL (18+): " + EXPLAIN_OPENSSL, quote_always=True, quote_char="'")
+
+
+def _postgres_ssl_groups(lines: list[str], i: int, path: Path,
+                         prefer: str = HYBRID, flat: bool = False) -> Match | None:
+    if path.suffix.lower() != ".conf" or path.name == "nginx.conf":
+        return None
+    return _POSTGRES_SSL_GROUPS(lines, i, path, prefer, flat)
+
+
+# Perl IO::Socket::SSL: SSL_ecdh_curve takes one curve name or, with a ":",
+# an OpenSSL group list (SSL_CTX_set1_groups_list). The fixed value always
+# has a ":", so it takes the list path.
+PERL_ECDH_CURVE = _openssl_value_line(re.compile(
+    r"""^(?P<pre>.*\bSSL_ecdh_curve['"]?\s*=>\s*)(?P<q>['"])(?P<v>[^'"\s][^'"]*?)(?P=q)"""
+    r"(?P<post>.*)$"),
+    "Perl IO::Socket::SSL: " + EXPLAIN_OPENSSL + " Removing SSL_ecdh_curve also works: "
+    "OpenSSL 3.5's defaults include the hybrid group.")
+
+
 NGINX_PROTOCOLS_RE = re.compile(
     r"^(?P<pre>\s*ssl_protocols\s+)(?P<v>[^;]*?)(?P<post>\s*;.*)$")
 
@@ -290,6 +315,45 @@ def _apache(lines: list[str], i: int, path: Path,
         return None
     return i, i, [f'{m.group("pre")}"{fixed}"{m.group("post")}'], \
         "Apache mod_ssl: " + EXPLAIN_OPENSSL
+
+
+APACHE_PROTOCOL_RE = re.compile(r"^(?P<pre>\s*SSLProtocol\s+)(?P<v>[^#]*?)(?P<post>\s*(?:#.*)?)$",
+                                re.IGNORECASE)
+APACHE_PROTOCOL_TOKEN = re.compile(r"[+-]?(?:all|SSLv3|TLSv1(?:\.[0-3])?)", re.IGNORECASE)
+
+
+def _apache_ssl_protocol(lines: list[str], i: int, path: Path,
+                         prefer: str = HYBRID) -> Match | None:
+    """mod_ssl SSLProtocol that excludes TLS 1.3 -> allow it, keep the rest.
+    mod_ssl reads the words left to right: "+x" adds, "-x" removes and a bare
+    "x" replaces the whole set; "all" includes TLSv1.3 (httpd 2.4.38+)."""
+    m = APACHE_PROTOCOL_RE.match(lines[i])
+    if not m:
+        return None
+    tokens = m.group("v").split()
+    if not tokens or any(not APACHE_PROTOCOL_TOKEN.fullmatch(t) for t in tokens):
+        return None  # a variable or something unknown: leave it
+    every = {"sslv3", "tlsv1", "tlsv1.1", "tlsv1.2", "tlsv1.3"}
+    enabled: set[str] = set()
+    for t in tokens:
+        sign, name = (t[0], t[1:].lower()) if t[0] in "+-" else ("", t.lower())
+        names = every if name == "all" else {name}
+        if sign == "+":
+            enabled |= names
+        elif sign == "-":
+            enabled -= names
+        else:
+            enabled = set(names)
+    if "tlsv1.3" in enabled:
+        return None
+    # Add "+TLSv1.3" last, where it always applies (a bare "TLSv1.3" would
+    # replace the set and turn the older versions off). "-TLSv1.3" words are
+    # dropped: with "+TLSv1.3" last they change nothing.
+    fixed = [t for t in tokens if t.lower() != "-tlsv1.3"] + ["+TLSv1.3"]
+    return i, i, [f"{m.group('pre')}{' '.join(fixed)}{m.group('post')}"], (
+        "Apache mod_ssl: post-quantum key exchange exists only in TLS 1.3, and SSLProtocol "
+        "leaves it out. Allow TLSv1.3; the versions already allowed keep working for older "
+        "clients.")
 
 
 def _haproxy(lines: list[str], i: int, path: Path,
@@ -369,6 +433,25 @@ def _python_set_ecdh_curve(lines: list[str], i: int, path: Path,
         "Python ssl: set_ecdh_curve() replaces all groups with one curve. set_groups() "
         "(Python 3.15+) takes an OpenSSL group list; " + EXPLAIN_OPENSSL[0].lower()
         + EXPLAIN_OPENSSL[1:])
+
+
+PYTHON_MAX_VERSION_RE = re.compile(
+    r"^(?P<pre>.*\.maximum_version\s*=\s*(?:ssl\.)?TLSVersion\.)"
+    r"(?:TLSv1_2|TLSv1_1|TLSv1)(?P<post>\b.*)$")
+
+
+def _python_max_version(lines: list[str], i: int, path: Path,
+                        prefer: str = HYBRID) -> Match | None:
+    """ssl.SSLContext.maximum_version below TLS 1.3 -> TLSv1_3."""
+    if path.suffix != ".py":
+        return None
+    m = PYTHON_MAX_VERSION_RE.match(lines[i])
+    if not m:
+        return None
+    return i, i, [f"{m.group('pre')}TLSv1_3{m.group('post')}"], (
+        "Python ssl: post-quantum key exchange exists only in TLS 1.3, and maximum_version "
+        "caps the connection below it. Allow TLS 1.3, or leave maximum_version unset; "
+        "minimum_version still lets older clients in.")
 
 
 def _caddy(lines: list[str], i: int, path: Path,
@@ -645,10 +728,13 @@ TLS_TEMPLATES: dict[str, Template] = {
     "nginx-ssl-ecdh-curve": NGINX,
     "nginx-ssl-conf-command": NGINX_CONF_COMMAND,
     "apache-sslopensslconfcmd": _apache,
+    "apache-sslprotocol": _apache_ssl_protocol,
     "haproxy-curves": _haproxy,
     "openssl-cnf-groups": _openssl_cnf,
     "openssl-source-group-list": _source_list,
     "python-set-ecdh-curve": _python_set_ecdh_curve,
+    "python-max-version": _python_max_version,
+    "perl-ssl-ecdh-curve": PERL_ECDH_CURVE,
     "openssl-max-proto-version": _openssl_max_proto_version,
     "nginx-ssl-protocols": _nginx_ssl_protocols,
     "caddy-curves": _caddy,
@@ -659,13 +745,15 @@ TLS_TEMPLATES: dict[str, Template] = {
     "traefik-curve-preferences": _traefik,
     "java-named-groups": _java_named_groups,
     "erlang-supported-groups": _erlang_supported_groups,
+    "postgres-ssl-groups": _postgres_ssl_groups,
 }
 SSH_TEMPLATES: dict[str, Template] = {"openssh-kexalgorithms": _ssh_kex}
 # Templates that write an OpenSSL group list, which can put a policy group
 # first (see fix_openssl_groups).
 OPENSSL_LIST_TEMPLATES = {"nginx-ssl-ecdh-curve", "nginx-ssl-conf-command",
                           "apache-sslopensslconfcmd", "haproxy-curves", "openssl-cnf-groups",
-                          "openssl-source-group-list", "python-set-ecdh-curve"}
+                          "openssl-source-group-list", "python-set-ecdh-curve",
+                          "postgres-ssl-groups", "perl-ssl-ecdh-curve"}
 
 
 # --------------------------------------------------------------------------
@@ -728,11 +816,24 @@ def find_changes_in_file(path: Path, rel: str, templates: dict[str, Template],
     return changes
 
 
+# Failing checks that no key exchange setting can fix: the certificate and
+# its chain, the signature schemes, handshake size or time, session
+# resumption, and client certificates (mutual TLS).
+# The templates only change key exchange settings, so these checks alone
+# must not produce suggestions.
+NOT_KEY_EXCHANGE = {"cert-fallback", "certificate-chain", "policy-signature", "performance",
+                    "session-keys", "client-certificate", "client-certificate-required",
+                    "mldsa-client-auth"}
+
+
 def failing_kinds(result: dict) -> set[str]:
-    """"tls" and/or "ssh": which protocol had failing checks."""
+    """"tls" and/or "ssh": which protocol had failing checks that a key
+    exchange setting can affect."""
     kinds = set()
     for c in result.get("checks", []):
         if c.get("status") != "fail":
+            continue
+        if c.get("id", "").split(".", 1)[-1] in NOT_KEY_EXCHANGE:
             continue
         role = c.get("probe", {}).get("role", "")
         kinds.add("ssh" if role.startswith("ssh-") else "kat" if role == "kat" else "tls")
@@ -746,6 +847,8 @@ def find_changes(cfg: "pqassay.Config", result: dict) -> list[Change]:
         roles += [(r, TLS_TEMPLATES) for r in (cfg.server, cfg.client) if r is not None]
     if "ssh" in kinds:
         roles += [(r, SSH_TEMPLATES) for r in (cfg.ssh_server, cfg.ssh_client) if r is not None]
+    # A prebuilt image (image:) has no source in the checkout to change.
+    roles = [(role, templates) for role, templates in roles if role.context is not None]
     changes: list[Change] = []
     seen: set[tuple[str, int]] = set()
     for role, templates in roles:
@@ -984,8 +1087,10 @@ def _copy_sources(cfg: "pqassay.Config", dst: Path) -> None:
     """Copy what the builds use (each role's build context and Dockerfile) to
     the same relative paths under dst. Symlinks are copied as links, never
     followed; .git is left out."""
+    # Roles with a prebuilt image (image:) have nothing to copy; the re-run
+    # tests the same image again.
     roles = [r for r in (cfg.server, cfg.client, cfg.ssh_server, cfg.ssh_client, cfg.kat)
-             if r is not None]
+             if r is not None and r.context is not None]
     copied: list[Path] = []
     for context in sorted({r.context for r in roles}, key=lambda p: len(p.parts)):
         if any(pqassay._inside(context, done) for done in copied):
@@ -1002,8 +1107,8 @@ def _copy_sources(cfg: "pqassay.Config", dst: Path) -> None:
 
 def _relocate(cfg: "pqassay.Config", new_root: Path) -> "pqassay.Config":
     def move(role):
-        if role is None:
-            return None
+        if role is None or role.context is None:
+            return role
         return replace(role, context=new_root / role.context.relative_to(cfg.source_root),
                        dockerfile=new_root / role.dockerfile.relative_to(cfg.source_root))
     return replace(cfg, source_root=new_root, server=move(cfg.server), client=move(cfg.client),
