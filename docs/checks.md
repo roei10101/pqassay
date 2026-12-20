@@ -258,13 +258,23 @@ a configuration error. The report states the profile, and every result
 names the parameter level of its handshake (for example
 `ML-KEM-1024 (NIST category 5)`).
 
+In the server role and for monitored endpoints, the profile also requires
+the cipher suite `TLS_AES_256_GCM_SHA384` (section 7.1 of the same draft):
+the check `server.cipher-suite` offers every TLS 1.3 cipher suite with
+`TLS_AES_256_GCM_SHA384` last, and passes only if the server still selects
+it. A server that follows the client's order fails; nginx needs
+`ssl_prefer_server_ciphers on;` and an `ssl_conf_command Ciphersuites` list
+that starts with `TLS_AES_256_GCM_SHA384` (example:
+`nginx-cnsa2-broken-cipher-order`).
+
 The profile checks that CNSA 2.0 clients and servers get ML-KEM-1024 while
 the others keep working (CNSA 2.0 asks web servers to "support and prefer"
 it now and to use it exclusively by 2033). It does not check exclusive use:
 the fallback checks still expect classical clients to connect. ML-DSA-87
-certificates are not part of the profile yet. Examples: `nginx-cnsa2-good`
-and `nginx-good-migration/pqassay.cnsa2.yml` (a server without ML-KEM-1024,
-which fails).
+certificates are not part of the profile yet. Examples: `nginx-cnsa2-good`,
+`nginx-cnsa2-broken-cipher-order` and `nginx-good-migration/pqassay.cnsa2.yml`
+(a server without ML-KEM-1024 that follows the client's cipher order, which
+fails both).
 
 ### Peer matrix (application as a server)
 
@@ -369,6 +379,12 @@ ciphertext comes from a fresh encapsulation to the client's key.
 
 ### Performance budget (optional)
 
+Every report on a TLS server also has a collapsed "Handshake size" table:
+the bytes the client and the server sent in each OpenSSL handshake, as
+`openssl s_client` counts them, and how much the hybrid handshake adds over
+the classical fallback (the OpenSSL 3.0 client, so other extensions differ
+too). It needs no configuration; the budget below turns size into a check.
+
 Post-quantum handshakes are bigger: the `X25519MLKEM768` shares add about
 2.3 KB, and an ML-DSA certificate chain adds kilobytes per certificate. Set a
 budget in the `server:` section and pqassay checks every pull request against
@@ -458,7 +474,9 @@ proxy's ClientHello from the trace:
   the group they agreed on).
 - **Warning** (failure with `strict: true`): it offered only classical
   groups, so traffic behind the proxy can be recorded now and decrypted
-  later; or it sent plain HTTP instead of TLS, which can be fine when the
+  later (the report says when the cause is a TLS 1.2 maximum: a ClientHello
+  without TLS 1.3 in `supported_versions`, as Envoy 1.40 sends upstream by
+  default); or it sent plain HTTP instead of TLS, which can be fine when the
   proxy and the application share a host or a trusted network.
 - **Warning, also with `strict: true`**: no connection reached the reference
   server, so there is nothing to judge (for example `path` is routed
@@ -467,7 +485,8 @@ proxy's ClientHello from the trace:
 The reference server's certificate is a throwaway one for `host`: a proxy
 that verifies its upstream's certificate rejects it, but its ClientHello,
 and so the result, comes before that. Examples: `proxy-good`,
-`proxy-broken-upstream-groups` and `proxy-weak-upstream-classical`.
+`proxy-broken-upstream-groups`, `proxy-weak-upstream-classical`, the
+`haproxy-proxy-*` and the `envoy-proxy-*` examples.
 
 ### STARTTLS servers (optional)
 
@@ -484,6 +503,8 @@ server:
 | Protocol | Upgrade | Tested with |
 | --- | --- | --- |
 | `postgres` | `SSLRequest` | PostgreSQL 18 and 17 on OpenSSL 3.5: examples `postgres-good`, `postgres-broken-groups`, `postgres-broken-17` |
+| `mysql` | the SSL flag in the client's handshake response | MySQL 26.10 and 9.7 on OpenSSL 3.5, MariaDB 11.8 on OpenSSL 3.0: examples `mysql-good`, `mysql-broken-97`, `mariadb-broken-official` |
+| `ldap` | the StartTLS extended operation (RFC 4511) | OpenLDAP 2.6 on OpenSSL 3.5 and 3.0: examples `ldap-good`, `ldap-broken-ecname`, `ldap-broken-noble` |
 
 Over STARTTLS the interoperability, fallback, downgrade, key-share
 preference, session, policy and ML-DSA certificate checks run as usual. The
@@ -492,12 +513,47 @@ probes and the handshake time budget are left out, because those clients
 speak TLS from the first byte; the report's scope says so. Only protocols
 pqassay has tested against a real server are accepted.
 
+OpenLDAP's `TLSECName` (`olcTLSECName` in `cn=config`) is passed to OpenSSL
+as the group list and takes the tuple syntax, quoted in `slapd.conf`:
+`TLSECName "X25519MLKEM768 / X25519:P-256"`. Without it, OpenSSL 3.5's
+defaults offer the hybrid group too. A single curve such as `prime256v1`
+turns it off (example
+`ldap-broken-ecname`), and so does a distribution with OpenSSL 3.0, such as
+Ubuntu 24.04 (example `ldap-broken-noble`).
+
+Mail servers (`smtp`, `imap`) are not supported yet. Postfix, the usual SMTP
+server, refuses to start in pqassay's container: its start-up changes file
+ownership, which needs capabilities the application does not get
+(`--cap-drop ALL`; Postfix 3.10 reports "chown ... Operation not permitted"
+and "Postfix integrity check failed"). pqassay keeps these restrictions
+rather than loosen them for one server.
+
+When no handshake gets past the upgrade (the client never sends a
+ClientHello), the run ends with an error instead of failed checks, because
+nothing was learnt about TLS. The message says why where it can: PostgreSQL
+answers the `SSLRequest` with "N" when `ssl` is off, and MySQL and MariaDB
+end the connection before TLS when the client's address matches no account
+("Host ... is not allowed to connect"), so a test server needs an account for
+any host (`'%'`). OpenLDAP answers StartTLS with result code 2 when it has
+no certificate and key.
+
 PostgreSQL 18 takes a group list in `ssl_groups`, with OpenSSL's tuple
 syntax: `ssl_groups = 'X25519MLKEM768 / X25519:P-256'`. Before 18, the
 setting was `ssl_ecdh_curve` and took a single curve, so a PostgreSQL 17
 server cannot offer the hybrid group even on OpenSSL 3.5 (it refuses to
 start with `ssl_ecdh_curve = X25519MLKEM768`: "ECDH: unrecognized curve
 name"; example `postgres-broken-17`).
+
+MySQL 26.7 and later, built with OpenSSL 3.5 as the official `mysql` image
+is, prefer the hybrid group by default and keep classical groups as fallback
+(server variable `tls_kex`, empty by default; `force_pqc` refuses classical
+clients). MySQL 9.7 LTS has no such setting: on the same OpenSSL 3.5.10 it
+accepted only P-256, P-384 and P-521, also with an OpenSSL configuration file
+that lists `X25519MLKEM768` (example `mysql-broken-97`). The official
+`mariadb` image (11.8 and 12) is built on Ubuntu 24.04 with OpenSSL 3.0, which
+has no post-quantum key exchange; MariaDB has no group setting either, so it
+offers the hybrid group only when built against OpenSSL 3.5 (example
+`mariadb-broken-official`).
 
 ### Invalid hybrid key shares
 
@@ -671,6 +727,19 @@ implements the hybrid itself: `kat-broken-combiner-order` and
 The result is a single comment on the pull request with pass/fail, an
 explanation for every failure, and the source lines that look like TLS group
 or SSH key exchange configuration.
+
+### Root cause: system OpenSSL too old
+
+When a TLS role is set, pqassay reads the package database of the built
+application image (dpkg, including distroless `status.d`, and apk) without
+running it, and names the system OpenSSL in the report ("How this was
+tested"). If the interop check fails and that OpenSSL is older than 3.5,
+the first release with ML-KEM and `X25519MLKEM768`, the failure says so
+and points to a newer base image. The hint is only a lead: runtimes that
+bundle their own TLS library (Go, Node.js, Java, rustls) do not use the
+system OpenSSL, and images without a package database (scratch, static
+binaries) get no hint. Example: `php-apache-broken-bookworm` (Debian 12,
+OpenSSL 3.0).
 
 ## What is tested
 
