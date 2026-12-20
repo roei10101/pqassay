@@ -192,8 +192,8 @@ required group passes instead of warning.
 ### Profile: CNSA 2.0 (optional)
 
 `profile: cnsa2` at the top of `pqassay.yml` applies the key establishment
-requirement of NSA's CNSA 2.0 (ML-KEM-1024) to every TLS section (`server:`,
-`client:`, `endpoint:`) in one word:
+and signature requirements of NSA's CNSA 2.0 (ML-KEM-1024, ML-DSA-87) to
+every TLS section (`server:`, `client:`, `endpoint:`) in one word:
 
 ```yaml
 version: 0
@@ -221,14 +221,24 @@ it. A server that follows the client's order fails; nginx needs
 that starts with `TLS_AES_256_GCM_SHA384` (example:
 `nginx-cnsa2-broken-cipher-order`).
 
-The profile checks that CNSA 2.0 clients and servers get ML-KEM-1024 while
-the others keep working (CNSA 2.0 asks web servers to "support and prefer"
-it now and to use it exclusively by 2033). It does not check exclusive use:
-the fallback checks still expect classical clients to connect. ML-DSA-87
-certificates are not part of the profile yet. Examples: `nginx-cnsa2-good`,
-`nginx-cnsa2-broken-cipher-order` and `nginx-good-migration/pqassay.cnsa2.yml`
-(a server without ML-KEM-1024 that follows the client's cipher order, which
-fails both).
+Each TLS role also requires `mldsa87` signatures (section 8 of the same
+draft), as if it set `require-signature: mldsa87`, and gets the policy
+signature check above: a server needs an ML-DSA-87 certificate next to its
+classical one (nginx: a second `ssl_certificate` and `ssl_certificate_key`
+pair), and a client must accept a server whose CA and certificate use
+ML-DSA-87. Any other `require-signature` next to the profile is a
+configuration error. A server whose ML-DSA certificate uses another
+parameter set fails, and the check names the set it found (example:
+`nginx-cnsa2-broken-mldsa65`).
+
+The profile checks that CNSA 2.0 clients and servers get ML-KEM-1024 and
+ML-DSA-87 while the others keep working (CNSA 2.0 asks web servers to
+"support and prefer" it now and to use it exclusively by 2033). It does not
+check exclusive use: the fallback checks still expect classical clients to
+connect. Examples: `nginx-cnsa2-good`, `nginx-cnsa2-broken-cipher-order`,
+`nginx-cnsa2-broken-mldsa65` and `nginx-good-migration/pqassay.cnsa2.yml`
+(a server without ML-KEM-1024 or an ML-DSA-87 certificate that follows the
+client's cipher order, which fails all three).
 
 ### Peer matrix (application as a server)
 
