@@ -16,6 +16,7 @@ server:
   # require-group: SecP384r1MLKEM1024   # optional policy group (docs/checks.md)
   # require-signature: mldsa87           # optional ML-DSA signature policy
   # client-certificate: required         # optional; mutual TLS (see below)
+  # quic-port: 4433        # optional; UDP port of an HTTP/3 (QUIC) listener
   # startup-timeout: 120   # optional; seconds to wait for the port (default 30)
   # max-handshake-bytes: 14000   # optional performance budget (docs/checks.md)
   # max-handshake-ms: 50         # optional performance budget (docs/checks.md)
@@ -60,8 +61,8 @@ application; see
 `starttls` (TLS server role only) is for servers that do not speak TLS from
 the first byte but upgrade inside their own protocol; see
 [STARTTLS servers](checks.md#starttls-servers-optional). It cannot be
-combined with `max-handshake-ms` or `client-certificate`, whose probes speak
-TLS (and, for mutual TLS, HTTP) from the first byte.
+combined with `max-handshake-ms`, `client-certificate` or `quic-port`, whose
+probes speak TLS (and, for mutual TLS, HTTP) from the first byte or over QUIC.
 `max-handshake-bytes` and `max-handshake-ms` (TLS server role only) set a
 performance budget and turn on the check `server.performance`; see
 [Performance budget](checks.md#performance-budget-optional).

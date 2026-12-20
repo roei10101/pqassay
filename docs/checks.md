@@ -83,6 +83,31 @@ clients. Not covered: composite ML-DSA certificates (RFC 10073; no TLS
 peer pqassay uses supports them, and the TLS code points are still a
 draft), and SSH (OpenSSH has no ML-DSA host keys).
 
+### QUIC and HTTP/3 (optional)
+
+HTTP/3 runs TLS 1.3 inside QUIC, over UDP, and many servers set it up
+apart from their TCP listener. With `quic-port` in the `server:` section
+(the UDP port inside the container, often the same number as `port`),
+pqassay repeats three handshakes over QUIC with OpenSSL 3.5's QUIC client
+(`s_client -quic`, ALPN `h3`):
+
+| Check | Reference peer | Passes when |
+| --- | --- | --- |
+| QUIC interoperability | OpenSSL 3.5 QUIC client offering only `X25519MLKEM768` | the QUIC handshake completes with it |
+| QUIC default client gets the hybrid group | default OpenSSL 3.5 QUIC client | it gets `X25519MLKEM768` |
+| QUIC classical fallback | OpenSSL 3.5 QUIC client offering only `X25519` and `P-256` | the handshake completes |
+
+A hybrid ClientHello (about 1.4 KB) does not fit in one 1200-byte QUIC
+Initial packet, so the client sends it in two; the interoperability check
+says how many it took, and a server that cannot reassemble them fails it.
+When the TCP checks pass but a QUIC check fails, the report says that the
+QUIC listener uses other TLS settings. The probe reads the handshake from
+OpenSSL's trace and counts it as completed once the client sent its
+Finished and the server did not close the connection with an error. Not
+covered yet: QUIC clients other than OpenSSL (quic-go, quiche, browsers)
+and the application as a QUIC client. `caddy-broken-curves/pqassay.quic.yml`
+fails the QUIC checks as it fails the TCP ones.
+
 ### Mutual TLS: client certificates (optional)
 
 With `client-certificate: required` in the `server:` section, the
