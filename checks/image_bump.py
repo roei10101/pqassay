@@ -215,6 +215,27 @@ def rabbitmq_4_4(name: str, tag: str, final: bool = True) -> str | None:
     if not m or int(m.group("minor")) >= RABBITMQ_HYBRID_MINOR:
         return None
     return f"4.{RABBITMQ_HYBRID_MINOR}" + (m.group("rest") or "")
+# First Redis major release whose default (Debian) images ship OpenSSL 3.5:
+# Redis 8 is built on trixie, Redis 7 on bookworm (OpenSSL 3.0). Redis has
+# no setting for the key exchange groups, so the system OpenSSL decides.
+REDIS_HYBRID_MAJOR = 8
+
+
+def redis_8(name: str, tag: str, final: bool = True) -> str | None:
+    """Debian redis tags before 8 ("7.4", "7.4.7-bookworm") -> Redis 8 of
+    the same variant ("8", "8-trixie": no 7.x trixie tags exist). Alpine
+    tags are left alone: their OpenSSL follows the Alpine release
+    (redis:7.4-alpine is Alpine 3.22 with OpenSSL 3.5), not the Redis
+    version."""
+    if name != "redis":
+        return None
+    m = re.match(r"^(?P<major>\d+)(?:\.\d+)*(?P<rest>-.*)?$", tag)
+    if not m or int(m.group("major")) >= REDIS_HYBRID_MAJOR:
+        return None
+    rest = (m.group("rest") or "").split("-")
+    if any(p.startswith("alpine") for p in rest):
+        return None
+    return str(REDIS_HYBRID_MAJOR) + "-".join("trixie" if p == "bookworm" else p for p in rest)
 
 @dataclass(frozen=True)
 class Upgrade:
@@ -262,6 +283,13 @@ UPGRADES: dict[str, Upgrade] = {
         "no post-quantum groups; the 4.4 images run OTP 29, which offers X25519MLKEM768 by "
         "default. This moves the image to the 4.4 line of the same variant; check the "
         "RabbitMQ 4.4 release notes for other changes."),
+    "image-redis-8": Upgrade(
+        redis_8,
+        "Redis has no setting for the key exchange groups, so the image's OpenSSL decides. "
+        "The Redis 7 Debian images are bookworm with OpenSSL 3.0, which has no post-quantum "
+        "groups. The Redis 8 Debian images are trixie with OpenSSL 3.5, which offers "
+        "X25519MLKEM768 by default. This moves the image to Redis 8 of the same variant; "
+        "check the Redis 8 release notes for other changes."),
     # Generic, so last: a more specific template above wins for its images
     # (Node, for example, does not use the system OpenSSL at all).
     "image-debian-trixie": Upgrade(
