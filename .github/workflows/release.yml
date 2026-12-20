@@ -100,11 +100,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-        # 0.x releases are betas: marked as pre-releases on GitHub.
+        # Not a pre-release, 0.x included: the Marketplace listing and
+        # "Latest" show the newest full release only. The README states the
+        # beta status instead.
         run: |
-          prerelease=()
-          if [[ "$TAG" == v0.* ]]; then prerelease=(--prerelease); fi
-          gh release create "$TAG" --verify-tag "${prerelease[@]}" --title "pqassay $TAG" \
+          gh release create "$TAG" --verify-tag --title "pqassay $TAG" \
             --notes-file "$RUNNER_TEMP/notes.md"
       - name: Move the major tag
         env:
