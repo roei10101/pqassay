@@ -1227,10 +1227,6 @@ class Probe:
     # Server role, mTLS client certificate probes only: the first line of the
     # application's answer to an HTTP/1.0 request, e.g. "HTTP/1.1 200 OK".
     app_response: str = ""
-    # Server role, OpenSSL clients only: the server certificate's key type
-    # and the algorithm its issuer signed it with, as s_client shows them,
-    # e.g. "ML-DSA-65 key, signed with ecdsa-with-SHA256".
-    certificate: str = ""
     peer_desc: str = ""
     # Peer matrix only: what the peer reported about itself, e.g.
     # "go1.27.5 crypto/tls", and whether a HelloRetryRequest was needed.
