@@ -324,6 +324,18 @@ class TemplateTest(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertEqual(self.changes(name, line + "\n"), [])
 
+    def test_nginx_proxy_ssl_conf_command(self):
+        # The groups nginx offers the proxied application, not its clients.
+        [c] = self.changes("nginx.conf", "    proxy_ssl_conf_command Groups X25519:P-256;\n")
+        self.assertEqual(c.template, "nginx-proxy-ssl-conf-command")
+        self.assertEqual(c.new, ['    proxy_ssl_conf_command Groups "X25519MLKEM768 / X25519:P-256";'])
+        self.assertIn("for backend servers without post-quantum support", c.explanation)
+        [c] = self.changes("nginx.conf", "    ssl_conf_command Groups X25519:P-256;\n")
+        self.assertEqual(c.template, "nginx-ssl-conf-command")
+        self.assertEqual(self.changes(
+            "nginx.conf", '    proxy_ssl_conf_command Groups "X25519MLKEM768 / X25519:P-256";\n'),
+            [])
+
     def test_openldap_tls_ecname(self):
         [c] = self.changes("slapd.conf", "TLSECName prime256v1\n")
         self.assertEqual((c.template, c.new),
