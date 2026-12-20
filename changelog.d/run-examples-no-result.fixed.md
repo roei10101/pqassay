@@ -1,1 +1,0 @@
-`tests/run_examples.py` reports an example whose pqassay run wrote no result file as a failure, with the exit code and the last lines of its stderr, instead of crashing the whole shard and hiding the cause.
