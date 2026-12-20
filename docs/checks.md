@@ -515,6 +515,58 @@ and so the result, comes before that. Examples: `proxy-good`,
 `proxy-broken-upstream-groups`, `proxy-weak-upstream-classical`, the
 `haproxy-proxy-*` and the `envoy-proxy-*` examples.
 
+### Load balancers in infrastructure code (optional)
+
+*(unreleased)* When TLS ends at a cloud load balancer, clients do their key
+exchange with the load balancer, not with the application, so a migrated
+application behind it changes nothing for them. On AWS, an Application or
+Network Load Balancer offers the hybrid groups (`X25519MLKEM768`,
+`SecP256r1MLKEM768`, `SecP384r1MLKEM1024`) only with a security policy whose
+name ends in `-PQ-<date>`, such as `ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09`
+(or `ELBSecurityPolicy-TLS13-1-2-Res-FIPS-PQ-2025-09` for FIPS). A listener
+with no policy gets `ELBSecurityPolicy-2016-08` from the API, the CLI,
+CloudFormation, the CDK, Terraform and the AWS Load Balancer Controller,
+which offers no post-quantum group; only the AWS console picks a PQ policy by
+default. Sources: the AWS security policy pages for
+[Application](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/describe-ssl-policies.html)
+and [Network](https://docs.aws.amazon.com/elasticloadbalancing/latest/network/describe-ssl-policies.html)
+Load Balancers, the Terraform AWS provider's `aws_lb_listener` page and the
+AWS Load Balancer Controller's annotation guides (checked 2026-12-20).
+
+```yaml
+load-balancers:
+  path: infra            # default: the directory of pqassay.yml
+```
+
+`load-balancer.tls-policy` reads every file under `path` (skipping `.git`,
+`.terraform`, `node_modules` and similar directories) and finds the HTTPS and
+TLS listeners in:
+
+- Terraform: `aws_lb_listener` and `aws_alb_listener` resources (`ssl_policy`);
+- CloudFormation, JSON or YAML: `AWS::ElasticLoadBalancingV2::Listener`
+  (`SslPolicy`);
+- Kubernetes manifests for the AWS Load Balancer Controller: an Ingress with
+  `alb.ingress.kubernetes.io/certificate-arn` or `ssl-policy`, and a Service
+  with `service.beta.kubernetes.io/aws-load-balancer-ssl-cert` or
+  `aws-load-balancer-ssl-negotiation-policy`.
+
+- **Pass**: every listener names a `-PQ-` policy.
+- **Fail**: a listener names a classical policy, or names none and so gets
+  `ELBSecurityPolicy-2016-08`. The report and code scanning point at the
+  file and line, and name the policy to use.
+- **Warning** (failure with `strict: true`): a policy is not a literal (a
+  Terraform variable, a CloudFormation `Ref`), so its value is unknown here;
+  or no listener was found under `path`.
+
+The check reads code; it deploys and contacts nothing. It says what the code
+configures, not what is running: to test a deployed load balancer, use
+[`endpoint:`](usage.md) against its address. Only AWS Application and Network
+Load Balancers are covered: not Classic Load Balancers, CDK or Pulumi
+programs (check their synthesized CloudFormation instead), Terraform modules
+fetched from elsewhere, Google Cloud or Azure. `load-balancers:` can be the
+only section of `pqassay.yml`; then nothing is built and Docker is not needed.
+Examples: the `lb-aws-*` examples.
+
 ### STARTTLS servers (optional)
 
 Some servers negotiate TLS inside their own protocol instead of from the
@@ -847,6 +899,9 @@ Tests of pqassay itself:
   OpenSSL 3.5 offers only `mldsa44`, `mldsa65` and `mldsa87` in TLS. Client
   certificates (mutual TLS) are checked in both roles with
   `client-certificate: required`.
+- Load balancer policies are read from infrastructure code for AWS
+  Application and Network Load Balancers only (Terraform, CloudFormation,
+  AWS Load Balancer Controller annotations), not from deployed resources.
 - Not covered yet: liboqs as a peer, and ACVP vectors. Known-answer tests
   cover ML-KEM-512, ML-KEM-768, ML-KEM-1024 and X25519, and only for
   repositories that provide a `kat:` harness.
