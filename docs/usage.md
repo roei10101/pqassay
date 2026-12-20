@@ -24,6 +24,7 @@ server:
 client:                    # optional; the client role
   dockerfile: Dockerfile.client
   context: .
+  # client-certificate: required         # optional; mutual TLS (see below)
 ssh-server:                # optional; the application as an SSH server
   dockerfile: Dockerfile.ssh
   context: .
@@ -101,6 +102,14 @@ exit 0 only if the TLS handshake succeeded:
 | `PQASSAY_HOST` | host name of the reference server (matches its certificate) |
 | `PQASSAY_PORT` | its port |
 | `PQASSAY_CA_FILE` | PEM file with the certificate to trust |
+| `PQASSAY_CLIENT_CERT_FILE`, `PQASSAY_CLIENT_KEY_FILE` | only with `client-certificate: required`: PEM client certificate and key to authenticate with (mutual TLS) |
+
+With `client-certificate: required` in the `client:` section, every OpenSSL
+reference server requires a client certificate, the application gets a
+throwaway P-256 one, and one more run gives it an ML-DSA-65 one. In TLS 1.3
+the client's handshake ends before the server checks the certificate, so
+exit 0 only after the server has answered (the first read succeeded), not
+right after the handshake.
 
 The SSH client image is also run once per check. It must connect, verify the
 host key, log in with the given key, and exit 0 only if that succeeded:
@@ -214,18 +223,27 @@ build context or a cached base image).
 
 When checks fail, pqassay looks for the setting that most likely causes it
 and tries to fix it (input `suggest-fixes`, on by default; `--suggest-fixes`
-on the command line). It knows the key exchange settings of nginx
-(`ssl_ecdh_curve`, `ssl_conf_command Groups`, `ssl_protocols` without TLSv1.3), Apache
-(`SSLOpenSSLConfCmd Curves|Groups`, `SSLProtocol` without TLSv1.3), HAProxy
-(`ssl-default-bind-curves`, `curves` on a `bind` line), `openssl.cnf`
-(`Groups =`), Caddy (`curves`), Envoy (`ecdh_curves`), Traefik and Go
-(`curvePreferences`, `CurvePreferences`, `MaxVersion` below TLS 1.3), Node
-(`ecdhCurve`), Python (`set_ecdh_curve`, `set_groups`, `maximum_version` below
-TLS 1.3), Perl (`SSL_ecdh_curve`), Java (`jdk.tls.namedGroups`), Erlang/Elixir
-(`supported_groups`), PostgreSQL 18+ (`ssl_groups`), OpenSSL group lists in C
-(`#define ...GROUPS`, `SSL_CTX_set1_groups_list`) and a TLS 1.2 maximum in C
-(`SSL_CTX_set_max_proto_version`), and OpenSSH (`KexAlgorithms`,
-`-o KexAlgorithms=`).
+on the command line). It knows these key exchange settings:
+
+<!-- One line per stack, in this order, so that new fix templates do not
+     edit the same lines. -->
+- nginx: `ssl_ecdh_curve`, `ssl_conf_command Groups`, `ssl_protocols` without TLSv1.3
+- Apache: `SSLOpenSSLConfCmd Curves|Groups`, `SSLProtocol` without TLSv1.3
+- HAProxy: `ssl-default-bind-curves`, `curves` on a `bind` line
+- `openssl.cnf`: `Groups =`
+- Caddy: `curves`
+- Envoy: `ecdh_curves`
+- Traefik: `curvePreferences`
+- Go: `CurvePreferences`, `MaxVersion` below TLS 1.3
+- Node: `ecdhCurve`
+- Python: `set_ecdh_curve`, `set_groups`, `maximum_version` below TLS 1.3
+- Perl: `SSL_ecdh_curve`
+- Java: `jdk.tls.namedGroups`
+- Erlang/Elixir: `supported_groups`
+- PostgreSQL 18+: `ssl_groups`
+- C: OpenSSL group lists (`#define ...GROUPS`, `SSL_CTX_set1_groups_list`), a
+  TLS 1.2 maximum (`SSL_CTX_set_max_proto_version`)
+- OpenSSH: `KexAlgorithms`, `-o KexAlgorithms=`
 
 A change is offered only after it was verified: pqassay applies it to a copy
 of the code, rebuilds the application and runs every check again. It counts

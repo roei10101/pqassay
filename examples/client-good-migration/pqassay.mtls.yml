@@ -1,0 +1,9 @@
+# pqassay configuration (format version 0).
+# BROKEN on purpose: this client was never given mutual TLS support, so it
+# ignores $PQASSAY_CLIENT_CERT_FILE and sends no client certificate
+# (client.client-certificate fails). See client-mtls-good for the fix.
+version: 0
+client:
+  dockerfile: Dockerfile
+  context: .
+  client-certificate: required
