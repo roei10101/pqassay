@@ -133,8 +133,8 @@ flowchart LR
 
 | Role of your application | Checks | Peers |
 | --- | --- | --- |
-| TLS 1.3 server | hybrid interoperability, classic fallback, no downgrade, key-share preference, rejects invalid hybrid key shares, fresh key exchange on resumption, ClientHello split across TCP segments, ML-DSA certificate fallback, certificate chain, optional policy group or CNSA 2.0 profile, optional handshake size and time budget, optional reverse proxy in the path, STARTTLS for PostgreSQL | OpenSSL 3.5, 4.1 and 3.0, Go, rustls, Java 27 and 21, BoringSSL |
-| TLS 1.3 client | interoperability, classic fallback, prefers the hybrid, rejects invalid hybrid key shares, no classical retry after a failed handshake, optional policy group; exit code must match what the server saw | the same, as servers |
+| TLS 1.3 server | hybrid interoperability, classic fallback, no downgrade, key-share preference, rejects invalid hybrid key shares, fresh key exchange on resumption, ClientHello split across TCP segments, ML-DSA certificate fallback, certificate chain, optional policy group, required ML-DSA signature or CNSA 2.0 profile, optional handshake size and time budget, optional reverse proxy in the path, optional HTTP/3 (QUIC) port, optional client certificates (mutual TLS), STARTTLS for PostgreSQL, MySQL and LDAP | OpenSSL 3.5, 4.1 and 3.0, Go, rustls, Java 27 and 21, BoringSSL; quic-go for HTTP/3 |
+| TLS 1.3 client | interoperability, classic fallback, prefers the hybrid, rejects invalid hybrid key shares, no classical retry after a failed handshake, optional policy group, optional HTTP/3 (QUIC) or gRPC client; exit code must match what the server saw | the same, as servers; quic-go and grpc-go servers for QUIC and gRPC |
 | SSH server | `mlkem768x25519-sha256` interoperability, classic fallback, no downgrade, OpenSSH 9.x clients | OpenSSH 10.2, 9.6, 8.9, Go `x/crypto/ssh`, Dropbear 2025/2020, PuTTY 0.83, libssh 0.12/0.11 |
 | SSH client | interoperability, classic fallback, prefers post-quantum | OpenSSH 10.2 and 8.9, Go, Dropbear, libssh |
 | Known-answer tests (optional) | ML-KEM-512/768/1024 and X25519 against Wycheproof vectors, and the TLS and SSH hybrid combiners, through a small JSON harness | none |
@@ -147,7 +147,7 @@ Go, Python, Node.js, Deno, Bun, .NET, Java, Kotlin/Spring, Rust, PHP, Ruby,
 Elixir/Erlang, gRPC, Swift, C/C++, nginx, Apache, HAProxy, Envoy, Caddy,
 Traefik, OpenSSH and paramiko, from which version the hybrid is on by
 default and which setting usually removes it. Every row has a good and a
-broken example among the more than 130 in [`examples/`](examples)
+broken example among the more than 180 in [`examples/`](examples)
 ([list](docs/examples.md)).
 
 ## Quick start
@@ -214,7 +214,7 @@ broken example among the more than 130 in [`examples/`](examples)
 
 | | What you get | Turn it on | Docs |
 | --- | --- | --- | --- |
-| **Verified fixes** | The setting that breaks the run is rewritten (nginx, Apache, HAProxy, Caddy, Envoy, Traefik, `openssl.cnf`, Go, Node, Python, Java, Erlang/Elixir, OpenSSL group lists in C, OpenSSH); a Debian base image too old for the hybrid is upgraded, and Node.js, Python `cryptography` pins and rustls's `ring` provider too. A fix is offered only after a full re-run passes | on by default (`suggest-fixes`) | [usage](docs/usage.md#verified-fixes) |
+| **Verified fixes** | The setting that breaks the run is rewritten (nginx, Apache, HAProxy, Caddy, Envoy, Traefik, `openssl.cnf`, Go, Node, Python, Perl, Java, OpenLDAP, Erlang/Elixir, PostgreSQL, Redis/Valkey, OpenSSL settings in C, OpenSSH); a base image whose TLS library is too old for the hybrid is upgraded (Debian, Temurin, Erlang/OTP, Envoy, .NET, Deno, Node.js, Redis, RabbitMQ), and so are Python `cryptography` pins and rustls's `ring` provider. A fix is offered only after a full re-run passes | on by default (`suggest-fixes`) | [usage](docs/usage.md#verified-fixes) |
 | **What the pull request changed** | The base branch is checked too, and the report says which checks the pull request fixed or broke and how the handshake size changed | `compare-base: "true"` | [usage](docs/usage.md#show-what-the-pull-request-changed) |
 | **Code scanning** | Failed and warned checks as alerts on the configuration lines, in the Security tab | `code-scanning: "true"` | [usage](docs/usage.md#code-scanning-sarif) |
 | **CBOM** | A CycloneDX 1.7 cryptography bill of materials of what was actually negotiated | always written | [usage](docs/usage.md#cbom) |
