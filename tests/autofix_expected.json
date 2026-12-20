@@ -1010,7 +1010,7 @@
     "postgres-broken-groups": [
       {
         "path": "examples/postgres-broken-groups/postgresql.conf",
-        "line": 11,
+        "line": 12,
         "template": "postgres-ssl-groups",
         "new": [
           "ssl_groups = 'X25519MLKEM768 / X25519:prime256v1'"

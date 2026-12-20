@@ -150,10 +150,13 @@ pqassay does not need to know your language: anything that runs in a Linux
 container works. The [support matrix](docs/support-matrix.md) records, for
 Go, Python, Node.js, Deno, Bun, .NET, Java, Kotlin/Spring, Rust, PHP, Ruby,
 Elixir/Erlang, gRPC, Swift, C/C++, nginx, Apache, HAProxy, Envoy, Caddy,
-Traefik, OpenSSH and paramiko, from which version the hybrid is on by
-default and which setting usually removes it. Every row has a good and a
-broken example among the more than 180 in [`examples/`](examples)
-([list](docs/examples.md)).
+Traefik, PostgreSQL, MySQL, MariaDB, Redis, RabbitMQ, MongoDB, OpenLDAP,
+OpenSSH and paramiko, from which version the hybrid is on by default and
+which setting usually removes it. Rows link to their examples among the
+more than 180 in [`examples/`](examples) ([list](docs/examples.md)): a good
+and a broken one wherever a version with the hybrid exists, only broken ones
+where none does yet (the official MariaDB and MongoDB images), and none for
+the two rows read from source only (Zig, Node.js `ssh2`).
 
 ## Quick start
 
