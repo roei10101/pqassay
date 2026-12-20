@@ -1,5 +1,6 @@
 """The shared Maven repository of the Maven examples (tests/maven_repo.py)."""
 
+import json
 import re
 import sys
 import unittest
@@ -18,14 +19,21 @@ class MavenRepoTest(unittest.TestCase):
         self.assertTrue(with_pom)
         self.assertEqual([d.name for d in maven_repo.maven_examples()], with_pom)
 
-    def test_the_maven_examples_are_tls_servers(self):
-        # The self-test restores the repository in the tls-server jobs only.
+    def test_the_workflow_restores_the_repository_for_their_groups(self):
+        # The self-test restores the repository only in the example groups
+        # named on the restore step; every Maven example must be in one.
+        text = (ROOT / ".github" / "workflows" / "self-test.yml").read_text()
+        m = re.search(r"(?m)^\s+- id: maven-repo\n\s+if: \$\{\{ contains\(fromJSON\('(\[.*?\])'\), "
+                      r"matrix\.group\) \}\}$", text)
+        self.assertTrue(m, "restore step condition not found")
+        restored = set(json.loads(m.group(1)))
         for example in maven_repo.maven_examples():
             for config in example.glob("pqassay*.yml"):
                 with self.subTest(config=str(config.relative_to(ROOT))):
                     groups = {group for group, section in run_examples.GROUPS.items()
                               if section in run_examples.config_sections(config)}
-                    self.assertEqual(groups, {"tls-server"})
+                    self.assertTrue(groups)
+                    self.assertLessEqual(groups, restored)
 
     def test_build_stage_of_each_example(self):
         for example in maven_repo.maven_examples():
