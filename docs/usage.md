@@ -167,6 +167,22 @@ Rules for this mode, because `pull_request_target` runs with a write token:
 - Changes to `pqassay.yml` itself only take effect once merged into the base
   branch.
 
+### Public repositories: allow `pull_request_target` first
+
+Since 2 December 2026, GitHub blocks the `pull_request_target` event by
+default in public repositories
+([GitHub changelog](https://blog.github.com/changelog/2026-11-02-pull_request_target-blocked-by-default-december-2/)).
+Without an Actions policy that allows it, the workflow above does not start:
+the run ends with `startup_failure`, no job runs and pqassay posts no
+comment. Private and internal repositories are not affected.
+
+To allow it for this workflow only, open the repository's **Settings >
+Actions > Policies**, choose **New policy**, allow the `pull_request_target`
+event and target the workflow file `.github/workflows/pqassay.yml`. An
+organization owner can set the same policy for all repositories at once. If
+you cannot change the policy, use the [simple mode](#simple-pull_request)
+instead; it does not need it.
+
 pqassay rejects a build context or Dockerfile that resolves (after following
 symlinks) outside the pull request checkout, and the source-line hints ignore
 symlinks.
