@@ -2160,28 +2160,48 @@ Received Frame: Handshake done
         p = pqassay.Probe(peer="quic-go-server", peer_args=[], role="client", handshake_ok=ok,
                           group=group, app_exit=app_exit, hello_retry_request=hrr,
                           errors=list(errors))
-        p.peer_desc = "quic-go HTTP/3 server accepting only X25519MLKEM768"
+        p.peer_desc = "quic-go HTTP/3 server, default settings"
         return p
 
     def test_client_checks(self):
-        c = pqassay.check_quic_client("quic-interop", "X25519MLKEM768",
-                                      self.quic_client(True, "X25519MLKEM768", 0))
+        c = pqassay.check_go_server_client("quic", "interop",
+                                           self.quic_client(True, "X25519MLKEM768", 0))
         self.assertEqual((c.id, c.status), ("client.quic-interop", "pass"))
-        c = pqassay.check_quic_client("quic-interop", "X25519MLKEM768", self.quic_client(
-            False, None, 1, errors=["the server saw no completed QUIC handshake"]))
+        c = pqassay.check_go_server_client("quic", "interop", self.quic_client(
+            False, None, 1, errors=["the server saw no completed handshake"]))
         self.assertEqual(c.status, "fail")
         self.assertIn("CurvePreferences", c.details)
-        self.assertIn("The server saw no completed QUIC handshake.", c.details)
-        c = pqassay.check_quic_client("quic-downgrade", None, self.quic_client(True, "X25519", 0))
+        self.assertIn("The server saw no completed handshake.", c.details)
+        c = pqassay.check_go_server_client("quic", "downgrade",
+                                           self.quic_client(True, "X25519", 0))
         self.assertEqual(c.status, "fail")
-        c = pqassay.check_quic_client("quic-fallback", "X25519:secp256r1",
-                                      self.quic_client(True, "X25519", 0, hrr=True))
-        self.assertEqual(c.summary, "Connected over QUIC with X25519 after a HelloRetryRequest.")
+        c = pqassay.check_go_server_client("quic", "fallback",
+                                           self.quic_client(True, "X25519", 0, hrr=True))
+        self.assertEqual(c.summary, "Connected over QUIC (HTTP/3) with X25519 after a "
+                                    "HelloRetryRequest.")
         # The exit code must agree with the handshake.
-        c = pqassay.check_quic_client("quic-interop", "X25519MLKEM768",
-                                      self.quic_client(False, None, 0))
+        c = pqassay.check_go_server_client("quic", "interop",
+                                           self.quic_client(False, None, 0))
         self.assertEqual(c.status, "fail")
         self.assertIn("exited 0", c.summary)
+
+    def test_grpc_client(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "Dockerfile").write_text("FROM scratch\n")
+            path = Path(d) / "pqassay.yml"
+            path.write_text("version: 0\nclient:\n  grpc: true\n")
+            cfg = pqassay.load_config(path)
+            self.assertTrue(cfg.client.grpc)
+            self.assertIn("grpc-go", pqassay.required_reference_images(cfg))
+            path.write_text("version: 0\nclient:\n  grpc: true\n  quic: true\n")
+            with self.assertRaises(pqassay.ConfigError):
+                pqassay.load_config(path)
+        p = self.quic_client(True, "secp256r1", 0)
+        c = pqassay.check_go_server_client("grpc", "downgrade", p)
+        self.assertEqual((c.id, c.status), ("client.grpc-downgrade", "fail"))
+        self.assertIn("1.82 and older offer only P-256", c.details)
+        self.assertEqual(c.title, "Client: gRPC default server gets the hybrid group")
 
     def test_no_answer(self):
         p = self.parse("Sent TLS Record\n    ClientHello, Length=1426\nSent Datagram\n")
@@ -2804,3 +2824,30 @@ class DocsVersionTest(unittest.TestCase):
             self.assertTrue(tags, doc)
             self.assertEqual(set(tags), {f"v{versions[0]}"}, doc)
         self.assertEqual(pqassay.TOOL_VERSION, versions[0])
+
+
+class InternalErrorTest(unittest.TestCase):
+    """An unexpected exception still produces an error result."""
+
+    def test_a_crash_is_reported_as_an_internal_error(self):
+        import contextlib
+        import io
+        import tempfile
+        from unittest import mock
+
+        def crash():
+            raise RuntimeError("boom")
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(pqassay, "check_docker", crash), \
+                mock.patch.object(pqassay, "remove_live_resources") as cleanup, \
+                contextlib.redirect_stderr(io.StringIO()) as stderr:
+            out = Path(tmp) / "result.json"
+            code = pqassay.main(["--endpoint", "example.com", "--json-out", str(out)])
+            result = json.loads(out.read_text())
+        self.assertEqual(code, 2)
+        self.assertEqual(result["overall"], "error")
+        self.assertTrue(result["error"].startswith("internal error: RuntimeError: boom."),
+                        result["error"])
+        self.assertIn("Traceback", stderr.getvalue())
+        cleanup.assert_called_once_with()

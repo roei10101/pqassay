@@ -26,6 +26,7 @@ client:                    # optional; the client role
   context: .
   # client-certificate: required         # optional; mutual TLS (see below)
   # quic: true             # optional; the application is an HTTP/3 (QUIC) client
+  # grpc: true             # optional; the application is a gRPC client
 ssh-server:                # optional; the application as an SSH server
   dockerfile: Dockerfile.ssh
   context: .
@@ -166,6 +167,22 @@ Rules for this mode, because `pull_request_target` runs with a write token:
 - Changes to `pqassay.yml` itself only take effect once merged into the base
   branch.
 
+### Public repositories: allow `pull_request_target` first
+
+Since 2 December 2026, GitHub blocks the `pull_request_target` event by
+default in public repositories
+([GitHub changelog](https://blog.github.com/changelog/2026-11-02-pull_request_target-blocked-by-default-december-2/)).
+Without an Actions policy that allows it, the workflow above does not start:
+the run ends with `startup_failure`, no job runs and pqassay posts no
+comment. Private and internal repositories are not affected.
+
+To allow it for this workflow only, open the repository's **Settings >
+Actions > Policies**, choose **New policy**, allow the `pull_request_target`
+event and target the workflow file `.github/workflows/pqassay.yml`. An
+organization owner can set the same policy for all repositories at once. If
+you cannot change the policy, use the [simple mode](#simple-pull_request)
+instead; it does not need it.
+
 pqassay rejects a build context or Dockerfile that resolves (after following
 symlinks) outside the pull request checkout, and the source-line hints ignore
 symlinks.
@@ -228,14 +245,19 @@ on the command line). It knows these key exchange settings:
 
 <!-- One line per stack, in this order, so that new fix templates do not
      edit the same lines. -->
-- nginx: `ssl_ecdh_curve`, `ssl_conf_command Groups`, `ssl_protocols` without TLSv1.3
+- nginx: `ssl_ecdh_curve`, `ssl_conf_command Groups`, `ssl_protocols` without TLSv1.3,
+  and `proxy_ssl_conf_command Groups` and `proxy_ssl_protocols` for the proxied
+  application
 - Apache: `SSLOpenSSLConfCmd Curves|Groups`, `SSLProtocol` without TLSv1.3
-- HAProxy: `ssl-default-bind-curves`, `curves` on a `bind` line
+- HAProxy: `ssl-default-bind-curves`, `curves` on a `bind` line, and
+  `ssl-default-server-curves` or `curves` on a `server` line for its backends
 - `openssl.cnf`: `Groups =`
 - Caddy: `curves`
-- Envoy: `ecdh_curves`
+- Envoy: `ecdh_curves`, and a TLS 1.3 maximum for upstream connections in YAML
+  (`tls_maximum_protocol_version`)
 - Traefik: `curvePreferences`
-- Go: `CurvePreferences`, `MaxVersion` below TLS 1.3
+- Go: `CurvePreferences`, `MaxVersion` below TLS 1.3, a `go.mod` go line older than 1.24,
+  `tlsmlkem=0` in `go.mod`, `//go:debug` or a Dockerfile `ENV GODEBUG`
 - Node: `ecdhCurve`
 - Python: `set_ecdh_curve`, `set_groups`, `maximum_version` below TLS 1.3
 - Perl: `SSL_ecdh_curve`
@@ -280,7 +302,12 @@ reviewer can apply it with one click. pqassay never commits anything.
   3.3) become `10.0-resolute` (Ubuntu 26.04, OpenSSL 3.5); Deno before
   2.4.2 becomes the current Deno image of the same flavour; Node.js before
   22 (bundled OpenSSL 3.0) becomes Node 24 LTS; Debian `redis` images
-  before 8 (bookworm, OpenSSL 3.0) become Redis 8 (trixie, OpenSSL 3.5).
+  before 8 (bookworm, OpenSSL 3.0) become Redis 8 (trixie, OpenSSL 3.5);
+  RabbitMQ 4.1 to 4.3 (Erlang/OTP 27) becomes the 4.4 line (OTP 29);
+  `ubuntu` 20.04, 22.04 and 24.04 (OpenSSL 3.0 or older, OpenSSH without
+  ML-KEM) become 26.04 (OpenSSL 3.5, OpenSSH 10.2).
+  RabbitMQ 3.x is left alone, as moving to 4.x needs feature flags enabled
+  first.
 - Library pins in pip requirements files are upgraded the same way:
   `cryptography` before 48 (no ML-KEM, so paramiko silently leaves
   `mlkem768x25519-sha256` out) becomes the newest release from PyPI.
@@ -417,7 +444,7 @@ you, pin the action by its full commit SHA instead, with the version in a
 comment:
 
 ```yaml
-      - uses: roei10101/pqassay@<full commit SHA>   # v0.1.3
+      - uses: roei10101/pqassay@<full commit SHA>   # v0.2.0
 ```
 
 Use `@v0` if you prefer to get fixes without updating the workflow.

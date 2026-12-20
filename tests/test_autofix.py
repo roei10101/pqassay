@@ -212,6 +212,60 @@ class TemplateTest(unittest.TestCase):
         [c] = self.changes("server.c", '#define TLS_GROUPS "X25519:P-256"\n')
         self.assertEqual(c.new, ['#define TLS_GROUPS "X25519MLKEM768 / X25519:P-256"'])
 
+    def test_go_mod_old_go_line_gets_godebug(self):
+        [c] = self.changes("go.mod", "module x\n\ngo 1.23.4\n\nrequire a v1\n")
+        self.assertEqual((c.template, c.start_line, c.end_line), ("go-mod-tlsmlkem", 3, 3))
+        self.assertEqual(c.new[0], "go 1.23.4")
+        self.assertEqual(c.new[-1], "godebug tlsmlkem=1")
+
+    def test_go_mod_new_go_line_is_left_alone(self):
+        for line in ("go 1.24", "go 1.24.0", "go 1.27.5", "go 2.0"):
+            with self.subTest(line=line):
+                self.assertEqual(self.changes("go.mod", f"module x\n{line}\n"), [])
+
+    def test_go_mod_explicit_setting_wins_over_the_go_line(self):
+        [c] = self.changes("go.mod", "module x\ngo 1.21\ngodebug tlsmlkem=0\n")
+        self.assertEqual((c.start_line, c.new), (3, ["godebug tlsmlkem=1"]))
+        [c] = self.changes("go.mod", "module x\ngo 1.21\ngodebug (\n\tdefault=go1.21\n"
+                                     "\ttlsmlkem=0\n)\n")
+        self.assertEqual((c.start_line, c.new), (5, ["\ttlsmlkem=1"]))
+        # Already turned on: nothing to do.
+        self.assertEqual(self.changes("go.mod", "go 1.21\ngodebug tlsmlkem=1\n"), [])
+
+    def test_go_mod_comments_do_not_count_as_settings(self):
+        [c] = self.changes("go.mod", "// we used to set tlsmlkem=0 here\ngo 1.22\n")
+        self.assertEqual(c.start_line, 2)
+        self.assertEqual(self.changes("go.mod", "go 1.24\n// godebug tlsmlkem=0\n"), [])
+
+    def test_go_debug_directive(self):
+        [c] = self.changes("main.go", "//go:debug x509sha1=1,tlsmlkem=0\npackage main\n")
+        self.assertEqual(c.new, ["//go:debug x509sha1=1,tlsmlkem=1"])
+        # Only the directive: the same text in a string or a comment is left alone.
+        self.assertEqual(self.changes("main.go", 'package main\nvar s = "tlsmlkem=0"\n'
+                                                 "// tlsmlkem=0\n"), [])
+
+    def test_dockerfile_godebug(self):
+        for old, new in (("ENV GODEBUG=tlsmlkem=0", "ENV GODEBUG=tlsmlkem=1"),
+                         ("ENV GODEBUG=x509sha1=1,tlsmlkem=0,http2client=0",
+                          "ENV GODEBUG=x509sha1=1,tlsmlkem=1,http2client=0"),
+                         ('ENV PORT=8443 GODEBUG="tlsmlkem=0"', 'ENV PORT=8443 GODEBUG="tlsmlkem=1"'),
+                         ("ENV GODEBUG tlsmlkem=0", "ENV GODEBUG tlsmlkem=1")):
+            with self.subTest(line=old):
+                [c] = self.changes("Dockerfile", old + "\n")
+                self.assertEqual((c.template, c.new), ("dockerfile-godebug-tlsmlkem", [new]))
+        # Already on, a variable, a RUN line, a comment, or not a Dockerfile: left alone.
+        for name, line in (("Dockerfile", "ENV GODEBUG=tlsmlkem=1"), ("Dockerfile", "ENV GODEBUG=$X"),
+                           ("Dockerfile", "RUN GODEBUG=tlsmlkem=0 go test ./..."),
+                           ("Dockerfile", "# ENV GODEBUG=tlsmlkem=0"),
+                           ("notes.yml", "ENV GODEBUG=tlsmlkem=0")):
+            with self.subTest(name=name, line=line):
+                self.assertEqual(self.changes(name, line + "\n"), [])
+
+    def test_go_mod_is_searched(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "go.mod").write_text("go 1.23\n")
+            self.assertEqual([p.name for p in autofix._source_files(Path(tmp))], ["go.mod"])
+
     def test_perl_ssl_ecdh_curve(self):
         [c] = self.changes("server.pl", "my %o = (SSL_ecdh_curve => 'X25519:prime256v1');\n")
         self.assertEqual(c.template, "perl-ssl-ecdh-curve")
@@ -287,6 +341,29 @@ class TemplateTest(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertEqual(self.changes(name, line + "\n"), [])
 
+    def test_nginx_proxy_ssl_conf_command(self):
+        # The groups nginx offers the proxied application, not its clients.
+        [c] = self.changes("nginx.conf", "    proxy_ssl_conf_command Groups X25519:P-256;\n")
+        self.assertEqual(c.template, "nginx-proxy-ssl-conf-command")
+        self.assertEqual(c.new, ['    proxy_ssl_conf_command Groups "X25519MLKEM768 / X25519:P-256";'])
+        self.assertIn("for backend servers without post-quantum support", c.explanation)
+        [c] = self.changes("nginx.conf", "    ssl_conf_command Groups X25519:P-256;\n")
+        self.assertEqual(c.template, "nginx-ssl-conf-command")
+        self.assertEqual(self.changes(
+            "nginx.conf", '    proxy_ssl_conf_command Groups "X25519MLKEM768 / X25519:P-256";\n'),
+            [])
+
+    def test_nginx_proxy_ssl_protocols(self):
+        [c] = self.changes("nginx.conf", "    proxy_ssl_protocols TLSv1.2;\n")
+        self.assertEqual(c.template, "nginx-ssl-protocols")
+        self.assertEqual(c.new, ["    proxy_ssl_protocols TLSv1.2 TLSv1.3;"])
+        self.assertIn("proxied application", c.explanation)
+        self.assertIn("older backend servers", c.explanation)
+        [c] = self.changes("nginx.conf", "    ssl_protocols TLSv1.2;\n")
+        self.assertIn("older clients", c.explanation)
+        self.assertEqual(self.changes("nginx.conf", "    proxy_ssl_protocols TLSv1.2 TLSv1.3;\n"),
+                         [])
+
     def test_openldap_tls_ecname(self):
         [c] = self.changes("slapd.conf", "TLSECName prime256v1\n")
         self.assertEqual((c.template, c.new),
@@ -318,6 +395,61 @@ class TemplateTest(unittest.TestCase):
                      "SSLProtocol TLSv1.3", "SSLProtocol ${TLS_PROTOCOLS}", "# SSLProtocol TLSv1.2"):
             with self.subTest(line=line):
                 self.assertEqual(self.changes("ssl.conf", line + "\n"), [])
+
+    ENVOY_UPSTREAM = """clusters:
+- name: app
+  transport_socket:
+    name: envoy.transport_sockets.tls
+    typed_config:
+      "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+{rest}"""
+
+    def envoy_upstream(self, rest: str):
+        """The changes for an Envoy cluster, and the YAML after applying them."""
+        import yaml
+        text = self.ENVOY_UPSTREAM.format(rest=rest)
+        changes = self.changes("envoy.yaml", text)
+        lines = text.splitlines()
+        for c in reversed(changes):
+            lines[c.start_line - 1:c.end_line] = c.new
+        tls = yaml.safe_load("\n".join(lines))["clusters"][0]["transport_socket"]["typed_config"]
+        return changes, tls
+
+    def test_envoy_upstream_without_tls_params_gets_tls13(self):
+        for rest in ("      sni: app\n",
+                     "      sni: app\n      common_tls_context:\n"
+                     "        validation_context: {trusted_ca: {filename: /ca.pem}}\n",
+                     "      common_tls_context:\n        tls_params:\n"
+                     "          ecdh_curves: [X25519MLKEM768, X25519, P-256]\n      sni: app\n"):
+            with self.subTest(rest=rest):
+                [c], tls = self.envoy_upstream(rest)
+                self.assertEqual(c.template, "envoy-upstream-tls13")
+                self.assertEqual(tls["common_tls_context"]["tls_params"]
+                                 ["tls_maximum_protocol_version"], "TLSv1_3")
+                self.assertIn("default to TLSv1_2", c.explanation)
+        # The other keys stay where they were.
+        _, tls = self.envoy_upstream(
+            "      sni: app\n      common_tls_context:\n"
+            "        validation_context: {trusted_ca: {filename: /ca.pem}}\n")
+        self.assertEqual(tls["sni"], "app")
+        self.assertEqual(tls["common_tls_context"]["validation_context"],
+                         {"trusted_ca": {"filename": "/ca.pem"}})
+
+    def test_envoy_explicit_maximum(self):
+        [c], tls = self.envoy_upstream("      common_tls_context:\n        tls_params:\n"
+                                       "          tls_maximum_protocol_version: TLSv1_2\n")
+        self.assertEqual(c.new, ["          tls_maximum_protocol_version: TLSv1_3"])
+        changes, _ = self.envoy_upstream("      common_tls_context:\n        tls_params:\n"
+                                         "          tls_maximum_protocol_version: TLSv1_3\n")
+        self.assertEqual(changes, [])
+        # A downstream (server) context keeps Envoy's TLSv1_3 default: no change.
+        self.assertEqual(self.changes("envoy.yaml", (
+            '"@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.'
+            'DownstreamTlsContext\n')), [])
+        # JSON is not edited.
+        self.assertEqual(self.changes("envoy.json", (
+            '"@type": "type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.'
+            'UpstreamTlsContext",\n')), [])
 
     def test_redis_tls_protocols(self):
         for line, want in (('tls-protocols "TLSv1.2"', 'tls-protocols "TLSv1.2 TLSv1.3"'),
@@ -570,6 +702,18 @@ class ImageBumpTest(unittest.TestCase):
         [(_, template, new, _, _)] = image_bump.find_upgrades(["FROM node:20-bookworm-slim"])
         self.assertEqual((template, new), ("image-node-lts", "FROM node:24-bookworm-slim"))
 
+    def test_rabbitmq_4_4(self):
+        f = image_bump.rabbitmq_4_4
+        self.assertEqual(f("rabbitmq", "4.1"), "4.4")
+        self.assertEqual(f("rabbitmq", "4.1.8"), "4.4")
+        self.assertEqual(f("rabbitmq", "4.2-management-alpine"), "4.4-management-alpine")
+        self.assertEqual(f("rabbitmq", "4.3.1-management"), "4.4-management")
+        self.assertIsNone(f("rabbitmq", "4.4"))
+        self.assertIsNone(f("rabbitmq", "4"))
+        self.assertIsNone(f("rabbitmq", "management"))
+        # 3.x to 4.x needs feature flags enabled first: not a FROM change.
+        self.assertIsNone(f("rabbitmq", "3.13-management"))
+        self.assertIsNone(f("erlang", "4.1"))
     def test_redis_8(self):
         f = image_bump.redis_8
         self.assertEqual(f("redis", "7.4"), "8")
@@ -585,6 +729,18 @@ class ImageBumpTest(unittest.TestCase):
         # generic Debian one.
         [(_, template, new, _, _)] = image_bump.find_upgrades(["FROM redis:7.4-bookworm"])
         self.assertEqual((template, new), ("image-redis-8", "FROM redis:8-trixie"))
+
+    def test_ubuntu_resolute(self):
+        f = image_bump.ubuntu_resolute
+        self.assertEqual(f("ubuntu", "24.04"), "26.04")
+        self.assertEqual(f("ubuntu", "22.04"), "26.04")
+        self.assertEqual(f("ubuntu", "20.04"), "26.04")
+        self.assertEqual(f("ubuntu", "noble"), "resolute")
+        self.assertEqual(f("ubuntu", "jammy-20251013"), "resolute")
+        self.assertIsNone(f("ubuntu", "26.04"))
+        self.assertIsNone(f("ubuntu", "25.10"))  # not an LTS release
+        self.assertIsNone(f("ubuntu", "latest"))
+        self.assertIsNone(f("swift", "6.4.4-noble"))
 
     def test_image_digest_is_the_hash_of_the_manifest_bytes(self):
         raw = b'{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json"}'
