@@ -555,6 +555,19 @@ class ImageBumpTest(unittest.TestCase):
         [(_, template, new, _, _)] = image_bump.find_upgrades(["FROM node:20-bookworm-slim"])
         self.assertEqual((template, new), ("image-node-lts", "FROM node:24-bookworm-slim"))
 
+    def test_rabbitmq_4_4(self):
+        f = image_bump.rabbitmq_4_4
+        self.assertEqual(f("rabbitmq", "4.1"), "4.4")
+        self.assertEqual(f("rabbitmq", "4.1.8"), "4.4")
+        self.assertEqual(f("rabbitmq", "4.2-management-alpine"), "4.4-management-alpine")
+        self.assertEqual(f("rabbitmq", "4.3.1-management"), "4.4-management")
+        self.assertIsNone(f("rabbitmq", "4.4"))
+        self.assertIsNone(f("rabbitmq", "4"))
+        self.assertIsNone(f("rabbitmq", "management"))
+        # 3.x to 4.x needs feature flags enabled first: not a FROM change.
+        self.assertIsNone(f("rabbitmq", "3.13-management"))
+        self.assertIsNone(f("erlang", "4.1"))
+
     def test_image_digest_is_the_hash_of_the_manifest_bytes(self):
         raw = b'{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json"}'
         done = mock.Mock(returncode=0, stdout=raw)
