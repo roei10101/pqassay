@@ -2364,8 +2364,11 @@ class StartTlsTest(unittest.TestCase):
         self.assertEqual(cfg.server.starttls, "mysql")
         cfg = self.config("version: 0\nserver:\n  port: 3389\n  starttls: ldap\n")
         self.assertEqual(cfg.server.starttls, "ldap")
-        self.assertIn("must be one of postgres, mysql, ldap",
-                      self.error("version: 0\nserver:\n  port: 25\n  starttls: smtp\n"))
+        for protocol in ("smtp", "imap"):
+            cfg = self.config(f"version: 0\nserver:\n  port: 1587\n  starttls: {protocol}\n")
+            self.assertEqual(cfg.server.starttls, protocol)
+        self.assertIn("must be one of postgres, mysql, ldap, smtp, imap",
+                      self.error("version: 0\nserver:\n  port: 110\n  starttls: pop3\n"))
         self.assertIn("cannot be combined with 'starttls'",
                       self.error("version: 0\nserver:\n  port: 1\n  starttls: postgres\n"
                                  "  max-handshake-ms: 5\n"))
@@ -2430,6 +2433,20 @@ class StartTlsTest(unittest.TestCase):
         why = pqassay.starttls_refusal("ldap", [refused])
         self.assertIn("(s_client: STARTTLS failed, LDAP Result Code: 2)", why)
         self.assertIn("TLSCertificateFile", why)
+
+    def test_mail_server_without_starttls(self):
+        # Real s_client 3.5 output: Dovecot 2.4 (IMAP and the SMTP submission
+        # service) with ssl = no. s_client sends a ClientHello anyway, so only
+        # its "Didn't find STARTTLS" line shows that the upgrade never happened.
+        for protocol, words in (("smtp", "EHLO response"), ("imap", "capabilities")):
+            with self.subTest(protocol=protocol):
+                probe = probe_from_fixture(f"s_client-3.5-starttls-{protocol}-not-offered.txt")
+                why = pqassay.starttls_refusal(protocol, [probe, probe])
+                self.assertIn(f"over {protocol} STARTTLS (s_client: Didn't find STARTTLS", why)
+                self.assertIn(words, why)
+        ok = probe_from_fixture("s_client-3.5-hybrid-ok.txt")
+        not_offered = probe_from_fixture("s_client-3.5-starttls-imap-not-offered.txt")
+        self.assertIsNone(pqassay.starttls_refusal("imap", [not_offered, ok]))
 
     def test_a_tls_level_failure_is_not_a_refused_upgrade(self):
         # MySQL 9.7 upgrades, then rejects the hybrid-only ClientHello: that
