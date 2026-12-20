@@ -62,8 +62,8 @@
         "properties": {
           "id": {
             "type": "string",
-            "pattern": "^(server|client|ssh-server|ssh-client|kat)\\.[a-z0-9.-]+$",
-            "description": "Stable identifier, e.g. server.interop, client.fallback, ssh-server.downgrade, ssh-client.interop or kat.mlkem768-decaps."
+            "pattern": "^(server|client|ssh-server|ssh-client|kat|load-balancer)\\.[a-z0-9.-]+$",
+            "description": "Stable identifier, e.g. server.interop, client.fallback, ssh-server.downgrade, ssh-client.interop, kat.mlkem768-decaps or load-balancer.tls-policy."
           },
           "title": {
             "type": "string"
@@ -112,7 +112,8 @@
                   "client",
                   "ssh-server",
                   "ssh-client",
-                  "kat"
+                  "kat",
+                  "load-balancer"
                 ]
               },
               "handshake_ok": {
@@ -155,6 +156,23 @@
                 "type": "array",
                 "items": {
                   "type": "string"
+                }
+              },
+              "listeners": {
+                "type": "array",
+                "description": "load-balancer.tls-policy only: the AWS load balancer TLS listeners found in the infrastructure code.",
+                "items": {
+                  "type": "object",
+                  "required": ["path", "line", "kind", "policy", "explicit", "status"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "path": {"type": "string", "description": "Relative to the root of the code under test."},
+                    "line": {"type": "integer", "minimum": 1},
+                    "kind": {"type": "string"},
+                    "policy": {"type": ["string", "null"], "description": "The security policy, or null when it is set by a variable or expression."},
+                    "explicit": {"type": "boolean", "description": "false: no policy is set and the default applies."},
+                    "status": {"enum": ["pq", "classical", "unknown"]}
+                  }
                 }
               },
               "accepted_pq_groups": {
