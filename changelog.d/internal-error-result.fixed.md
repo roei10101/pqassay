@@ -1,0 +1,1 @@
+An unexpected exception inside pqassay no longer ends the run without a result: it is reported as an "internal error" result (exit code 2) with the traceback in the log, and the containers the run started are removed.

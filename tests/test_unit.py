@@ -2804,3 +2804,30 @@ class DocsVersionTest(unittest.TestCase):
             self.assertTrue(tags, doc)
             self.assertEqual(set(tags), {f"v{versions[0]}"}, doc)
         self.assertEqual(pqassay.TOOL_VERSION, versions[0])
+
+
+class InternalErrorTest(unittest.TestCase):
+    """An unexpected exception still produces an error result."""
+
+    def test_a_crash_is_reported_as_an_internal_error(self):
+        import contextlib
+        import io
+        import tempfile
+        from unittest import mock
+
+        def crash():
+            raise RuntimeError("boom")
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(pqassay, "check_docker", crash), \
+                mock.patch.object(pqassay, "remove_live_resources") as cleanup, \
+                contextlib.redirect_stderr(io.StringIO()) as stderr:
+            out = Path(tmp) / "result.json"
+            code = pqassay.main(["--endpoint", "example.com", "--json-out", str(out)])
+            result = json.loads(out.read_text())
+        self.assertEqual(code, 2)
+        self.assertEqual(result["overall"], "error")
+        self.assertTrue(result["error"].startswith("internal error: RuntimeError: boom."),
+                        result["error"])
+        self.assertIn("Traceback", stderr.getvalue())
+        cleanup.assert_called_once_with()
