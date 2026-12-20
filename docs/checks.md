@@ -103,9 +103,30 @@ says how many it took, and a server that cannot reassemble them fails it.
 When the TCP checks pass but a QUIC check fails, the report says that the
 QUIC listener uses other TLS settings. The probe reads the handshake from
 OpenSSL's trace and counts it as completed once the client sent its
-Finished and the server did not close the connection with an error. Not
-covered yet: QUIC clients other than OpenSSL (quic-go, quiche, browsers)
-and the application as a QUIC client. `caddy-broken-curves/pqassay.quic.yml`
+Finished and the server did not close the connection with an error.
+
+Two quic-go HTTP/3 clients (quic-go 0.66 on Go 1.27.5, `reference/quic-go`)
+join the peer matrix for the QUIC port: one with Go's defaults, which offer
+`X25519MLKEM768`, and one with only X25519, P-256 and P-384. They are left
+out in mutual TLS mode, as they cannot present a client certificate. Not
+covered yet: quiche and browser QUIC stacks.
+
+For an application that is a QUIC (HTTP/3) client, set `quic: true` in the
+`client:` section. The application then connects to a quic-go HTTP/3
+server instead of the OpenSSL TCP servers, with the same environment
+(`$PQASSAY_HOST`, `$PQASSAY_PORT` as a UDP port, `$PQASSAY_CA_FILE`), and
+must exit 0 only if the request succeeded:
+
+| Check | Reference server | Passes when |
+| --- | --- | --- |
+| Client: QUIC interoperability | quic-go accepting only `X25519MLKEM768` | the application connects |
+| Client: QUIC server without PQC | quic-go accepting only X25519 and P-256 | the application connects |
+| Client: QUIC default server gets the hybrid group | quic-go with Go's defaults | the connection uses `X25519MLKEM768` |
+
+The quic-go server reports the group of each QUIC connection it accepts.
+`quic: true` cannot be combined with `require-group`, `require-signature`
+or `client-certificate` yet. Examples: `quic-go-client-good` and
+`quic-go-client-broken-curve-preferences`. `caddy-broken-curves/pqassay.quic.yml`
 fails the QUIC checks as it fails the TCP ones.
 
 ### Mutual TLS: client certificates (optional)
@@ -217,8 +238,8 @@ required group passes instead of warning.
 ### Profile: CNSA 2.0 (optional)
 
 `profile: cnsa2` at the top of `pqassay.yml` applies the key establishment
-requirement of NSA's CNSA 2.0 (ML-KEM-1024) to every TLS section (`server:`,
-`client:`, `endpoint:`) in one word:
+and signature requirements of NSA's CNSA 2.0 (ML-KEM-1024, ML-DSA-87) to
+every TLS section (`server:`, `client:`, `endpoint:`) in one word:
 
 ```yaml
 version: 0
@@ -246,14 +267,24 @@ it. A server that follows the client's order fails; nginx needs
 that starts with `TLS_AES_256_GCM_SHA384` (example:
 `nginx-cnsa2-broken-cipher-order`).
 
-The profile checks that CNSA 2.0 clients and servers get ML-KEM-1024 while
-the others keep working (CNSA 2.0 asks web servers to "support and prefer"
-it now and to use it exclusively by 2033). It does not check exclusive use:
-the fallback checks still expect classical clients to connect. ML-DSA-87
-certificates are not part of the profile yet. Examples: `nginx-cnsa2-good`,
-`nginx-cnsa2-broken-cipher-order` and `nginx-good-migration/pqassay.cnsa2.yml`
-(a server without ML-KEM-1024 that follows the client's cipher order, which
-fails both).
+Each TLS role also requires `mldsa87` signatures (section 8 of the same
+draft), as if it set `require-signature: mldsa87`, and gets the policy
+signature check above: a server needs an ML-DSA-87 certificate next to its
+classical one (nginx: a second `ssl_certificate` and `ssl_certificate_key`
+pair), and a client must accept a server whose CA and certificate use
+ML-DSA-87. Any other `require-signature` next to the profile is a
+configuration error. A server whose ML-DSA certificate uses another
+parameter set fails, and the check names the set it found (example:
+`nginx-cnsa2-broken-mldsa65`).
+
+The profile checks that CNSA 2.0 clients and servers get ML-KEM-1024 and
+ML-DSA-87 while the others keep working (CNSA 2.0 asks web servers to
+"support and prefer" it now and to use it exclusively by 2033). It does not
+check exclusive use: the fallback checks still expect classical clients to
+connect. Examples: `nginx-cnsa2-good`, `nginx-cnsa2-broken-cipher-order`,
+`nginx-cnsa2-broken-mldsa65` and `nginx-good-migration/pqassay.cnsa2.yml`
+(a server without ML-KEM-1024 or an ML-DSA-87 certificate that follows the
+client's cipher order, which fails all three).
 
 ### Peer matrix (application as a server)
 
@@ -494,7 +525,8 @@ pqassay has tested against a real server are accepted.
 
 OpenLDAP's `TLSECName` (`olcTLSECName` in `cn=config`) is passed to OpenSSL
 as the group list and takes the tuple syntax, quoted in `slapd.conf`:
-`TLSECName "X25519MLKEM768 / X25519:P-256"`. Without it, OpenSSL 3.5's
+`TLSECName "X25519MLKEM768 / X25519:P-256"` (unquoted, slapd exits at
+start-up). Without it, OpenSSL 3.5's
 defaults offer the hybrid group too. A single curve such as `prime256v1`
 turns it off (example
 `ldap-broken-ecname`), and so does a distribution with OpenSSL 3.0, such as

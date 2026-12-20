@@ -1494,7 +1494,7 @@ class PolicyGroupTest(unittest.TestCase):
             path = Path(d) / "pqassay.yml"
             (Path(d) / "Dockerfile").write_text("FROM scratch\n")
             path.write_text("version: 0\nprofile: cnsa2\nserver:\n  port: 1\nclient:\n"
-                            f"  require-group: {self.REQ}\n")
+                            f"  require-group: {self.REQ}\n  require-signature: mldsa87\n")
             cfg = pqassay.load_config(path)
             self.assertEqual(cfg.profile, "cnsa2")
             # The default is pure ML-KEM-1024; the hybrid is accepted when set.
@@ -1503,15 +1503,23 @@ class PolicyGroupTest(unittest.TestCase):
             self.assertEqual(cfg.server.require_group_source, "profile: cnsa2")
             self.assertEqual(cfg.client.require_group_source, "require-group")
             self.assertEqual(cfg.server.require_cipher_suite, "TLS_AES_256_GCM_SHA384")
+            # ML-DSA-87 signatures (CNSA TLS profile section 8).
+            self.assertEqual(cfg.server.require_signature, "mldsa87")
+            self.assertEqual(cfg.server.require_signature_source, "profile: cnsa2")
+            self.assertEqual(cfg.client.require_signature, "mldsa87")
+            self.assertEqual(cfg.client.require_signature_source, "require-signature")
             path.write_text("version: 0\nprofile: cnsa2\nendpoint:\n  host: example.com\n")
             endpoint = pqassay.load_config(path).endpoint
             self.assertEqual(endpoint.require_group, "MLKEM1024")
+            self.assertEqual(endpoint.require_signature, "mldsa87")
             self.assertEqual(endpoint.require_cipher_suite, "TLS_AES_256_GCM_SHA384")
             path.write_text("version: 0\nserver:\n  port: 1\n")
             self.assertIsNone(pqassay.load_config(path).server.require_cipher_suite)
             for text, message in (
                     ("version: 0\nprofile: cnsa2\nserver:\n  port: 1\n"
                      "  require-group: X25519MLKEM768\n", "requires ML-KEM-1024"),
+                    ("version: 0\nprofile: cnsa2\nserver:\n  port: 1\n"
+                     "  require-signature: mldsa65\n", "requires mldsa87"),
                     ("version: 0\nprofile: cnsa3\nserver:\n  port: 1\n", "must be one of"),
                     ("version: 0\nprofile: cnsa2\nssh-server:\n  port: 1\n",
                      "needs a 'server:'")):
@@ -1867,6 +1875,20 @@ class SignaturePolicyTest(unittest.TestCase):
         self.assertIn("ML-DSA-65 certificate", c.details)
         self.assertEqual(self.server(None, ok=False).status, "fail")
 
+    def test_server_names_an_ml_dsa_certificate_of_another_parameter_set(self):
+        p = ok_probe("X25519MLKEM768")
+        p.signature = "ecdsa_secp256r1_sha256"
+        c = pqassay.check_policy_signature("mldsa87", p, source="profile: cnsa2",
+                                           default_signature="mldsa65")
+        self.assertEqual(c.status, "fail")
+        self.assertIn("requires mldsa87 (profile: cnsa2)", c.details)
+        self.assertIn("A default OpenSSL 3.5 client got mldsa65", c.details)
+        self.assertIn("ML-DSA-87 certificate", c.details)
+        plain = pqassay.check_policy_signature("mldsa87", p,
+                                               default_signature="ecdsa_secp256r1_sha256")
+        self.assertIn("requires mldsa87 (require-signature)", plain.details)
+        self.assertNotIn("another parameter set", plain.details)
+
     def client(self, signature, ok=True):
         p = ok_probe("X25519MLKEM768", role="client", app_exit=0) if ok else \
             failed_probe(role="client", app_exit=1)
@@ -2106,6 +2128,60 @@ Received Frame: Handshake done
         self.assertEqual(c.status, "fail")
         self.assertIn("The client saw: the server closed", c.details)
         self.assertEqual(pqassay.check_quic_fallback(p).status, "fail")
+
+    def test_quic_go_peer_only_with_quic_port(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "Dockerfile").write_text("FROM scratch\n")
+            path = Path(d) / "pqassay.yml"
+            path.write_text("version: 0\nserver:\n  port: 443\n")
+            self.assertNotIn("quic-go", pqassay.required_reference_images(pqassay.load_config(path)))
+            path.write_text("version: 0\nserver:\n  port: 443\n  quic-port: 443\n")
+            self.assertIn("quic-go", pqassay.required_reference_images(pqassay.load_config(path)))
+
+    def test_client_config(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "Dockerfile").write_text("FROM scratch\n")
+            path = Path(d) / "pqassay.yml"
+            path.write_text("version: 0\nclient:\n  quic: true\n")
+            cfg = pqassay.load_config(path)
+            self.assertTrue(cfg.client.quic)
+            self.assertIn("quic-go", pqassay.required_reference_images(cfg))
+            for extra in ("require-group: X25519MLKEM768", "client-certificate: required"):
+                path.write_text(f"version: 0\nclient:\n  quic: true\n  {extra}\n")
+                with self.assertRaises(pqassay.ConfigError):
+                    pqassay.load_config(path)
+            path.write_text("version: 0\nclient:\n  quic: yes\n")
+            with self.assertRaises(pqassay.ConfigError):
+                pqassay.load_config(path)
+
+    def quic_client(self, ok, group, app_exit, hrr=False, errors=()):
+        p = pqassay.Probe(peer="quic-go-server", peer_args=[], role="client", handshake_ok=ok,
+                          group=group, app_exit=app_exit, hello_retry_request=hrr,
+                          errors=list(errors))
+        p.peer_desc = "quic-go HTTP/3 server accepting only X25519MLKEM768"
+        return p
+
+    def test_client_checks(self):
+        c = pqassay.check_quic_client("quic-interop", "X25519MLKEM768",
+                                      self.quic_client(True, "X25519MLKEM768", 0))
+        self.assertEqual((c.id, c.status), ("client.quic-interop", "pass"))
+        c = pqassay.check_quic_client("quic-interop", "X25519MLKEM768", self.quic_client(
+            False, None, 1, errors=["the server saw no completed QUIC handshake"]))
+        self.assertEqual(c.status, "fail")
+        self.assertIn("CurvePreferences", c.details)
+        self.assertIn("The server saw no completed QUIC handshake.", c.details)
+        c = pqassay.check_quic_client("quic-downgrade", None, self.quic_client(True, "X25519", 0))
+        self.assertEqual(c.status, "fail")
+        c = pqassay.check_quic_client("quic-fallback", "X25519:secp256r1",
+                                      self.quic_client(True, "X25519", 0, hrr=True))
+        self.assertEqual(c.summary, "Connected over QUIC with X25519 after a HelloRetryRequest.")
+        # The exit code must agree with the handshake.
+        c = pqassay.check_quic_client("quic-interop", "X25519MLKEM768",
+                                      self.quic_client(False, None, 0))
+        self.assertEqual(c.status, "fail")
+        self.assertIn("exited 0", c.summary)
 
     def test_no_answer(self):
         p = self.parse("Sent TLS Record\n    ClientHello, Length=1426\nSent Datagram\n")

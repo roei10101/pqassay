@@ -8,7 +8,7 @@ Add `pqassay.yml` to your repository:
 ```yaml
 version: 0
 strict: false              # optional; true turns warnings into failures
-# profile: cnsa2           # optional; requires ML-KEM-1024 (docs/checks.md)
+# profile: cnsa2           # optional; requires ML-KEM-1024 and ML-DSA-87 (docs/checks.md)
 server:
   dockerfile: Dockerfile   # builds an image that starts your TLS server
   context: .
@@ -25,6 +25,7 @@ client:                    # optional; the client role
   dockerfile: Dockerfile.client
   context: .
   # client-certificate: required         # optional; mutual TLS (see below)
+  # quic: true             # optional; the application is an HTTP/3 (QUIC) client
 ssh-server:                # optional; the application as an SSH server
   dockerfile: Dockerfile.ssh
   context: .
@@ -239,6 +240,7 @@ on the command line). It knows these key exchange settings:
 - Python: `set_ecdh_curve`, `set_groups`, `maximum_version` below TLS 1.3
 - Perl: `SSL_ecdh_curve`
 - Java: `jdk.tls.namedGroups`
+- OpenLDAP: `TLSECName`, `olcTLSECName`
 - Erlang/Elixir: `supported_groups`
 - PostgreSQL 18+: `ssl_groups`
 - Redis and Valkey: `tls-protocols` without TLSv1.3

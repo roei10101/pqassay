@@ -143,6 +143,12 @@ def policy_group(result: dict, role: str) -> str | None:
     return None
 
 
+def policy_signature(result: dict, role: str) -> str | None:
+    """The require-signature of a TLS role in this run (set in pqassay.yml or
+    by a profile), or None."""
+    return result.get("policy", {}).get(role, {}).get("require_signature")
+
+
 def _safe(value: object) -> str:
     """An observed value (a group, protocol, cipher suite or signature name)
     as plain text: anything but name characters is dropped."""
@@ -175,6 +181,10 @@ def _evidence_rows(entry: dict, result: dict, has_cbom: bool) -> list[dict]:
             if "policy_group" in entry:
                 role = c["id"].split(".", 1)[0]
                 if policy_group(result, role) not in entry["policy_group"]:
+                    continue
+            if "policy_signature" in entry:
+                role = c["id"].split(".", 1)[0]
+                if policy_signature(result, role) not in entry["policy_signature"]:
                     continue
             if "match" in entry and not _value_matches(probe.get(entry["match"]["field"]),
                                                        entry["match"]):
