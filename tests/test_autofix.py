@@ -552,6 +552,23 @@ class ProposeTest(InRepo):
         self.assertIn("got worse: `server.fallback`", report)
         self.assertIn("not verified as a fix; do not apply blindly", report)
 
+    def test_not_verified_when_the_change_stops_the_application(self):
+        def does_not_start(cfg, suffix):
+            raise pqassay.InfraError(
+                "the application container exited during start-up (exit code 1):\n"
+                "FATAL:  unrecognized configuration parameter \"ssl_groups\"\n"
+                "``` not a fence")
+        fixes = autofix.propose(self.cfg, self.result, does_not_start)
+        self.assertEqual(fixes["status"], "not-verified")
+        self.assertEqual(fixes["message"], "the changed application could not be checked: the "
+                         "application container exited during start-up (exit code 1)")
+        self.assertEqual(fixes["error_output"][0],
+                         'FATAL:  unrecognized configuration parameter "ssl_groups"')
+        report = "\n".join(autofix.render(fixes))
+        self.assertIn("(exit code 1).\n\nOutput with the change:\n\n````\nFATAL:", report)
+        self.assertNotIn("TLS library", report)
+        self.assertIn("not verified as a fix; do not apply blindly", report)
+
     def test_flat_list_is_the_second_attempt(self):
         seen = []
 
