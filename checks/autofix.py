@@ -542,6 +542,88 @@ def _envoy(lines: list[str], i: int, path: Path,
         "Removing ecdh_curves also works from Envoy 1.40, whose defaults include it.")
 
 
+ENVOY_UPSTREAM_TLS_RE = re.compile(
+    r'^(?P<ind>\s*)"?@type"?\s*:\s*"?type\.googleapis\.com/envoy\.extensions\.'
+    r'transport_sockets\.tls\.v3\.UpstreamTlsContext"?\s*,?\s*$')
+ENVOY_MAX_VERSION_RE = re.compile(
+    r'^(?P<pre>\s*"?tls_maximum_protocol_version"?\s*:\s*"?)TLSv1_[012](?P<post>"?\s*,?\s*)$')
+EXPLAIN_ENVOY_MAX = ("Envoy: post-quantum key exchange exists only in TLS 1.3. Allow it with "
+                     "tls_maximum_protocol_version: TLSv1_3; TLS 1.2 stays available.")
+
+
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip(" "))
+
+
+def _yaml_children(lines: list[str], parent: int) -> list[int]:
+    """Indexes of the lines nested under lines[parent] (more indented, up to
+    the next line at the parent's indent or less), blank lines excluded."""
+    depth = _indent(lines[parent])
+    out = []
+    for j in range(parent + 1, len(lines)):
+        if not lines[j].strip() or lines[j].lstrip().startswith("#"):
+            continue
+        if _indent(lines[j]) <= depth:
+            break
+        out.append(j)
+    return out
+
+
+def _yaml_key(lines: list[str], indexes: list[int], key: str) -> int | None:
+    """The first of indexes, at the shallowest indent among them, that is key:."""
+    if not indexes:
+        return None
+    depth = min(_indent(lines[j]) for j in indexes)
+    return next((j for j in indexes if _indent(lines[j]) == depth
+                 and re.match(rf"^\s*{re.escape(key)}\s*:\s*$", lines[j])), None)
+
+
+def _envoy_upstream_tls13(lines: list[str], i: int, path: Path,
+                          prefer: str = HYBRID) -> Match | None:
+    """Envoy YAML: an UpstreamTlsContext without tls_maximum_protocol_version
+    gets TLSv1_3 (Envoy's default for upstream connections is TLSv1_2 in
+    1.40); an explicit TLSv1_0..TLSv1_2 maximum anywhere becomes TLSv1_3.
+    JSON configurations are left alone."""
+    if path.suffix.lower() not in (".yaml", ".yml"):
+        return None
+    m = ENVOY_MAX_VERSION_RE.match(lines[i])
+    if m:
+        return i, i, [f"{m.group('pre')}TLSv1_3{m.group('post')}"], EXPLAIN_ENVOY_MAX
+    m = ENVOY_UPSTREAM_TLS_RE.match(lines[i])
+    if not m:
+        return None
+    ind = m.group("ind")
+    # The typed_config's other keys are the lines after @type at its indent.
+    block = []
+    for j in range(i + 1, len(lines)):
+        if not lines[j].strip() or lines[j].lstrip().startswith("#"):
+            continue
+        if _indent(lines[j]) < len(ind):
+            break
+        block.append(j)
+    if any("tls_maximum_protocol_version" in lines[j] for j in block):
+        return None  # set already (an old value is the line template's job)
+    siblings = [j for j in block if _indent(lines[j]) == len(ind)]
+    common = _yaml_key(lines, siblings, "common_tls_context")
+    step = "  "
+    if common is None:
+        return i, i, [lines[i], f"{ind}common_tls_context:", f"{ind}{step}tls_params:",
+                      f"{ind}{step * 2}tls_maximum_protocol_version: TLSv1_3"], \
+            EXPLAIN_ENVOY_MAX + " Upstream connections default to TLSv1_2."
+    children = _yaml_children(lines, common)
+    params = _yaml_key(lines, children, "tls_params")
+    if params is None:
+        child = (" " * _indent(lines[children[0]])) if children else ind + step
+        return common, common, [lines[common], f"{child}tls_params:",
+                                f"{child}{step}tls_maximum_protocol_version: TLSv1_3"], \
+            EXPLAIN_ENVOY_MAX + " Upstream connections default to TLSv1_2."
+    grandchildren = _yaml_children(lines, params)
+    child = (" " * _indent(lines[grandchildren[0]]) if grandchildren
+             else " " * _indent(lines[params]) + step)
+    return params, params, [lines[params], f"{child}tls_maximum_protocol_version: TLSv1_3"], \
+        EXPLAIN_ENVOY_MAX + " Upstream connections default to TLSv1_2."
+
+
 def _go_curve_preferences(lines: list[str], i: int, path: Path,
                           prefer: str = HYBRID) -> Match | None:
     if path.suffix != ".go":
@@ -761,6 +843,7 @@ TLS_TEMPLATES: dict[str, Template] = {
     "redis-tls-protocols": _redis_tls_protocols,
     "caddy-curves": _caddy,
     "envoy-ecdh-curves": _envoy,
+    "envoy-upstream-tls13": _envoy_upstream_tls13,
     "go-curve-preferences": _go_curve_preferences,
     "go-mod-tlsmlkem": _go_mod_tlsmlkem,
 

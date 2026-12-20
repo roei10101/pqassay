@@ -25,6 +25,7 @@ client:                    # optional; the client role
   dockerfile: Dockerfile.client
   context: .
   # client-certificate: required         # optional; mutual TLS (see below)
+  # quic: true             # optional; the application is an HTTP/3 (QUIC) client
 ssh-server:                # optional; the application as an SSH server
   dockerfile: Dockerfile.ssh
   context: .
@@ -232,7 +233,8 @@ on the command line). It knows these key exchange settings:
 - HAProxy: `ssl-default-bind-curves`, `curves` on a `bind` line
 - `openssl.cnf`: `Groups =`
 - Caddy: `curves`
-- Envoy: `ecdh_curves`
+- Envoy: `ecdh_curves`, and a TLS 1.3 maximum for upstream connections in YAML
+  (`tls_maximum_protocol_version`)
 - Traefik: `curvePreferences`
 - Go: `CurvePreferences`, `MaxVersion` below TLS 1.3, a `go.mod` go line older than 1.24, `tlsmlkem=0`
 - Node: `ecdhCurve`
