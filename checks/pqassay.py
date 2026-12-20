@@ -5408,7 +5408,14 @@ def suggest_fixes(args: argparse.Namespace, cfg: Config, result: dict, run_tag: 
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["init"]:
+        import init_config  # imported here: it imports this module
+        return init_config.main(argv[1:])
+    ap = argparse.ArgumentParser(
+        description=__doc__.splitlines()[0],
+        epilog="'pqassay.py init' writes a first pqassay.yml from the repository's "
+               "Dockerfiles (see 'pqassay.py init --help').")
     ap.add_argument("--config", default="pqassay.yml", type=Path,
                     help="path to pqassay.yml (default: ./pqassay.yml)")
     ap.add_argument("--endpoint", default=None, metavar="HOST[:PORT]",

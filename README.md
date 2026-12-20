@@ -19,6 +19,8 @@ one, a fix that it has already tested land in the pull request.
 > Everything this page claims is backed by an example in [`examples/`](examples) that the
 > self-test runs on every change; anything not listed under
 > [What is tested](docs/checks.md#what-is-tested) has not been tested.
+> Items marked *(unreleased)* are on `main` and not yet in a tagged
+> release.
 
 **Contents:**
 [Why](#why) ·
@@ -162,7 +164,8 @@ the two rows read from source only (Zig, Node.js `ssh2`).
 
 1. Make sure your server builds with Docker and starts on its own
    ([quick start for nginx](docs/quickstart.md)).
-2. Add `pqassay.yml`:
+2. Add `pqassay.yml` (or let `checks/pqassay.py init` *(unreleased)* write
+   one from your Dockerfiles):
 
    ```yaml
    version: 0
