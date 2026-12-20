@@ -233,7 +233,8 @@ on the command line). It knows these key exchange settings:
 - HAProxy: `ssl-default-bind-curves`, `curves` on a `bind` line
 - `openssl.cnf`: `Groups =`
 - Caddy: `curves`
-- Envoy: `ecdh_curves`
+- Envoy: `ecdh_curves`, and a TLS 1.3 maximum for upstream connections in YAML
+  (`tls_maximum_protocol_version`)
 - Traefik: `curvePreferences`
 - Go: `CurvePreferences`, `MaxVersion` below TLS 1.3
 - Node: `ecdhCurve`
