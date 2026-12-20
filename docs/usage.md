@@ -303,7 +303,9 @@ reviewer can apply it with one click. pqassay never commits anything.
   2.4.2 becomes the current Deno image of the same flavour; Node.js before
   22 (bundled OpenSSL 3.0) becomes Node 24 LTS; Debian `redis` images
   before 8 (bookworm, OpenSSL 3.0) become Redis 8 (trixie, OpenSSL 3.5);
-  RabbitMQ 4.1 to 4.3 (Erlang/OTP 27) becomes the 4.4 line (OTP 29).
+  RabbitMQ 4.1 to 4.3 (Erlang/OTP 27) becomes the 4.4 line (OTP 29);
+  `ubuntu` 20.04, 22.04 and 24.04 (OpenSSL 3.0 or older, OpenSSH without
+  ML-KEM) become 26.04 (OpenSSL 3.5, OpenSSH 10.2).
   RabbitMQ 3.x is left alone, as moving to 4.x needs feature flags enabled
   first.
 - Library pins in pip requirements files are upgraded the same way:
