@@ -284,6 +284,30 @@ def _nginx_ssl_protocols(lines: list[str], i: int, path: Path,
         "it out. Add TLSv1.3; the versions already listed keep working for older clients.")
 
 
+# Redis / Valkey (redis.conf): tls-protocols lists the enabled versions,
+# space-separated, quoted when there are several.
+REDIS_PROTOCOLS_RE = re.compile(
+    r'^(?P<pre>\s*tls-protocols\s+)(?P<q>"?)(?P<v>[^"#]*?)(?P=q)(?P<post>\s*(?:#.*)?)$')
+
+
+def _redis_tls_protocols(lines: list[str], i: int, path: Path,
+                         prefer: str = HYBRID) -> Match | None:
+    """Redis/Valkey tls-protocols without TLSv1.3 -> add it, keep the rest."""
+    if path.suffix.lower() != ".conf" or path.name == "nginx.conf":
+        return None
+    m = REDIS_PROTOCOLS_RE.match(lines[i])
+    if not m:
+        return None
+    protocols = m.group("v").split()
+    if not protocols or "TLSv1.3" in protocols or any(
+            not re.fullmatch(r"TLSv1(?:\.[0-2])?", p) for p in protocols):
+        return None
+    return i, i, [f'{m.group("pre")}"{" ".join(protocols + ["TLSv1.3"])}"{m.group("post")}'], (
+        "Redis/Valkey: post-quantum key exchange exists only in TLS 1.3, and tls-protocols "
+        "leaves it out. Add TLSv1.3; the versions already listed keep working for older "
+        "clients.")
+
+
 # Hybrid key exchange needs TLS 1.3: a TLS 1.2 maximum turns it off for every
 # client, whatever the group list says.
 OPENSSL_MAX_PROTO_RE = re.compile(
@@ -737,6 +761,7 @@ TLS_TEMPLATES: dict[str, Template] = {
     "perl-ssl-ecdh-curve": PERL_ECDH_CURVE,
     "openssl-max-proto-version": _openssl_max_proto_version,
     "nginx-ssl-protocols": _nginx_ssl_protocols,
+    "redis-tls-protocols": _redis_tls_protocols,
     "caddy-curves": _caddy,
     "envoy-ecdh-curves": _envoy,
     "envoy-upstream-tls13": _envoy_upstream_tls13,
