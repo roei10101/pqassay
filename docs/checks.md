@@ -103,9 +103,13 @@ says how many it took, and a server that cannot reassemble them fails it.
 When the TCP checks pass but a QUIC check fails, the report says that the
 QUIC listener uses other TLS settings. The probe reads the handshake from
 OpenSSL's trace and counts it as completed once the client sent its
-Finished and the server did not close the connection with an error. Not
-covered yet: QUIC clients other than OpenSSL (quic-go, quiche, browsers)
-and the application as a QUIC client. `caddy-broken-curves/pqassay.quic.yml`
+Finished and the server did not close the connection with an error.
+
+Two quic-go HTTP/3 clients (quic-go 0.66 on Go 1.27.5, `reference/quic-go`)
+join the peer matrix for the QUIC port: one with Go's defaults, which offer
+`X25519MLKEM768`, and one with only X25519, P-256 and P-384. They are left
+out in mutual TLS mode, as they cannot present a client certificate. Not
+covered yet: quiche and browser QUIC stacks. `caddy-broken-curves/pqassay.quic.yml`
 fails the QUIC checks as it fails the TCP ones.
 
 ### Mutual TLS: client certificates (optional)

@@ -108,6 +108,8 @@ REFERENCE_IMAGES = {
     "java21": ReferenceImage("java", "java21"),
     "boringssl": ReferenceImage("boringssl"),
     "openssl-4.1": ReferenceImage("openssl-4.1"),
+    # QUIC (HTTP/3): quic-go, used only when pqassay.yml sets quic-port.
+    "quic-go": ReferenceImage("quic-go"),
     # SSH: OpenSSH clients (and, for the SSH client role, servers).
     "openssh-10": ReferenceImage("openssh-10"),
     "openssh-9.6": ReferenceImage("openssh-9.6"),
@@ -1302,6 +1304,20 @@ MTLS_MOUNT = "/pqassay-client"
 # ML-DSA-65 one for the check that the server accepts post-quantum clients.
 MTLS_IDENTITIES = {"classical": ("ec", "-pkeyopt", "ec_paramgen_curve:P-256"),
                    "mldsa": ("mldsa65",)}
+# QUIC peer matrix (server role, with quic-port): HTTP/3 clients other
+# than OpenSSL. Judged by check_peer like the TCP peers.
+QUIC_PEER_PROFILES = [
+    PeerProfile(
+        id="quic-go-default", image="quic-go", expects="hybrid",
+        label="quic-go HTTP/3 client, default settings",
+        why="quic-go is the most used Go QUIC library (Caddy, many Go HTTP/3 clients); it "
+            "uses crypto/tls and so offers X25519MLKEM768 by default since Go 1.24."),
+    PeerProfile(
+        id="quic-go-classical", image="quic-go", expects="classical",
+        label="quic-go HTTP/3 client without PQC (X25519, P-256, P-384)",
+        args=("-groups", "X25519:secp256r1:secp384r1"),
+        why="An HTTP/3 client that has not migrated must still connect over QUIC."),
+]
 # Peer matrix images that can present a client certificate.
 MTLS_PEER_IMAGES = ("go-tls", "openssl-4.1")
 # In TLS 1.3 the client's handshake ends before the server has checked the
@@ -3868,6 +3884,10 @@ def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
         # Over QUIC: hybrid only, the default offer, and classical only.
         quic = [run_quic_probe(network, ref_image, host, role.quic_port, args)
                 for args in (["-groups", HYBRID_GROUP], [], ["-groups", "X25519:P-256"])]
+        # quic-go cannot present a client certificate: none in mTLS mode.
+        quic_profiles = [] if mtls else QUIC_PEER_PROFILES
+        quic_peers = [run_peer_probe(network, prof, host, role.quic_port)
+                      for prof in quic_profiles]
     chain = run_chain_probe(network, ref_image, host, port, starttls)
     log(f"server role: OpenSSL probes finished in {time.monotonic() - started:.1f}s")
     # Invalid hybrid shares only mean something for a server that accepts
@@ -3897,6 +3917,8 @@ def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
         checks += [check_quic_interop(quic[0], interop.handshake_ok),
                    check_quic_downgrade(quic[1], _is_hybrid(downgrade.group)),
                    check_quic_fallback(quic[2])]
+        checks += [check_peer(prof, probe, role.require_group)
+                   for prof, probe in zip(quic_profiles, quic_peers)]
     if share_check is not None:
         checks.append(check_hybrid_share_validation(*share_check, strict))
     if session is not None:
@@ -4424,6 +4446,9 @@ def required_reference_images(cfg: Config) -> list[str]:
     profiles = server_peer_profiles(cfg.server or cfg.endpoint) + \
         (CLIENT_PEER_PROFILES if cfg.client is not None else [])
     names += sorted({prof.image for prof in profiles})
+    server = cfg.server or cfg.endpoint
+    if server is not None and server.quic_port:
+        names += sorted({prof.image for prof in QUIC_PEER_PROFILES})
     if cfg.ssh_server is not None or cfg.ssh_client is not None:
         names += list(SSH_PEER_NAMES)
     return names
