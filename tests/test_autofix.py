@@ -339,6 +339,26 @@ class TemplateTest(unittest.TestCase):
                            ("app.py", "TLSECName prime256v1\n")):
             self.assertEqual(self.changes(name, line), [], (name, line))
 
+    def test_postgres_ssl_groups_default(self):
+        conf = "listen_addresses = '*'\nssl = on\nssl_cert_file = 'c.pem'\n"
+        [c] = self.changes("postgresql.conf", conf)
+        self.assertEqual((c.template, c.start_line, c.new),
+                         ("postgres-ssl-groups-default", 2,
+                          ["ssl = on", "ssl_groups = 'X25519MLKEM768 / X25519:prime256v1'"]))
+        self.assertEqual(c.alternative, ["ssl = on", "ssl_groups = 'X25519MLKEM768:X25519:prime256v1'"])
+        # Any file name, if it has a setting only postgresql.conf has.
+        [c] = self.changes("pg.conf", "ssl = 'true'\nssl_key_file = 'k.pem'\n")
+        self.assertEqual(c.template, "postgres-ssl-groups-default")
+        for name, text in (
+                ("postgresql.conf", conf + "ssl_groups = 'X25519MLKEM768'\n"),  # set already
+                ("postgresql.conf", conf + "ssl_ecdh_curve = 'prime256v1'\n"),  # PostgreSQL 17
+                ("postgresql.conf", "ssl = off\n"),
+                ("dovecot.conf", "ssl = yes\nssl_cert = </etc/c.pem\n"),
+                ("postgresql.yml", "ssl = on\n")):
+            with self.subTest(name=name, text=text):
+                self.assertEqual([c.template for c in self.changes(name, text)
+                                  if c.template == "postgres-ssl-groups-default"], [])
+
     def test_apache_ssl_protocol(self):
         # mod_ssl: "+x" adds, "-x" removes, a bare "x" replaces the set, so
         # "+TLSv1.3" goes last, where it always applies.
