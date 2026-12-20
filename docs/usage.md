@@ -230,7 +230,8 @@ on the command line). It knows these key exchange settings:
 <!-- One line per stack, in this order, so that new fix templates do not
      edit the same lines. -->
 - nginx: `ssl_ecdh_curve`, `ssl_conf_command Groups`, `ssl_protocols` without TLSv1.3,
-  and `proxy_ssl_conf_command Groups` for the proxied application
+  and `proxy_ssl_conf_command Groups` and `proxy_ssl_protocols` for the proxied
+  application
 - Apache: `SSLOpenSSLConfCmd Curves|Groups`, `SSLProtocol` without TLSv1.3
 - HAProxy: `ssl-default-bind-curves`, `curves` on a `bind` line, and
   `ssl-default-server-curves` or `curves` on a `server` line for its backends

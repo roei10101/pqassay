@@ -17,6 +17,7 @@
     "haproxy-broken-curves": "verified",
     "haproxy-proxy-broken-upstream-curves": "verified",
     "proxy-broken-upstream-groups": "verified",
+    "proxy-broken-upstream-tls12": "verified",
     "caddy-broken-curves": "verified",
     "envoy-broken-ecdh-curves": "verified",
     "envoy-proxy-broken-default-upstream": "verified",
@@ -918,6 +919,16 @@
         "template": "nginx-proxy-ssl-conf-command",
         "new": [
           "            proxy_ssl_conf_command Groups \"X25519MLKEM768 / X25519:P-256\";"
+        ]
+      }
+    ],
+    "proxy-broken-upstream-tls12": [
+      {
+        "path": "examples/proxy-broken-upstream-tls12/nginx.conf",
+        "line": 32,
+        "template": "nginx-ssl-protocols",
+        "new": [
+          "            proxy_ssl_protocols TLSv1.2 TLSv1.3;"
         ]
       }
     ],

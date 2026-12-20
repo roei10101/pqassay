@@ -300,12 +300,13 @@ PERL_ECDH_CURVE = _openssl_value_line(re.compile(
 
 
 NGINX_PROTOCOLS_RE = re.compile(
-    r"^(?P<pre>\s*ssl_protocols\s+)(?P<v>[^;]*?)(?P<post>\s*;.*)$")
+    r"^(?P<pre>\s*(?P<proxy>proxy_)?ssl_protocols\s+)(?P<v>[^;]*?)(?P<post>\s*;.*)$")
 
 
 def _nginx_ssl_protocols(lines: list[str], i: int, path: Path,
                          prefer: str = HYBRID) -> Match | None:
-    """nginx ssl_protocols without TLSv1.3 -> add it, keep the rest."""
+    """nginx ssl_protocols (clients) or proxy_ssl_protocols (the proxied
+    application) without TLSv1.3 -> add it, keep the rest."""
     m = NGINX_PROTOCOLS_RE.match(lines[i])
     if not m:
         return None
@@ -313,7 +314,14 @@ def _nginx_ssl_protocols(lines: list[str], i: int, path: Path,
     if not protocols or "TLSv1.3" in protocols or any(
             not re.fullmatch(r"SSLv[23]|TLSv1(?:\.[0-3])?", p) for p in protocols):
         return None  # already there, or a variable/unknown token: leave it
-    return i, i, [f"{m.group('pre')}{' '.join(protocols + ['TLSv1.3'])}{m.group('post')}"], (
+    new = f"{m.group('pre')}{' '.join(protocols + ['TLSv1.3'])}{m.group('post')}"
+    if m.group("proxy"):
+        return i, i, [new], (
+            "nginx: post-quantum key exchange exists only in TLS 1.3, and "
+            "proxy_ssl_protocols leaves it out of the connections to the proxied "
+            "application. Add TLSv1.3; the versions already listed keep working for older "
+            "backend servers.")
+    return i, i, [new], (
         "nginx: post-quantum key exchange exists only in TLS 1.3, and ssl_protocols leaves "
         "it out. Add TLSv1.3; the versions already listed keep working for older clients.")
 
