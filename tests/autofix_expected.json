@@ -633,7 +633,7 @@
     "java-jsch-client-broken-java21": [
       {
         "path": "examples/java-jsch-client-broken-java21/Dockerfile",
-        "line": 13,
+        "line": 29,
         "template": "image-temurin-25",
         "new": [
           "FROM ${PQASSAY_BASE_REGISTRY}/eclipse-temurin:25-jre@sha256:<new digest>"
@@ -847,6 +847,16 @@
         "template": "openssl-source-group-list",
         "new": [
           "#define TLS_GROUPS \"X25519MLKEM768 / X25519:P-256\""
+        ]
+      }
+    ],
+    "caddy-broken-curves/pqassay.quic.yml": [
+      {
+        "path": "examples/caddy-broken-curves/Caddyfile",
+        "line": 12,
+        "template": "caddy-curves",
+        "new": [
+          "\t\tcurves x25519mlkem768 x25519 secp256r1 secp384r1"
         ]
       }
     ],
