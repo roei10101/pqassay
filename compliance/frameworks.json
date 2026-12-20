@@ -228,12 +228,14 @@
       "citation": "CNSA 2.0 algorithm table (p. 3); CNSA TLS profile section 8",
       "requirement": "Digital signatures use ML-DSA-87 (FIPS 204, category 5).",
       "evidence": [
+        {"type": "check", "checks": ["server.policy-signature", "client.policy-signature"], "policy_signature": ["mldsa87"], "strength": "direct",
+         "note": "The policy requires mldsa87 (require-signature, or profile: cnsa2). Server role: a client that offers ML-DSA-87 first gets an ML-DSA-87 handshake signature. Client role: the application connects to a server whose CA and certificate use ML-DSA-87."},
         {"type": "observation", "checks": ["server.downgrade"], "field": "signature", "values": ["mldsa87"], "strength": "partial",
          "note": "The server signed the handshake with ML-DSA-87 for a default OpenSSL 3.5 client. The certificates above the leaf are not judged by this observation."},
         {"type": "context", "checks": ["server.certificate-chain"],
          "note": "The certificate chain the server sends to a client without ML-DSA, with the key and signature algorithm of each certificate. A server with both an ML-DSA and a classical certificate shows its classical chain here."}
       ],
-      "how_to_test": "Serve an ML-DSA-87 certificate; pqassay observes the handshake signature in the server role. Client certificates are not checked."
+      "how_to_test": "Set profile: cnsa2 (or require-signature: mldsa87) and serve an ML-DSA-87 certificate next to the classical one. Without a policy, pqassay only observes which signature a default OpenSSL 3.5 client gets."
     },
     {
       "id": "cnsa2.no-psk-ke",

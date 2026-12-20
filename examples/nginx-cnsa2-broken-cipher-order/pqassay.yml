@@ -1,8 +1,9 @@
 # pqassay configuration (format version 0).
 # Paths are relative to the directory of this file.
 # profile: cnsa2 requires ML-KEM-1024 (by default the pure MLKEM1024 group
-# of NSA's CNSA 2.0 TLS profile) and TLS_AES_256_GCM_SHA384, and adds the
-# checks server.policy-group and server.cipher-suite.
+# of NSA's CNSA 2.0 TLS profile), TLS_AES_256_GCM_SHA384 and ML-DSA-87
+# signatures, and adds the checks server.policy-group, server.cipher-suite
+# and server.policy-signature.
 version: 0
 profile: cnsa2
 server:
