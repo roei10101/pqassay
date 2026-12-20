@@ -80,6 +80,7 @@
             "type": {"const": "check"},
             "checks": {"$ref": "#/$defs/checks"},
             "policy_group": {"type": "array", "items": {"type": "string"}, "description": "Only when the role's require-group is one of these."},
+            "policy_signature": {"type": "array", "items": {"type": "string"}, "description": "Only when the role's require-signature is one of these."},
             "match": {
               "type": "object", "required": ["field"], "additionalProperties": false,
               "properties": {"field": {"type": "string"}, "values": {"type": "array"}, "regex": {"type": "string"}},
