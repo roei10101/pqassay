@@ -9,15 +9,21 @@
     "openresty-broken-ecdh-curve": "verified",
     "nginx-broken-tls12-only": "verified",
     "redis-broken-tls12": "verified",
+    "rabbitmq-broken-4.1": "verified",
     "redis-broken-7.4": "verified",
     "openssl-cnf-broken-groups": "verified",
     "php-apache-broken-curves": "verified",
     "php-apache-broken-tls12": "verified",
     "haproxy-broken-curves": "verified",
     "haproxy-proxy-broken-upstream-curves": "verified",
+    "proxy-broken-upstream-groups": "verified",
+    "proxy-broken-upstream-tls12": "verified",
     "caddy-broken-curves": "verified",
     "envoy-broken-ecdh-curves": "verified",
+    "envoy-proxy-broken-default-upstream": "verified",
     "go-net-http-broken-curve-preferences": "verified",
+    "go-net-http-broken-godebug-env": "verified",
+    "go-net-http-broken-gomod-1.23": "verified",
     "go-net-http-broken-max-tls12": "verified",
     "traefik-broken-curve-preferences": "verified",
     "java-https-broken-named-groups": "verified",
@@ -389,6 +395,29 @@
         ]
       }
     ],
+    "go-net-http-broken-gomod-1.23": [
+      {
+        "path": "examples/go-net-http-broken-gomod-1.23/go.mod",
+        "line": 6,
+        "template": "go-mod-tlsmlkem",
+        "new": [
+          "go 1.23",
+          "",
+          "// X25519MLKEM768 in crypto/tls defaults (on by default from go 1.24).",
+          "godebug tlsmlkem=1"
+        ]
+      }
+    ],
+    "go-net-http-broken-godebug-env": [
+      {
+        "path": "examples/go-net-http-broken-godebug-env/Dockerfile",
+        "line": 12,
+        "template": "dockerfile-godebug-tlsmlkem",
+        "new": [
+          "ENV GODEBUG=tlsmlkem=1"
+        ]
+      }
+    ],
     "go-net-http-broken-max-tls12": [
       {
         "path": "examples/go-net-http-broken-max-tls12/main.go",
@@ -524,6 +553,16 @@
         "template": "erlang-supported-groups",
         "new": [
           "[supported_groups: [:x25519mlkem768, :x25519, :secp256r1, :secp384r1]]"
+        ]
+      }
+    ],
+    "rabbitmq-broken-4.1": [
+      {
+        "path": "examples/rabbitmq-broken-4.1/Dockerfile",
+        "line": 8,
+        "template": "image-rabbitmq-4.4",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/rabbitmq:4.4@sha256:<new digest>"
         ]
       }
     ],
@@ -873,6 +912,36 @@
         ]
       }
     ],
+    "proxy-broken-upstream-groups": [
+      {
+        "path": "examples/proxy-broken-upstream-groups/nginx.conf",
+        "line": 33,
+        "template": "nginx-proxy-ssl-conf-command",
+        "new": [
+          "            proxy_ssl_conf_command Groups \"X25519MLKEM768 / X25519:P-256\";"
+        ]
+      }
+    ],
+    "proxy-broken-upstream-tls12": [
+      {
+        "path": "examples/proxy-broken-upstream-tls12/nginx.conf",
+        "line": 32,
+        "template": "nginx-ssl-protocols",
+        "new": [
+          "            proxy_ssl_protocols TLSv1.2 TLSv1.3;"
+        ]
+      }
+    ],
+    "proxy-weak-upstream-classical/pqassay.strict.yml": [
+      {
+        "path": "examples/proxy-weak-upstream-classical/nginx.conf",
+        "line": 33,
+        "template": "nginx-proxy-ssl-conf-command",
+        "new": [
+          "            proxy_ssl_conf_command Groups \"X25519MLKEM768 / X25519:P-256\";"
+        ]
+      }
+    ],
     "haproxy-proxy-broken-upstream-curves": [
       {
         "path": "examples/haproxy-proxy-broken-upstream-curves/haproxy.cfg",
@@ -880,6 +949,19 @@
         "template": "haproxy-curves",
         "new": [
           "    ssl-default-server-curves X25519MLKEM768/X25519:P-256"
+        ]
+      }
+    ],
+    "envoy-proxy-broken-default-upstream": [
+      {
+        "path": "examples/envoy-proxy-broken-default-upstream/envoy.yaml",
+        "line": 58,
+        "template": "envoy-upstream-tls13",
+        "new": [
+          "        \"@type\": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext",
+          "        common_tls_context:",
+          "          tls_params:",
+          "            tls_maximum_protocol_version: TLSv1_3"
         ]
       }
     ],
