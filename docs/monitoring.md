@@ -63,6 +63,7 @@ endpoint:
   port: 443
   require-group: SecP384r1MLKEM1024 # optional policy group
   require-signature: mldsa65         # optional ML-DSA signature policy
+  quic-port: 443                      # optional; also check HTTP/3 (QUIC) on UDP
   max-handshake-bytes: 14000        # optional performance budget
   max-handshake-ms: 300             # optional; includes the network path
 ```
