@@ -207,6 +207,8 @@ def _is_comment(line: str) -> bool:
     stripped = line.lstrip()
     if re.match(r"#\s*define\s", stripped):
         return False  # C preprocessor, not a shell or config comment
+    if stripped.startswith("//go:debug "):
+        return False  # a Go build directive, not a comment
     return stripped.startswith(COMMENT_PREFIXES)
 
 
@@ -241,6 +243,15 @@ NGINX = _openssl_value_line(re.compile(
 NGINX_CONF_COMMAND = _openssl_value_line(re.compile(
     r'^(?P<pre>\s*ssl_conf_command\s+(?:Groups|Curves)\s+)(?P<q>"?)(?P<v>[^";\s][^";]*?)'
     r'(?P=q)(?P<post>\s*;.*)$'), "nginx: " + EXPLAIN_OPENSSL, quote_always=True)
+# The groups nginx offers the application it proxies to (proxy_pass https://).
+NGINX_PROXY_CONF_COMMAND = _openssl_value_line(re.compile(
+    r'^(?P<pre>\s*proxy_ssl_conf_command\s+(?:Groups|Curves)\s+)(?P<q>"?)(?P<v>[^";\s][^";]*?)'
+    r'(?P=q)(?P<post>\s*;.*)$'),
+    "nginx (connections to the proxied application): "
+    + EXPLAIN_OPENSSL.replace("for clients without", "for backend servers without"),
+    quote_always=True)
+
+
 # postgresql.conf (PostgreSQL 18+): ssl_groups = '<OpenSSL group list>'.
 # String values with spaces need single quotes there.
 _POSTGRES_SSL_GROUPS = _openssl_value_line(re.compile(
@@ -255,6 +266,29 @@ def _postgres_ssl_groups(lines: list[str], i: int, path: Path,
     return _POSTGRES_SSL_GROUPS(lines, i, path, prefer, flat)
 
 
+# OpenLDAP: TLSECName (slapd.conf) and olcTLSECName (cn=config LDIF) hand
+# their value to OpenSSL as the group list. slapd.conf splits arguments on
+# spaces, so a value with spaces needs double quotes; an LDIF value runs to
+# the end of the line ("olcTLSECName::" is base64 and left alone).
+EXPLAIN_OPENLDAP = ("OpenLDAP: " + EXPLAIN_OPENSSL + " Removing it also works: OpenSSL 3.5's "
+                    "defaults include the hybrid group.")
+_SLAPD_TLS_ECNAME = _openssl_value_line(re.compile(
+    r'^(?P<pre>\s*TLSECName\s+)(?P<q>"?)(?P<v>[^"#\s][^"#]*?)(?P=q)(?P<post>\s*)$'),
+    EXPLAIN_OPENLDAP, quote_always=True)
+_LDIF_TLS_ECNAME = _openssl_value_line(re.compile(
+    r"^(?P<pre>olcTLSECName:[ \t]*)(?P<q>)(?P<v>[^:\s].*?)(?P<post>\s*)$"), EXPLAIN_OPENLDAP)
+
+
+def _openldap_tls_ecname(lines: list[str], i: int, path: Path,
+                         prefer: str = HYBRID, flat: bool = False) -> Match | None:
+    suffix = path.suffix.lower()
+    if suffix == ".conf" and path.name != "nginx.conf":
+        return _SLAPD_TLS_ECNAME(lines, i, path, prefer, flat)
+    if suffix == ".ldif":
+        return _LDIF_TLS_ECNAME(lines, i, path, prefer, flat)
+    return None
+
+
 # Perl IO::Socket::SSL: SSL_ecdh_curve takes one curve name or, with a ":",
 # an OpenSSL group list (SSL_CTX_set1_groups_list). The fixed value always
 # has a ":", so it takes the list path.
@@ -266,12 +300,13 @@ PERL_ECDH_CURVE = _openssl_value_line(re.compile(
 
 
 NGINX_PROTOCOLS_RE = re.compile(
-    r"^(?P<pre>\s*ssl_protocols\s+)(?P<v>[^;]*?)(?P<post>\s*;.*)$")
+    r"^(?P<pre>\s*(?P<proxy>proxy_)?ssl_protocols\s+)(?P<v>[^;]*?)(?P<post>\s*;.*)$")
 
 
 def _nginx_ssl_protocols(lines: list[str], i: int, path: Path,
                          prefer: str = HYBRID) -> Match | None:
-    """nginx ssl_protocols without TLSv1.3 -> add it, keep the rest."""
+    """nginx ssl_protocols (clients) or proxy_ssl_protocols (the proxied
+    application) without TLSv1.3 -> add it, keep the rest."""
     m = NGINX_PROTOCOLS_RE.match(lines[i])
     if not m:
         return None
@@ -279,7 +314,14 @@ def _nginx_ssl_protocols(lines: list[str], i: int, path: Path,
     if not protocols or "TLSv1.3" in protocols or any(
             not re.fullmatch(r"SSLv[23]|TLSv1(?:\.[0-3])?", p) for p in protocols):
         return None  # already there, or a variable/unknown token: leave it
-    return i, i, [f"{m.group('pre')}{' '.join(protocols + ['TLSv1.3'])}{m.group('post')}"], (
+    new = f"{m.group('pre')}{' '.join(protocols + ['TLSv1.3'])}{m.group('post')}"
+    if m.group("proxy"):
+        return i, i, [new], (
+            "nginx: post-quantum key exchange exists only in TLS 1.3, and "
+            "proxy_ssl_protocols leaves it out of the connections to the proxied "
+            "application. Add TLSv1.3; the versions already listed keep working for older "
+            "backend servers.")
+    return i, i, [new], (
         "nginx: post-quantum key exchange exists only in TLS 1.3, and ssl_protocols leaves "
         "it out. Add TLSv1.3; the versions already listed keep working for older clients.")
 
@@ -517,6 +559,88 @@ def _envoy(lines: list[str], i: int, path: Path,
         "Removing ecdh_curves also works from Envoy 1.40, whose defaults include it.")
 
 
+ENVOY_UPSTREAM_TLS_RE = re.compile(
+    r'^(?P<ind>\s*)"?@type"?\s*:\s*"?type\.googleapis\.com/envoy\.extensions\.'
+    r'transport_sockets\.tls\.v3\.UpstreamTlsContext"?\s*,?\s*$')
+ENVOY_MAX_VERSION_RE = re.compile(
+    r'^(?P<pre>\s*"?tls_maximum_protocol_version"?\s*:\s*"?)TLSv1_[012](?P<post>"?\s*,?\s*)$')
+EXPLAIN_ENVOY_MAX = ("Envoy: post-quantum key exchange exists only in TLS 1.3. Allow it with "
+                     "tls_maximum_protocol_version: TLSv1_3; TLS 1.2 stays available.")
+
+
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip(" "))
+
+
+def _yaml_children(lines: list[str], parent: int) -> list[int]:
+    """Indexes of the lines nested under lines[parent] (more indented, up to
+    the next line at the parent's indent or less), blank lines excluded."""
+    depth = _indent(lines[parent])
+    out = []
+    for j in range(parent + 1, len(lines)):
+        if not lines[j].strip() or lines[j].lstrip().startswith("#"):
+            continue
+        if _indent(lines[j]) <= depth:
+            break
+        out.append(j)
+    return out
+
+
+def _yaml_key(lines: list[str], indexes: list[int], key: str) -> int | None:
+    """The first of indexes, at the shallowest indent among them, that is key:."""
+    if not indexes:
+        return None
+    depth = min(_indent(lines[j]) for j in indexes)
+    return next((j for j in indexes if _indent(lines[j]) == depth
+                 and re.match(rf"^\s*{re.escape(key)}\s*:\s*$", lines[j])), None)
+
+
+def _envoy_upstream_tls13(lines: list[str], i: int, path: Path,
+                          prefer: str = HYBRID) -> Match | None:
+    """Envoy YAML: an UpstreamTlsContext without tls_maximum_protocol_version
+    gets TLSv1_3 (Envoy's default for upstream connections is TLSv1_2 in
+    1.40); an explicit TLSv1_0..TLSv1_2 maximum anywhere becomes TLSv1_3.
+    JSON configurations are left alone."""
+    if path.suffix.lower() not in (".yaml", ".yml"):
+        return None
+    m = ENVOY_MAX_VERSION_RE.match(lines[i])
+    if m:
+        return i, i, [f"{m.group('pre')}TLSv1_3{m.group('post')}"], EXPLAIN_ENVOY_MAX
+    m = ENVOY_UPSTREAM_TLS_RE.match(lines[i])
+    if not m:
+        return None
+    ind = m.group("ind")
+    # The typed_config's other keys are the lines after @type at its indent.
+    block = []
+    for j in range(i + 1, len(lines)):
+        if not lines[j].strip() or lines[j].lstrip().startswith("#"):
+            continue
+        if _indent(lines[j]) < len(ind):
+            break
+        block.append(j)
+    if any("tls_maximum_protocol_version" in lines[j] for j in block):
+        return None  # set already (an old value is the line template's job)
+    siblings = [j for j in block if _indent(lines[j]) == len(ind)]
+    common = _yaml_key(lines, siblings, "common_tls_context")
+    step = "  "
+    if common is None:
+        return i, i, [lines[i], f"{ind}common_tls_context:", f"{ind}{step}tls_params:",
+                      f"{ind}{step * 2}tls_maximum_protocol_version: TLSv1_3"], \
+            EXPLAIN_ENVOY_MAX + " Upstream connections default to TLSv1_2."
+    children = _yaml_children(lines, common)
+    params = _yaml_key(lines, children, "tls_params")
+    if params is None:
+        child = (" " * _indent(lines[children[0]])) if children else ind + step
+        return common, common, [lines[common], f"{child}tls_params:",
+                                f"{child}{step}tls_maximum_protocol_version: TLSv1_3"], \
+            EXPLAIN_ENVOY_MAX + " Upstream connections default to TLSv1_2."
+    grandchildren = _yaml_children(lines, params)
+    child = (" " * _indent(lines[grandchildren[0]]) if grandchildren
+             else " " * _indent(lines[params]) + step)
+    return params, params, [lines[params], f"{child}tls_maximum_protocol_version: TLSv1_3"], \
+        EXPLAIN_ENVOY_MAX + " Upstream connections default to TLSv1_2."
+
+
 def _go_curve_preferences(lines: list[str], i: int, path: Path,
                           prefer: str = HYBRID) -> Match | None:
     if path.suffix != ".go":
@@ -536,6 +660,79 @@ def _go_curve_preferences(lines: list[str], i: int, path: Path,
     return i, i, [f"{m.group('pre')}{body}{m.group('post')}"], (
         "Go crypto/tls: add tls.X25519MLKEM768 first (Go 1.24+). Leaving CurvePreferences "
         "unset also works: Go's defaults include it.")
+
+
+# Go takes its default GODEBUG settings from the main module's go line, not
+# from the toolchain: tlsmlkem (X25519MLKEM768 in the default curves)
+# defaults to 1 only for go 1.24 and later. https://go.dev/doc/godebug
+GO_TLSMLKEM_SINCE = (1, 24)
+GO_LINE_RE = re.compile(r"^go\s+(?P<major>\d+)\.(?P<minor>\d+)(?:\.\d+|rc\d+)?\s*(?://.*)?$")
+GODEBUG_OFF_RE = re.compile(
+    r"^(?P<pre>\s*(?:godebug\s+|//go:debug\s+)?(?:\S+=\S+\s*,\s*)*)tlsmlkem=0(?P<post>\b.*)$")
+EXPLAIN_GO_MOD = (
+    "Go crypto/tls: this module's go line is older than 1.24, so Go keeps tlsmlkem=0 and "
+    "leaves X25519MLKEM768 out of the default curves even when built by a newer toolchain. "
+    "The godebug line turns it on for this module only. Raising the go line to 1.24 or later "
+    "also works, but changes every other GODEBUG default too.")
+EXPLAIN_GO_DEBUG = (
+    "Go crypto/tls: tlsmlkem=0 removes X25519MLKEM768 from the default curves (Go 1.24+). "
+    "Set it to 1, or delete the setting.")
+
+
+def _go_mod_tlsmlkem(lines: list[str], i: int, path: Path,
+                     prefer: str = HYBRID) -> Match | None:
+    """go.mod: a go line older than 1.24 with no tlsmlkem setting -> add
+    "godebug tlsmlkem=1"; an explicit tlsmlkem=0 (go.mod godebug or a
+    //go:debug directive in a .go file) -> tlsmlkem=1."""
+    if path.name != "go.mod" and path.suffix != ".go":
+        return None
+    line = lines[i]
+    off = GODEBUG_OFF_RE.match(line)
+    if off and (path.name == "go.mod" or line.lstrip().startswith("//go:debug")):
+        if path.name == "go.mod" and not _in_godebug(lines, i):
+            return None
+        return i, i, [f"{off.group('pre')}tlsmlkem=1{off.group('post')}"], EXPLAIN_GO_DEBUG
+    if path.name != "go.mod":
+        return None
+    m = GO_LINE_RE.match(line.strip())
+    if not m or (int(m.group("major")), int(m.group("minor"))) >= GO_TLSMLKEM_SINCE:
+        return None
+    if any("tlsmlkem" in other.split("//", 1)[0] for other in lines):
+        return None  # an explicit setting wins over the go line; see above
+    return i, i, [line, "", "// X25519MLKEM768 in crypto/tls defaults (on by default from go 1.24).",
+                  "godebug tlsmlkem=1"], EXPLAIN_GO_MOD
+
+
+DOCKERFILE_GODEBUG_RE = re.compile(
+    r"""^(?P<pre>\s*ENV\s+(?:\S+=\S+\s+)*GODEBUG(?:=|\s+)["']?(?:[\w.-]+=[\w.-]+,)*)"""
+    r"tlsmlkem=0(?P<post>(?:,[\w.-]+=[\w.-]+)*[\"']?(?:\s.*)?)$", re.IGNORECASE)
+
+
+def _dockerfile_godebug(lines: list[str], i: int, path: Path,
+                        prefer: str = HYBRID) -> Match | None:
+    """Dockerfile ENV GODEBUG=...tlsmlkem=0... -> tlsmlkem=1."""
+    if path.name != "Dockerfile" and not path.name.endswith(".Dockerfile"):
+        return None
+    m = DOCKERFILE_GODEBUG_RE.match(lines[i])
+    if not m:
+        return None
+    return i, i, [f"{m.group('pre')}tlsmlkem=1{m.group('post')}"], (
+        "Go crypto/tls: GODEBUG=tlsmlkem=0 removes X25519MLKEM768 from the default curves at "
+        "run time (Go 1.24+). Set it to 1, or drop the setting. If it was added for a "
+        "middlebox that drops large ClientHellos, fix or test that path first.")
+
+
+def _in_godebug(lines: list[str], i: int) -> bool:
+    """Whether go.mod line i is a godebug directive or inside a godebug block."""
+    if re.match(r"^\s*godebug\s+\S", lines[i]):
+        return True
+    for j in range(i - 1, -1, -1):
+        stripped = lines[j].strip()
+        if stripped.startswith(")"):
+            return False
+        if re.match(r"^godebug\s*\($", stripped):
+            return True
+    return False
 
 
 GO_MAX_VERSION_RE = re.compile(
@@ -669,6 +866,7 @@ def _ssh_kex(lines: list[str], i: int, path: Path,
 TLS_TEMPLATES: dict[str, Template] = {
     "nginx-ssl-ecdh-curve": NGINX,
     "nginx-ssl-conf-command": NGINX_CONF_COMMAND,
+    "nginx-proxy-ssl-conf-command": NGINX_PROXY_CONF_COMMAND,
     "apache-sslopensslconfcmd": _apache,
     "apache-sslprotocol": _apache_ssl_protocol,
     "haproxy-curves": _haproxy,
@@ -682,20 +880,26 @@ TLS_TEMPLATES: dict[str, Template] = {
     "redis-tls-protocols": _redis_tls_protocols,
     "caddy-curves": _caddy,
     "envoy-ecdh-curves": _envoy,
+    "envoy-upstream-tls13": _envoy_upstream_tls13,
     "go-curve-preferences": _go_curve_preferences,
+    "go-mod-tlsmlkem": _go_mod_tlsmlkem,
+    "dockerfile-godebug-tlsmlkem": _dockerfile_godebug,
     "go-max-version": _go_max_version,
     "traefik-curve-preferences": _traefik,
     "java-named-groups": _java_named_groups,
     "erlang-supported-groups": _erlang_supported_groups,
     "postgres-ssl-groups": _postgres_ssl_groups,
+    "openldap-tls-ecname": _openldap_tls_ecname,
 }
 SSH_TEMPLATES: dict[str, Template] = {"openssh-kexalgorithms": _ssh_kex}
 # Templates that write an OpenSSL group list, which can put a policy group
 # first (see fix_openssl_groups).
 OPENSSL_LIST_TEMPLATES = {"nginx-ssl-ecdh-curve", "nginx-ssl-conf-command",
+                          "nginx-proxy-ssl-conf-command",
                           "apache-sslopensslconfcmd", "haproxy-curves", "openssl-cnf-groups",
                           "openssl-source-group-list", "python-set-ecdh-curve",
-                          "postgres-ssl-groups", "perl-ssl-ecdh-curve"}
+                          "postgres-ssl-groups", "perl-ssl-ecdh-curve",
+                          "openldap-tls-ecname"}
 
 
 # --------------------------------------------------------------------------
@@ -713,7 +917,7 @@ def _source_files(root: Path, extra: Callable[[Path], bool] = lambda path: False
             continue
         if (path.suffix.lower() not in pqassay.HINT_FILE_SUFFIXES | {".config", ".hrl",
                                                                      ".caddyfile"}
-                and path.name not in pqassay.HINT_FILE_NAMES and not extra(path)):
+                and path.name not in pqassay.HINT_FILE_NAMES | {"go.mod"} and not extra(path)):
             continue
         try:
             if path.stat().st_size > 512 * 1024:

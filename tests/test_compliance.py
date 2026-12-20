@@ -210,6 +210,20 @@ class EvaluateTest(unittest.TestCase):
         failed = with_check(signed, "server.downgrade", probe={"handshake_ok": False})
         self.assertEqual(evaluate(failed)["cnsa2.mldsa87"]["status"], compliance.NOT_SHOWN)
 
+    def test_policy_signature_check_evidences_mldsa87(self):
+        def run(status, required="mldsa87"):
+            result = copy.deepcopy(CNSA_RESULT)
+            result.setdefault("policy", {}).setdefault("server", {})["require_signature"] = required
+            result["checks"].append({
+                "id": "server.policy-signature", "title": f"Server: Policy signature {required}",
+                "status": status, "summary": "s", "details": "",
+                "probe": {"handshake_ok": True, "signature": required}})
+            return evaluate(result)["cnsa2.mldsa87"]["status"]
+        self.assertEqual(run("pass"), compliance.EVIDENCED)
+        self.assertEqual(run("fail"), compliance.FAILED)
+        # A policy for another parameter set says nothing about ML-DSA-87.
+        self.assertEqual(run("pass", "mldsa65"), compliance.NOT_SHOWN)
+
     def test_mldsa65_is_not_cnsa(self):
         reqs = evaluate(with_check(CNSA_RESULT, "server.downgrade",
                                    probe={"signature": "mldsa65"}))

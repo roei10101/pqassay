@@ -109,7 +109,41 @@ Two quic-go HTTP/3 clients (quic-go 0.66 on Go 1.27.5, `reference/quic-go`)
 join the peer matrix for the QUIC port: one with Go's defaults, which offer
 `X25519MLKEM768`, and one with only X25519, P-256 and P-384. They are left
 out in mutual TLS mode, as they cannot present a client certificate. Not
-covered yet: quiche and browser QUIC stacks. `caddy-broken-curves/pqassay.quic.yml`
+covered yet: quiche and browser QUIC stacks.
+
+For an application that is a QUIC (HTTP/3) client, set `quic: true` in the
+`client:` section. The application then connects to a quic-go HTTP/3
+server instead of the OpenSSL TCP servers, with the same environment
+(`$PQASSAY_HOST`, `$PQASSAY_PORT` as a UDP port, `$PQASSAY_CA_FILE`), and
+must exit 0 only if the request succeeded:
+
+| Check | Reference server | Passes when |
+| --- | --- | --- |
+| Client: QUIC interoperability | quic-go accepting only `X25519MLKEM768` | the application connects |
+| Client: QUIC server without PQC | quic-go accepting only X25519 and P-256 | the application connects |
+| Client: QUIC default server gets the hybrid group | quic-go with Go's defaults | the connection uses `X25519MLKEM768` |
+
+The quic-go server reports the group of each QUIC connection it accepts.
+`quic: true` cannot be combined with `require-group`, `require-signature`
+or `client-certificate` yet. Examples: `quic-go-client-good` and
+`quic-go-client-broken-curve-preferences`.
+
+### gRPC (optional)
+
+A gRPC server needs no setting: gRPC checks ALPN only after the TLS
+handshake, so the TCP probes work as for any TLS server (examples
+`python-grpc-good` and `python-grpc-broken-1.82`). A gRPC client cannot
+talk to the OpenSSL test servers, which speak HTTP/1.0, so for one set
+`grpc: true` in the `client:` section. The application then calls a
+grpc-go server (`reference/grpc-go`, grpc-go 1.86 on Go 1.27.5) at
+`$PQASSAY_HOST:$PQASSAY_PORT`, trusting `$PQASSAY_CA_FILE`; every method of
+every service returns an empty message, so any unary call works. The
+three checks are those of `quic: true`, with grpc-go servers:
+`client.grpc-interop` (hybrid only), `client.grpc-fallback` (X25519 and
+P-256 only) and `client.grpc-downgrade` (Go's defaults; must get
+`X25519MLKEM768`). The server prints the group of every TLS handshake it
+completes. `python-grpc-client-broken-1.82` fails interop and downgrade:
+grpcio 1.82 and older offer only P-256. `caddy-broken-curves/pqassay.quic.yml`
 fails the QUIC checks as it fails the TCP ones.
 
 ### Mutual TLS: client certificates (optional)
@@ -221,8 +255,8 @@ required group passes instead of warning.
 ### Profile: CNSA 2.0 (optional)
 
 `profile: cnsa2` at the top of `pqassay.yml` applies the key establishment
-requirement of NSA's CNSA 2.0 (ML-KEM-1024) to every TLS section (`server:`,
-`client:`, `endpoint:`) in one word:
+and signature requirements of NSA's CNSA 2.0 (ML-KEM-1024, ML-DSA-87) to
+every TLS section (`server:`, `client:`, `endpoint:`) in one word:
 
 ```yaml
 version: 0
@@ -250,14 +284,24 @@ it. A server that follows the client's order fails; nginx needs
 that starts with `TLS_AES_256_GCM_SHA384` (example:
 `nginx-cnsa2-broken-cipher-order`).
 
-The profile checks that CNSA 2.0 clients and servers get ML-KEM-1024 while
-the others keep working (CNSA 2.0 asks web servers to "support and prefer"
-it now and to use it exclusively by 2033). It does not check exclusive use:
-the fallback checks still expect classical clients to connect. ML-DSA-87
-certificates are not part of the profile yet. Examples: `nginx-cnsa2-good`,
-`nginx-cnsa2-broken-cipher-order` and `nginx-good-migration/pqassay.cnsa2.yml`
-(a server without ML-KEM-1024 that follows the client's cipher order, which
-fails both).
+Each TLS role also requires `mldsa87` signatures (section 8 of the same
+draft), as if it set `require-signature: mldsa87`, and gets the policy
+signature check above: a server needs an ML-DSA-87 certificate next to its
+classical one (nginx: a second `ssl_certificate` and `ssl_certificate_key`
+pair), and a client must accept a server whose CA and certificate use
+ML-DSA-87. Any other `require-signature` next to the profile is a
+configuration error. A server whose ML-DSA certificate uses another
+parameter set fails, and the check names the set it found (example:
+`nginx-cnsa2-broken-mldsa65`).
+
+The profile checks that CNSA 2.0 clients and servers get ML-KEM-1024 and
+ML-DSA-87 while the others keep working (CNSA 2.0 asks web servers to
+"support and prefer" it now and to use it exclusively by 2033). It does not
+check exclusive use: the fallback checks still expect classical clients to
+connect. Examples: `nginx-cnsa2-good`, `nginx-cnsa2-broken-cipher-order`,
+`nginx-cnsa2-broken-mldsa65` and `nginx-good-migration/pqassay.cnsa2.yml`
+(a server without ML-KEM-1024 or an ML-DSA-87 certificate that follows the
+client's cipher order, which fails all three).
 
 ### Peer matrix (application as a server)
 
@@ -498,7 +542,8 @@ pqassay has tested against a real server are accepted.
 
 OpenLDAP's `TLSECName` (`olcTLSECName` in `cn=config`) is passed to OpenSSL
 as the group list and takes the tuple syntax, quoted in `slapd.conf`:
-`TLSECName "X25519MLKEM768 / X25519:P-256"`. Without it, OpenSSL 3.5's
+`TLSECName "X25519MLKEM768 / X25519:P-256"` (unquoted, slapd exits at
+start-up). Without it, OpenSSL 3.5's
 defaults offer the hybrid group too. A single curve such as `prime256v1`
 turns it off (example
 `ldap-broken-ecname`), and so does a distribution with OpenSSL 3.0, such as
