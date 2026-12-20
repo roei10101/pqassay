@@ -1,0 +1,7 @@
+# pqassay configuration (format version 0).
+version: 0
+server:
+  dockerfile: Dockerfile
+  port: 5671
+  # RabbitMQ boots the Erlang VM and its database before it listens.
+  startup-timeout: 90
