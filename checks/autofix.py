@@ -1315,6 +1315,10 @@ FLAT_NOTE = (" Written as one plain list: the version with group tuples did not 
              "checks, and some TLS libraries, such as BoringSSL, do not accept tuples.")
 
 
+# Lines of output kept from a changed application that could not be checked.
+ERROR_OUTPUT_LINES = 15
+
+
 def _try(cfg: "pqassay.Config", result: dict, changes: list[Change], run_checks: RunChecks,
          time_left: Callable[[], float | None], estimated_run_s: float) -> dict:
     """Verify one set of changes."""
@@ -1338,11 +1342,19 @@ def _try(cfg: "pqassay.Config", result: dict, changes: list[Change], run_checks:
         try:
             after = run_checks(_relocate(cfg, root), "fix")
         except (pqassay.ConfigError, pqassay.InfraError) as exc:
-            first = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
-            return {**entry, "status": "not-verified",
-                    "message": f"the changed application could not be checked: {first[:300]}",
-                    "verification": {"overall": "error", "checks": [],
-                                     "seconds": round(time.monotonic() - started)}}
+            text = str(exc).strip()
+            first, _, rest = text.partition("\n")
+            first = first.rstrip(":").strip() or type(exc).__name__
+            failed = {**entry, "status": "not-verified",
+                      "message": f"the changed application could not be checked: {first[:300]}",
+                      "verification": {"overall": "error", "checks": [],
+                                       "seconds": round(time.monotonic() - started)}}
+            # The rest is usually the application's own start-up output (a
+            # setting it rejects, for example): it says why the change failed.
+            details = [line for line in rest.splitlines() if line.strip()]
+            if details:
+                failed["error_output"] = details[-ERROR_OUTPUT_LINES:]
+            return failed
     verified, outcome = judge(result, after)
     return {**entry, "status": "verified" if verified else "not-verified",
             "verification": {"overall": after.get("overall"), "checks": outcome,
@@ -1396,14 +1408,24 @@ def render(fixes: dict | None) -> list[str]:
         worse = [c["id"] for c in fixes.get("verification", {}).get("checks", [])
                  if c["before"] == "pass" and c["after"] not in ("pass", None)]
         why = fixes.get("message") or "with it, the checks still did not pass"
-        details = []
-        if still:
-            details.append("still failing: " + ", ".join(f"`{_id_md(i)}`" for i in still[:8]))
-        if worse:
-            details.append("got worse: " + ", ".join(f"`{_id_md(i)}`" for i in worse[:8]))
-        out.append(f"pqassay tried a configuration change, but {why}" + (f" ({'; '.join(details)})" if details else "") + ". The "
-                   "cause is probably outside the configuration, for example a TLS library "
-                   "without post-quantum support.")
+        if fixes.get("verification", {}).get("overall") == "error":
+            # The change itself broke the application, so the output it
+            # left says more than a guess about the TLS library.
+            out.append(f"pqassay tried a configuration change, but {why}.")
+            if fixes.get("error_output"):
+                out += ["", "Output with the change:", "",
+                        *pqassay.code_block(fixes["error_output"])]
+        else:
+            details = []
+            if still:
+                details.append("still failing: "
+                               + ", ".join(f"`{_id_md(i)}`" for i in still[:8]))
+            if worse:
+                details.append("got worse: " + ", ".join(f"`{_id_md(i)}`" for i in worse[:8]))
+            out.append(f"pqassay tried a configuration change, but {why}"
+                       + (f" ({'; '.join(details)})" if details else "") + ". The cause is "
+                       "probably outside the configuration, for example a TLS library "
+                       "without post-quantum support.")
     if status in ("skipped", "not-verified") and fixes.get("patch"):
         out += ["", "<details><summary>The change pqassay tried (not verified as a fix; do "
                 "not apply blindly)</summary>", ""]

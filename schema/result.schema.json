@@ -368,6 +368,13 @@
         "message": {
           "type": "string"
         },
+        "error_output": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "With status not-verified, when the changed application could not be checked: the last lines of the error, usually the application's own start-up output."
+        },
         "attempt": {
           "type": "integer",
           "minimum": 1,
