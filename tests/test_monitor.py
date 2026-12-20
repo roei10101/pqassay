@@ -57,6 +57,12 @@ class EndpointConfigTest(unittest.TestCase):
         self.assertIn("did you mean 'mldsa65'",
                       error("version: 0\nendpoint:\n  host: a\n  require-signature: ML-DSA-65\n"))
 
+    def test_quic_port(self):
+        cfg = load("version: 0\nendpoint:\n  host: example.com\n  quic-port: 443\n")
+        self.assertEqual(cfg.endpoint.quic_port, 443)
+        self.assertIn("'endpoint.quic-port' must be a UDP port",
+                      error("version: 0\nendpoint:\n  host: a\n  quic-port: 70000\n"))
+
     def test_errors(self):
         self.assertIn("'endpoint.host' is required", error("version: 0\nendpoint:\n  port: 1\n"))
         self.assertIn("host name or IPv4", error("version: 0\nendpoint:\n  host: a b\n"))
