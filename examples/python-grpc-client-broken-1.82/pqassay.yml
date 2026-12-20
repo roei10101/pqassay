@@ -1,0 +1,9 @@
+# pqassay configuration (format version 0).
+# Paths are relative to the directory of this file.
+# grpc: true: the application is a gRPC client. It calls a gRPC server at
+# $PQASSAY_HOST:$PQASSAY_PORT and trusts $PQASSAY_CA_FILE.
+version: 0
+client:
+  dockerfile: Dockerfile
+  context: .
+  grpc: true
