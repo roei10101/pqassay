@@ -242,6 +242,7 @@ on the command line). It knows these key exchange settings:
 - Java: `jdk.tls.namedGroups`
 - Erlang/Elixir: `supported_groups`
 - PostgreSQL 18+: `ssl_groups`
+- Redis and Valkey: `tls-protocols` without TLSv1.3
 - C: OpenSSL group lists (`#define ...GROUPS`, `SSL_CTX_set1_groups_list`), a
   TLS 1.2 maximum (`SSL_CTX_set_max_proto_version`)
 - OpenSSH: `KexAlgorithms`, `-o KexAlgorithms=`

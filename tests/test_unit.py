@@ -838,8 +838,9 @@ class CompareBaseTest(unittest.TestCase):
         footer = pqassay.render_markdown(self.result(interop="pass"))
         self.assertIn("the chain the server sends to a client without ML-DSA is checked",
                       footer)
-        self.assertIn("ML-DSA certificate chains and client certificates are not validated",
-                      footer)
+        self.assertIn("ML-DSA certificate chains are not validated", footer)
+        self.assertIn("Client certificates are tested only with `client-certificate: "
+                      "required`", footer)
         self.assertNotIn("not certificate chains", footer)
 
     def test_base_error_disables_comparison(self):
