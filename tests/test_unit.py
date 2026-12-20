@@ -1493,7 +1493,7 @@ class PolicyGroupTest(unittest.TestCase):
             path = Path(d) / "pqassay.yml"
             (Path(d) / "Dockerfile").write_text("FROM scratch\n")
             path.write_text("version: 0\nprofile: cnsa2\nserver:\n  port: 1\nclient:\n"
-                            f"  require-group: {self.REQ}\n")
+                            f"  require-group: {self.REQ}\n  require-signature: mldsa87\n")
             cfg = pqassay.load_config(path)
             self.assertEqual(cfg.profile, "cnsa2")
             # The default is pure ML-KEM-1024; the hybrid is accepted when set.
@@ -1502,15 +1502,23 @@ class PolicyGroupTest(unittest.TestCase):
             self.assertEqual(cfg.server.require_group_source, "profile: cnsa2")
             self.assertEqual(cfg.client.require_group_source, "require-group")
             self.assertEqual(cfg.server.require_cipher_suite, "TLS_AES_256_GCM_SHA384")
+            # ML-DSA-87 signatures (CNSA TLS profile section 8).
+            self.assertEqual(cfg.server.require_signature, "mldsa87")
+            self.assertEqual(cfg.server.require_signature_source, "profile: cnsa2")
+            self.assertEqual(cfg.client.require_signature, "mldsa87")
+            self.assertEqual(cfg.client.require_signature_source, "require-signature")
             path.write_text("version: 0\nprofile: cnsa2\nendpoint:\n  host: example.com\n")
             endpoint = pqassay.load_config(path).endpoint
             self.assertEqual(endpoint.require_group, "MLKEM1024")
+            self.assertEqual(endpoint.require_signature, "mldsa87")
             self.assertEqual(endpoint.require_cipher_suite, "TLS_AES_256_GCM_SHA384")
             path.write_text("version: 0\nserver:\n  port: 1\n")
             self.assertIsNone(pqassay.load_config(path).server.require_cipher_suite)
             for text, message in (
                     ("version: 0\nprofile: cnsa2\nserver:\n  port: 1\n"
                      "  require-group: X25519MLKEM768\n", "requires ML-KEM-1024"),
+                    ("version: 0\nprofile: cnsa2\nserver:\n  port: 1\n"
+                     "  require-signature: mldsa65\n", "requires mldsa87"),
                     ("version: 0\nprofile: cnsa3\nserver:\n  port: 1\n", "must be one of"),
                     ("version: 0\nprofile: cnsa2\nssh-server:\n  port: 1\n",
                      "needs a 'server:'")):
@@ -1865,6 +1873,20 @@ class SignaturePolicyTest(unittest.TestCase):
                                     "ecdsa_secp256r1_sha256.")
         self.assertIn("ML-DSA-65 certificate", c.details)
         self.assertEqual(self.server(None, ok=False).status, "fail")
+
+    def test_server_names_an_ml_dsa_certificate_of_another_parameter_set(self):
+        p = ok_probe("X25519MLKEM768")
+        p.signature = "ecdsa_secp256r1_sha256"
+        c = pqassay.check_policy_signature("mldsa87", p, source="profile: cnsa2",
+                                           default_signature="mldsa65")
+        self.assertEqual(c.status, "fail")
+        self.assertIn("requires mldsa87 (profile: cnsa2)", c.details)
+        self.assertIn("A default OpenSSL 3.5 client got mldsa65", c.details)
+        self.assertIn("ML-DSA-87 certificate", c.details)
+        plain = pqassay.check_policy_signature("mldsa87", p,
+                                               default_signature="ecdsa_secp256r1_sha256")
+        self.assertIn("requires mldsa87 (require-signature)", plain.details)
+        self.assertNotIn("another parameter set", plain.details)
 
     def client(self, signature, ok=True):
         p = ok_probe("X25519MLKEM768", role="client", app_exit=0) if ok else \
