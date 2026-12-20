@@ -109,6 +109,15 @@ MISMATCH_DETAIL_CHARS = 2000
 MISMATCH_APP_LINES = 10
 
 
+# Lines of pqassay's stderr shown when it wrote no result.
+NO_RESULT_LINES = 40
+
+
+def tail_lines(text, n):
+    """The last n lines of text."""
+    return (text or "").rstrip("\n").splitlines()[-n:]
+
+
 def mismatch_details(result, want):
     """What pqassay said about each check whose status differs from the
     expected one, with the probe's errors, the application's exit code and
@@ -135,6 +144,18 @@ def mismatch_details(result, want):
                      f"{want.get(check['id'], 'absent')}:")
         lines += [f"       {line}" for line in text.splitlines()]
     return lines
+
+
+def duplicate_check_ids(result):
+    """Check ids that appear more than once in a result. Every check id must
+    be unique: the comparison with tests/expected.json keys on it, so a
+    check that runs twice would otherwise go unnoticed."""
+    seen, duplicates = set(), []
+    for check in result.get("checks", []):
+        if check["id"] in seen and check["id"] not in duplicates:
+            duplicates.append(check["id"])
+        seen.add(check["id"])
+    return duplicates
 
 
 def config_sections(config):
@@ -253,6 +274,14 @@ def main(argv=None):
                  *(["--upstream-app-image", upstream_tag(config)]
                    if config in upstreams else [])],
                 capture_output=True, text=True)
+            if not out.is_file():
+                # pqassay ended without writing its result (a crash or a
+                # kill): report this example and keep running the others.
+                say("\n".join([
+                    f"FAIL {name} ({time.monotonic() - run_started:.0f}s): exit={proc.returncode}, "
+                    "no result file written",
+                    *(f"     {line}" for line in tail_lines(proc.stderr, NO_RESULT_LINES))]))
+                return False
             result = json.loads(out.read_text())
             got = {c["id"]: c["status"] for c in result["checks"]}
             want = expected[name]
@@ -261,6 +290,8 @@ def main(argv=None):
                 json.loads(cbom_out.read_text()))]
             schema_errors += [f"SARIF {e}" for e in sarif_check.validate(
                 json.loads(sarif_out.read_text()))]
+            schema_errors += [f"check id {check_id} appears more than once"
+                              for check_id in duplicate_check_ids(result)]
             ok = proc.returncode == want["exit"] and got == want["checks"] and not schema_errors
             fix_note = ""
             if name in fix_expected:

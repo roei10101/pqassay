@@ -79,11 +79,32 @@ class ShardTest(unittest.TestCase):
         self.assertIn("line 29", text)
         self.assertNotIn("line 19\n", text)
 
+    def test_duplicate_check_ids_are_reported_once_each(self):
+        result = {"checks": [{"id": "server.interop"}, {"id": "server.policy-signature"},
+                             {"id": "server.policy-signature"}, {"id": "server.interop"},
+                             {"id": "server.policy-signature"}]}
+        self.assertEqual(run_examples.duplicate_check_ids(result),
+                         ["server.policy-signature", "server.interop"])
+        self.assertEqual(run_examples.duplicate_check_ids({"checks": [{"id": "a"}]}), [])
+
     def test_parse_shard(self):
         self.assertEqual(run_examples.parse_shard("2/4"), (2, 4))
         for bad in ("0/4", "5/4", "x", "1/0", "1"):
             with self.assertRaises(ValueError, msg=bad):
                 run_examples.parse_shard(bad)
+
+
+class NoResultTest(unittest.TestCase):
+    def test_tail_lines(self):
+        text = "".join(f"line {i}\n" for i in range(100))
+        self.assertEqual(run_examples.tail_lines(text, 2), ["line 98", "line 99"])
+        self.assertEqual(run_examples.tail_lines("", 5), [])
+        self.assertEqual(run_examples.tail_lines(None, 5), [])
+
+    def test_a_missing_result_is_reported_not_raised(self):
+        source = (Path(run_examples.__file__)).read_text()
+        reading = source.index("result = json.loads(out.read_text())")
+        self.assertIn("if not out.is_file():", source[reading - 800:reading])
 
 
 if __name__ == "__main__":

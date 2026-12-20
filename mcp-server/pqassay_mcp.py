@@ -6,7 +6,9 @@ Tools:
 - pqassay_check: build the application of a pqassay.yml in the workspace and
   run the full check matrix against it (the same sandbox and peers as the
   GitHub Action). Returns the result, each failed or warned check with what
-  happened and what to change, and the configuration lines to look at.
+  happened and what to change, and the configuration lines to look at. When
+  checks fail, pqassay also tries a configuration fix and returns it as a
+  patch only if every check passed with it applied (a verified fix).
 - pqassay_explain: what one check from the last run tested and found.
 - pqassay_check_endpoint: the TLS server checks against a live endpoint
   (monitor mode).
@@ -33,6 +35,9 @@ DOCS = "https://github.com/roei10101/pqassay/blob/main/docs/checks.md"
 # A full run takes 2 to 6 minutes; the first one also pulls the peer images.
 DEFAULT_TIMEOUT_MINUTES = 15
 MAX_TEXT = 3000
+# A verified fix changes at most a few lines (autofix.MAX_CHANGES); a patch
+# larger than this is left in the report instead of the tool result.
+MAX_PATCH = 20000
 
 
 class ToolError(Exception):
@@ -60,7 +65,8 @@ class Workspace:
         if not 1 <= timeout_minutes <= 60:
             raise ToolError("timeout_minutes must be between 1 and 60")
         json_out, md_out = self.out_dir / "result.json", self.out_dir / "report.md"
-        for f in (json_out, md_out):
+        patch_out = self.out_dir / "fix.patch"
+        for f in (json_out, md_out, patch_out):
             f.unlink(missing_ok=True)
         cmd = [self.python, str(PQASSAY), *target_args,
                "--timeout-minutes", f"{timeout_minutes:g}",
@@ -72,12 +78,18 @@ class Workspace:
             raise ToolError(f"pqassay did not produce a result (exit {proc.returncode}):\n{tail}")
         result = json.loads(json_out.read_text(encoding="utf-8"))
         result["_report_path"] = str(md_out)
+        fix = result.get("fixes") or {}
+        if fix.get("status") == "verified" and fix.get("patch"):
+            # A file the agent can hand to `git apply` as it is.
+            patch_out.write_text(fix["patch"], encoding="utf-8")
+            result["_patch_path"] = str(patch_out)
         self.last = result
         return summarize(result)
 
-    def check(self, config: str, timeout_minutes: float) -> dict:
+    def check(self, config: str, timeout_minutes: float, suggest_fixes: bool = True) -> dict:
         path = self.config_path(config)
-        return self.run(["--config", str(path.relative_to(self.root))], timeout_minutes)
+        return self.run(["--config", str(path.relative_to(self.root)),
+                         *(["--suggest-fixes"] if suggest_fixes else [])], timeout_minutes)
 
     def check_endpoint(self, endpoint: str, timeout_minutes: float) -> dict:
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]*(:\d{1,5})?", endpoint):
@@ -128,7 +140,29 @@ def summarize(result: dict) -> dict:
         out["error"] = _clip(result.get("error", "unknown error"))
     if result.get("endpoint"):
         out["endpoint"] = result["endpoint"]
+    if result.get("fixes"):
+        out["fix"] = summarize_fix(result["fixes"], result.get("_patch_path"))
     out["next_step"] = next_step(out)
+    return out
+
+
+def summarize_fix(fixes: dict, patch_path: str | None) -> dict:
+    """The fix pqassay proposed (autofix.py). Only a verified fix carries a
+    patch: one that made every check pass when pqassay applied it, rebuilt
+    the application and ran all checks again."""
+    out = {"status": fixes.get("status")}
+    if fixes.get("message"):
+        out["message"] = _clip(fixes["message"])
+    if fixes.get("status") != "verified":
+        return out
+    out["changes"] = [{"path": c["path"], "lines": f"{c['start_line']}-{c['end_line']}",
+                       "new": c["new"], "explanation": _clip(c.get("explanation", ""))}
+                      for c in fixes.get("changes", [])]
+    patch = fixes.get("patch", "")
+    if patch and len(patch) <= MAX_PATCH:
+        out["patch"] = patch
+    if patch_path:
+        out["patch_path"] = patch_path
     return out
 
 
@@ -136,6 +170,11 @@ def next_step(summary: dict) -> str:
     if summary["overall"] == "error":
         return ("pqassay could not run the checks (see error). Fix the build or the "
                 "configuration, then run pqassay_check again.")
+    fix = summary.get("fix") or {}
+    if summary["failed"] and fix.get("status") == "verified":
+        return ("pqassay found a verified fix: with the change in fix.patch applied, every "
+                "check passed. Review it, apply it (git apply fix.patch_path), and run "
+                "pqassay_check again before opening the pull request.")
     if summary["failed"]:
         return ("Fix the failed checks (details say what to change; where_to_look lists "
                 "the key exchange configuration lines), rebuild, and run pqassay_check "
@@ -169,10 +208,14 @@ def build_server(ws: Workspace):
         "Build the application described by a pqassay.yml in the workspace and run all "
         "post-quantum checks against it (interop, classic fallback, no downgrade, peer "
         "matrix, ...). Returns the overall result, every failed or warned check with what "
-        "to change, and the configuration lines to look at. Takes 2 to 6 minutes."))
+        "to change, and the configuration lines to look at. When checks fail and "
+        "suggest_fixes is true, pqassay also tries a configuration fix and returns it as a "
+        "patch only if all checks passed with it (a verified fix). Takes 2 to 6 minutes, "
+        "about twice that when it verifies a fix."))
     def pqassay_check(config: str = "pqassay.yml",
-                      timeout_minutes: float = DEFAULT_TIMEOUT_MINUTES) -> dict:
-        return _call(lambda: ws.check(config, timeout_minutes))
+                      timeout_minutes: float = DEFAULT_TIMEOUT_MINUTES,
+                      suggest_fixes: bool = True) -> dict:
+        return _call(lambda: ws.check(config, timeout_minutes, suggest_fixes))
 
     @server.tool(description=(
         "Explain one check of the last pqassay_check run: what it tested, against which "
