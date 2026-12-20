@@ -239,7 +239,8 @@ on the command line). It knows these key exchange settings:
 - Envoy: `ecdh_curves`, and a TLS 1.3 maximum for upstream connections in YAML
   (`tls_maximum_protocol_version`)
 - Traefik: `curvePreferences`
-- Go: `CurvePreferences`, `MaxVersion` below TLS 1.3, a `go.mod` go line older than 1.24, `tlsmlkem=0`
+- Go: `CurvePreferences`, `MaxVersion` below TLS 1.3, a `go.mod` go line older than 1.24,
+  `tlsmlkem=0` in `go.mod`, `//go:debug` or a Dockerfile `ENV GODEBUG`
 - Node: `ecdhCurve`
 - Python: `set_ecdh_curve`, `set_groups`, `maximum_version` below TLS 1.3
 - Perl: `SSL_ecdh_curve`

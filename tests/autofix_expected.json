@@ -21,6 +21,7 @@
     "envoy-broken-ecdh-curves": "verified",
     "envoy-proxy-broken-default-upstream": "verified",
     "go-net-http-broken-curve-preferences": "verified",
+    "go-net-http-broken-godebug-env": "verified",
     "go-net-http-broken-gomod-1.23": "verified",
     "go-net-http-broken-max-tls12": "verified",
     "traefik-broken-curve-preferences": "verified",
@@ -403,6 +404,16 @@
           "",
           "// X25519MLKEM768 in crypto/tls defaults (on by default from go 1.24).",
           "godebug tlsmlkem=1"
+        ]
+      }
+    ],
+    "go-net-http-broken-godebug-env": [
+      {
+        "path": "examples/go-net-http-broken-godebug-env/Dockerfile",
+        "line": 12,
+        "template": "dockerfile-godebug-tlsmlkem",
+        "new": [
+          "ENV GODEBUG=tlsmlkem=1"
         ]
       }
     ],
