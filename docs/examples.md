@@ -107,6 +107,7 @@ reached over STARTTLS (`starttls: postgres`):
 | --- | --- | --- |
 | `postgres-good` | `'X25519MLKEM768 / X25519:P-256'` | all pass |
 | `postgres-broken-groups` | `'X25519:prime256v1'` (from before the migration) | interop and downgrade fail; verified fix `'X25519MLKEM768 / X25519:prime256v1'` |
+| `postgres-broken-default-groups` | no `ssl_groups`: PostgreSQL 18's default (`X25519:prime256v1`) replaces OpenSSL's | interop and downgrade fail; verified fix adds `ssl_groups = 'X25519MLKEM768 / X25519:prime256v1'` |
 | `postgres-broken-17` | PostgreSQL 17 on the same OpenSSL 3.5: no `ssl_groups`, and `ssl_ecdh_curve` takes one curve (default `prime256v1`) | interop and downgrade fail |
 
 MySQL and MariaDB from their official images, reached over STARTTLS
