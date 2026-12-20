@@ -60,6 +60,7 @@ class EndpointConfigTest(unittest.TestCase):
     def test_quic_port(self):
         cfg = load("version: 0\nendpoint:\n  host: example.com\n  quic-port: 443\n")
         self.assertEqual(cfg.endpoint.quic_port, 443)
+        self.assertIn("quic-go", pqassay.required_reference_images(cfg))
         self.assertIn("'endpoint.quic-port' must be a UDP port",
                       error("version: 0\nendpoint:\n  host: a\n  quic-port: 70000\n"))
 
