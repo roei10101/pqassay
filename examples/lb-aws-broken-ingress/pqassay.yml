@@ -1,0 +1,7 @@
+# pqassay configuration (format version 0).
+# BROKEN: an Ingress for the AWS Load Balancer Controller with a
+# certificate but no ssl-policy annotation, so the controller's default
+# ELBSecurityPolicy-2016-08 applies; the NLB Service sets an older policy.
+version: 0
+load-balancers:
+  path: k8s
