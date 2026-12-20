@@ -324,6 +324,21 @@ class TemplateTest(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertEqual(self.changes(name, line + "\n"), [])
 
+    def test_openldap_tls_ecname(self):
+        [c] = self.changes("slapd.conf", "TLSECName prime256v1\n")
+        self.assertEqual((c.template, c.new),
+                         ("openldap-tls-ecname", ['TLSECName "X25519MLKEM768 / X25519:prime256v1"']))
+        [c] = self.changes("slapd.conf", 'TLSECName "X25519:P-256"\n')
+        self.assertEqual(c.new, ['TLSECName "X25519MLKEM768 / X25519:P-256"'])
+        [c] = self.changes("config.ldif", "olcTLSECName: prime256v1\n")
+        self.assertEqual(c.new, ["olcTLSECName: X25519MLKEM768/X25519:prime256v1"])
+        self.assertIn("OpenLDAP", c.explanation)
+        for name, line in (("slapd.conf", 'TLSECName "X25519MLKEM768 / X25519:P-256"\n'),
+                           ("config.ldif", "olcTLSECName:: cHJpbWUyNTZ2MQ==\n"),
+                           ("nginx.conf", "TLSECName prime256v1\n"),
+                           ("app.py", "TLSECName prime256v1\n")):
+            self.assertEqual(self.changes(name, line), [], (name, line))
+
     def test_apache_ssl_protocol(self):
         # mod_ssl: "+x" adds, "-x" removes, a bare "x" replaces the set, so
         # "+TLSv1.3" goes last, where it always applies.
