@@ -9,6 +9,7 @@
     "nginx-broken-tls12-only": "verified",
     "openssl-cnf-broken-groups": "verified",
     "php-apache-broken-curves": "verified",
+    "php-apache-broken-tls12": "verified",
     "haproxy-broken-curves": "verified",
     "haproxy-proxy-broken-upstream-curves": "verified",
     "caddy-broken-curves": "verified",
@@ -469,6 +470,16 @@
         ]
       }
     ],
+    "php-apache-broken-tls12": [
+      {
+        "path": "examples/php-apache-broken-tls12/httpd.conf",
+        "line": 34,
+        "template": "apache-sslprotocol",
+        "new": [
+          "    SSLProtocol -all +TLSv1.2 +TLSv1.3"
+        ]
+      }
+    ],
     "php-client-broken-bookworm": [
       {
         "path": "examples/php-client-broken-bookworm/Dockerfile",
@@ -840,6 +851,16 @@
         "template": "image-dotnet-resolute",
         "new": [
           "FROM mcr.microsoft.com/dotnet/runtime:10.0-resolute@sha256:<new digest>"
+        ]
+      }
+    ],
+    "client-good-migration/pqassay.mtls.yml": [
+      {
+        "path": "examples/client-good-migration/client.c",
+        "line": 25,
+        "template": "openssl-source-group-list",
+        "new": [
+          "#define TLS_GROUPS \"X25519MLKEM768 / X25519:P-256\""
         ]
       }
     ],

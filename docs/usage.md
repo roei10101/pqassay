@@ -15,13 +15,16 @@ server:
   port: 4433               # port the server listens on inside the container
   # require-group: SecP384r1MLKEM1024   # optional policy group (docs/checks.md)
   # require-signature: mldsa87           # optional ML-DSA signature policy
+  # client-certificate: required         # optional; mutual TLS (see below)
+  # require-signature: mldsa87           # optional ML-DSA signature policy
   # startup-timeout: 120   # optional; seconds to wait for the port (default 30)
   # max-handshake-bytes: 14000   # optional performance budget (docs/checks.md)
   # max-handshake-ms: 50         # optional performance budget (docs/checks.md)
-  # starttls: postgres     # optional; postgres or mysql: the server upgrades to TLS inside its protocol
+  # starttls: postgres     # optional; postgres, mysql or ldap: the server upgrades to TLS inside its protocol
 client:                    # optional; the client role
   dockerfile: Dockerfile.client
   context: .
+  # client-certificate: required         # optional; mutual TLS (see below)
 ssh-server:                # optional; the application as an SSH server
   dockerfile: Dockerfile.ssh
   context: .
@@ -57,7 +60,9 @@ application; see
 [Behind a reverse proxy](checks.md#behind-a-reverse-proxy-optional).
 `starttls` (TLS server role only) is for servers that do not speak TLS from
 the first byte but upgrade inside their own protocol; see
-[STARTTLS servers](checks.md#starttls-servers-optional).
+[STARTTLS servers](checks.md#starttls-servers-optional). It cannot be
+combined with `max-handshake-ms` or `client-certificate`, whose probes speak
+TLS (and, for mutual TLS, HTTP) from the first byte.
 `max-handshake-bytes` and `max-handshake-ms` (TLS server role only) set a
 performance budget and turn on the check `server.performance`; see
 [Performance budget](checks.md#performance-budget-optional).
@@ -73,6 +78,21 @@ For completion and checking in editors that use the YAML language server
 # yaml-language-server: $schema=https://raw.githubusercontent.com/roei10101/pqassay/main/schema/pqassay.schema.json
 ```
 
+With `client-certificate: required` (server role), pqassay tests a server
+that requires client certificates (mutual TLS). It creates throwaway client
+CAs for each run and starts the server with them:
+
+| Variable | Value |
+| --- | --- |
+| `PQASSAY_CLIENT_CA_FILE` | PEM file with the client CAs to trust (`/pqassay/client-ca.pem`): one P-256 CA and one ML-DSA-65 CA |
+
+Configure the server to trust exactly that file as its client CA list (for
+nginx: `ssl_client_certificate /pqassay/client-ca.pem;`). Every OpenSSL probe
+then presents a P-256 client certificate, two checks are added (see
+[checks.md](checks.md#mutual-tls-client-certificates-optional)), and the
+peer matrix keeps only the peers that can present a certificate (Go and
+OpenSSL 4.1).
+
 The client image is run
 once per check with these environment variables, and must connect once and
 exit 0 only if the TLS handshake succeeded:
@@ -82,6 +102,14 @@ exit 0 only if the TLS handshake succeeded:
 | `PQASSAY_HOST` | host name of the reference server (matches its certificate) |
 | `PQASSAY_PORT` | its port |
 | `PQASSAY_CA_FILE` | PEM file with the certificate to trust |
+| `PQASSAY_CLIENT_CERT_FILE`, `PQASSAY_CLIENT_KEY_FILE` | only with `client-certificate: required`: PEM client certificate and key to authenticate with (mutual TLS) |
+
+With `client-certificate: required` in the `client:` section, every OpenSSL
+reference server requires a client certificate, the application gets a
+throwaway P-256 one, and one more run gives it an ML-DSA-65 one. In TLS 1.3
+the client's handshake ends before the server checks the certificate, so
+exit 0 only after the server has answered (the first read succeeded), not
+right after the handshake.
 
 The SSH client image is also run once per check. It must connect, verify the
 host key, log in with the given key, and exit 0 only if that succeeded:
@@ -195,19 +223,27 @@ build context or a cached base image).
 
 When checks fail, pqassay looks for the setting that most likely causes it
 and tries to fix it (input `suggest-fixes`, on by default; `--suggest-fixes`
-on the command line). It knows the key exchange settings of nginx
-(`ssl_ecdh_curve`, `ssl_conf_command Groups`, `ssl_protocols` without TLSv1.3), Apache
-(`SSLOpenSSLConfCmd Curves|Groups`), HAProxy (`ssl-default-bind-curves`,
-`curves` on a `bind` line), `openssl.cnf` (`Groups =`), Caddy (`curves`),
-Envoy (`ecdh_curves`), Traefik and Go (`curvePreferences`,
-`CurvePreferences`, `MaxVersion` below TLS 1.3, a `go.mod` go line older than
-1.24, `tlsmlkem=0`), Node (`ecdhCurve`), Python (`set_ecdh_curve`, `set_groups`,
-`maximum_version` below TLS 1.3), Perl (`SSL_ecdh_curve`), Java
-(`jdk.tls.namedGroups`), Erlang/Elixir (`supported_groups`), PostgreSQL 18+
-(`ssl_groups`), OpenSSL group lists in C (`#define ...GROUPS`,
-`SSL_CTX_set1_groups_list`) and a TLS 1.2 maximum in C
-(`SSL_CTX_set_max_proto_version`), and OpenSSH (`KexAlgorithms`,
-`-o KexAlgorithms=`).
+on the command line). It knows these key exchange settings:
+
+<!-- One line per stack, in this order, so that new fix templates do not
+     edit the same lines. -->
+- nginx: `ssl_ecdh_curve`, `ssl_conf_command Groups`, `ssl_protocols` without TLSv1.3
+- Apache: `SSLOpenSSLConfCmd Curves|Groups`, `SSLProtocol` without TLSv1.3
+- HAProxy: `ssl-default-bind-curves`, `curves` on a `bind` line
+- `openssl.cnf`: `Groups =`
+- Caddy: `curves`
+- Envoy: `ecdh_curves`
+- Traefik: `curvePreferences`
+- Go: `CurvePreferences`, `MaxVersion` below TLS 1.3, a `go.mod` go line older than 1.24, `tlsmlkem=0`
+- Node: `ecdhCurve`
+- Python: `set_ecdh_curve`, `set_groups`, `maximum_version` below TLS 1.3
+- Perl: `SSL_ecdh_curve`
+- Java: `jdk.tls.namedGroups`
+- Erlang/Elixir: `supported_groups`
+- PostgreSQL 18+: `ssl_groups`
+- C: OpenSSL group lists (`#define ...GROUPS`, `SSL_CTX_set1_groups_list`), a
+  TLS 1.2 maximum (`SSL_CTX_set_max_proto_version`)
+- OpenSSH: `KexAlgorithms`, `-o KexAlgorithms=`
 
 A change is offered only after it was verified: pqassay applies it to a copy
 of the code, rebuilds the application and runs every check again. It counts

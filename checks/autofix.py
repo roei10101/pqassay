@@ -319,6 +319,45 @@ def _apache(lines: list[str], i: int, path: Path,
         "Apache mod_ssl: " + EXPLAIN_OPENSSL
 
 
+APACHE_PROTOCOL_RE = re.compile(r"^(?P<pre>\s*SSLProtocol\s+)(?P<v>[^#]*?)(?P<post>\s*(?:#.*)?)$",
+                                re.IGNORECASE)
+APACHE_PROTOCOL_TOKEN = re.compile(r"[+-]?(?:all|SSLv3|TLSv1(?:\.[0-3])?)", re.IGNORECASE)
+
+
+def _apache_ssl_protocol(lines: list[str], i: int, path: Path,
+                         prefer: str = HYBRID) -> Match | None:
+    """mod_ssl SSLProtocol that excludes TLS 1.3 -> allow it, keep the rest.
+    mod_ssl reads the words left to right: "+x" adds, "-x" removes and a bare
+    "x" replaces the whole set; "all" includes TLSv1.3 (httpd 2.4.38+)."""
+    m = APACHE_PROTOCOL_RE.match(lines[i])
+    if not m:
+        return None
+    tokens = m.group("v").split()
+    if not tokens or any(not APACHE_PROTOCOL_TOKEN.fullmatch(t) for t in tokens):
+        return None  # a variable or something unknown: leave it
+    every = {"sslv3", "tlsv1", "tlsv1.1", "tlsv1.2", "tlsv1.3"}
+    enabled: set[str] = set()
+    for t in tokens:
+        sign, name = (t[0], t[1:].lower()) if t[0] in "+-" else ("", t.lower())
+        names = every if name == "all" else {name}
+        if sign == "+":
+            enabled |= names
+        elif sign == "-":
+            enabled -= names
+        else:
+            enabled = set(names)
+    if "tlsv1.3" in enabled:
+        return None
+    # Add "+TLSv1.3" last, where it always applies (a bare "TLSv1.3" would
+    # replace the set and turn the older versions off). "-TLSv1.3" words are
+    # dropped: with "+TLSv1.3" last they change nothing.
+    fixed = [t for t in tokens if t.lower() != "-tlsv1.3"] + ["+TLSv1.3"]
+    return i, i, [f"{m.group('pre')}{' '.join(fixed)}{m.group('post')}"], (
+        "Apache mod_ssl: post-quantum key exchange exists only in TLS 1.3, and SSLProtocol "
+        "leaves it out. Allow TLSv1.3; the versions already allowed keep working for older "
+        "clients.")
+
+
 def _haproxy(lines: list[str], i: int, path: Path,
              prefer: str = HYBRID, flat: bool = False) -> Match | None:
     line = lines[i]
@@ -663,6 +702,7 @@ TLS_TEMPLATES: dict[str, Template] = {
     "nginx-ssl-ecdh-curve": NGINX,
     "nginx-ssl-conf-command": NGINX_CONF_COMMAND,
     "apache-sslopensslconfcmd": _apache,
+    "apache-sslprotocol": _apache_ssl_protocol,
     "haproxy-curves": _haproxy,
     "openssl-cnf-groups": _openssl_cnf,
     "openssl-source-group-list": _source_list,
@@ -753,12 +793,13 @@ def find_changes_in_file(path: Path, rel: str, templates: dict[str, Template],
 
 
 # Failing checks that no key exchange setting can fix: the certificate and
-# its chain, the signature schemes, handshake size or time, and session
-# resumption.
+# its chain, the signature schemes, handshake size or time, session
+# resumption, and client certificates (mutual TLS).
 # The templates only change key exchange settings, so these checks alone
 # must not produce suggestions.
 NOT_KEY_EXCHANGE = {"cert-fallback", "certificate-chain", "policy-signature", "performance",
-                    "session-keys"}
+                    "session-keys", "client-certificate", "client-certificate-required",
+                    "mldsa-client-auth"}
 
 
 def failing_kinds(result: dict) -> set[str]:
