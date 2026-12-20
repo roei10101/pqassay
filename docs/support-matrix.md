@@ -87,6 +87,7 @@ library as servers in that language, so the base image decides.
 | Rust with rustls | rustls | as on the server side | the `ring` provider | `rust-rustls-client-*` |
 | Zig `std.crypto.tls.Client` | Zig's standard library | Zig 0.14.0 (source: checked 0.13.0, 0.14.0, 0.14.1, 0.15.1 and 0.17.1; not run). 0.13 offered the pre-standard `X25519Kyber768Draft00`, which current servers ignore | an old Zig; there is no group setting | none yet |
 
+## SSH
 
 | Stack | Hybrid by default from | Examples |
 | --- | --- | --- |
