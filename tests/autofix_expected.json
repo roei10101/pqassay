@@ -9,6 +9,7 @@
     "openresty-broken-ecdh-curve": "verified",
     "nginx-broken-tls12-only": "verified",
     "redis-broken-tls12": "verified",
+    "rabbitmq-broken-4.1": "verified",
     "redis-broken-7.4": "verified",
     "openssl-cnf-broken-groups": "verified",
     "php-apache-broken-curves": "verified",
@@ -540,6 +541,16 @@
         "template": "erlang-supported-groups",
         "new": [
           "[supported_groups: [:x25519mlkem768, :x25519, :secp256r1, :secp384r1]]"
+        ]
+      }
+    ],
+    "rabbitmq-broken-4.1": [
+      {
+        "path": "examples/rabbitmq-broken-4.1/Dockerfile",
+        "line": 8,
+        "template": "image-rabbitmq-4.4",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/rabbitmq:4.4@sha256:<new digest>"
         ]
       }
     ],
