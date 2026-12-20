@@ -1,0 +1,12 @@
+# pqassay configuration (format version 0).
+# Same as pqassay.yml with strict: true: the ML-DSA warning becomes a failure.
+# Paths are relative to the directory of this file.
+# client-certificate: required: the application gets a client certificate in
+# $PQASSAY_CLIENT_CERT_FILE and $PQASSAY_CLIENT_KEY_FILE, and the reference
+# servers require it (mutual TLS).
+version: 0
+strict: true
+client:
+  dockerfile: Dockerfile
+  context: .
+  client-certificate: required

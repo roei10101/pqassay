@@ -1,0 +1,5 @@
+# pqassay configuration (format version 0).
+version: 0
+server:
+  dockerfile: Dockerfile
+  port: 6380
