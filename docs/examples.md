@@ -67,6 +67,8 @@ the setting that most often undoes the migration:
 | `envoy-broken-ecdh-curves` | Envoy 1.40 with `ecdh_curves: [X25519, P-256]` | interop and downgrade fail |
 | `caddy-good` | Caddy 2.11, no `curves`: Caddy's own defaults are `x25519mlkem768`, `x25519`, `secp256r1` since 2.10 | all pass |
 | `caddy-broken-curves` | `curves x25519 secp256r1 secp384r1` in the `tls` block | interop and downgrade fail |
+| `caddy-good/pqassay.quic.yml` | the same Caddy, also checked over QUIC (`quic-port: 8443`; Caddy serves HTTP/3 on the same port) | all pass, including the three QUIC checks |
+| `caddy-broken-curves/pqassay.quic.yml` | the same broken Caddy over QUIC | QUIC interop and QUIC downgrade fail too: Caddy uses one TLS config for TCP and QUIC |
 | `traefik-good` | Traefik 3.8, no `curvePreferences`: Go's defaults apply | all pass |
 | `traefik-broken-curve-preferences` | `curvePreferences: [CurveP256, X25519]` | interop and downgrade fail |
 | `traefik-broken-pq-only` | `minVersion: VersionTLS13` and `curvePreferences: [X25519MLKEM768]`, which is what Traefik's own start-up warning recommends | fallback fails: clients without post-quantum support are locked out |
@@ -123,6 +125,13 @@ setting, so the system OpenSSL decides):
 | `redis-good` | Redis 8 (Debian trixie, OpenSSL 3.5), `tls-protocols "TLSv1.2 TLSv1.3"` | all pass |
 | `redis-broken-7.4` | Redis 7.4 (Debian bookworm, OpenSSL 3.0) | interop and downgrade fail |
 | `redis-broken-tls12` | Redis 8 with `tls-protocols "TLSv1.2"` | interop and downgrade fail, classical clients connect with TLS 1.2 (warnings) |
+
+MongoDB with `net.tls.mode: requireTLS` (official `mongo` image; mongod uses
+the system OpenSSL):
+
+| Example | Server | Expected |
+| --- | --- | --- |
+| `mongodb-broken-official` | MongoDB 8 (official image, Ubuntu 24.04, OpenSSL 3.0) | interop and downgrade fail |
 
 OpenLDAP 2.6 slapd, reached with LDAP StartTLS (`starttls: ldap`):
 
@@ -260,6 +269,14 @@ the migration goes wrong in that stack (summary per stack in
 | `dotnet-ssh-client-broken-2024.2` | the same client on SSH.NET 2024.2.0, which has no post-quantum key exchange | interop and downgrade fail |
 | `go-ssh-client-good` | Go SSH client on `golang.org/x/crypto/ssh` v0.62.0: `mlkem768x25519-sha256` first by default from v0.38.0 (with Go 1.24 or later) | all pass |
 | `go-ssh-client-broken-x-crypto-0.37` | the same client with `go.mod` still pinning `golang.org/x/crypto` v0.37.0, which has no post-quantum key exchange | interop and downgrade fail |
+
+RabbitMQ (AMQP over TLS on port 5671; TLS is Erlang's own `ssl` application,
+so the Erlang/OTP version decides, not the image's OpenSSL):
+
+| Example | Server | Expected |
+| --- | --- | --- |
+| `rabbitmq-good` | RabbitMQ 4.4 (official image, Erlang/OTP 29) | passes; key share preference warns like every Erlang server: a client that sends an X25519 share first gets X25519 |
+| `rabbitmq-broken-4.1` | RabbitMQ 4.1 (official image, Erlang/OTP 27, although its OpenSSL is 3.5) | interop and downgrade fail |
 
 Known-answer test harnesses (Go standard library, with one deliberate bug
 each):

@@ -294,6 +294,8 @@ CONFIG_HINT_PATTERNS = [
     r"supported_groups", r"\beccs\b",
     # PostgreSQL 18+ postgresql.conf.
     r"\bssl_groups\b",
+    # Redis / Valkey redis.conf.
+    r"^\s*tls-protocols\s",
     # Caddyfile "curves" subdirective and HAProxy "curves" bind option.
     r"^\s*curves\s", r"\scurves\s+[A-Za-z]",
     # SSH: OpenSSH/Dropbear config, Go x/crypto/ssh, libssh, paramiko, Apache MINA.
@@ -344,13 +346,13 @@ class RoleConfig:
     # TLS server role only: the server requires client certificates (mTLS),
     # pqassay.yml "client-certificate: required".
     client_certificate: bool = False
-    # TLS roles only: an ML-DSA signature scheme the policy requires
-    # (pqassay.yml "require-signature"), e.g. mldsa87.
-    require_signature: str | None = None
     # TLS server role and endpoints only: a TLS 1.3 cipher suite the server
     # must select whenever the client offers it, set by a profile (cnsa2:
     # TLS_AES_256_GCM_SHA384); see check_cipher_suite.
     require_cipher_suite: str | None = None
+    # TLS server role only: UDP port of the application's QUIC (HTTP/3)
+    # listener, pqassay.yml "quic-port"; often the same number as port.
+    quic_port: int | None = None
     # Server roles only: seconds to wait for the application to accept TCP
     # connections after its container starts (pqassay.yml "startup-timeout").
     startup_timeout: int = READY_TIMEOUT_S
@@ -386,8 +388,8 @@ class EndpointConfig:
     require_group: str | None = None
     require_group_source: str = "require-group"
     require_signature: str | None = None
-    require_signature: str | None = None
     require_cipher_suite: str | None = None
+    quic_port: int | None = None
     max_handshake_bytes: int | None = None
     max_handshake_ms: float | None = None
     starttls: str | None = None
@@ -518,8 +520,7 @@ def _load_role(base: Path, root: Path, name: str, section: object,
                           f"got {client_certificate!r}")
     require_signature = section.get("require-signature")
     _check_require_signature(name, require_signature)
-    require_signature = section.get("require-signature")
-    _check_require_signature(name, require_signature)
+    quic_port = _quic_port(section, name)
     startup_timeout = READY_TIMEOUT_S
     if "startup-timeout" in section:
         raw = section["startup-timeout"]
@@ -544,10 +545,13 @@ def _load_role(base: Path, root: Path, name: str, section: object,
         if client_certificate is not None:
             raise ConfigError(f"'{name}.client-certificate' cannot be combined with "
                               "'starttls': the client certificate probes speak HTTP")
+        if quic_port is not None:
+            raise ConfigError(f"'{name}.quic-port' cannot be combined with 'starttls': "
+                              "QUIC carries TLS in its own packets, with no upgrade step")
     return RoleConfig(dockerfile=dockerfile, context=context, port=port,
                       require_group=require_group, require_signature=require_signature,
                       client_certificate=client_certificate == "required",
-                      startup_timeout=startup_timeout,
+                      quic_port=quic_port, startup_timeout=startup_timeout,
                       max_handshake_bytes=max_bytes, max_handshake_ms=max_ms,
                       starttls=starttls, image=image)
 
@@ -635,14 +639,14 @@ def _load_profile(data: dict) -> str | None:
 # Keys of each section; schema/pqassay.schema.json must list the same.
 ROLE_KEYS = {"server": {"dockerfile", "context", "image", "port", "require-group",
                         "require-signature", "startup-timeout", "client-certificate",
-                        "max-handshake-bytes", "max-handshake-ms", "starttls"},
+                        "quic-port", "max-handshake-bytes", "max-handshake-ms", "starttls"},
              "client": {"dockerfile", "context", "image", "require-group", "require-signature",
                         "client-certificate"},
              "ssh-server": {"dockerfile", "context", "image", "port", "startup-timeout"},
              "ssh-client": {"dockerfile", "context", "image"},
              "kat": {"dockerfile", "context", "image"},
              "upstream": {"dockerfile", "context", "port", "startup-timeout", "host", "path"},
-             "endpoint": {"host", "port", "require-group", "require-signature",
+             "endpoint": {"host", "port", "require-group", "require-signature", "quic-port",
                           "max-handshake-bytes", "max-handshake-ms"}}
 
 # Application protocols whose upgrade to TLS pqassay performs before the
@@ -688,6 +692,21 @@ def _check_require_group(name: str, value: str | None) -> None:
                           + (f" (did you mean '{close[0]}'?)" if close else ""))
 
 
+def _quic_port(section: dict, name: str) -> int | None:
+    """The optional UDP port of a QUIC (HTTP/3) listener."""
+    if "quic-port" not in section:
+        return None
+    raw = section["quic-port"]
+    try:
+        port = int(raw)
+    except ValueError:
+        port = 0
+    if not 1 <= port <= 65535:
+        raise ConfigError(f"'{name}.quic-port' must be a UDP port between 1 and 65535, "
+                          f"got {raw!r}")
+    return port
+
+
 def _check_require_signature(name: str, value: str | None) -> None:
     if value is not None and value not in POLICY_SIGNATURES:
         close = difflib.get_close_matches(value.lower().replace("-", ""),
@@ -719,7 +738,7 @@ def _load_endpoint(section: object) -> EndpointConfig:
     _check_require_signature("endpoint", require_signature)
     return EndpointConfig(
         host=host, port=port, require_group=require_group,
-        require_signature=require_signature,
+        require_signature=require_signature, quic_port=_quic_port(section, "endpoint"),
         max_handshake_bytes=_budget(section, "endpoint", "max-handshake-bytes", int, 500,
                                     1_000_000),
         max_handshake_ms=_budget(section, "endpoint", "max-handshake-ms", float, 0.1, 60_000))
@@ -1202,13 +1221,12 @@ class Probe:
     # reference server: its CertificateVerify scheme (e.g. "mldsa65"),
     # "no certificate", or "" if the server never asked or saw no answer.
     client_auth: str = ""
+    # QUIC probes only: datagrams the client sent before the server's first
+    # one (a hybrid ClientHello does not fit in one Initial packet).
+    initial_datagrams: int | None = None
     # Server role, mTLS client certificate probes only: the first line of the
     # application's answer to an HTTP/1.0 request, e.g. "HTTP/1.1 200 OK".
     app_response: str = ""
-    # Server role, OpenSSL clients only: the server certificate's key type
-    # and the algorithm its issuer signed it with, as s_client shows them,
-    # e.g. "ML-DSA-65 key, signed with ecdsa-with-SHA256".
-    certificate: str = ""
     peer_desc: str = ""
     # Peer matrix only: what the peer reported about itself, e.g.
     # "go1.27.5 crypto/tls", and whether a HelloRetryRequest was needed.
@@ -1355,6 +1373,113 @@ def run_probe(network: str, image: str, peer: str, host: str, port: int,
         # The handshake completed on the client's side, then the server
         # refused the connection (typically: the client certificate).
         probe.handshake_ok = False
+    return probe
+
+
+# QUIC (pqassay.yml "quic-port"): OpenSSL 3.5's s_client -quic does not
+# print the session summary that parse_s_client reads, so QUIC probes run
+# with -trace and parse_quic_trace reads the TLS messages and datagrams.
+# Like the mTLS wrapper, stdin stays open until the handshake is done or
+# the connection is closed (at most 3 s); `timeout` bounds a server that
+# never answers, and `tr` drops the binary application data (HTTP/3
+# control streams) that s_client prints. stderr goes to its own file:
+# interleaved with the trace, it can split the lines the parser reads.
+QUIC_S_CLIENT_SCRIPT = """out=$(mktemp)
+for i in $(seq 30); do
+  cat "$out" "$out.err" 2>/dev/null | grep -aqE 'Handshake done|Connection close|:error:' && break
+  sleep 0.1
+done | timeout 10 openssl s_client -quic -trace "$@" >"$out" 2>"$out.err"
+cat "$out" "$out.err" | tr -cd '\\11\\12\\15\\40-\\176'
+"""
+# HTTP/3. QUIC requires ALPN, and most QUIC servers are HTTP/3 servers.
+QUIC_ALPN = "h3"
+# TLS alert names for QUIC CRYPTO_ERROR codes (0x100 + alert, RFC 9001 4.8).
+TLS_ALERT_NAMES = {10: "unexpected_message", 40: "handshake_failure", 42: "bad_certificate",
+                   47: "illegal_parameter", 50: "decode_error", 51: "decrypt_error",
+                   70: "protocol_version", 80: "internal_error", 109: "missing_extension",
+                   120: "no_application_protocol"}
+
+
+def parse_quic_trace(output: str, probe: Probe) -> None:
+    """Fill a Probe from `openssl s_client -quic -trace` output.
+
+    Records the group of the (last) ServerHello, a HelloRetryRequest, how
+    many datagrams the client sent before the server's first one (a hybrid
+    ClientHello needs two Initial packets), and a CONNECTION_CLOSE the
+    server sent. The handshake counts as completed once the client sent
+    its Finished and the server did not close the connection with an error.
+    """
+    direction = message = None
+    sent_finished = got_server_hello = False
+    first_reply_seen = False
+    initial_datagrams = 0
+    close_from_server = None
+    lines = output.splitlines()
+    for i, line in enumerate(lines):
+        if line.startswith("Sent Datagram"):
+            if not first_reply_seen:
+                initial_datagrams += 1
+            continue
+        if line.startswith("Received Datagram"):
+            first_reply_seen = True
+            continue
+        m = RECORD_RE.match(line)
+        if m:
+            direction, message = m.group(1), None
+            continue
+        if line.startswith("Received Frame: Connection close"):
+            code = next((ln for ln in lines[i + 1:i + 3] if "Error Code:" in ln), "")
+            m = re.search(r"Error Code: (\d+)", code)
+            close_from_server = int(m.group(1)) if m else -1
+            continue
+        m = MESSAGE_RE.match(line)
+        if m:
+            message = m.group(1)
+            if direction == "Sent" and message == "Finished":
+                sent_finished = True
+            if direction == "Received" and message == "ServerHello":
+                got_server_hello = True
+            continue
+        if direction == "Received" and message == "ServerHello":
+            if re.search(r"extension_type=key_share\(51\), length=2\s*$", line):
+                probe.hello_retry_request = True
+            m = re.search(r"NamedGroup: (.+?) \((\d+)\)\s*$", line)
+            if m:
+                name = m.group(1).strip()
+                if name == "UNKNOWN":
+                    name = PQ_GROUP_CODEPOINTS.get(int(m.group(2)), name)
+                probe.group = TRACE_GROUP_NAMES.get(name, re.sub(r" \(P-\d+\)$", "", name))
+    probe.initial_datagrams = initial_datagrams
+    if close_from_server not in (None, 0):
+        alert = close_from_server - 0x100
+        reason = (f"TLS alert {TLS_ALERT_NAMES.get(alert, alert)}"
+                  if 0 <= alert < 0x100 else f"transport error {close_from_server}")
+        probe.errors.append(f"the server closed the QUIC connection: {reason}")
+    probe.handshake_ok = sent_finished and close_from_server in (None, 0)
+    if probe.handshake_ok:
+        probe.protocol = "TLSv1.3"
+    else:
+        probe.group = probe.group if got_server_hello else None
+    if not first_reply_seen:
+        probe.errors.append("no QUIC answer: is the server listening on this UDP port?")
+    # stderr can be interleaved with a trace line, so keep only the error.
+    probe.errors += [m.group(0) for ln in lines
+                     if (m := re.search(r"error:[0-9A-F]{8}:[^\n]*", ln))][:2]
+    probe.raw_tail = "\n".join(ln for ln in lines if not re.match(r"^\s+\w+ \(len=\d+\): [0-9A-F]{64}", ln)
+                                and not re.match(r"^\s+[0-9a-f]{4} - ", ln))[-4000:]
+
+
+def run_quic_probe(network: str, image: str, host: str, port: int,
+                   client_args: list[str]) -> Probe:
+    """One QUIC handshake (HTTP/3 ALPN) from OpenSSL 3.5 to the application."""
+    probe = Probe(peer="reference-quic", peer_args=["-quic", *client_args])
+    proc = docker_run_probe(
+        "--network", network, "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+        "--entrypoint", "bash", image, "-c", QUIC_S_CLIENT_SCRIPT, "quic-probe",
+        "-connect", f"{host}:{port}", "-servername", host, "-alpn", QUIC_ALPN, *client_args,
+        timeout=PROBE_TIMEOUT_S,
+    )
+    parse_quic_trace(proc.stdout + "\n" + proc.stderr, probe)
     return probe
 
 
@@ -2384,6 +2509,78 @@ def _blame_missing_client_certificate(checks: list[CheckResult]) -> None:
         if (check.status == "fail" and check.id in ("client.interop", "client.fallback",
                                                     "client.downgrade", "client.policy-group")):
             check.details = f"{check.details} {MISSING_CLIENT_CERT_NOTE}".strip()
+
+
+def _errors_sentence(p: Probe) -> str:
+    """The probe's first errors as a sentence, e.g. " The client saw: ..." """
+    return f" The client saw: {'; '.join(p.errors[:2])}." if p.errors else ""
+
+
+def _quic_tcp_note(tcp_ok: bool) -> str:
+    return (" Over TCP the same client succeeded, so the QUIC (HTTP/3) listener uses other "
+            "TLS settings or another TLS library than the TCP one.") if tcp_ok else ""
+
+
+def check_quic_interop(p: Probe, tcp_ok: bool) -> CheckResult:
+    """QUIC: an OpenSSL 3.5 client offering only X25519MLKEM768 over QUIC
+    (HTTP/3 ALPN) must complete the handshake."""
+    title = f"Server: QUIC (HTTP/3) interoperability ({HYBRID_GROUP} only)"
+    packets = (f" The hybrid ClientHello took {p.initial_datagrams} Initial datagrams."
+               if p.initial_datagrams else "")
+    if p.handshake_ok and _is_hybrid(p.group):
+        status = "pass"
+        summary = f"QUIC handshake completed with {HYBRID_GROUP}."
+        details = packets.strip() + (" A server must reassemble a ClientHello that spans "
+                                     "several Initial packets; this one did." if
+                                     (p.initial_datagrams or 0) > 1 else "")
+    elif p.handshake_ok:
+        status = "fail"
+        summary = f"QUIC handshake completed with {p.group or 'an unknown group'}."
+        details = f"The client offered only {HYBRID_GROUP}; please report this as a pqassay bug."
+    else:
+        status = "fail"
+        summary = f"QUIC handshake failed when the client offered only {HYBRID_GROUP}."
+        details = (f"An OpenSSL 3.5 QUIC client (ALPN {QUIC_ALPN}) offering only {HYBRID_GROUP} "
+                   "could not connect." + packets + _errors_sentence(p)
+                   + _quic_tcp_note(tcp_ok))
+    return CheckResult("server.quic-interop", title, status, summary, details.strip(), asdict(p))
+
+
+def check_quic_downgrade(p: Probe, tcp_hybrid: bool) -> CheckResult:
+    """QUIC: a default OpenSSL 3.5 client (hybrid first, classical too) must
+    get the hybrid group."""
+    title = "Server: QUIC (HTTP/3) default client gets the hybrid group"
+    if p.handshake_ok and _is_hybrid(p.group):
+        status, summary, details = ("pass", f"Default OpenSSL 3.5 QUIC client negotiated "
+                                    f"{HYBRID_GROUP}.", "")
+    elif p.handshake_ok:
+        status = "fail"
+        summary = f"Negotiated {p.group or 'an unknown group'} over QUIC, not {HYBRID_GROUP}."
+        details = ("A default OpenSSL 3.5 client, which offers the hybrid group first, got a "
+                   "classical group over QUIC, so HTTP/3 traffic is not protected against "
+                   "harvest-now-decrypt-later." + _quic_tcp_note(tcp_hybrid))
+    else:
+        status = "fail"
+        summary = "QUIC handshake failed for a default OpenSSL 3.5 client."
+        details = _errors_sentence(p).strip()
+    return CheckResult("server.quic-downgrade", title, status, summary, details, asdict(p))
+
+
+def check_quic_fallback(p: Probe) -> CheckResult:
+    """QUIC: a client without post-quantum groups (X25519, P-256) must still
+    connect."""
+    title = "Server: QUIC (HTTP/3) classical fallback"
+    if p.handshake_ok and not _is_pq(p.group):
+        status = "pass"
+        summary = f"A QUIC client without PQC connected with {p.group or 'a classical group'}."
+        details = ""
+    else:
+        status = "fail"
+        summary = "A QUIC client offering only X25519 and P-256 could not connect."
+        details = ("HTTP/3 clients without a post-quantum group (older browsers and "
+                   "libraries) cannot connect over QUIC; keep X25519 and P-256 next to the "
+                   "hybrid group." + _errors_sentence(p))
+    return CheckResult("server.quic-fallback", title, status, summary, details, asdict(p))
 
 
 def _blame_mldsa_only_certificate(checks: list[CheckResult]) -> None:
@@ -3642,13 +3839,6 @@ def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
         signature_policy = run_probe(
             network, ref_image, "reference", host, port,
             [*tls, "-sigalgs", f"{role.require_signature}:{CLASSICAL_SIGALGS}"])
-    # A client that follows the signature policy: the required ML-DSA scheme
-    # first, then the classical ones it can also verify.
-    signature_policy = None
-    if role.require_signature:
-        signature_policy = run_probe(
-            network, ref_image, "reference", host, port,
-            [*tls, "-sigalgs", f"{role.require_signature}:{CLASSICAL_SIGALGS}"])
     # A client that offers the required cipher suite last: the server must
     # still select it (server preference). It offers the policy group first
     # and the usual groups after it, so that a missing group (the policy
@@ -3671,6 +3861,11 @@ def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
         mtls_probes = tuple(run_probe(network, ref_image, "reference", host, port, [],
                                       identity=identity, http_request=True)
                             for identity in (None, "classical", "mldsa"))
+    quic = None
+    if role.quic_port:
+        # Over QUIC: hybrid only, the default offer, and classical only.
+        quic = [run_quic_probe(network, ref_image, host, role.quic_port, args)
+                for args in (["-groups", HYBRID_GROUP], [], ["-groups", "X25519:P-256"])]
     chain = run_chain_probe(network, ref_image, host, port, starttls)
     log(f"server role: OpenSSL probes finished in {time.monotonic() - started:.1f}s")
     # Invalid hybrid shares only mean something for a server that accepts
@@ -3696,6 +3891,10 @@ def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
     checks = [check_interop(interop), check_fallback(fallback),
               check_downgrade(downgrade, has_hybrid),
               check_keyshare_preference(keyshare, strict, has_hybrid)]
+    if quic is not None:
+        checks += [check_quic_interop(quic[0], interop.handshake_ok),
+                   check_quic_downgrade(quic[1], _is_hybrid(downgrade.group)),
+                   check_quic_fallback(quic[2])]
     if share_check is not None:
         checks.append(check_hybrid_share_validation(*share_check, strict))
     if session is not None:
@@ -3703,8 +3902,6 @@ def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
     if policy is not None:
         checks.append(check_policy_group(role.require_group, *policy,
                                          source=role.require_group_source))
-    if signature_policy is not None:
-        checks.append(check_policy_signature(role.require_signature, signature_policy))
     if signature_policy is not None:
         checks.append(check_policy_signature(role.require_signature, signature_policy))
     if cipher is not None:
@@ -4844,9 +5041,9 @@ def render_markdown(result: dict) -> str:
         "They do not simulate an active attacker on the network.",
         "- Certificates: the chain the server sends to a client without ML-DSA is "
         "checked (expiry, weak keys and signatures, ECDSA P-256 CA keys), unless it is a "
-        "single self-signed certificate. For ML-DSA, only the server's handshake "
-        "signature is checked; ML-DSA certificate chains and client certificates are "
-        "not validated.",
+        "single self-signed certificate. For ML-DSA, the handshake signature is "
+        "checked; ML-DSA certificate chains are not validated. Client certificates are "
+        "tested only with `client-certificate: required` (mutual TLS).",
     ]
     if "kat_vectors" not in env:
         out.append("- Known-answer tests of ML-KEM and X25519 run only when pqassay.yml "

@@ -7,6 +7,7 @@
     "perl-io-socket-ssl-broken-ecdh-curve": "verified",
     "openresty-broken-ecdh-curve": "verified",
     "nginx-broken-tls12-only": "verified",
+    "redis-broken-tls12": "verified",
     "openssl-cnf-broken-groups": "verified",
     "php-apache-broken-curves": "verified",
     "php-apache-broken-tls12": "verified",
@@ -634,7 +635,7 @@
     "java-jsch-client-broken-java21": [
       {
         "path": "examples/java-jsch-client-broken-java21/Dockerfile",
-        "line": 13,
+        "line": 29,
         "template": "image-temurin-25",
         "new": [
           "FROM ${PQASSAY_BASE_REGISTRY}/eclipse-temurin:25-jre@sha256:<new digest>"
@@ -851,6 +852,16 @@
         ]
       }
     ],
+    "caddy-broken-curves/pqassay.quic.yml": [
+      {
+        "path": "examples/caddy-broken-curves/Caddyfile",
+        "line": 12,
+        "template": "caddy-curves",
+        "new": [
+          "\t\tcurves x25519mlkem768 x25519 secp256r1 secp384r1"
+        ]
+      }
+    ],
     "proxy-broken-upstream-groups": [
       {
         "path": "examples/proxy-broken-upstream-groups/nginx.conf",
@@ -888,6 +899,16 @@
         "template": "postgres-ssl-groups",
         "new": [
           "ssl_groups = 'X25519MLKEM768 / X25519:prime256v1'"
+        ]
+      }
+    ],
+    "redis-broken-tls12": [
+      {
+        "path": "examples/redis-broken-tls12/redis.conf",
+        "line": 10,
+        "template": "redis-tls-protocols",
+        "new": [
+          "tls-protocols \"TLSv1.2 TLSv1.3\""
         ]
       }
     ]

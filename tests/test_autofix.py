@@ -316,6 +316,19 @@ class TemplateTest(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertEqual(self.changes("ssl.conf", line + "\n"), [])
 
+    def test_redis_tls_protocols(self):
+        for line, want in (('tls-protocols "TLSv1.2"', 'tls-protocols "TLSv1.2 TLSv1.3"'),
+                           ("tls-protocols TLSv1.2", 'tls-protocols "TLSv1.2 TLSv1.3"'),
+                           ('tls-protocols "TLSv1.1 TLSv1.2"  # old',
+                            'tls-protocols "TLSv1.1 TLSv1.2 TLSv1.3"  # old')):
+            [c] = self.changes("redis.conf", line + "\n")
+            self.assertEqual((c.template, c.new), ("redis-tls-protocols", [want]), line)
+        self.assertIn("Redis/Valkey", c.explanation)
+        for name, line in (("redis.conf", 'tls-protocols "TLSv1.2 TLSv1.3"'),
+                           ("redis.conf", 'tls-protocols "$PROTOCOLS"'),
+                           ("redis.yaml", 'tls-protocols "TLSv1.2"')):
+            self.assertEqual(self.changes(name, line + "\n"), [], (name, line))
+
     def test_haproxy_bind_line(self):
         [c] = self.changes("haproxy.cfg", "    bind :443 ssl crt /x.pem curves X25519:P-256 alpn h2\n")
         self.assertEqual(c.new, ["    bind :443 ssl crt /x.pem curves X25519MLKEM768/X25519:P-256 alpn h2"])
