@@ -110,6 +110,15 @@ MISMATCH_DETAIL_CHARS = 2000
 MISMATCH_APP_LINES = 10
 
 
+# Lines of pqassay's stderr shown when it wrote no result.
+NO_RESULT_LINES = 40
+
+
+def tail_lines(text, n):
+    """The last n lines of text."""
+    return (text or "").rstrip("\n").splitlines()[-n:]
+
+
 def mismatch_details(result, want):
     """What pqassay said about each check whose status differs from the
     expected one, with the probe's errors, the application's exit code and
@@ -269,6 +278,14 @@ def main(argv=None):
                  *(["--upstream-app-image", upstream_tag(config)]
                    if config in upstreams else [])],
                 capture_output=True, text=True)
+            if not out.is_file():
+                # pqassay ended without writing its result (a crash or a
+                # kill): report this example and keep running the others.
+                say("\n".join([
+                    f"FAIL {name} ({time.monotonic() - run_started:.0f}s): exit={proc.returncode}, "
+                    "no result file written",
+                    *(f"     {line}" for line in tail_lines(proc.stderr, NO_RESULT_LINES))]))
+                return False
             result = json.loads(out.read_text())
             got = {c["id"]: c["status"] for c in result["checks"]}
             want = expected[name]

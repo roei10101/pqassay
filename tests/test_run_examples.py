@@ -94,5 +94,18 @@ class ShardTest(unittest.TestCase):
                 run_examples.parse_shard(bad)
 
 
+class NoResultTest(unittest.TestCase):
+    def test_tail_lines(self):
+        text = "".join(f"line {i}\n" for i in range(100))
+        self.assertEqual(run_examples.tail_lines(text, 2), ["line 98", "line 99"])
+        self.assertEqual(run_examples.tail_lines("", 5), [])
+        self.assertEqual(run_examples.tail_lines(None, 5), [])
+
+    def test_a_missing_result_is_reported_not_raised(self):
+        source = (Path(run_examples.__file__)).read_text()
+        reading = source.index("result = json.loads(out.read_text())")
+        self.assertIn("if not out.is_file():", source[reading - 800:reading])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -9,6 +9,7 @@
     "openresty-broken-ecdh-curve": "verified",
     "nginx-broken-tls12-only": "verified",
     "redis-broken-tls12": "verified",
+    "rabbitmq-broken-4.1": "verified",
     "redis-broken-7.4": "verified",
     "openssl-cnf-broken-groups": "verified",
     "php-apache-broken-curves": "verified",
@@ -16,10 +17,12 @@
     "haproxy-broken-curves": "verified",
     "haproxy-proxy-broken-upstream-curves": "verified",
     "proxy-broken-upstream-groups": "verified",
+    "proxy-broken-upstream-tls12": "verified",
     "caddy-broken-curves": "verified",
     "envoy-broken-ecdh-curves": "verified",
     "envoy-proxy-broken-default-upstream": "verified",
     "go-net-http-broken-curve-preferences": "verified",
+    "go-net-http-broken-godebug-env": "verified",
     "go-net-http-broken-gomod-1.23": "verified",
     "go-net-http-broken-max-tls12": "verified",
     "traefik-broken-curve-preferences": "verified",
@@ -405,6 +408,16 @@
         ]
       }
     ],
+    "go-net-http-broken-godebug-env": [
+      {
+        "path": "examples/go-net-http-broken-godebug-env/Dockerfile",
+        "line": 12,
+        "template": "dockerfile-godebug-tlsmlkem",
+        "new": [
+          "ENV GODEBUG=tlsmlkem=1"
+        ]
+      }
+    ],
     "go-net-http-broken-max-tls12": [
       {
         "path": "examples/go-net-http-broken-max-tls12/main.go",
@@ -540,6 +553,16 @@
         "template": "erlang-supported-groups",
         "new": [
           "[supported_groups: [:x25519mlkem768, :x25519, :secp256r1, :secp384r1]]"
+        ]
+      }
+    ],
+    "rabbitmq-broken-4.1": [
+      {
+        "path": "examples/rabbitmq-broken-4.1/Dockerfile",
+        "line": 8,
+        "template": "image-rabbitmq-4.4",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/rabbitmq:4.4@sha256:<new digest>"
         ]
       }
     ],
@@ -896,6 +919,16 @@
         "template": "nginx-proxy-ssl-conf-command",
         "new": [
           "            proxy_ssl_conf_command Groups \"X25519MLKEM768 / X25519:P-256\";"
+        ]
+      }
+    ],
+    "proxy-broken-upstream-tls12": [
+      {
+        "path": "examples/proxy-broken-upstream-tls12/nginx.conf",
+        "line": 32,
+        "template": "nginx-ssl-protocols",
+        "new": [
+          "            proxy_ssl_protocols TLSv1.2 TLSv1.3;"
         ]
       }
     ],
