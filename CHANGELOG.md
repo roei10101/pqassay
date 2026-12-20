@@ -10,6 +10,355 @@ change; `tools/changelog.py release` moves them here when a version is cut.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-20
+
+### Added
+
+- Verified fixes for Apache `SSLProtocol` without TLSv1.3 (adds `+TLSv1.3` last,
+  following mod_ssl's left-to-right rules). Example `php-apache-broken-tls12`.
+- Verified fixes: Envoy upstream connections limited to TLS 1.2 (Envoy
+  1.40's default when a cluster's `UpstreamTlsContext` sets no
+  `tls_maximum_protocol_version`, or an explicit `TLSv1_0`..`TLSv1_2`)
+  get `tls_maximum_protocol_version: TLSv1_3`, inserted at the right place
+  in the YAML (example `envoy-proxy-broken-default-upstream`).
+- Verified fixes for `GODEBUG=tlsmlkem=0` set with `ENV` in a Dockerfile. Example
+  `go-net-http-broken-godebug-env`.
+- Verified fixes for Go `MaxVersion` below TLS 1.3. Example
+  `go-net-http-broken-max-tls12`.
+- Verified fixes for Go modules whose `go.mod` go line is older than 1.24: Go
+  then keeps `tlsmlkem=0` even when a newer toolchain builds it, so the default
+  curves have no X25519MLKEM768. pqassay adds `godebug tlsmlkem=1`, or flips an
+  explicit `tlsmlkem=0` (`go.mod` or `//go:debug`). Example
+  `go-net-http-broken-gomod-1.23`.
+- Verified fix for RabbitMQ 4.1 to 4.3 images (Erlang/OTP 27, no hybrid
+  group): the `FROM` line moves to the 4.4 line of the same variant (OTP
+  29), pinned to its digest. RabbitMQ 3.x is left alone, as moving to 4.x
+  needs all stable feature flags enabled first.
+- Verified fix for Redis 7 Debian images (OpenSSL 3.0): the `FROM` line
+  moves to Redis 8 of the same variant (Debian trixie, OpenSSL 3.5), pinned
+  to its digest. Alpine tags are left alone, as their OpenSSL follows the
+  Alpine release.
+- Verified fixes for nginx in front of an application:
+  `proxy_ssl_conf_command Groups` (the groups nginx offers the proxied
+  application) gets the hybrid group first, as `ssl_conf_command Groups`
+  already did for nginx's clients (examples `proxy-broken-upstream-groups`
+  and the strict `proxy-weak-upstream-classical`).
+- Verified fixes: nginx `proxy_ssl_protocols` without TLSv1.3 (the versions
+  nginx uses towards the proxied application) gets TLSv1.3 added, like
+  `ssl_protocols`. New example `proxy-broken-upstream-tls12`.
+- Verified fixes for nginx `ssl_protocols` without TLSv1.3 (adds it, keeps the
+  listed versions). Example `nginx-broken-tls12-only`.
+- Verified fixes upgrade Node.js before 22 (bundled OpenSSL 3.0) to Node 24
+  LTS. New example `node-https-broken-node20`.
+- Verified fixes: OpenLDAP `TLSECName` (slapd.conf, quoted) and
+  `olcTLSECName` (cn=config LDIF) get the hybrid group first in its own
+  tuple (example `ldap-broken-ecname`). `.ldif` files are now searched for
+  configuration hints too.
+- Verified fixes for Perl IO::Socket::SSL `SSL_ecdh_curve` (verified end to end
+  on `perl-io-socket-ssl-broken-ecdh-curve`).
+- Verified fixes for PostgreSQL 18+: `ssl_groups` in `postgresql.conf`
+  gets the hybrid group first in its own tuple (example
+  `postgres-broken-groups`).
+- Verified fixes upgrade `cryptography` pins before 48 in pip
+  requirements files to the newest release, keeping `--hash` pins for the
+  same platforms.
+- Verified fixes for Python `ssl` `maximum_version` below TLS 1.3. Example
+  `python-ssl-broken-max-tls12`.
+- Verified fixes: Redis and Valkey `tls-protocols` without TLSv1.3 gets it
+  added (example `redis-broken-tls12`).
+- Verified fixes for rustls built with the `ring` crypto provider, which has
+  no ML-KEM: the Cargo.toml feature, the `rustls::crypto::ring` paths and the
+  regenerated Cargo.lock switch to `aws-lc-rs` together. Verified end to end
+  on `rust-rustls-server-broken-ring` and `rust-rustls-client-broken-ring`.
+- Verified fixes for a TLS 1.2 (or older) maximum in OpenSSL C code
+  (`SSL_CTX_set_max_proto_version`): hybrid key exchange needs TLS 1.3. Verified
+  end to end on `broken-tls12-only`.
+- `--build-context NAME=DIR` (repeatable) passes a named build context to
+  every application build, including the builds that verify a fix.
+- Certificate chain check (`server.certificate-chain`, also in monitor
+  mode): reads the chain a browser gets and fails on expired or not yet
+  valid certificates, RSA keys under 2048 bits and SHA-1 or MD5 signatures;
+  warns (fails with `strict: true`) on ECDSA P-256 CA keys, which Chrome
+  plans to distrust from 2027-03-15, and on a leaf with less than 14 days or
+  a third of its lifetime left. Examples `nginx-cert-chain-good`,
+  `nginx-cert-chain-weak-p256-ca` and `nginx-cert-chain-broken-expired`.
+- Known-answer controls for the client role: two OpenSSL clients with a
+  known answer connect to every server that tests the application as a
+  client, and the server's report must agree with the known answer and with
+  the control client's own view.
+- `profile: cnsa2` also requires the cipher suite `TLS_AES_256_GCM_SHA384`
+  (CNSA 2.0 TLS profile, section 7.1): the new check `server.cipher-suite`
+  offers it last and fails when the server follows the client's order. The
+  compliance report uses it as direct evidence for `cnsa2.tls-aes256`. New
+  example `nginx-cnsa2-broken-cipher-order`.
+- `profile: cnsa2` also requires ML-DSA-87 signatures (CNSA 2.0 TLS profile,
+  section 8), as if each TLS role set `require-signature: mldsa87`: a server
+  needs an ML-DSA-87 certificate next to its classical one. When a server's
+  ML-DSA certificate uses another parameter set, the policy signature check
+  says so. The result's `policy` now carries `require_signature`, and the
+  compliance report uses the policy signature check as direct evidence for
+  `cnsa2.mldsa87`. New example `nginx-cnsa2-broken-mldsa65`.
+- `profile: cnsa2`: one word that requires ML-KEM-1024 (by default the pure
+  `MLKEM1024` group of NSA's CNSA 2.0 TLS profile, or
+  `SecP384r1MLKEM1024` when set with `require-group`) in every TLS section,
+  and names the profile in the report. Examples `nginx-cnsa2-good` and
+  `nginx-good-migration/pqassay.cnsa2.yml`.
+- The weekly ecosystem watch opens a pull request that bumps the reference
+  peers it can update mechanically (Go, Temurin, OpenSSL within a series,
+  libssh, BoringSSL), with checksums, commits and image digests from each
+  project's own source, and runs the self-test on it (issue #31).
+- Reverse proxy examples with Envoy 1.40: `envoy-proxy-good` and
+  `envoy-proxy-broken-default-upstream`. Envoy offers clients the hybrid
+  group by default, but its upstream connections allow TLS 1.2 at most
+  unless the cluster sets `tls_maximum_protocol_version: TLSv1_3`, so an
+  application that accepts only the hybrid group gets no requests.
+- Examples `dotnet-ssh-client-good` and `dotnet-ssh-client-broken-2024.2`:
+  an SSH.NET client (2026.0.1) on .NET 10, and the same client on SSH.NET
+  2024.2.0, which has no post-quantum key exchange (SSH.NET has
+  `mlkem768x25519-sha256` from 2025.0.0).
+- Examples `go-client-good` and `go-client-broken-curve-preferences`: a Go
+  `crypto/tls` client (Go 1.27.5) with default settings, and one with a
+  `CurvePreferences` list that drops `X25519MLKEM768`.
+- Examples `go-ssh-client-good` and `go-ssh-client-broken-x-crypto-0.37`:
+  an SSH client on `golang.org/x/crypto/ssh` v0.62.0, and the same client
+  with `go.mod` still pinning v0.37.0, which has no post-quantum key
+  exchange (x/crypto offers `mlkem768x25519-sha256` from v0.38.0).
+- Examples `haskell-tls-good` and `haskell-tls-broken-groups`: a Haskell
+  HTTPS server on the pure-Haskell `tls` package (2.7.0, GHC 9.14) with
+  default groups, and one whose `supportedGroupsTLS13` list drops
+  `X25519MLKEM768`.
+- Examples `java-jsch-client-good` and `java-jsch-client-broken-java21`: a
+  JSch 2.28.9 SSH client on Java 25, and the same client on Java 21
+  without Bouncy Castle, where JSch drops `mlkem768x25519-sha256` without
+  an error because nothing implements ML-KEM.
+- MongoDB example `mongodb-broken-official`: MongoDB 8 from the official
+  `mongo` image runs on Ubuntu 24.04 with OpenSSL 3.0, which has no
+  post-quantum key exchange, so the checks fail it.
+- Examples `powershell-client-good` and `powershell-client-broken-noble`:
+  PowerShell 7.6 `Invoke-WebRequest` on the .NET 10 `-resolute` images
+  (OpenSSL 3.5), and on the default .NET 10 tags (Ubuntu 24.04, OpenSSL
+  3.0).
+- RabbitMQ AMQPS examples: `rabbitmq-good` (RabbitMQ 4.4 on Erlang/OTP 29,
+  which negotiates X25519MLKEM768 by default) and `rabbitmq-broken-4.1`
+  (Erlang/OTP 27, no hybrid group). RabbitMQ 4.4 keeps the client's first
+  key share, so an X25519-first client gets X25519 (key share preference
+  warning, as for every Erlang server).
+- Redis examples: `redis-good` (Redis 8, official image on Debian trixie
+  with OpenSSL 3.5: the hybrid group by default), `redis-broken-7.4` (the
+  official 7.4 image is Debian bookworm with OpenSSL 3.0) and
+  `redis-broken-tls12` (`tls-protocols "TLSv1.2"`).
+- Examples `rust-russh-client-good` and `rust-russh-client-broken-default-
+  features`: a russh 0.66.2 SSH client with default features, and the same
+  client built with `default-features = false`, which drops the `kex-
+  mlkem` feature and with it the hybrid key exchange.
+- The application as a gRPC client (`grpc: true` in the client section):
+  it calls a grpc-go reference server (`reference/grpc-go`); checks
+  `client.grpc-interop`, `client.grpc-fallback` and `client.grpc-downgrade`.
+  New examples `python-grpc-client-good` and
+  `python-grpc-client-broken-1.82` (grpcio 1.82 offers only P-256).
+- Handshake size in the report: a collapsed table of the bytes client and
+  server sent in each OpenSSL handshake of the TLS server checks, and how
+  much the hybrid key exchange adds over the classical fallback.
+- Reverse proxy examples with HAProxy 3.2: `haproxy-proxy-good` and
+  `haproxy-proxy-broken-upstream-curves` (`ssl-default-server-curves
+  X25519:P-256` in front of an application that accepts only the hybrid
+  group: 503 behind a proxy whose own checks all pass), with a verified
+  one-line fix.
+- Results name a HelloRetryRequest: a passing interop, hybrid preference or
+  peer matrix check says when `X25519MLKEM768` was reached only after one
+  extra round trip, and why. New example `client-broken-classical-keyshare`
+  (hybrid group listed first, classical key share only).
+- MCP server: `pqassay_check` returns pqassay's verified fix when checks
+  fail (`suggest_fixes`, on by default): the patch, written to a file for
+  `git apply`, only when every check passed with it applied.
+- The report explains why Go 1.27 clients cannot use a certificate signed
+  with ML-DSA (they leave ML-DSA out of `signature_algorithms_cert`).
+- The CBOM marks client-role signatures as verified (`pqassay:verified-in`)
+  rather than signed.
+- ML-DSA signature policy (`require-signature: mldsa44|mldsa65|mldsa87`) for
+  the TLS server and client roles and monitored endpoints. Server: a client
+  that offers the required scheme first must get it
+  (`server.policy-signature`), and the report names the certificate's key
+  and issuer algorithm. Client: the application must verify a server whose
+  CA and certificate both use it (`client.policy-signature`). New example
+  `client-mldsa-broken-sigalgs`.
+- Mutual TLS in the client role (`client-certificate: required`): the
+  application gets a client certificate in `$PQASSAY_CLIENT_CERT_FILE` and
+  `$PQASSAY_CLIENT_KEY_FILE`, the OpenSSL reference servers require it, and
+  two checks are added: `client.client-certificate` and
+  `client.mldsa-client-auth` (authenticate with an ML-DSA-65 certificate;
+  warning, failure with `strict: true`). New examples `client-mtls-good`,
+  `client-mtls-weak-no-mldsa` and `client-good-migration/pqassay.mtls.yml`.
+- Mutual TLS in the server role (`client-certificate: required`): the
+  application gets throwaway client CAs in `$PQASSAY_CLIENT_CA_FILE`, every
+  OpenSSL probe and the Go and OpenSSL 4.1 peers present a client
+  certificate, and two checks are added: `server.client-certificate-required`
+  (a client without a certificate must be refused, in the handshake or by a
+  different HTTP answer) and `server.mldsa-client-auth` (an ML-DSA-65 client
+  certificate should be accepted; warning, failure with `strict: true`).
+  New examples `nginx-mtls-good`, `nginx-mtls-broken-optional` and
+  `nginx-mtls-weak-no-mldsa`.
+- The report names the system OpenSSL of each TLS application image (read
+  from its dpkg or apk database without running it), and a failed interop
+  check points at it when it is older than OpenSSL 3.5.
+- Parameter level in every result: each check's `level` names the
+  post-quantum parameter sets of its handshake with their NIST security
+  category (for example `ML-KEM-768 (NIST category 3)`), and the report
+  shows it in a new Parameters column.
+- Reusable workflow `.github/workflows/pqassay.yml`: runs the gate with
+  pqassay's own steps (secure mode on `pull_request_target`) and signs the
+  pack, so the signing certificate names pqassay's workflow rather than the
+  caller's, and a verifier can require it with `--signer-workflow`.
+- `image:` in any role of pqassay.yml: test a prebuilt image (from the
+  runner's Docker daemon, or pulled) instead of building one from
+  `dockerfile` and `context`, for images that need their own build steps.
+  Cannot be combined with `dockerfile`/`context` or with `compare-base`.
+  See "Testing a prebuilt image" in docs/usage.md.
+- `server.proxy-upstream-group` (with `upstream:`): pqassay starts the
+  proxy again with an OpenSSL 3.5 server in the application's place and
+  reads the proxy's ClientHello. Only classical groups, or plain HTTP, is a
+  warning (a failure with `strict: true`). New example
+  `proxy-weak-upstream-classical`.
+- QUIC (HTTP/3) checks in the server role (`quic-port`):
+  `server.quic-interop`, `server.quic-downgrade` and `server.quic-fallback`,
+  run with OpenSSL 3.5's QUIC client; the report says how many Initial
+  datagrams the hybrid ClientHello took. New example configs
+  `caddy-good/pqassay.quic.yml` and `caddy-broken-curves/pqassay.quic.yml`.
+- The application as a QUIC (HTTP/3) client (`quic: true` in the client
+  section): it connects to quic-go HTTP/3 servers; checks
+  `client.quic-interop`, `client.quic-fallback` and `client.quic-downgrade`.
+  New examples `quic-go-client-good` and
+  `quic-go-client-broken-curve-preferences`.
+- QUIC (HTTP/3) checks in the server role (`quic-port`):
+  `server.quic-interop`, `server.quic-downgrade` and `server.quic-fallback`,
+  run with OpenSSL 3.5's QUIC client; the report says how many Initial
+  datagrams the hybrid ClientHello took. A quic-go peer
+  (`server.peer.quic-go-default`, `server.peer.quic-go-classical`) joins the
+  peer matrix for the QUIC port. New example configs
+  `caddy-good/pqassay.quic.yml` and `caddy-broken-curves/pqassay.quic.yml`.
+- Signed evidence: action input `sign` attests the evidence pack with a
+  GitHub artifact attestation (Sigstore, `actions/attest`), covering every
+  file in `SHA256SUMS` (the CBOM included) and a predicate with the result
+  and every check status, and stores the bundle as
+  `attestation.sigstore.json`. `checks/attestation.py verify` checks
+  integrity, the signed statement and, with `gh`, the signature, offline
+  with `--trusted-root`. Trust model in `docs/signed-evidence.md`.
+- A build that takes two minutes or more logs its three slowest steps
+  (base image pulls included), so a slow run shows where the time went.
+- STARTTLS for LDAP: `starttls: ldap` (the StartTLS extended operation).
+  Examples `ldap-good` (OpenLDAP 2.6 on OpenSSL 3.5, `TLSECName` with the
+  hybrid group first), `ldap-broken-ecname` (`TLSECName prime256v1`) and
+  `ldap-broken-noble` (Ubuntu 24.04, OpenSSL 3.0). A server that refuses
+  StartTLS (OpenLDAP without a certificate) ends the run with an error that
+  says so.
+- STARTTLS for MySQL and MariaDB: `starttls: mysql` in the `server:` section.
+  Examples `mysql-good` (MySQL 26.10 prefers the hybrid group by default),
+  `mysql-broken-97` (MySQL 9.7 LTS accepts only P-256, P-384 and P-521 even
+  on OpenSSL 3.5) and `mariadb-broken-official` (the official MariaDB image
+  is built with OpenSSL 3.0). When the server never upgrades the connection
+  to TLS, the run now ends with an error that says why (for example a MySQL
+  account that does not allow the client's host, or PostgreSQL with `ssl`
+  off) instead of reporting failed TLS checks. The usage guide now states the
+  application container's 512 MB memory and 256 process limits.
+- STARTTLS servers: `starttls: postgres` in the `server:` section makes
+  every OpenSSL probe upgrade the connection first (PostgreSQL's
+  `SSLRequest`). The peer matrix, invalid key share probes and handshake
+  time budget are left out over STARTTLS, and the report's scope says so.
+  Examples `postgres-good`, `postgres-broken-groups` (PostgreSQL 18,
+  `ssl_groups`) and `postgres-broken-17` (PostgreSQL 17 takes a single
+  curve, so it cannot offer the hybrid group even on OpenSSL 3.5).
+- Known-answer controls before every TLS server run (server role and monitor
+  mode): each client pqassay uses connects to a migrated and a
+  classical-only reference server first, and a wrong answer makes the run
+  inconclusive (`inconclusive:` error, exit code 2) instead of passing or
+  failing the application.
+
+### Changed
+
+- When a client application never sends a ClientHello to the reference
+  server (it timed out or exited first), the client checks now say so,
+  instead of saying that it does not offer X25519MLKEM768. The result
+  records the count in `probe.client_hellos`.
+- Compliance report: the certificate chain check is shown as context for
+  the ML-DSA signature requirements (CNSA 2.0 ML-DSA-87, OMB 2031
+  signatures), the run's `profile` is listed with the run facts, and a
+  requirement for which a run produced only context stays "Not shown".
+- When a docker command times out (a stalled image build, for example), the
+  error now ends with the last 40 lines the command wrote, so it shows the
+  step that stalled. It used to say only that the command timed out.
+- docs/support-matrix.md: rows for C++, Perl, Dart, Haskell and OpenResty,
+  a clients table (Python, Go, Java, .NET, PowerShell, Node.js, curl, PHP,
+  Ruby, rustls, Zig) and SSH library rows (Go x/crypto/ssh, SSH.NET, JSch,
+  russh, Node.js ssh2). Rows marked "(source)" took their version boundary
+  from the released sources.
+- `server.proxy-upstream-group` names a TLS 1.2 maximum on the proxy's
+  connection to the application ("offered at most TLS 1.2"), with the
+  setting to change, instead of only "classical groups": the hybrid group
+  exists only in TLS 1.3, so no group list fixes it. Envoy 1.40 does this by
+  default for upstream connections (`tls_maximum_protocol_version` is
+  `TLSv1_2` for clients).
+- The out-of-memory start-up hint now also says that files written to `/tmp`
+  count against the application's 512 MB memory limit (`/tmp` is a
+  memory-backed tmpfs).
+
+### Fixed
+
+- A client application's 30-second budget no longer includes the time docker
+  takes to create its container and attach it to the probe's network. On a
+  busy machine that start-up alone could use up the budget, so a working
+  application could be reported as never connecting. The time the container took to
+  start is now part of the timeout message.
+- A client application that ran past the probe timeout kept running after
+  pqassay stopped waiting for it; its container is now removed.
+- Over STARTTLS (`starttls:`), the known-answer controls ran the Go, rustls,
+  Java and BoringSSL clients, whose images such a run does not pull, so a
+  PostgreSQL run could end inconclusive on a fresh machine. The controls now
+  use the same clients as the checks.
+- A missing or stopped Docker daemon is reported as such ("cannot reach the
+  Docker daemon ...") before anything is built, instead of as a failed
+  build of the application's Dockerfile.
+- With `require-signature`, the server role ran the signature policy probe
+  twice and reported `server.policy-signature` twice. It now runs once.
+- Verified fixes no longer propose a newer base image for a build stage
+  whose files are only copied into the final image (such a stage's OpenSSL
+  is not the one the application runs with). A build stage still moves
+  together with the runtime stage it builds for, so both stay on one
+  distribution release.
+- `--suggest-fixes` with an `upstream:` section crashed with `KeyError:
+  'upstream'` while building the fixed application, so a proxy whose
+  upstream settings broke the migration never got a verified fix.
+- Client role: a HelloRetryRequest from the reference server was never
+  recorded, because the trace parser consumed the flag while pairing it
+  with the second ClientHello.
+- Client role: the hybrid preference check blamed the group order when the
+  group order was right and the first ClientHello carried only a classical
+  key share; it now names the key share.
+- An unexpected exception inside pqassay no longer ends the run without a result: it is reported as an "internal error" result (exit code 2) with the traceback in the log, and the containers the run started are removed.
+- The probe result no longer declares its `certificate` field twice (a merge
+  leftover; the second declaration replaced the first).
+- `server.proxy-forwarding` quoted HAProxy's failed *client* handshakes,
+  logged for pqassay's own probes, as if they were about the application
+  behind the proxy, and missed the lines that are. It now quotes only lines
+  about the backend: health check "Server ... is DOWN" reasons, "backend
+  ... has no server available", and request log lines with a 502, 503 or
+  504 from a backend server.
+- Waiting for a server application to accept connections no longer aborts
+  the run (exit 2) when one readiness attempt stalls for 20 s on a loaded
+  machine. A stalled attempt now counts as "not ready yet" and is removed,
+  and the wait goes on until the start-up timeout.
+- The report's "How this was tested" section no longer says that certificate
+  chains are not checked; it says which chain the certificate chain check
+  judges and what is still not validated (ML-DSA chains, client
+  certificates).
+- The "How this was tested" section of the report no longer says that client
+  certificates are never checked: they are tested with `client-certificate:
+  required` (mutual TLS).
+- `tests/run_examples.py` reports an example whose pqassay run wrote no result file as a failure, with the exit code and the last lines of its stderr, instead of crashing the whole shard and hiding the cause.
+- When the application exits during start-up, the report gives its exit
+  code and, where the output shows it, the restriction that stopped it:
+  out of memory (512 MB limit), the read-only root file system, or the
+  dropped capabilities (the official nginx image hits the last two).
+
 ## [0.1.3] - 2026-12-18
 
 0.1.2 was tagged but never released: the release workflow failed to start

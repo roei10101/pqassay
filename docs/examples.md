@@ -84,6 +84,7 @@ application that was migrated to accept only `X25519MLKEM768`:
 | --- | --- | --- |
 | `proxy-good` | none: OpenSSL 3.5 defaults offer `X25519MLKEM768` upstream | all pass |
 | `proxy-broken-upstream-groups` | `proxy_ssl_conf_command Groups X25519:P-256` | every check of the proxy itself passes; proxy forwarding fails with 502 Bad Gateway, and the upstream group check warns |
+| `proxy-broken-upstream-tls12` | `proxy_ssl_protocols TLSv1.2` | every check of the proxy itself passes; proxy forwarding fails with 502 Bad Gateway, and the upstream group check warns |
 | `proxy-weak-upstream-classical` | `proxy_ssl_conf_command Groups X25519:P-256`, with an application that also accepts classical groups | requests work; the upstream group check warns (fails with `strict: true`) |
 
 The same with HAProxy 3.2 LTS (`haproxy:3.2-trixie`, OpenSSL 3.5) as the proxy:
@@ -204,6 +205,7 @@ the migration goes wrong in that stack (summary per stack in
 | `go-net-http-good` | Go 1.27 `net/http` server, default `tls.Config` | all pass |
 | `go-net-http-broken-curve-preferences` | Go, `CurvePreferences: []tls.CurveID{tls.CurveP256, tls.X25519}` left over from older hardening | interop and downgrade fail |
 | `go-net-http-broken-gomod-1.23` | Go 1.27 `net/http` server with default `tls.Config`, but `go.mod` still says `go 1.23`, so `tlsmlkem` defaults to 0 | interop and downgrade fail |
+| `go-net-http-broken-godebug-env` | Go 1.27 `net/http` server with default `tls.Config`, deployed with `ENV GODEBUG=tlsmlkem=0` | interop and downgrade fail |
 | `go-net-http-broken-max-tls12` | Go 1.27 `net/http` server with default curves but `MaxVersion: tls.VersionTLS12` | interop and downgrade fail (post-quantum key exchange needs TLS 1.3) |
 | `cpp-asio-good` | C++ on Boost.Asio (`asio::ssl`, Ubuntu 26.04 packages, OpenSSL 3.5), no groups call | all pass |
 | `cpp-asio-broken-groups` | the same service with `SSL_CTX_set1_groups_list(ctx.native_handle(), "X25519:P-256:P-384")` | interop and downgrade fail |
