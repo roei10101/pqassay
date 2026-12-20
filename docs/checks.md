@@ -508,7 +508,8 @@ pqassay has tested against a real server are accepted.
 
 OpenLDAP's `TLSECName` (`olcTLSECName` in `cn=config`) is passed to OpenSSL
 as the group list and takes the tuple syntax, quoted in `slapd.conf`:
-`TLSECName "X25519MLKEM768 / X25519:P-256"`. Without it, OpenSSL 3.5's
+`TLSECName "X25519MLKEM768 / X25519:P-256"` (unquoted, slapd exits at
+start-up). Without it, OpenSSL 3.5's
 defaults offer the hybrid group too. A single curve such as `prime256v1`
 turns it off (example
 `ldap-broken-ecname`), and so does a distribution with OpenSSL 3.0, such as

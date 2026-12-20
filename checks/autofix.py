@@ -255,6 +255,29 @@ def _postgres_ssl_groups(lines: list[str], i: int, path: Path,
     return _POSTGRES_SSL_GROUPS(lines, i, path, prefer, flat)
 
 
+# OpenLDAP: TLSECName (slapd.conf) and olcTLSECName (cn=config LDIF) hand
+# their value to OpenSSL as the group list. slapd.conf splits arguments on
+# spaces, so a value with spaces needs double quotes; an LDIF value runs to
+# the end of the line ("olcTLSECName::" is base64 and left alone).
+EXPLAIN_OPENLDAP = ("OpenLDAP: " + EXPLAIN_OPENSSL + " Removing it also works: OpenSSL 3.5's "
+                    "defaults include the hybrid group.")
+_SLAPD_TLS_ECNAME = _openssl_value_line(re.compile(
+    r'^(?P<pre>\s*TLSECName\s+)(?P<q>"?)(?P<v>[^"#\s][^"#]*?)(?P=q)(?P<post>\s*)$'),
+    EXPLAIN_OPENLDAP, quote_always=True)
+_LDIF_TLS_ECNAME = _openssl_value_line(re.compile(
+    r"^(?P<pre>olcTLSECName:[ \t]*)(?P<q>)(?P<v>[^:\s].*?)(?P<post>\s*)$"), EXPLAIN_OPENLDAP)
+
+
+def _openldap_tls_ecname(lines: list[str], i: int, path: Path,
+                         prefer: str = HYBRID, flat: bool = False) -> Match | None:
+    suffix = path.suffix.lower()
+    if suffix == ".conf" and path.name != "nginx.conf":
+        return _SLAPD_TLS_ECNAME(lines, i, path, prefer, flat)
+    if suffix == ".ldif":
+        return _LDIF_TLS_ECNAME(lines, i, path, prefer, flat)
+    return None
+
+
 # Perl IO::Socket::SSL: SSL_ecdh_curve takes one curve name or, with a ":",
 # an OpenSSL group list (SSL_CTX_set1_groups_list). The fixed value always
 # has a ":", so it takes the list path.
@@ -771,6 +794,7 @@ TLS_TEMPLATES: dict[str, Template] = {
     "java-named-groups": _java_named_groups,
     "erlang-supported-groups": _erlang_supported_groups,
     "postgres-ssl-groups": _postgres_ssl_groups,
+    "openldap-tls-ecname": _openldap_tls_ecname,
 }
 SSH_TEMPLATES: dict[str, Template] = {"openssh-kexalgorithms": _ssh_kex}
 # Templates that write an OpenSSL group list, which can put a policy group
@@ -778,7 +802,8 @@ SSH_TEMPLATES: dict[str, Template] = {"openssh-kexalgorithms": _ssh_kex}
 OPENSSL_LIST_TEMPLATES = {"nginx-ssl-ecdh-curve", "nginx-ssl-conf-command",
                           "apache-sslopensslconfcmd", "haproxy-curves", "openssl-cnf-groups",
                           "openssl-source-group-list", "python-set-ecdh-curve",
-                          "postgres-ssl-groups", "perl-ssl-ecdh-curve"}
+                          "postgres-ssl-groups", "perl-ssl-ecdh-curve",
+                          "openldap-tls-ecname"}
 
 
 # --------------------------------------------------------------------------

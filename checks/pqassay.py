@@ -296,6 +296,8 @@ CONFIG_HINT_PATTERNS = [
     r"supported_groups", r"\beccs\b",
     # PostgreSQL 18+ postgresql.conf.
     r"\bssl_groups\b",
+    # OpenLDAP slapd.conf / cn=config.
+    r"\bTLSECName\b",
     # Redis / Valkey redis.conf.
     r"^\s*tls-protocols\s",
     # Caddyfile "curves" subdirective and HAProxy "curves" bind option.
@@ -310,7 +312,7 @@ HINT_FILE_SUFFIXES = {
     ".c", ".h", ".cc", ".cpp", ".hpp", ".go", ".rs", ".py", ".java", ".kt",
     ".js", ".mjs", ".cjs", ".ts", ".rb", ".php", ".cs", ".ex", ".exs", ".erl",
     ".pl", ".pm", ".hs",
-    ".conf", ".cnf", ".cfg", ".ini",
+    ".conf", ".cnf", ".cfg", ".ini", ".ldif",
     ".yml", ".yaml", ".toml", ".json", ".sh", ".env",
 }
 
