@@ -294,6 +294,8 @@ CONFIG_HINT_PATTERNS = [
     r"supported_groups", r"\beccs\b",
     # PostgreSQL 18+ postgresql.conf.
     r"\bssl_groups\b",
+    # Redis / Valkey redis.conf.
+    r"^\s*tls-protocols\s",
     # Caddyfile "curves" subdirective and HAProxy "curves" bind option.
     r"^\s*curves\s", r"\scurves\s+[A-Za-z]",
     # SSH: OpenSSH/Dropbear config, Go x/crypto/ssh, libssh, paramiko, Apache MINA.
@@ -5052,9 +5054,9 @@ def render_markdown(result: dict) -> str:
         "They do not simulate an active attacker on the network.",
         "- Certificates: the chain the server sends to a client without ML-DSA is "
         "checked (expiry, weak keys and signatures, ECDSA P-256 CA keys), unless it is a "
-        "single self-signed certificate. For ML-DSA, only the server's handshake "
-        "signature is checked; ML-DSA certificate chains and client certificates are "
-        "not validated.",
+        "single self-signed certificate. For ML-DSA, the handshake signature is "
+        "checked; ML-DSA certificate chains are not validated. Client certificates are "
+        "tested only with `client-certificate: required` (mutual TLS).",
     ]
     if "kat_vectors" not in env:
         out.append("- Known-answer tests of ML-KEM and X25519 run only when pqassay.yml "
