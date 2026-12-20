@@ -262,7 +262,9 @@ reviewer can apply it with one click. pqassay never commits anything.
 - If no setting matches, or the change does not make the checks pass (for
   example because the TLS library itself is too old), the report says that
   no verified fix was found, and shows what was tried, marked as not
-  verified.
+  verified. When the change stops the application from starting (a
+  setting its version does not know, for example), the report shows the
+  application's last output lines instead.
 - Rewrites keep the classical groups you had, put `X25519MLKEM768` first in
   its own group tuple (OpenSSL) or first in the list, and add `X25519` and
   `P-256` (or `curve25519-sha256` and `sntrup761x25519` for SSH) when they
