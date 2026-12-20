@@ -146,6 +146,9 @@ Client role:
 | `client-broken-nist-hybrid-only` | `SecP256r1MLKEM768:X25519:P-256` | interop and downgrade fail, listing the groups the client offered; the Go server agrees on `SecP256r1MLKEM768` (warning), the rustls, Java 27 and BoringSSL servers fall back to `X25519` |
 | `client-good-migration/pqassay.mldsa-policy.yml` | the same client with `require-signature: mldsa65` | all pass: OpenSSL 3.5 verifies an ML-DSA-65 chain by default |
 | `client-mldsa-broken-sigalgs` | `X25519MLKEM768:X25519:P-256`, signature schemes limited to ECDSA and RSA-PSS (`SSL_CTX_set1_sigalgs_list`), `require-signature: mldsa65` | only the signature policy check fails |
+| `client-mtls-good` | `X25519MLKEM768:X25519:P-256`, loads `$PQASSAY_CLIENT_CERT_FILE` (`client-certificate: required`) | all pass, including both client certificate checks |
+| `client-good-migration/pqassay.mtls.yml` | the same client as `client-good-migration`, which ignores the client certificate | fails: no client certificate, so every OpenSSL handshake fails |
+| `client-mtls-weak-no-mldsa` | as `client-mtls-good`, signature schemes limited to ECDSA and RSA-PSS | passes with a warning: cannot authenticate with an ML-DSA certificate (fails with `pqassay.strict.yml`) |
 | `client-policy-cnsa-good` | `SecP384r1MLKEM1024:X25519MLKEM768:X25519:P-256`, `require-group: SecP384r1MLKEM1024` | all pass; the Go server agrees on `SecP384r1MLKEM1024` (the policy group, so no warning) |
 | `client-policy-broken-not-preferred` | `X25519MLKEM768:SecP384r1MLKEM1024:X25519:P-256`, `require-group: SecP384r1MLKEM1024` | only the policy check fails: the client takes `X25519MLKEM768` when the server lets it choose |
 | `client-hostile-output` | `X25519MLKEM768`, prints text that tries to break out of the report and issue workflow commands | fallback fails; the text shows up only inside a code block |

@@ -516,8 +516,8 @@ def _load_role(base: Path, root: Path, name: str, section: object,
     _check_require_group(name, require_group)
     client_certificate = section.get("client-certificate")
     if client_certificate not in (None, "required"):
-        raise ConfigError(f"'{name}.client-certificate' must be 'required' (the server asks "
-                          f"every client for a certificate), got {client_certificate!r}")
+        raise ConfigError(f"'{name}.client-certificate' must be 'required' (mutual TLS), "
+                          f"got {client_certificate!r}")
     require_signature = section.get("require-signature")
     _check_require_signature(name, require_signature)
     require_signature = section.get("require-signature")
@@ -638,7 +638,8 @@ def _load_profile(data: dict) -> str | None:
 ROLE_KEYS = {"server": {"dockerfile", "context", "image", "port", "require-group",
                         "require-signature", "startup-timeout", "client-certificate",
                         "max-handshake-bytes", "max-handshake-ms", "starttls"},
-             "client": {"dockerfile", "context", "image", "require-group", "require-signature"},
+             "client": {"dockerfile", "context", "image", "require-group", "require-signature",
+                        "client-certificate"},
              "ssh-server": {"dockerfile", "context", "image", "port", "startup-timeout"},
              "ssh-client": {"dockerfile", "context", "image"},
              "kat": {"dockerfile", "context", "image"},
@@ -1199,6 +1200,10 @@ class Probe:
     # and the algorithm its issuer signed it with, as s_client shows them,
     # e.g. "ML-DSA-65 key, signed with ecdsa-with-SHA256".
     certificate: str = ""
+    # Client role, mTLS only: how the application authenticated to the
+    # reference server: its CertificateVerify scheme (e.g. "mldsa65"),
+    # "no certificate", or "" if the server never asked or saw no answer.
+    client_auth: str = ""
     # Server role, mTLS client certificate probes only: the first line of the
     # application's answer to an HTTP/1.0 request, e.g. "HTTP/1.1 200 OK".
     app_response: str = ""
@@ -1489,6 +1494,17 @@ def parse_server_trace(trace: str) -> list[dict]:
                 handshakes[-1]["group"] = TRACE_GROUP_NAMES.get(
                     name, re.sub(r" \(P-\d+\)$", "", name))
             continue
+        if handshakes and direction == "Received" and message == "Certificate":
+            # mTLS: the client's certificate; an empty list means none.
+            m = re.search(r"^\s+certificate_list, length=(\d+)", line)
+            if m:
+                handshakes[-1]["client_certificate"] = int(m.group(1)) > 0
+            continue
+        if handshakes and direction == "Received" and message == "CertificateVerify":
+            m = re.search(r"^\s+Signature Algorithm: (\S+) \(0x[0-9a-fA-F]+\)\s*$", line)
+            if m:
+                handshakes[-1]["client_signature"] = m.group(1)
+            continue
         if handshakes and direction == "Sent" and message == "CertificateVerify":
             m = re.search(r"^\s+Signature Algorithm: (\S+) \(0x[0-9a-fA-F]+\)\s*$", line)
             if m:
@@ -1529,6 +1545,13 @@ def fill_client_probe(probe: Probe, trace: str, app_exit: int, app_output: str) 
     probe.client_hellos = len(handshakes)
     if handshakes:
         probe.offered_groups = handshakes[0]["offered"]
+        first = handshakes[0]
+        if "client_signature" in first:
+            probe.client_auth = first["client_signature"]
+        elif first.get("client_certificate") is False:
+            probe.client_auth = "no certificate"
+        elif first.get("client_certificate"):
+            probe.client_auth = "certificate without CertificateVerify"
     completed = [h for h in handshakes if h["completed"]]
     if completed:
         first = completed[0]
@@ -2282,6 +2305,87 @@ def check_certificate_chain(p: Probe, strict: bool = False,
     parts += notes
     return CheckResult("server.certificate-chain", title, status, summary,
                        "\n\n".join(parts), asdict(p))
+
+
+MISSING_CLIENT_CERT_NOTE = ("The application sent no client certificate, and every OpenSSL "
+                            "reference server requires one in this repository's mTLS mode "
+                            "(see the client certificate check).")
+
+
+def check_client_certificate(p: Probe) -> CheckResult:
+    """Client role, mTLS: the application presents the client certificate
+    from $PQASSAY_CLIENT_CERT_FILE to a default OpenSSL 3.5 server that
+    requires one (p is the downgrade probe)."""
+    title = "Client: Presents its client certificate (mTLS)"
+    common = _client_outcome(p)
+    if p.client_auth == "no certificate":
+        status = "fail"
+        summary = "The application sent no client certificate."
+        details = ("pqassay.yml says client-certificate: required, and the OpenSSL 3.5 "
+                   "server asked for a certificate, but the application answered with an "
+                   "empty Certificate message. Load the certificate and key from "
+                   "$PQASSAY_CLIENT_CERT_FILE and $PQASSAY_CLIENT_KEY_FILE (OpenSSL: "
+                   "SSL_CTX_use_certificate_chain_file and SSL_CTX_use_PrivateKey_file; Go: "
+                   "tls.Config.Certificates).")
+        if common and p.app_exit == 0:
+            details += (" It also exited 0: in TLS 1.3 the client's handshake ends before the "
+                        "server checks the certificate, so check for errors on the first read, "
+                        "not only on connect.")
+    elif common:
+        status, summary, details = common
+    elif not p.handshake_ok:
+        status = "fail"
+        summary = "Could not connect to a server that requires a client certificate."
+        details = ("A default OpenSSL 3.5 server that requires a certificate from the CA of "
+                   "$PQASSAY_CLIENT_CERT_FILE could not complete a handshake with the "
+                   "application" + (f" (the server saw: {p.client_auth})" if p.client_auth
+                                    else "") + ".")
+    else:
+        status = "pass"
+        summary = ("Presents its client certificate" +
+                   (f" and signs with {p.client_auth}." if p.client_auth else "."))
+        details = ""
+    return CheckResult("client.client-certificate", title, status, summary, details, asdict(p))
+
+
+def check_client_mldsa_auth(p: Probe, baseline: Probe, strict: bool = False) -> CheckResult:
+    """Client role, mTLS: given an ML-DSA-65 certificate, the application
+    should authenticate with it. Warning by default, as on the server side."""
+    title = "Client: Authenticates with an ML-DSA client certificate (mTLS)"
+    bad = "fail" if strict else "warn"
+    severity = (" This repository sets 'strict: true' in pqassay.yml, so this is a failure."
+                if strict else " Warning only: few servers ask for ML-DSA client certificates "
+                "today. Set 'strict: true' in pqassay.yml to treat it as a failure.")
+    common = _client_outcome(p)
+    if common and common[0] == "fail" and p.handshake_ok:
+        status, summary, details = common
+    elif p.handshake_ok and _is_mldsa(p.client_auth):
+        status, summary, details = "pass", f"Authenticates with {p.client_auth}.", ""
+    elif not baseline.handshake_ok:
+        status = bad
+        summary = "Not judged: the application could not authenticate with the P-256 certificate either."
+        details = "See the client certificate check." + severity
+    else:
+        status = bad
+        summary = "Could not authenticate with an ML-DSA-65 client certificate."
+        seen = f" The server saw: {p.client_auth}." if p.client_auth else ""
+        details = ("With an ML-DSA-65 certificate and key in $PQASSAY_CLIENT_CERT_FILE and "
+                   "$PQASSAY_CLIENT_KEY_FILE, the application could not complete a handshake "
+                   "with an OpenSSL 3.5 server that trusts their ML-DSA-65 CA and offers ML-DSA "
+                   "in its CertificateRequest, while it could with a P-256 certificate." + seen +
+                   " The client's TLS library must load ML-DSA keys (OpenSSL 3.5 or later) "
+                   "and must not leave ML-DSA out of its signature algorithms "
+                   "(SSL_CTX_set1_sigalgs_list, or a SignatureAlgorithms setting)." + severity)
+    return CheckResult("client.mldsa-client-auth", title, status, summary, details, asdict(p))
+
+
+def _blame_missing_client_certificate(checks: list[CheckResult]) -> None:
+    """Point failed client-role handshakes at the missing client certificate,
+    so they are not read as key exchange problems."""
+    for check in checks:
+        if (check.status == "fail" and check.id in ("client.interop", "client.fallback",
+                                                    "client.downgrade", "client.policy-group")):
+            check.details = f"{check.details} {MISSING_CLIENT_CERT_NOTE}".strip()
 
 
 def _blame_mldsa_only_certificate(checks: list[CheckResult]) -> None:
@@ -3704,6 +3808,7 @@ def run_client_app(network: str, app_image: str, ca_dir: Path) -> tuple[int, str
            "--env", f"PQASSAY_HOST={SERVER_HOST}",
            "--env", f"PQASSAY_PORT={SERVER_PORT}",
            "--env", "PQASSAY_CA_FILE=/pqassay/ca.pem",
+           *_client_identity_env(ca_dir),
            "--volume", f"{ca_dir}:/pqassay:ro", app_image, timeout=APP_START_TIMEOUT_S)
     try:
         started = time.monotonic()
@@ -3726,6 +3831,15 @@ def run_client_app(network: str, app_image: str, ca_dir: Path) -> tuple[int, str
         return exit_code, output
     finally:
         docker("rm", "--force", name, timeout=30, check=False)
+
+
+def _client_identity_env(ca_dir: Path) -> list[str]:
+    """mTLS (client role): point the application at its client certificate,
+    if ca_dir holds one."""
+    if not (ca_dir / "client-cert.pem").exists():
+        return []
+    return ["--env", "PQASSAY_CLIENT_CERT_FILE=/pqassay/client-cert.pem",
+            "--env", "PQASSAY_CLIENT_KEY_FILE=/pqassay/client-key.pem"]
 
 
 def run_client_probe(peer_image: str, peer: str, server_args: list[str],
@@ -3921,6 +4035,13 @@ def make_server_certificate(ref_image: str, server_dir: Path, ca_dir: Path,
     (server_dir / "key.pem").chmod(0o644)  # read by the peer containers' own users
 
 
+def mtls_server_args(identity: str) -> list[str]:
+    """s_server arguments that require a client certificate from the
+    throwaway client CA of identity (see make_client_certificates)."""
+    return ["-Verify", "1", "-verify_return_error",
+            "-CAfile", f"/pqassay/client-ca-{identity}.pem"]
+
+
 def make_client_certificates(ref_image: str, client_dir: Path, app_dir: Path) -> None:
     """Create the throwaway client certificates for mTLS mode.
 
@@ -3929,7 +4050,8 @@ def make_client_certificates(ref_image: str, client_dir: Path, app_dir: Path) ->
     application gets every CA in app_dir/client-ca.pem
     ($PQASSAY_CLIENT_CA_FILE), so a server that rejects the ML-DSA client
     does so by choice (or for lack of support), not for want of a trust
-    anchor.
+    anchor. Each CA is also written alone, as app_dir/client-ca-<identity>.pem
+    (the client role's reference servers trust one at a time).
     """
     cas = []
     for identity, key in MTLS_IDENTITIES.items():
@@ -3949,6 +4071,7 @@ def make_client_certificates(ref_image: str, client_dir: Path, app_dir: Path) ->
                    "-addext", "basicConstraints=critical,CA:FALSE",
                    "-addext", "extendedKeyUsage=clientAuth", timeout=60)
             cas.append((Path(tmp) / "ca.pem").read_bytes())
+        (app_dir / f"client-ca-{identity}.pem").write_bytes(cas[-1])
         (out / "key.pem").chmod(0o644)  # read by the probe containers' own users
     (app_dir / "client-ca.pem").write_bytes(b"".join(cas))
     (app_dir / "client-ca.pem").chmod(0o644)
@@ -3966,23 +4089,42 @@ CLIENT_ROLE_OPENSSL_SERVERS = [
 def run_client_role(ref_image: str, legacy_image: str, app_image: str,
                     require_group: str | None = None, strict: bool = False,
                     require_group_source: str = "require-group",
-                    require_signature: str | None = None) -> list[CheckResult]:
+                    require_signature: str | None = None,
+                    client_certificate: bool = False) -> list[CheckResult]:
     with tempfile.TemporaryDirectory(prefix="pqassay-") as tmp:
         server_dir, ca_dir = Path(tmp) / "server", Path(tmp) / "ca"
         server_dir.mkdir()
         ca_dir.mkdir()
         make_server_certificate(ref_image, server_dir, ca_dir)
+        # mTLS: every OpenSSL server requires a client certificate from the
+        # P-256 client CA, and the application gets one. A further probe
+        # gives it an ML-DSA-65 certificate instead.
+        verify: list[str] = []
+        mldsa_dir = None
+        if client_certificate:
+            client_dir = Path(tmp) / "client"
+            client_dir.mkdir()
+            make_client_certificates(ref_image, client_dir, server_dir)
+            mldsa_dir = Path(tmp) / "ca-mldsa"
+            mldsa_dir.mkdir()
+            for identity, app_dir in (("classical", ca_dir), ("mldsa", mldsa_dir)):
+                for name in ("cert", "key"):
+                    target = app_dir / f"client-{name}.pem"
+                    target.write_bytes((client_dir / identity / f"{name}.pem").read_bytes())
+                    target.chmod(0o644)  # read by the application's own user
+            (mldsa_dir / "ca.pem").write_bytes((ca_dir / "ca.pem").read_bytes())
+            verify = mtls_server_args("classical")
         # (image, peer, s_server arguments) of each OpenSSL probe.
         images = {"reference": ref_image, "legacy": legacy_image}
-        openssl_probes = [(images[peer], peer, list(args))
+        openssl_probes = [(images[peer], peer, [*args, *verify])
                           for peer, args in CLIENT_ROLE_OPENSSL_SERVERS]
         if require_group:
             # The second server accepts both hybrid groups in one tuple and
             # follows the client's preference, so the client's choice shows.
             both = (f"{HYBRID_GROUP}:{require_group}:X25519:P-256"
                     if require_group != HYBRID_GROUP else f"{HYBRID_GROUP}:X25519:P-256")
-            openssl_probes += [(ref_image, "reference", ["-groups", require_group]),
-                               (ref_image, "reference", ["-groups", both])]
+            openssl_probes += [(ref_image, "reference", ["-groups", require_group, *verify]),
+                               (ref_image, "reference", ["-groups", both, *verify])]
         # Every probe has its own network and reference server, so they are
         # independent and run a few at a time.
         started = time.monotonic()
@@ -3992,6 +4134,13 @@ def run_client_role(ref_image: str, legacy_image: str, app_image: str,
                 openssl_probes))
         interop, fallback, downgrade = probes[:3]
         policy = tuple(probes[3:5]) if require_group else None
+        mldsa_auth = None
+        if mldsa_dir is not None:
+            mldsa_auth = run_client_probe(ref_image, "reference", mtls_server_args("mldsa"),
+                                          app_image, server_dir, mldsa_dir)
+            mldsa_auth.peer_desc = ("OpenSSL 3.5 `s_server` that requires a client certificate "
+                                    "from an ML-DSA-65 CA; the application gets an ML-DSA-65 "
+                                    "certificate")
         log(f"client role: OpenSSL probes finished in {time.monotonic() - started:.1f}s")
         started = time.monotonic()
         with ThreadPoolExecutor(max_workers=4) as pool:
@@ -4025,6 +4174,9 @@ def run_client_role(ref_image: str, legacy_image: str, app_image: str,
     share_probe.peer_version = share_answers.get("valid", {}).get("peer", "")
     checks = [check_client_interop(interop), check_client_fallback(fallback),
               check_client_downgrade(downgrade)]
+    if mldsa_auth is not None:
+        checks += [check_client_certificate(downgrade),
+                   check_client_mldsa_auth(mldsa_auth, downgrade, strict)]
     for judge in (check_client_hybrid_share_validation, check_client_classical_retry):
         share_check = judge(replace(share_probe, errors=[]), share_answers, strict)
         if share_check is not None:
@@ -4036,6 +4188,8 @@ def run_client_role(ref_image: str, legacy_image: str, app_image: str,
         checks.append(check_client_policy_signature(require_signature, signature_probe))
     checks += [check_peer(prof, probe, require_group)
                for prof, probe in zip(CLIENT_PEER_PROFILES, peer_probes)]
+    if mldsa_auth is not None and downgrade.client_auth == "no certificate":
+        _blame_missing_client_certificate(checks)
     return checks
 
 
@@ -4160,7 +4314,8 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
         checks += run_client_role(ref_image, legacy_image, app_images["client"],
                                   cfg.client.require_group, cfg.strict,
                                   cfg.client.require_group_source,
-                                  cfg.client.require_signature)
+                                  cfg.client.require_signature,
+                                  cfg.client.client_certificate)
         roles.append("client")
     scope = []
     if cfg.endpoint is not None:
