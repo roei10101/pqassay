@@ -289,6 +289,23 @@ def _openldap_tls_ecname(lines: list[str], i: int, path: Path,
     return None
 
 
+# Dovecot (2.3 and 2.4): ssl_curve_list = <OpenSSL group list>, which
+# Dovecot hands to OpenSSL. A value runs to the end of the line or a "#";
+# quotes are optional. Only .conf files (dovecot.conf, conf.d/10-ssl.conf).
+EXPLAIN_DOVECOT = ("Dovecot: " + EXPLAIN_OPENSSL + " Removing ssl_curve_list also works: "
+                   "OpenSSL 3.5's defaults include the hybrid group.")
+_DOVECOT_CURVE_LIST = _openssl_value_line(re.compile(
+    r'^(?P<pre>\s*ssl_curve_list\s*=\s*)(?P<q>"?)(?P<v>[^"#\s][^"#]*?)(?P=q)'
+    r'(?P<post>\s*(?:#.*)?)$'), EXPLAIN_DOVECOT)
+
+
+def _dovecot_curve_list(lines: list[str], i: int, path: Path,
+                        prefer: str = HYBRID, flat: bool = False) -> Match | None:
+    if path.suffix.lower() != ".conf" or path.name == "nginx.conf":
+        return None
+    return _DOVECOT_CURVE_LIST(lines, i, path, prefer, flat)
+
+
 # Perl IO::Socket::SSL: SSL_ecdh_curve takes one curve name or, with a ":",
 # an OpenSSL group list (SSL_CTX_set1_groups_list). The fixed value always
 # has a ":", so it takes the list path.
@@ -890,6 +907,7 @@ TLS_TEMPLATES: dict[str, Template] = {
     "erlang-supported-groups": _erlang_supported_groups,
     "postgres-ssl-groups": _postgres_ssl_groups,
     "openldap-tls-ecname": _openldap_tls_ecname,
+    "dovecot-ssl-curve-list": _dovecot_curve_list,
 }
 SSH_TEMPLATES: dict[str, Template] = {"openssh-kexalgorithms": _ssh_kex}
 # Templates that write an OpenSSL group list, which can put a policy group
@@ -899,7 +917,7 @@ OPENSSL_LIST_TEMPLATES = {"nginx-ssl-ecdh-curve", "nginx-ssl-conf-command",
                           "apache-sslopensslconfcmd", "haproxy-curves", "openssl-cnf-groups",
                           "openssl-source-group-list", "python-set-ecdh-curve",
                           "postgres-ssl-groups", "perl-ssl-ecdh-curve",
-                          "openldap-tls-ecname"}
+                          "openldap-tls-ecname", "dovecot-ssl-curve-list"}
 
 
 # --------------------------------------------------------------------------
