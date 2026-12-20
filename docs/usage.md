@@ -279,7 +279,8 @@ reviewer can apply it with one click. pqassay never commits anything.
   runtime images on Ubuntu 24.04, Debian or Azure Linux (OpenSSL 3.0 or
   3.3) become `10.0-resolute` (Ubuntu 26.04, OpenSSL 3.5); Deno before
   2.4.2 becomes the current Deno image of the same flavour; Node.js before
-  22 (bundled OpenSSL 3.0) becomes Node 24 LTS.
+  22 (bundled OpenSSL 3.0) becomes Node 24 LTS; Debian `redis` images
+  before 8 (bookworm, OpenSSL 3.0) become Redis 8 (trixie, OpenSSL 3.5).
 - Library pins in pip requirements files are upgraded the same way:
   `cryptography` before 48 (no ML-KEM, so paramiko silently leaves
   `mlkem768x25519-sha256` out) becomes the newest release from PyPI.

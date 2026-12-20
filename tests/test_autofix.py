@@ -567,6 +567,22 @@ class ImageBumpTest(unittest.TestCase):
         [(_, template, new, _, _)] = image_bump.find_upgrades(["FROM node:20-bookworm-slim"])
         self.assertEqual((template, new), ("image-node-lts", "FROM node:24-bookworm-slim"))
 
+    def test_redis_8(self):
+        f = image_bump.redis_8
+        self.assertEqual(f("redis", "7.4"), "8")
+        self.assertEqual(f("redis", "7.4.7-bookworm"), "8-trixie")
+        self.assertEqual(f("redis", "6.2.20"), "8")
+        self.assertIsNone(f("redis", "8.2"))
+        self.assertIsNone(f("redis", "latest"))
+        # Alpine's OpenSSL follows the Alpine release, not Redis.
+        self.assertIsNone(f("redis", "7.4-alpine"))
+        self.assertIsNone(f("redis", "7.2-alpine3.21"))
+        self.assertIsNone(f("valkey", "7.2"))
+        # No 7.x trixie tags exist: the Redis template wins over the
+        # generic Debian one.
+        [(_, template, new, _, _)] = image_bump.find_upgrades(["FROM redis:7.4-bookworm"])
+        self.assertEqual((template, new), ("image-redis-8", "FROM redis:8-trixie"))
+
     def test_image_digest_is_the_hash_of_the_manifest_bytes(self):
         raw = b'{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json"}'
         done = mock.Mock(returncode=0, stdout=raw)
