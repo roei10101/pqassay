@@ -730,6 +730,18 @@ class ImageBumpTest(unittest.TestCase):
         [(_, template, new, _, _)] = image_bump.find_upgrades(["FROM redis:7.4-bookworm"])
         self.assertEqual((template, new), ("image-redis-8", "FROM redis:8-trixie"))
 
+    def test_ubuntu_resolute(self):
+        f = image_bump.ubuntu_resolute
+        self.assertEqual(f("ubuntu", "24.04"), "26.04")
+        self.assertEqual(f("ubuntu", "22.04"), "26.04")
+        self.assertEqual(f("ubuntu", "20.04"), "26.04")
+        self.assertEqual(f("ubuntu", "noble"), "resolute")
+        self.assertEqual(f("ubuntu", "jammy-20251013"), "resolute")
+        self.assertIsNone(f("ubuntu", "26.04"))
+        self.assertIsNone(f("ubuntu", "25.10"))  # not an LTS release
+        self.assertIsNone(f("ubuntu", "latest"))
+        self.assertIsNone(f("swift", "6.4.4-noble"))
+
     def test_image_digest_is_the_hash_of_the_manifest_bytes(self):
         raw = b'{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json"}'
         done = mock.Mock(returncode=0, stdout=raw)

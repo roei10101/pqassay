@@ -67,6 +67,11 @@ A person or an AI coding agent can write the migration; the gate is the same
 
 ## What a report looks like
 
+Full reports on real pull requests are in the public
+[demo repository](https://github.com/roei10101/pqassay-demo): three
+one-line migrations of an nginx server, one that passes, one that fails and
+one that passes with a warning.
+
 An excerpt of a real report, from the self-test run of the
 [`broken-no-fallback`](examples/broken-no-fallback) example on
 2026-12-18 (a server that offers only `X25519MLKEM768`, checked in
@@ -206,6 +211,11 @@ the two rows read from source only (Zig, Node.js `ssh2`).
            with:
              source: .pqassay-pr
    ```
+
+   On a public repository, GitHub blocks `pull_request_target` by default
+   since 2 December 2026: allow it for this workflow first
+   ([how](docs/usage.md#public-repositories-allow-pull_request_target-first)),
+   or the run ends with `startup_failure` and no comment.
 
    Every pull request then gets one comment with the result, updated on each
    push. A run takes 2 to 6 minutes, most of it building your image. To
