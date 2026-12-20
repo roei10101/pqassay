@@ -913,6 +913,16 @@
         ]
       }
     ],
+    "valkey-broken-bookworm": [
+      {
+        "path": "examples/valkey-broken-bookworm/Dockerfile",
+        "line": 18,
+        "template": "image-debian-trixie",
+        "new": [
+          "FROM mirror.gcr.io/valkey/valkey:8-trixie@sha256:<new digest>"
+        ]
+      }
+    ],
     "ldap-broken-ecname": [
       {
         "path": "examples/ldap-broken-ecname/slapd.conf",
