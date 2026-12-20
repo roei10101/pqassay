@@ -11,7 +11,10 @@ RUN apt-get -o Acquire::Retries=5 update \
  && openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
       -keyout /etc/nginx/tls/key.pem -out /etc/nginx/tls/cert.pem \
       -subj /CN=nginx-example -days 3650 \
- && chmod 0444 /etc/nginx/tls/key.pem
+ && openssl req -x509 -newkey mldsa87 -nodes \
+      -keyout /etc/nginx/tls/mldsa87-key.pem -out /etc/nginx/tls/mldsa87-cert.pem \
+      -subj /CN=nginx-example -days 3650 \
+ && chmod 0444 /etc/nginx/tls/key.pem /etc/nginx/tls/mldsa87-key.pem
 COPY nginx.conf /etc/nginx/pqassay.conf
 USER nobody
 EXPOSE 8443
