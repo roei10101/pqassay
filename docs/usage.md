@@ -3,7 +3,18 @@
 New here? [The quick start](quickstart.md) walks through checking an
 nginx server in five minutes.
 
-Add `pqassay.yml` to your repository:
+Add `pqassay.yml` to your repository. `pqassay init` *(unreleased)*
+writes a first one from your Dockerfiles: it picks the server's
+Dockerfile and its TLS (or SSH) port from `EXPOSE`, notices PostgreSQL,
+MySQL and LDAP servers that upgrade to TLS inside their protocol, and
+marks every guess with a comment. It builds and runs nothing, and does not overwrite an existing
+file without `--force` (`--stdout` prints the file instead):
+
+```sh
+python3 <your pqassay checkout>/checks/pqassay.py init
+```
+
+The full set of settings:
 
 ```yaml
 version: 0

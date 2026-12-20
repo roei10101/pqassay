@@ -156,7 +156,8 @@ broken example among the more than 130 in [`examples/`](examples)
 
 1. Make sure your server builds with Docker and starts on its own
    ([quick start for nginx](docs/quickstart.md)).
-2. Add `pqassay.yml`:
+2. Add `pqassay.yml` (or let `checks/pqassay.py init` *(unreleased)* write
+   one from your Dockerfiles):
 
    ```yaml
    version: 0
