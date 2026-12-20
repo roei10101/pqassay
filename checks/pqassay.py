@@ -344,9 +344,6 @@ class RoleConfig:
     # TLS server role only: the server requires client certificates (mTLS),
     # pqassay.yml "client-certificate: required".
     client_certificate: bool = False
-    # TLS roles only: an ML-DSA signature scheme the policy requires
-    # (pqassay.yml "require-signature"), e.g. mldsa87.
-    require_signature: str | None = None
     # TLS server role and endpoints only: a TLS 1.3 cipher suite the server
     # must select whenever the client offers it, set by a profile (cnsa2:
     # TLS_AES_256_GCM_SHA384); see check_cipher_suite.
@@ -385,7 +382,6 @@ class EndpointConfig:
     port: int = 443
     require_group: str | None = None
     require_group_source: str = "require-group"
-    require_signature: str | None = None
     require_signature: str | None = None
     require_cipher_suite: str | None = None
     max_handshake_bytes: int | None = None
@@ -516,8 +512,6 @@ def _load_role(base: Path, root: Path, name: str, section: object,
     if client_certificate not in (None, "required"):
         raise ConfigError(f"'{name}.client-certificate' must be 'required' (mutual TLS), "
                           f"got {client_certificate!r}")
-    require_signature = section.get("require-signature")
-    _check_require_signature(name, require_signature)
     require_signature = section.get("require-signature")
     _check_require_signature(name, require_signature)
     startup_timeout = READY_TIMEOUT_S
@@ -3642,13 +3636,6 @@ def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
         signature_policy = run_probe(
             network, ref_image, "reference", host, port,
             [*tls, "-sigalgs", f"{role.require_signature}:{CLASSICAL_SIGALGS}"])
-    # A client that follows the signature policy: the required ML-DSA scheme
-    # first, then the classical ones it can also verify.
-    signature_policy = None
-    if role.require_signature:
-        signature_policy = run_probe(
-            network, ref_image, "reference", host, port,
-            [*tls, "-sigalgs", f"{role.require_signature}:{CLASSICAL_SIGALGS}"])
     # A client that offers the required cipher suite last: the server must
     # still select it (server preference). It offers the policy group first
     # and the usual groups after it, so that a missing group (the policy
@@ -3703,8 +3690,6 @@ def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
     if policy is not None:
         checks.append(check_policy_group(role.require_group, *policy,
                                          source=role.require_group_source))
-    if signature_policy is not None:
-        checks.append(check_policy_signature(role.require_signature, signature_policy))
     if signature_policy is not None:
         checks.append(check_policy_signature(role.require_signature, signature_policy))
     if cipher is not None:

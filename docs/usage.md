@@ -16,7 +16,6 @@ server:
   # require-group: SecP384r1MLKEM1024   # optional policy group (docs/checks.md)
   # require-signature: mldsa87           # optional ML-DSA signature policy
   # client-certificate: required         # optional; mutual TLS (see below)
-  # require-signature: mldsa87           # optional ML-DSA signature policy
   # startup-timeout: 120   # optional; seconds to wait for the port (default 30)
   # max-handshake-bytes: 14000   # optional performance budget (docs/checks.md)
   # max-handshake-ms: 50         # optional performance budget (docs/checks.md)
