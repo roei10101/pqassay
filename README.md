@@ -269,7 +269,7 @@ use the YAML language server.
 | `evidence` | `false` | Upload the evidence pack as a workflow artifact. |
 | `evidence-artifact-name` | `pqassay-evidence` | Name of the evidence artifact. |
 | `evidence-retention-days` | `90` | Days to keep the evidence artifact. |
-| `compliance` | | Add a compliance report: `cnsa2`, `omb`, `nist`, `ietf`, `eu`, `uk` (comma-separated) or `all`. |
+| `compliance` | | Add a compliance report: `cnsa2`, `omb`, `nist`, `ietf`, `eu`, `uk`, `vendors` *(unreleased)* (comma-separated) or `all`. |
 | `compliance-pdf` | `true` | `false` skips the PDF copy of the compliance report. |
 | `sign` | `false` | Sign the evidence pack with a GitHub artifact attestation *(unreleased)*. |
 | `code-scanning` | `false` | Upload failed and warned checks to GitHub code scanning. |
