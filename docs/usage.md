@@ -638,6 +638,32 @@ exchange configuration, at most 10), so they are marked in the pull
 request's "Files changed" view. The annotation text is pqassay's own; file
 names from the pull request are escaped.
 
+## Run with Docker only *(unreleased)*
+
+Without Python or a clone of pqassay, the checks run from its container
+image. It drives your Docker daemon through its socket: your application,
+the reference peers and the test clients run as ordinary containers next
+to it, exactly as in the GitHub Action. From the root of your repository:
+
+```sh
+docker build -t pqassay https://github.com/roei10101/pqassay.git#main
+docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+  -v /tmp/pqassay:/tmp/pqassay -v "$PWD:/work" pqassay --config pqassay.yml
+```
+
+Releases from the next one on also publish the image as
+`ghcr.io/roei10101/pqassay:<version>`, so the first command is not needed.
+
+- The socket mount gives the container full control of your Docker
+  daemon, as the `docker` command itself has. Run only images you trust
+  this way.
+- `/tmp/pqassay` must be mounted at the same path: pqassay mounts
+  temporary directories into the test containers, and your daemon looks
+  those paths up on your machine. pqassay stops with a message that says
+  so when it, or the working directory, is not mounted.
+- Every other option works the same. Files the run writes into the
+  mounted directory are owned by root.
+
 ## How it runs your code
 
 - Your image is built with `docker build` and started on a Docker network
