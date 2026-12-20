@@ -240,7 +240,8 @@ on the command line). It knows these key exchange settings:
 - Envoy: `ecdh_curves`, and a TLS 1.3 maximum for upstream connections in YAML
   (`tls_maximum_protocol_version`)
 - Traefik: `curvePreferences`
-- Go: `CurvePreferences`, `MaxVersion` below TLS 1.3, a `go.mod` go line older than 1.24, `tlsmlkem=0`
+- Go: `CurvePreferences`, `MaxVersion` below TLS 1.3, a `go.mod` go line older than 1.24,
+  `tlsmlkem=0` in `go.mod`, `//go:debug` or a Dockerfile `ENV GODEBUG`
 - Node: `ecdhCurve`
 - Python: `set_ecdh_curve`, `set_groups`, `maximum_version` below TLS 1.3
 - Perl: `SSL_ecdh_curve`
@@ -285,7 +286,10 @@ reviewer can apply it with one click. pqassay never commits anything.
   3.3) become `10.0-resolute` (Ubuntu 26.04, OpenSSL 3.5); Deno before
   2.4.2 becomes the current Deno image of the same flavour; Node.js before
   22 (bundled OpenSSL 3.0) becomes Node 24 LTS; Debian `redis` images
-  before 8 (bookworm, OpenSSL 3.0) become Redis 8 (trixie, OpenSSL 3.5).
+  before 8 (bookworm, OpenSSL 3.0) become Redis 8 (trixie, OpenSSL 3.5);
+  RabbitMQ 4.1 to 4.3 (Erlang/OTP 27) becomes the 4.4 line (OTP 29).
+  RabbitMQ 3.x is left alone, as moving to 4.x needs feature flags enabled
+  first.
 - Library pins in pip requirements files are upgraded the same way:
   `cryptography` before 48 (no ML-KEM, so paramiko silently leaves
   `mlkem768x25519-sha256` out) becomes the newest release from PyPI.
