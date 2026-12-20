@@ -209,6 +209,11 @@ broken example among the more than 180 in [`examples/`](examples)
              source: .pqassay-pr
    ```
 
+   On a public repository, GitHub blocks `pull_request_target` by default
+   since 2 December 2026: allow it for this workflow first
+   ([how](docs/usage.md#public-repositories-allow-pull_request_target-first)),
+   or the run ends with `startup_failure` and no comment.
+
    Every pull request then gets one comment with the result, updated on each
    push. A run takes 2 to 6 minutes, most of it building your image. To
    block merging on a failure, make the `pqassay` job a required status
