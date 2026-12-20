@@ -205,6 +205,10 @@
         "client-certificate": {
           "const": "required",
           "description": "The application authenticates with a client certificate (mTLS). It gets one in $PQASSAY_CLIENT_CERT_FILE and $PQASSAY_CLIENT_KEY_FILE and must present it; the OpenSSL reference servers require it. Adds the checks client.client-certificate and client.mldsa-client-auth."
+        },
+        "quic": {
+          "type": "boolean",
+          "description": "The application is a QUIC (HTTP/3) client. Instead of the TCP checks, it connects to quic-go HTTP/3 servers at $PQASSAY_HOST, UDP port $PQASSAY_PORT: checks client.quic-interop, client.quic-fallback and client.quic-downgrade."
         }
       }
     }
