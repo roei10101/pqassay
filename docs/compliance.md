@@ -193,8 +193,8 @@ Coverage is the strongest evidence a run can give: `direct`, `partial`,
 [`sample-compliance/compliance.md`](sample-compliance/compliance.md) and
 [`.html`](sample-compliance/compliance.html) are copied unchanged from a real
 CI run: the self-test job `action-compliance` on `main` at commit
-[`987d650`](https://github.com/roei10101/pqassay/commit/987d650700fd0f81176e47631957c13918b84081)
-([run 50140905620](https://github.com/roei10101/pqassay/actions/runs/50140905620)),
+[`16db1bb`](https://github.com/roei10101/pqassay/commit/16db1bbce4278271b9d5848f8be89bead85a174b)
+([run 50836874591](https://github.com/roei10101/pqassay/actions/runs/50836874591)),
 which runs `examples/policy-cnsa-good` (`require-group: SecP384r1MLKEM1024`)
 with `compliance: all`. That job produces the same report, including the PDF,
 on every pull request (artifact `pqassay-compliance-sample`) and checks the
