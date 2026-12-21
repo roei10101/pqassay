@@ -21,7 +21,8 @@ The full set of settings:
 ```yaml
 version: 0
 strict: false              # optional; true turns warnings into failures
-# profile: cnsa2           # optional; requires ML-KEM-1024 and ML-DSA-87 (docs/checks.md)
+# profile: cnsa2           # optional; requires ML-KEM-1024 and ML-DSA-87 (docs/checks.md);
+#                          # cnsa2-exclusive: the server must refuse non-CNSA 2.0 clients
 server:
   dockerfile: Dockerfile   # builds an image that starts your TLS server
   context: .
@@ -647,6 +648,26 @@ line the report lists under "Where to look" (lines that look like key
 exchange configuration, at most 10), so they are marked in the pull
 request's "Files changed" view. The annotation text is pqassay's own; file
 names from the pull request are escaped.
+
+### JUnit XML for other CI systems *(unreleased)*
+
+`--junit-out report.xml` writes a JUnit XML test report, the format GitLab
+(the merge request test report), Jenkins, Azure Pipelines, CircleCI and
+Buildkite read:
+
+- each check is a test case named by its stable id (`server.fallback`,
+  `client.downgrade`, ...), with the role (`server`, `client`, `ssh-server`,
+  `load-balancer`, ...) as its class name;
+- a failed check is a failure whose message is the check's summary and whose
+  text holds its details;
+- a warning is a passing test case whose output starts with `Warning:`,
+  because JUnit has no warning state (with `strict: true` warnings are
+  already failures);
+- a run that ended in an error (the application did not build or start) is
+  one test case, `pqassay.run`, with an error, so the CI does not show an
+  empty, green report.
+
+The exit code does not change: 0 pass, 1 fail, 2 error.
 
 ## Run with Docker only *(unreleased)*
 

@@ -298,10 +298,49 @@ The profile checks that CNSA 2.0 clients and servers get ML-KEM-1024 and
 ML-DSA-87 while the others keep working (CNSA 2.0 asks web servers to
 "support and prefer" it now and to use it exclusively by 2033). It does not
 check exclusive use: the fallback checks still expect classical clients to
-connect. Examples: `nginx-cnsa2-good`, `nginx-cnsa2-broken-cipher-order`,
-`nginx-cnsa2-broken-mldsa65` and `nginx-good-migration/pqassay.cnsa2.yml`
-(a server without ML-KEM-1024 or an ML-DSA-87 certificate that follows the
-client's cipher order, which fails all three).
+connect (see the exclusive profile below). Examples: `nginx-cnsa2-good`,
+`nginx-cnsa2-broken-cipher-order`, `nginx-cnsa2-broken-mldsa65` and
+`nginx-good-migration/pqassay.cnsa2.yml` (a server without ML-KEM-1024 or an
+ML-DSA-87 certificate that follows the client's cipher order, which fails
+all three).
+
+### Profile: exclusive CNSA 2.0 (optional)
+
+`profile: cnsa2-exclusive` checks a server, or a monitored endpoint, that
+talks only to CNSA 2.0 clients, as CNSA 2.0 requires of web servers and
+cloud services by 2033. An exclusive server must refuse every other client,
+so this profile replaces the transition checks (interoperability with
+`X25519MLKEM768`, classic fallback, downgrade, key-share preference, the
+peer matrix and the other server checks) with six checks, all made with
+the OpenSSL 3.5 reference client:
+
+| Check | The client offers | Passes when |
+| --- | --- | --- |
+| `server.exclusive-interop` | TLS 1.3, `MLKEM1024`, `TLS_AES_256_GCM_SHA384` and `mldsa87` only | it connects and gets exactly those |
+| `server.exclusive-key-exchange` | every other TLS 1.3 group (hybrids including `SecP384r1MLKEM1024`, ML-KEM-768, X25519, NIST curves, FFDHE), and the profile's cipher suite and signature | it is refused (TLS profile section 7.2.1) |
+| `server.exclusive-cipher-suite` | every other TLS 1.3 cipher suite, and the profile's group and signature | it is refused (section 7.1) |
+| `server.exclusive-signature` | ML-DSA-65, ML-DSA-44 and the classical signature schemes, and the profile's group and cipher suite | it is refused (section 8) |
+| `server.exclusive-tls13` | TLS 1.2 with OpenSSL's default TLS 1.2 cipher suites | it is refused (section 6) |
+| `server.exclusive-resumption` | the CNSA 2.0 offer twice, resuming the first session and also allowing `psk_ke` | the resumed connection runs a new ML-KEM-1024 key exchange, or the server does not resume (section 9); run only when the CNSA 2.0 client connects |
+
+Each refusal probe differs from the CNSA 2.0 client in one respect only,
+so a failure names the setting to remove. A refusal counts only when the
+CNSA 2.0 client connected: a server that refuses everyone fails them all.
+nginx needs `ssl_protocols TLSv1.3;`, `ssl_ecdh_curve MLKEM1024;`,
+`ssl_conf_command Ciphersuites TLS_AES_256_GCM_SHA384;` and only an ML-DSA-87
+certificate.
+
+The exclusive profile has no client role checks yet, and cannot be combined
+with `client-certificate`, `quic-port`, the performance budget or
+`upstream:`; those are configuration errors. Verified fixes are not offered
+for these checks, because every fix template adds the hybrid group and a
+classical fallback. Examples: `nginx-cnsa2-exclusive-good`,
+`nginx-cnsa2-exclusive-broken-tls12` (keeps CNSA 1.0 for old clients: TLS
+1.2, ECDH P-384 and a P-384 certificate),
+`nginx-cnsa2-exclusive-broken-psk-ke` (resumes sessions without a key
+exchange when the client allows it) and
+`nginx-cnsa2-good/pqassay.exclusive.yml` (the transition server, which
+fails the key exchange, cipher suite and signature refusals).
 
 ### Peer matrix (application as a server)
 

@@ -39,7 +39,8 @@
     },
     "profile": {
       "enum": [
-        "cnsa2"
+        "cnsa2",
+        "cnsa2-exclusive"
       ],
       "description": "The profile pqassay.yml set, if any."
     },
