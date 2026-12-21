@@ -19,7 +19,8 @@ The full set of settings:
 ```yaml
 version: 0
 strict: false              # optional; true turns warnings into failures
-# profile: cnsa2           # optional; requires ML-KEM-1024 and ML-DSA-87 (docs/checks.md)
+# profile: cnsa2           # optional; requires ML-KEM-1024 and ML-DSA-87 (docs/checks.md);
+#                          # cnsa2-exclusive: the server must refuse non-CNSA 2.0 clients
 server:
   dockerfile: Dockerfile   # builds an image that starts your TLS server
   context: .
