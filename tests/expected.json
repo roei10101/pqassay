@@ -210,5 +210,7 @@
   "lb-aws-broken-default": {"exit": 1, "checks": {"load-balancer.tls-policy": "fail"}},
   "lb-aws-broken-cloudformation": {"exit": 1, "checks": {"load-balancer.tls-policy": "fail"}},
   "lb-aws-broken-ingress": {"exit": 1, "checks": {"load-balancer.tls-policy": "fail"}},
-  "lb-aws-warn-variable": {"exit": 0, "checks": {"load-balancer.tls-policy": "warn"}}
+  "lb-aws-warn-variable": {"exit": 0, "checks": {"load-balancer.tls-policy": "warn"}},
+  "lb-gcp-good": {"exit": 0, "checks": {"load-balancer.tls-policy": "pass"}},
+  "lb-gcp-broken-deferred": {"exit": 1, "checks": {"load-balancer.tls-policy": "fail"}}
 }
