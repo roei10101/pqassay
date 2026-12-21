@@ -151,6 +151,25 @@
           "status": "Guidance."
         }
       ]
+    },
+    {
+      "id": "vendors",
+      "aliases": ["vendor-questions", "pq-vendor-questions"],
+      "title": "ASD, CISA and NSA: Post-quantum questions to ask your vendors",
+      "applies_to": "Vendors answering customers' procurement, contract renewal and vendor assurance questions about post-quantum readiness. Guidance for buyers, not a standard.",
+      "documents": [
+        {
+          "id": "pq-vendor-questions",
+          "short": "PQ vendor questions",
+          "title": "Post-quantum questions to ask your vendors",
+          "publisher": "Australian Signals Directorate's Australian Cyber Security Centre, with CISA and NSA",
+          "version": "November 2026 update",
+          "date": "2026-11",
+          "url": "https://www.cyber.gov.au/business-government/secure-design/quantum/post-quantum-questions-to-ask-your-vendors",
+          "status": "Guidance. 31 questions in five phases; the web version does not number them, so pqassay cites the phase and the question's position within it. Checked against the ASD web version.",
+          "verified": "2026-12-20"
+        }
+      ]
     }
   ],
   "requirements": [
@@ -618,6 +637,341 @@
         {"type": "context", "checks": ["server.interop", "client.interop", "ssh-server.interop", "ssh-client.interop"],
          "note": "Shows the migration state of this application only; organisation-wide discovery and planning are outside pqassay."}
       ]
+    },
+    {
+      "id": "vendors.inventory",
+      "framework": "vendors",
+      "document": "pq-vendor-questions",
+      "citation": "Locate and inventory cryptographic dependencies, question 1",
+      "requirement": "Keep a current inventory of the product's cryptographic dependencies, such as a cryptographic bill of materials (CBOM).",
+      "evidence": [
+        {"type": "artifact", "artifact": "cbom", "strength": "partial",
+         "note": "cbom.json (CycloneDX 1.7) lists the algorithms, protocols and parameters observed in this run. It covers what the handshakes and known-answer tests exercised, not the product's libraries, embedded components or stored data."}
+      ],
+      "how_to_test": "Turn on the evidence pack (evidence: \"true\"); the CBOM is part of it."
+    },
+    {
+      "id": "vendors.crypto-locations",
+      "framework": "vendors",
+      "document": "pq-vendor-questions",
+      "citation": "Locate and inventory cryptographic dependencies, question 2",
+      "requirement": "Say where in the product cryptography is used, across all layers.",
+      "evidence": [
+        {"type": "context", "checks": ["server.interop", "client.interop", "ssh-server.interop", "ssh-client.interop"],
+         "note": "Shows the TLS and SSH roles configured for this run. Other layers (storage, firmware, application-level signatures) are not tested."}
+      ]
+    },
+    {
+      "id": "vendors.hardcoded-crypto",
+      "framework": "vendors",
+      "document": "pq-vendor-questions",
+      "citation": "Locate and inventory cryptographic dependencies, question 3",
+      "requirement": "Say whether any cryptography is hardcoded, fixed or bound to hardware.",
+      "evidence": [],
+      "not_covered": "Whether algorithms are hardcoded is a property of the source code and hardware; a run shows the behaviour of one build, not whether it could be changed."
+    },
+    {
+      "id": "vendors.third-party-crypto",
+      "framework": "vendors",
+      "document": "pq-vendor-questions",
+      "citation": "Locate and inventory cryptographic dependencies, question 4",
+      "requirement": "Say which third-party components bring cryptography into the product, and disclose those libraries.",
+      "evidence": [],
+      "not_covered": "pqassay names the system OpenSSL of a TLS application image when it predates post-quantum key exchange, but does not list the cryptographic libraries a product bundles; a software bill of materials is the evidence for this question."
+    },
+    {
+      "id": "vendors.crypto-updates",
+      "framework": "vendors",
+      "document": "pq-vendor-questions",
+      "citation": "Locate and inventory cryptographic dependencies, question 5",
+      "requirement": "Say how cryptography is updated, for example through patches or maintenance releases.",
+      "evidence": [],
+      "not_covered": "How updates reach customers is a release process. Running pqassay on every pull request shows that each change keeps post-quantum key exchange working, not how customers receive it."
+    },
+    {
+      "id": "vendors.hardware-roots-of-trust",
+      "framework": "vendors",
+      "document": "pq-vendor-questions",
+      "citation": "Locate and inventory cryptographic dependencies, question 6",
+      "requirement": "Say whether the product depends on hardware roots of trust and what constraints they create.",
+      "evidence": [],
+      "not_covered": "Hardware and firmware are outside pqassay, which tests the network protocols of software running in containers."
+    },
+    {
+      "id": "vendors.firmware-authenticity",
+      "framework": "vendors",
+      "document": "pq-vendor-questions",
+      "citation": "Locate and inventory cryptographic dependencies, question 7",
+      "requirement": "Say how firmware authenticity is verified.",
+      "evidence": [],
+      "not_covered": "Hardware and firmware are outside pqassay, which tests the network protocols of software running in containers."
+    },
+    {
+      "id": "vendors.firmware-pqc-signatures",
+      "framework": "vendors",
+      "document": "pq-vendor-questions",
+      "citation": "Locate and inventory cryptographic dependencies, question 8",
+      "requirement": "Say whether firmware and boot processes can move to post-quantum signatures without replacing hardware.",
+      "evidence": [],
+      "not_covered": "Hardware and firmware are outside pqassay, which tests the network protocols of software running in containers."
+    },
+    {
+      "id": "vendors.classical-data-flows",
+      "framework": "vendors",
+      "document": "pq-vendor-questions",
+      "citation": "Assess risk to individual systems, question 1",
+      "requirement": "Identify the customer data flows that still rely on traditional asymmetric cryptography.",
+      "evidence": [
+        {"type": "check", "checks": ["server.interop", "client.interop", "ssh-server.interop", "ssh-client.interop", "server.downgrade", "client.downgrade", "ssh-server.downgrade", "ssh-client.downgrade"], "strength": "partial",
+         "note": "For each configured role, shows whether connections get a post-quantum key exchange or a classical one; a failed check names a flow that is still classical. Flows of roles that were not configured are not shown."},
+        {"type": "check", "checks": ["server.proxy-upstream-group"], "strength": "partial",
+         "note": "Behind a reverse proxy: shows whether the proxy's connection to the application is post-quantum."}
+      ],
+      "how_to_test": "Configure every TLS and SSH role of the product in pqassay.yml. For a reverse proxy in front of the application, add upstream:."
+    },
+    {
+      "id": "vendors.data-lifespan",
+      "framework": "vendors",
+      "document": "pq-vendor-questions",
+      "citation": "Assess risk to individual systems, question 2",
+      "requirement": "State the assumed lifespan of customer data and the controls customers have over it.",
+      "evidence": [],
+      "not_covered": "An organisational matter for the vendor; one application's test run cannot evidence it."
+    },
+    {
+      "id": "vendors.crqc-risk-assessment",
+      "framework": "vendors",
+      "document": "pq-vendor-questions",
+      "citation": "Assess risk to individual systems, question 3",
+      "requirement": "Have a documented, product-specific assessment of the risk from a cryptographically relevant quantum computer.",
+      "evidence": [],
+      "not_covered": "An organisational matter for the vendor; one application's test run cannot evidence it."
+    },
+    {
+      "id": "vendors.separate-risks",
+      "framework": "vendors",
+      "document": "pq-vendor-questions",
+      "citation": "Assess risk to individual systems, question 4",
+      "requirement": "Assess the risks to signing, encryption and authentication separately.",
+      "evidence": [
+        {"type": "context", "checks": ["server.interop", "client.interop", "server.certificate-chain", "server.policy-signature", "client.policy-signature"],
+         "note": "pqassay reports key establishment (interoperability, downgrade) and authentication (handshake signature, certificate chain) in separate checks; the risk assessment itself is the vendor's."}
+      ]
+    },
+    {
+      "id": "vendors.stronger-settings",
+      "framework": "vendors",
+      "document": "pq-vendor-questions",
+      "citation": "Assess risk to individual systems, question 5",
+      "requirement": "Offer stronger cryptographic settings today as supported configurations.",
+      "evidence": [
+        {"type": "check", "checks": ["server.policy-group", "client.policy-group"], "strength": "partial",
+         "note": "Interpretation: the question is about stronger settings in general. With require-group (for example SecP384r1MLKEM1024 or MLKEM1024), the check shows the stronger group works with every peer. Stronger classical settings are not tested."}
+      ],
+      "how_to_test": "Set require-group in pqassay.yml to the strongest group the product supports."
+    },
+    {
+      "id": "vendors.authentication-mechanisms",
+      "framework": "vendors",
+      "document": "pq-vendor-questions",
+      "citation": "Assess risk to individual systems, question 6",
+      "requirement": "Identify the authentication mechanisms (certificates, smartcards, tokens) that depend on traditional asymmetric cryptography, and when they will be replaced.",
+      "evidence": [
+        {"type": "check", "checks": ["server.policy-signature", "client.policy-signature"], "strength": "partial",
+         "note": "With require-signature, shows the TLS handshake is signed with the required ML-DSA level. Smartcards, tokens and replacement timelines are not tested."},
+        {"type": "observation", "checks": ["server.downgrade"], "field": "signature", "regex": "^mldsa", "strength": "partial",
+         "note": "The server signed the TLS handshake with ML-DSA for a default OpenSSL 3.5 client."},
+        {"type": "context", "checks": ["server.certificate-chain"],
+         "note": "The certificate chain the server sends, with each certificate's key and signature algorithm."}
+      ],
+      "how_to_test": "Give the server an ML-DSA certificate and set require-signature in pqassay.yml."
+    },
+    {
+      "id": "vendors.ready-by-2030",
+      "framework": "vendors",
+      "document": "pq-vendor-questions",
+      "citation": "Triage and prioritise systems for PQC transition, question 1",
+      "requirement": "Say which products will be post-quantum ready early enough for customers to deploy before 2030.",
+      "evidence": [
+        {"type": "context", "checks": ["server.interop", "client.interop", "ssh-server.interop", "ssh-client.interop"],
+         "note": "Shows whether this build already negotiates post-quantum key exchange; dates for other products and versions are the vendor's statement."}
+      ]
+    },
+    {
+      "id": "vendors.hardware-replacement",
+      "framework": "vendors",
+      "document": "pq-vendor-questions",
+      "citation": "Triage and prioritise systems for PQC transition, question 2",
+      "requirement": "Say which components need hardware replacement or re-architecture, and how that affects timelines.",
+      "evidence": [],
+      "not_covered": "Hardware and firmware are outside pqassay, which tests the network protocols of software running in containers."
+    },
+    {
+      "id": "vendors.hybrid-to-pqc-only",
+      "framework": "vendors",
+      "document": "pq-vendor-questions",
+      "citation": "Triage and prioritise systems for PQC transition, question 3",
+      "requirement": "Say whether hybrid (PQ/T) modes are used as a temporary step, and when the product moves to post-quantum only.",
+      "evidence": [
+        {"type": "observation", "checks": ["server.interop", "client.interop", "server.downgrade", "client.downgrade"], "field": "group", "values": ["X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024"], "strength": "partial",
+         "note": "The run shows the hybrid the product negotiates today."},
+        {"type": "check", "checks": ["server.policy-group", "client.policy-group"], "policy_group": ["MLKEM768", "MLKEM1024"], "strength": "partial",
+         "note": "Shows the product also works with pure ML-KEM, a step towards post-quantum only; the timeline is the vendor's."}
+      ],
+      "how_to_test": "Configure a TLS role; to show pure ML-KEM works, set require-group: MLKEM1024 (or profile: cnsa2)."
+    },
+    {
+      "id": "vendors.risk-based-priorities",
+      "framework": "vendors",
+      "document": "pq-vendor-questions",
+      "citation": "Triage and prioritise systems for PQC transition, question 4",
+      "requirement": "Prioritise post-quantum work by customer risk rather than customer size or revenue.",
+      "evidence": [],
+      "not_covered": "An organisational matter for the vendor; one application's test run cannot evidence it."
+    },
+    {
+      "id": "vendors.governance",
+      "framework": "vendors",
+      "document": "pq-vendor-questions",
+      "citation": "Triage and prioritise systems for PQC transition, question 5",
+      "requirement": "Have governance with executive ownership for the post-quantum transition.",
+      "evidence": [],
+      "not_covered": "An organisational matter for the vendor; one application's test run cannot evidence it."
+    },
+    {
+      "id": "vendors.algorithms",
+      "framework": "vendors",
+      "document": "pq-vendor-questions",
+      "citation": "Implement post-quantum cryptographic algorithms, question 1",
+      "requirement": "Say which post-quantum algorithms are supported and when they are generally available.",
+      "evidence": [
+        {"type": "observation", "checks": ["server.interop", "client.interop", "server.downgrade", "client.downgrade", "server.policy-group", "client.policy-group"], "field": "group", "values": ["X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024", "MLKEM768", "MLKEM1024"], "strength": "direct",
+         "note": "The negotiated TLS group names the ML-KEM parameter set in use. Availability dates are the vendor's statement."},
+        {"type": "observation", "checks": ["ssh-server.interop", "ssh-client.interop", "ssh-server.downgrade", "ssh-client.downgrade"], "field": "group", "regex": "^mlkem", "strength": "direct",
+         "note": "The negotiated SSH method names the ML-KEM hybrid in use."},
+        {"type": "observation", "checks": ["server.downgrade"], "field": "signature", "regex": "^mldsa", "strength": "partial",
+         "note": "The server signed the TLS handshake with ML-DSA."},
+        {"type": "artifact", "artifact": "cbom", "strength": "partial",
+         "note": "cbom.json lists the algorithms observed in this run."}
+      ],
+      "how_to_test": "Configure any TLS or SSH role in pqassay.yml."
+    },
+    {
+      "id": "vendors.production-ready",
+      "framework": "vendors",
+      "document": "pq-vendor-questions",
+      "citation": "Implement post-quantum cryptographic algorithms, question 2",
+      "requirement": "Ship post-quantum support as a production-ready, supported feature rather than a preview.",
+      "evidence": [
+        {"type": "check", "checks": ["server.fallback", "client.fallback", "ssh-server.fallback", "ssh-client.fallback", "server.peer.*", "client.peer.*", "ssh-server.peer.*", "ssh-client.peer.*"], "strength": "partial",
+         "note": "Shows the build works with independent client and server implementations and keeps classical peers working. Whether the vendor supports it in production is the vendor's statement."}
+      ],
+      "how_to_test": "Configure every TLS and SSH role of the product in pqassay.yml. Run pqassay on the release build or image (image:)."
+    },
+    {
+      "id": "vendors.library-validation",
+      "framework": "vendors",
+      "document": "pq-vendor-questions",
+      "citation": "Implement post-quantum cryptographic algorithms, question 3",
+      "requirement": "Say how the cryptographic libraries are validated and maintained.",
+      "evidence": [
+        {"type": "check", "checks": ["kat.*"], "strength": "partial",
+         "note": "Known-answer tests against Wycheproof vectors show the ML-KEM and X25519 implementations compute correct results. FIPS 140-3 validation is done by accredited laboratories."},
+        {"type": "check", "checks": ["server.hybrid-share-validation", "client.hybrid-share-validation"], "strength": "partial",
+         "note": "Shows invalid hybrid key shares are rejected, as RFC 10024 requires."}
+      ],
+      "how_to_test": "Add a kat: harness; the invalid key share checks run with every TLS role."
+    },
+    {
+      "id": "vendors.key-and-certificate-sizes",
+      "framework": "vendors",
+      "document": "pq-vendor-questions",
+      "citation": "Implement post-quantum cryptographic algorithms, question 4",
+      "requirement": "Explain how key management, key and certificate sizes and lifecycle processes change with post-quantum cryptography.",
+      "evidence": [
+        {"type": "check", "checks": ["server.performance"], "strength": "partial",
+         "note": "With max-handshake-bytes, shows the handshake, certificates included, stays within the budget. Key management and lifecycle processes are not tested."},
+        {"type": "context", "checks": ["server.certificate-chain"],
+         "note": "The certificate chain the server sends, with each certificate's key and signature algorithm."}
+      ],
+      "how_to_test": "Set max-handshake-bytes in the server section of pqassay.yml."
+    },
+    {
+      "id": "vendors.customer-enablement",
+      "framework": "vendors",
+      "document": "pq-vendor-questions",
+      "citation": "Implement post-quantum cryptographic algorithms, question 5",
+      "requirement": "Document how customers enable post-quantum support, with prerequisites and known compatibility issues.",
+      "evidence": [
+        {"type": "check", "checks": ["server.peer.*", "client.peer.*", "ssh-server.peer.*", "ssh-client.peer.*", "server.fallback", "client.fallback", "ssh-server.fallback", "ssh-client.fallback"], "strength": "partial",
+         "note": "The peer matrix lists, for each client or server implementation, whether it gets the hybrid, a classical group or fails: compatibility facts a guide can cite. The guide itself is the vendor's."}
+      ],
+      "how_to_test": "Configure any TLS or SSH role in pqassay.yml."
+    },
+    {
+      "id": "vendors.base-licensing",
+      "framework": "vendors",
+      "document": "pq-vendor-questions",
+      "citation": "Implement post-quantum cryptographic algorithms, question 6",
+      "requirement": "Include post-quantum support in base licensing, without premium fees.",
+      "evidence": [],
+      "not_covered": "A commercial matter for the vendor."
+    },
+    {
+      "id": "vendors.change-notification",
+      "framework": "vendors",
+      "document": "pq-vendor-questions",
+      "citation": "Communicate with vendors and educate relevant stakeholders, question 1",
+      "requirement": "Say how customers are notified of cryptographic changes.",
+      "evidence": [],
+      "not_covered": "Customer communication is a vendor process. A pqassay report on each pull request can be cited in release notes, but is not itself a notification."
+    },
+    {
+      "id": "vendors.transition-guides",
+      "framework": "vendors",
+      "document": "pq-vendor-questions",
+      "citation": "Communicate with vendors and educate relevant stakeholders, question 2",
+      "requirement": "Provide post-quantum transition guides for customers.",
+      "evidence": [],
+      "not_covered": "An organisational matter for the vendor; one application's test run cannot evidence it."
+    },
+    {
+      "id": "vendors.classical-deprecation",
+      "framework": "vendors",
+      "document": "pq-vendor-questions",
+      "citation": "Communicate with vendors and educate relevant stakeholders, question 3",
+      "requirement": "Say how and when traditional cryptography will be deprecated, including any temporary hybrid use.",
+      "evidence": [
+        {"type": "context", "checks": ["server.fallback", "client.fallback", "ssh-server.fallback", "ssh-client.fallback"],
+         "note": "Shows whether clients and servers without post-quantum support still connect today; the deprecation timeline is the vendor's."}
+      ]
+    },
+    {
+      "id": "vendors.staff-training",
+      "framework": "vendors",
+      "document": "pq-vendor-questions",
+      "citation": "Communicate with vendors and educate relevant stakeholders, question 4",
+      "requirement": "Train support and engineering staff on post-quantum cryptography.",
+      "evidence": [],
+      "not_covered": "An organisational matter for the vendor; one application's test run cannot evidence it."
+    },
+    {
+      "id": "vendors.roadmap-2030",
+      "framework": "vendors",
+      "document": "pq-vendor-questions",
+      "citation": "Communicate with vendors and educate relevant stakeholders, question 5",
+      "requirement": "Align the roadmap with relevant guidance so customers can complete the transition by 2030.",
+      "evidence": [],
+      "not_covered": "A roadmap is a statement of intent; vendors.ready-by-2030 shows the current state of the tested build."
+    },
+    {
+      "id": "vendors.standards-participation",
+      "framework": "vendors",
+      "document": "pq-vendor-questions",
+      "citation": "Communicate with vendors and educate relevant stakeholders, question 6",
+      "requirement": "Take part in or track standards bodies, and say how that shapes the roadmap.",
+      "evidence": [],
+      "not_covered": "An organisational matter for the vendor; one application's test run cannot evidence it."
     }
   ]
 }

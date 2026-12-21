@@ -38,7 +38,8 @@
                 "version": {"type": "string"},
                 "date": {"type": "string", "pattern": "^\\d{4}-\\d{2}(-\\d{2})?$"},
                 "url": {"type": "string", "pattern": "^https://"},
-                "status": {"type": "string"}
+                "status": {"type": "string"},
+                "verified": {"type": "string", "format": "date", "description": "Date this document's citations were checked, when it differs from the mapping's 'verified' date (a document added or revised later)."}
               }
             }
           }

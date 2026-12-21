@@ -37,7 +37,10 @@ def known_check_ids() -> set[str]:
     return ids | {"server.cert-fallback", "kat.harness"}
 
 
-def evaluate(result, frameworks=("cnsa2", "omb", "nist", "ietf", "eu", "uk"), cbom=True):
+ALL_FRAMEWORKS = tuple(fw["id"] for fw in MAPPING["frameworks"])
+
+
+def evaluate(result, frameworks=ALL_FRAMEWORKS, cbom=True):
     report = compliance.evaluate(result, MAPPING, list(frameworks), cbom)
     return {r["id"]: r for fw in report["frameworks"] for r in fw["requirements"]}
 
@@ -188,6 +191,37 @@ class EvaluateTest(unittest.TestCase):
         }
         self.assertEqual({k: reqs[k]["status"] for k in expect}, expect)
 
+    def test_vendor_questions_on_a_passing_server_run(self):
+        reqs = evaluate(CNSA_RESULT)
+        expect = {
+            "vendors.inventory": compliance.PARTIAL,
+            "vendors.crypto-locations": compliance.CONTEXT,
+            "vendors.classical-data-flows": compliance.PARTIAL,
+            "vendors.stronger-settings": compliance.PARTIAL,
+            "vendors.hybrid-to-pqc-only": compliance.PARTIAL,
+            "vendors.algorithms": compliance.EVIDENCED,
+            "vendors.production-ready": compliance.PARTIAL,
+            "vendors.library-validation": compliance.PARTIAL,
+            "vendors.key-and-certificate-sizes": compliance.NOT_SHOWN,
+            "vendors.customer-enablement": compliance.PARTIAL,
+            "vendors.classical-deprecation": compliance.CONTEXT,
+            "vendors.firmware-pqc-signatures": compliance.NOT_COVERED,
+            "vendors.governance": compliance.NOT_COVERED,
+        }
+        self.assertEqual({k: reqs[k]["status"] for k in expect}, expect)
+        self.assertEqual(sum(r.startswith("vendors.") for r in reqs), 31)
+
+    def test_vendor_questions_name_a_classical_flow(self):
+        reqs = evaluate(with_check(CNSA_RESULT, "server.interop", status="fail"))
+        self.assertEqual(reqs["vendors.classical-data-flows"]["status"], compliance.FAILED)
+        # Context only: a failure is shown, never turned into a verdict.
+        self.assertEqual(reqs["vendors.ready-by-2030"]["status"], compliance.CONTEXT)
+
+    def test_vendor_questions_cite_phase_and_position(self):
+        for r in MAPPING["requirements"]:
+            if r["framework"] == "vendors":
+                self.assertRegex(r["citation"], r"^[A-Z][A-Za-z ,-]+[a-z], question [1-8]$", r["id"])
+
     def test_failure_and_warning(self):
         failed = evaluate(with_check(CNSA_RESULT, "server.downgrade", status="fail"))
         self.assertEqual(failed["omb.pqc-key-establishment"]["status"], compliance.FAILED)
@@ -312,8 +346,7 @@ class EvaluateTest(unittest.TestCase):
 
 class RenderTest(unittest.TestCase):
     def report(self, result=CNSA_RESULT):
-        return compliance.evaluate(result, MAPPING, ["cnsa2", "omb", "nist", "ietf", "eu",
-                                                     "uk"], True)
+        return compliance.evaluate(result, MAPPING, list(ALL_FRAMEWORKS), True)
 
     def test_markdown_has_every_requirement_sources_and_limits(self):
         text = compliance.render_markdown(self.report(), RUN)
@@ -323,6 +356,23 @@ class RenderTest(unittest.TestCase):
         self.assertIn("not a certification", text)
         self.assertIn("M-26-15-Execution-of-the-Migration-to-Post-Quantum-Cryptography.pdf", text)
         self.assertIn("| Commit | " + "0123abcd" * 5 + " |", text)
+
+    def test_a_source_checked_later_gives_its_date(self):
+        text = compliance.render_markdown(self.report(), RUN)
+        self.assertIn("Citations checked on 2026-12-20.", text)
+        self.assertIn("on 2026-12-17, or on the date given with the source.", text)
+        only_omb = compliance.evaluate(CNSA_RESULT, MAPPING, ["omb"], True)
+        text = compliance.render_markdown(only_omb, RUN)
+        self.assertNotIn("Citations checked on", text)
+        self.assertIn("documents on 2026-12-17.", text)
+        self.assertIn("| Mapping | version 1, sources verified 2026-12-17, 2026-12-20 |",
+                      compliance.render_markdown(self.report(), RUN))
+        only_vendors = compliance.evaluate(CNSA_RESULT, MAPPING, ["vendors"], True)
+        text = compliance.render_markdown(only_vendors, RUN)
+        self.assertIn("documents on 2026-12-20.", text)
+        self.assertIn("| Mapping | version 1, sources verified 2026-12-20 |", text)
+        html_text = compliance.render_html(self.report(), RUN)
+        self.assertIn("Citations checked on 2026-12-20.", html_text)
 
     def test_hostile_text_is_escaped(self):
         result = with_check(CNSA_RESULT, "server.downgrade",
