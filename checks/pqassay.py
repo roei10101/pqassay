@@ -1000,15 +1000,38 @@ RUNNER_COMMAND = ("docker run --rm -v /var/run/docker.sock:/var/run/docker.sock 
                   "-v /tmp/pqassay:/tmp/pqassay -v \"$PWD:/work\" IMAGE --config pqassay.yml")
 
 
+# Kernel file systems a container gets from its runtime: a path on one of
+# them never comes from the host's disk.
+PSEUDO_FILESYSTEMS = {"proc", "sysfs", "devpts", "devtmpfs", "mqueue", "cgroup", "cgroup2",
+                      "securityfs", "debugfs", "tracefs", "pstore", "bpf", "hugetlbfs",
+                      "binfmt_misc", "configfs", "fusectl", "nsfs"}
+# Directories the runtime fills itself (/dev and /dev/shm are tmpfs).
+RUNTIME_DIRECTORIES = {"/proc", "/sys", "/dev"}
+
+
 def _mount_points(mountinfo: str) -> set[str]:
     """Mount points listed in /proc/self/mountinfo (field 5; octal escapes
-    such as \\040 for a space are decoded)."""
+    such as \\040 for a space are decoded), other than the container's root
+    file system and kernel file systems (type after the " - " separator)."""
     points = set()
     for line in mountinfo.splitlines():
         fields = line.split()
-        if len(fields) > 4:
-            points.add(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), fields[4]))
+        if len(fields) <= 4:
+            continue
+        # Fields 0-5 are fixed, optional fields follow, then "-" and the type.
+        fstype = fields[fields.index("-", 6) + 1] if "-" in fields[6:-1] else ""
+        point = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), fields[4])
+        if (point != "/" and fstype not in PSEUDO_FILESYSTEMS
+                and not _is_mounted(point, RUNTIME_DIRECTORIES)):
+            points.add(point)
     return points
+
+
+def _is_mounted(path: str, points: set[str]) -> bool:
+    """Whether path is a mount point or inside one. GitLab's Docker executor,
+    for example, mounts one /builds volume and runs the job in
+    /builds/<group>/<project>."""
+    return any(path == point or path.startswith(point.rstrip("/") + "/") for point in points)
 
 
 def check_runner_mounts(mountinfo_path: str = "/proc/self/mountinfo") -> None:
@@ -1028,7 +1051,7 @@ def check_runner_mounts(mountinfo_path: str = "/proc/self/mountinfo") -> None:
         return  # not Linux /proc: nothing to check
     missing = [what for what, path in (("TMPDIR " + tmp, tmp), ("the working directory "
                                        + os.getcwd(), os.path.realpath(os.getcwd())))
-               if path not in points]
+               if not _is_mounted(path, points)]
     if missing:
         raise InfraError("pqassay runs in its container image, but "
                          + " and ".join(f"{what} is not mounted from the host"
