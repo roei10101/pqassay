@@ -625,16 +625,28 @@ TLS listeners in:
   ARM templates (JSON), Bicep and Terraform `azapi_resource`
   (`serverTlsGroupPolicy`, `serverTlsGroups`). The Terraform `azurerm`
   provider has no setting for it, so an `azurerm_cdn_frontdoor_custom_domain`
-  gets `Standard`.
+  gets `Standard`;
+- Kubernetes ingress controllers and gateways, in manifests, Helm values or
+  mesh configuration, when a key exchange list is set (a list replaces the
+  defaults): ingress-nginx's ConfigMap key `ssl-ecdh-curve` (`auto`, the
+  default, is not reported), Envoy Gateway's `ClientTrafficPolicy`
+  `tls.ecdhCurves`, Traefik's `curvePreferences` (a `TLSOption` or its own
+  configuration) and Istio's `meshConfig.tlsDefaults.ecdhCurves`. Sources:
+  ingress-nginx's ConfigMap reference, Envoy Gateway's `tls_types.go`,
+  Traefik's TLS options page and Istio's `MeshConfig` API (checked
+  2026-12-21). Unset lists are not reported, because their defaults depend
+  on the controller version: test the running ingress with `endpoint:`.
 
 - **Pass**: every AWS listener names a `-PQ-` policy, no Google Cloud SSL
   policy defers post-quantum key exchange, and every Azure Front Door custom
   domain offers a hybrid group. With `Enhanced`, or a `Custom` list without
   `X25519MLKEM768`, the report notes that clients offering no other hybrid
-  group fall back to classical key exchange.
+  group fall back to classical key exchange. A Kubernetes list passes when it
+  names an ML-KEM group.
 - **Fail**: an AWS listener names a classical policy, or names none and so
   gets `ELBSecurityPolicy-2016-08`; or a Google Cloud SSL policy sets
-  `DEFERRED`; or an Azure `Custom` policy lists no hybrid group. The report and code scanning point at the file and line, and
+  `DEFERRED`; or an Azure `Custom` policy lists no hybrid group; or a
+  Kubernetes ingress or gateway list has no ML-KEM group. The report and code scanning point at the file and line, and
   say what to set.
 - **Warning** (failure with `strict: true`): a policy is not a literal (a
   Terraform variable, a CloudFormation `Ref`, a Bicep parameter, an ARM
@@ -644,13 +656,16 @@ TLS listeners in:
 The check reads code; it deploys and contacts nothing. It says what the code
 configures, not what is running: to test a deployed load balancer, use
 [`endpoint:`](usage.md) against its address. Covered: AWS Application and
-Network Load Balancers, Google Cloud SSL policies in Terraform, and Azure
-Front Door custom domains. Not covered: AWS Classic Load Balancers, CDK or
+Network Load Balancers, Google Cloud SSL policies in Terraform, Azure
+Front Door custom domains, and explicit key exchange lists of ingress-nginx,
+Envoy Gateway, Traefik and Istio. Not covered: AWS Classic Load Balancers, CDK or
 Pulumi programs (check their synthesized CloudFormation instead), Terraform
 modules fetched from elsewhere, Google Cloud policies created outside
-Terraform, and Azure Application Gateway (it has no key exchange setting). `load-balancers:` can
+Terraform, Azure Application Gateway (it has no key exchange setting), and
+other ingress controllers (HAProxy, Contour, Kong, NGINX Inc.). `load-balancers:` can
 be the only section of `pqassay.yml`; then nothing is built and Docker is not
-needed. Examples: the `lb-aws-*`, `lb-gcp-*` and `lb-azure-*` examples.
+needed. Examples: the `lb-aws-*`, `lb-gcp-*`, `lb-azure-*` and `lb-kubernetes-*`
+examples.
 
 ### STARTTLS servers (optional)
 
@@ -991,8 +1006,10 @@ Tests of pqassay itself:
 - Load balancer policies are read from infrastructure code for AWS
   Application and Network Load Balancers (Terraform, CloudFormation, AWS
   Load Balancer Controller annotations), Google Cloud SSL policies
-  (Terraform) and Azure Front Door custom domains (ARM, Bicep, Terraform
-  `azapi`) only, not from deployed resources.
+  (Terraform), Azure Front Door custom domains (ARM, Bicep, Terraform
+  `azapi`) and explicit Kubernetes ingress or gateway key exchange lists
+  (ingress-nginx, Envoy Gateway, Traefik, Istio) only, not from deployed
+  resources.
 - Not covered yet: liboqs as a peer, and ACVP vectors. Known-answer tests
   cover ML-KEM-512, ML-KEM-768, ML-KEM-1024 and X25519, and only for
   repositories that provide a `kat:` harness.
