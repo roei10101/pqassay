@@ -141,6 +141,136 @@ class ScanTest(unittest.TestCase):
         self.assertIn("on by default since October 2026",
                       iac_lb.Listener("a", 1, "k", "DEFAULT", False, "", "gcp").describe())
 
+    def azure(self, files):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name, text in files.items():
+                (root / name).write_text(text, encoding="utf-8")
+            return [(l.path, l.line, l.policy, l.groups, l.explicit, l.status, l.raw)
+                    for l in iac_lb.scan(root) if l.provider == "azure"]
+
+    def test_azure_policies_and_groups(self):
+        def status(policy, groups=None):
+            return iac_lb.Listener("a", 1, "k", policy, True, "", "azure", groups).status
+        self.assertEqual(status("Standard"), "pq")
+        self.assertEqual(status("Enhanced"), "pq")
+        self.assertEqual(status("Custom", ("X25519MLKEM768", "X25519")), "pq")
+        self.assertEqual(status("Custom", ("SecP384r1MLKEM1024",)), "pq")
+        self.assertEqual(status("Custom", ("X25519", "prime256v1")), "classical")
+        self.assertEqual(status("Custom", ()), "classical")
+        self.assertEqual(status("Custom", None), "unknown")
+        self.assertEqual(status(None), "unknown")
+        enhanced = iac_lb.Listener("a", 1, "k", "Enhanced", True, "", "azure").describe()
+        self.assertIn("SecP256r1MLKEM768 only", enhanced)
+        no_x25519 = iac_lb.Listener("a", 1, "k", "Custom", True, "", "azure",
+                                    ("SecP384r1MLKEM1024",)).describe()
+        self.assertIn("without X25519MLKEM768", no_x25519)
+        self.assertIn("Standard applies", iac_lb.Listener(
+            "a", 1, "k", "Standard", False, "", "azure").describe())
+
+    def test_azure_bicep(self):
+        bicep = (
+            "param groupPolicy string = 'Standard'\n"
+            "resource profile 'Microsoft.Cdn/profiles@2026-07-01' = {\n"          # 2
+            "  name: 'fd'\n"
+            "  resource child 'customDomains@2026-07-01' = {\n"                    # 4
+            "    name: 'www'\n"
+            "    properties: {\n"
+            "      tlsSettings: {\n"
+            "        serverTlsGroupPolicy: 'Custom'\n"
+            "        serverTlsGroups: [\n"
+            "          'X25519'\n"
+            "          'prime256v1' // classical only\n"
+            "        ]\n"
+            "      }\n"
+            "    }\n"
+            "  }\n"
+            "}\n"
+            "resource api 'Microsoft.Cdn/profiles/customDomains@2026-07-01' = {\n"  # 17
+            "  name: 'api-${uniqueString(resourceGroup().id)}'\n"
+            "  properties: { tlsSettings: { serverTlsGroupPolicy: groupPolicy } }\n"
+            "}\n"
+            "resource plain 'microsoft.cdn/profiles/customdomains@2025-04-15' = {\n"  # 21
+            "  properties: { hostName: 'plain.example.com' }\n"
+            "}\n"
+            "resource old 'Microsoft.Cdn/profiles/customDomains@2026-07-01' existing = {\n"
+            "  name: 'old'\n"
+            "}\n"
+            "resource enh 'Microsoft.Cdn/profiles/customDomains@2026-07-01' = [for d in ds: {\n"
+            "  properties: { tlsSettings: { serverTlsGroupPolicy: 'Enhanced' } }\n"  # 27
+            "}]\n"
+            "resource store 'Microsoft.Storage/storageAccounts@2023-01-01' = {\n"
+            "  properties: { serverTlsGroupPolicy: 'Custom' }\n"
+            "}\n")
+        self.assertEqual(self.azure({"main.bicep": bicep}), [
+            ("main.bicep", 4, "Custom", ("X25519", "prime256v1"), True, "classical", ""),
+            ("main.bicep", 17, None, None, True, "unknown", "groupPolicy"),
+            ("main.bicep", 21, "Standard", None, False, "pq", ""),
+            ("main.bicep", 27, "Enhanced", None, True, "pq", ""),
+        ])
+
+    def test_azure_arm_template(self):
+        arm = json.dumps({
+            "$schema": "https://schema.management.azure.com/schemas/2019-04-01/"
+                       "deploymentTemplate.json#",
+            "resources": [
+                {"type": "Microsoft.Cdn/profiles", "name": "fd", "resources": [
+                    {"type": "customDomains", "name": "www", "properties": {"tlsSettings": {
+                        "serverTlsGroupPolicy": "custom", "serverTlsGroups": ["x25519"]}}}]},
+                {"type": "Microsoft.Cdn/profiles/customDomains",
+                 "name": "[format('{0}/api', 'fd')]",
+                 "properties": {"tlsSettings": {"serverTlsGroupPolicy": "[parameters('p')]"}}},
+                {"type": "Microsoft.Cdn/profiles/customDomains", "name": "fd/groups",
+                 "properties": {"tlsSettings": {"serverTlsGroupPolicy": "Custom",
+                                                "serverTlsGroups": "[variables('g')]"}}},
+                {"type": "Microsoft.Cdn/profiles/customDomains", "name": "fd/plain",
+                 "properties": {"hostName": "plain.example.com"}},
+            ]}, indent=2)
+        found = self.azure({"azuredeploy.json": arm})
+        self.assertEqual([f[2:] for f in found], [
+            ("Custom", ("X25519",), True, "classical", ""),
+            (None, None, True, "unknown", "parameters(?p?)?"),
+            ("Custom", None, True, "unknown", "variables(?g?)?"),
+            ("Standard", None, False, "pq", ""),
+        ])
+        lines = arm.splitlines()
+        for f in found:
+            self.assertIn("customDomains", lines[f[1] - 1])
+        # languageVersion 2.0: resources by symbolic name
+        arm2 = json.dumps({"languageVersion": "2.0", "resources": {"d": {
+            "type": "Microsoft.Cdn/profiles/customDomains", "name": "fd/d",
+            "properties": {"tlsSettings": {"serverTlsGroupPolicy": "Enhanced"}}}}})
+        self.assertEqual([f[5] for f in self.azure({"main.json": arm2})], ["pq"])
+
+    def test_azure_terraform(self):
+        tf = (
+            'resource "azurerm_cdn_frontdoor_custom_domain" "www" {\n'
+            '  host_name = "www.example.com"\n'
+            '}\n'
+            'resource "azapi_resource" "api" {\n'
+            '  type      = "Microsoft.Cdn/profiles/customDomains@2026-10-01"\n'
+            '  body = {\n'
+            '    properties = {\n'
+            '      tlsSettings = {\n'
+            '        serverTlsGroupPolicy = "Custom"\n'
+            '        serverTlsGroups      = ["SecP384r1MLKEM1024", "secp384r1"]\n'
+            '      }\n'
+            '    }\n'
+            '  }\n'
+            '}\n'
+            'resource "azapi_resource" "var" {\n'
+            '  type = "Microsoft.Cdn/profiles/customDomains@2026-10-01"\n'
+            '  body = { properties = { tlsSettings = { serverTlsGroupPolicy = var.p } } }\n'
+            '}\n'
+            'resource "azapi_resource" "storage" {\n'
+            '  type = "Microsoft.Storage/storageAccounts@2023-01-01"\n'
+            '}\n')
+        self.assertEqual(self.azure({"fd.tf": tf}), [
+            ("fd.tf", 1, "Standard", None, False, "pq", ""),
+            ("fd.tf", 4, "Custom", ("SecP384r1MLKEM1024", "secp384r1"), True, "pq", ""),
+            ("fd.tf", 15, None, None, True, "unknown", "var.p"),
+        ])
+
     def test_skipped_files(self):
         tf = 'resource "aws_lb_listener" "a" {\n  protocol = "HTTPS"\n}\n'
         self.assertEqual(self.scan({".terraform/modules/x/main.tf": tf,
@@ -198,6 +328,19 @@ class CheckTest(unittest.TestCase):
         self.assertIn('set it to "ENABLED"', check["details"])
         self.assertNotIn("-PQ-<date>", check["details"])  # no AWS advice for a PQ AWS policy
         self.assertEqual([l["provider"] for l in check["probe"]["listeners"]], ["gcp", "aws"])
+
+    def test_azure_custom_without_hybrid_fails_with_its_own_advice(self):
+        bicep = ("resource d 'Microsoft.Cdn/profiles/customDomains@2026-07-01' = {\n"
+                 "  properties: { tlsSettings: { serverTlsGroupPolicy: 'Custom', "
+                 "serverTlsGroups: [ 'X25519', 'prime256v1' ] } }\n}\n")
+        code, result = self.run_pqassay({"infra/fd.bicep": bicep})
+        [check] = result["checks"]
+        self.assertEqual((code, check["status"]), (1, "fail"))
+        self.assertIn("serverTlsGroupPolicy \"Standard\"", check["details"])
+        self.assertIn("groups X25519, prime256v1: no post-quantum", check["details"])
+        [listener] = check["probe"]["listeners"]
+        self.assertEqual((listener["provider"], listener["groups"]),
+                         ("azure", ["X25519", "prime256v1"]))
 
     def test_nothing_found_warns_and_strict_fails(self):
         self.assertEqual(self.run_pqassay({})[1]["checks"][0]["status"], "warn")

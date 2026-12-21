@@ -103,9 +103,13 @@ Two that matter:
   the CNSA 2.0 FAQ does not require hybrids and the CNSA TLS profile names
   only ML-KEM-1024. The report lists the run's profile with the other facts
   about the run.
-- **Exclusive CNSA 2.0 (2033) is not covered.** The classic fallback checks
+- **Exclusive CNSA 2.0 (2033) needs its own profile.** The classic fallback checks
   require that clients without post-quantum support still connect, which an
-  exclusive CNSA 2.0 server must refuse.
+  exclusive CNSA 2.0 server must refuse. `profile: cnsa2-exclusive` replaces
+  them with checks that a CNSA 2.0 client connects and every other client is
+  refused (server role and endpoints), or that the application connects to
+  a CNSA 2.0-only server and offers nothing else (client role), and
+  evidences `cnsa2.web-exclusive-2033`.
 
 `sntrup761x25519` is post-quantum but not a NIST algorithm, so SSH runs
 that negotiate it do not evidence the OMB and NIST requirements.
@@ -117,13 +121,13 @@ Coverage is the strongest evidence a run can give: `direct`, `partial`,
 
 | Requirement | Source | Coverage | Evidence |
 | --- | --- | --- | --- |
-| `cnsa2.kem-mlkem1024` | CNSA 2.0 FAQ, CNSA 2.0 algorithm table (p. 3) | direct | `client.policy-group`, `kat.mlkem1024-decaps`, `kat.mlkem1024-encaps`, `kat.mlkem1024-keygen`, `server.policy-group` |
+| `cnsa2.kem-mlkem1024` | CNSA 2.0 FAQ, CNSA 2.0 algorithm table (p. 3) | direct | `client.policy-group`, `kat.mlkem1024-decaps`, `kat.mlkem1024-encaps`, `kat.mlkem1024-keygen`, `server.exclusive-interop`, `server.policy-group` |
 | `cnsa2.web-prefer-2025` | CNSA 2.0 FAQ, Timeframe for web browsers/servers and cloud services (p. 10) | direct | `client.policy-group`, `server.policy-group` |
-| `cnsa2.web-exclusive-2033` | CNSA 2.0 FAQ, Timeframe for web browsers/servers and cloud services (p. 10); CNSA TLS profile section 7.2.1 | not covered | pqassay tests transition deployments: its classic fallback checks require that clients without post-quantum support still connect, which an exclusive CNSA 2.0 endpoint must refuse. An exclusive-mode profile is not implemented yet. |
-| `cnsa2.tls13` | CNSA 2.0 TLS profile (draft-06), Section 6 | partial | `client.policy-group`, `server.policy-group` |
-| `cnsa2.tls-aes256` | CNSA 2.0 TLS profile (draft-06), Section 7.1 | direct | `client.cipher-suite`, `server.cipher-suite`, `server.policy-group` |
-| `cnsa2.mldsa87` | CNSA 2.0 FAQ, CNSA 2.0 algorithm table (p. 3); CNSA TLS profile section 8 | direct | `client.policy-signature`, `server.certificate-chain` (context), `server.downgrade`, `server.policy-signature` |
-| `cnsa2.no-psk-ke` | CNSA 2.0 TLS profile (draft-06), Sections 9 and 10 | partial | `server.session-keys` |
+| `cnsa2.web-exclusive-2033` | CNSA 2.0 FAQ, Timeframe for web browsers/servers and cloud services (p. 10); CNSA TLS profile section 7.2.1 | direct | `client.exclusive-cipher-suite`, `client.exclusive-interop`, `client.exclusive-key-exchange`, `client.exclusive-signature`, `client.exclusive-tls13`, `server.exclusive-cipher-suite`, `server.exclusive-interop`, `server.exclusive-key-exchange`, `server.exclusive-signature`, `server.exclusive-tls13` |
+| `cnsa2.tls13` | CNSA 2.0 TLS profile (draft-06), Section 6 | direct | `client.exclusive-tls13`, `client.policy-group`, `server.exclusive-tls13`, `server.policy-group` |
+| `cnsa2.tls-aes256` | CNSA 2.0 TLS profile (draft-06), Section 7.1 | direct | `client.cipher-suite`, `server.cipher-suite`, `server.exclusive-cipher-suite`, `server.exclusive-interop`, `server.policy-group` |
+| `cnsa2.mldsa87` | CNSA 2.0 FAQ, CNSA 2.0 algorithm table (p. 3); CNSA TLS profile section 8 | direct | `client.policy-signature`, `server.certificate-chain` (context), `server.downgrade`, `server.exclusive-interop`, `server.exclusive-signature`, `server.policy-signature` |
+| `cnsa2.no-psk-ke` | CNSA 2.0 TLS profile (draft-06), Sections 9 and 10 | partial | `client.exclusive-resumption`, `server.exclusive-resumption`, `server.session-keys` |
 | `cnsa2.niap-validation` | CNSA 2.0 FAQ, Validation questions (pp. 4, 15-16) | not covered | Product certification (NIAP, CMVP/FIPS 140-3) is done by accredited labs. pqassay produces engineering evidence, not certification. |
 | `omb.tls13` | OMB M-26-15, Appendix A, section 4 | direct | `client.downgrade`, `client.fallback`, `client.interop`, `server.downgrade`, `server.fallback`, `server.interop` |
 | `omb.pqc-key-establishment` | OMB M-26-15, Section 3.D (Phase 3, 2028-2030); Appendix A, sections 4 and 7 | direct | `client.downgrade`, `client.interop`, `server.downgrade`, `server.interop`, `ssh-client.downgrade`, `ssh-client.interop`, `ssh-server.downgrade`, `ssh-server.interop` |
@@ -190,8 +194,8 @@ Coverage is the strongest evidence a run can give: `direct`, `partial`,
 [`sample-compliance/compliance.md`](sample-compliance/compliance.md) and
 [`.html`](sample-compliance/compliance.html) are copied unchanged from a real
 CI run: the self-test job `action-compliance` on `main` at commit
-[`987d650`](https://github.com/roei10101/pqassay/commit/987d650700fd0f81176e47631957c13918b84081)
-([run 50140905620](https://github.com/roei10101/pqassay/actions/runs/50140905620)),
+[`16db1bb`](https://github.com/roei10101/pqassay/commit/16db1bbce4278271b9d5848f8be89bead85a174b)
+([run 50836874591](https://github.com/roei10101/pqassay/actions/runs/50836874591)),
 which runs `examples/policy-cnsa-good` (`require-group: SecP384r1MLKEM1024`)
 with `compliance: all`. That job produces the same report, including the PDF,
 on every pull request (artifact `pqassay-compliance-sample`) and checks the

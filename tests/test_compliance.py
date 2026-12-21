@@ -162,10 +162,32 @@ class EvaluateTest(unittest.TestCase):
 
     def test_uncoverable_requirements_say_so(self):
         reqs = evaluate(CNSA_RESULT)
-        for rid in ("cnsa2.web-exclusive-2033", "cnsa2.niap-validation",
+        for rid in ("cnsa2.niap-validation",
                     "nist.fips140-validation", "omb.crypto-agility", "ietf.ssh-input-checks"):
             self.assertEqual(reqs[rid]["status"], compliance.NOT_COVERED, rid)
             self.assertTrue(reqs[rid]["not_covered"])
+
+    def test_exclusive_checks_evidence_exclusive_use(self):
+        ids = ("server.exclusive-interop", "server.exclusive-key-exchange",
+               "server.exclusive-cipher-suite", "server.exclusive-signature",
+               "server.exclusive-tls13")
+
+        def run(failing=None):
+            result = copy.deepcopy(CNSA_RESULT)
+            result["checks"] = [{"id": cid, "title": cid, "summary": "s", "details": "",
+                                 "status": "fail" if cid == failing else "pass",
+                                 "probe": {"handshake_ok": cid == "server.exclusive-interop"}}
+                                for cid in ids]
+            return evaluate(result)
+        reqs = run()
+        for rid in ("cnsa2.web-exclusive-2033", "cnsa2.tls13", "cnsa2.tls-aes256",
+                    "cnsa2.mldsa87", "cnsa2.kem-mlkem1024"):
+            self.assertEqual(reqs[rid]["status"], compliance.EVIDENCED, rid)
+        self.assertEqual(run("server.exclusive-tls13")["cnsa2.web-exclusive-2033"]["status"],
+                         compliance.FAILED)
+        # Without exclusive mode, the requirement is not shown.
+        self.assertEqual(evaluate(CNSA_RESULT)["cnsa2.web-exclusive-2033"]["status"],
+                         compliance.NOT_SHOWN)
 
     def test_passing_server_run(self):
         reqs = evaluate(CNSA_RESULT)

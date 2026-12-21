@@ -1,0 +1,8 @@
+# pqassay configuration (format version 0).
+# BROKEN: the Azure Front Door custom domain uses a Custom TLS key exchange
+# policy that lists only classical groups (X25519, prime256v1), so no
+# client gets post-quantum key exchange from the load balancer, whatever
+# the application behind it supports.
+version: 0
+load-balancers:
+  path: infra

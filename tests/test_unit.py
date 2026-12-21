@@ -2382,6 +2382,33 @@ class RunnerMountsTest(unittest.TestCase):
                                     r"the working directory /elsewhere is not mounted"):
             self.check(self.MOUNTINFO, cwd="/elsewhere")
 
+    # GitLab's Docker executor: one volume at /builds, shared with the
+    # docker:dind service; the job runs in /builds/<group>/<project>.
+    GITLAB = ("22 1 0:21 / / rw,relatime - overlay overlay rw\n"
+              "23 22 0:23 / /proc rw,nosuid shared:2 - proc proc rw\n"
+              "24 22 0:24 / /dev rw,nosuid - tmpfs tmpfs rw,size=65536k\n"
+              "25 24 0:25 / /dev/shm rw - tmpfs shm rw\n"
+              "26 22 0:26 / /sys ro - sysfs sysfs ro\n"
+              "30 22 8:1 /var/lib/docker/volumes/runner-x/_data /builds rw - ext4 /dev/sda1 rw\n")
+
+    def test_subdirectories_of_a_mount(self):
+        self.check(self.GITLAB, cwd="/builds/group/project",
+                   tmp="/builds/group/project/.pqassay-tmp")
+
+    def test_mount_types_after_optional_fields(self):
+        points = pqassay._mount_points(self.GITLAB)
+        self.assertEqual(points, {"/builds"})
+
+    def test_root_and_runtime_directories_are_not_host_mounts(self):
+        with self.assertRaisesRegex(pqassay.InfraError, "TMPDIR /dev/shm/x is not mounted"):
+            self.check(self.GITLAB, cwd="/builds/group/project", tmp="/dev/shm/x")
+        with self.assertRaisesRegex(pqassay.InfraError, "working directory /work is not mounted"):
+            self.check(self.GITLAB, cwd="/work", tmp="/builds/t")
+
+    def test_a_sibling_with_a_common_prefix_is_not_inside(self):
+        with self.assertRaisesRegex(pqassay.InfraError, "working directory /builds2 is not"):
+            self.check(self.GITLAB, cwd="/builds2", tmp="/builds/t")
+
     def test_only_inside_the_image(self):
         from unittest import mock
         import subprocess

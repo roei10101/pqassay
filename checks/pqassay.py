@@ -361,6 +361,10 @@ class RoleConfig:
     # offers it (check_cipher_suite); a client must connect to a server that
     # accepts only it (check_client_cipher_suite).
     require_cipher_suite: str | None = None
+    # TLS server role and endpoints only: profile: cnsa2-exclusive, the
+    # server must refuse every client that is not CNSA 2.0
+    # (checks/cnsa_exclusive.py) instead of serving them.
+    exclusive: bool = False
     # TLS server role only: UDP port of the application's QUIC (HTTP/3)
     # listener, pqassay.yml "quic-port"; often the same number as port.
     quic_port: int | None = None
@@ -406,6 +410,7 @@ class EndpointConfig:
     require_signature: str | None = None
     require_signature_source: str = "require-signature"
     require_cipher_suite: str | None = None
+    exclusive: bool = False
     quic_port: int | None = None
     max_handshake_bytes: int | None = None
     max_handshake_ms: float | None = None
@@ -436,8 +441,8 @@ class Config:
     profile: str | None = None
     # The application behind the server role when that is a reverse proxy.
     upstream: UpstreamConfig | None = None
-    # Directory with infrastructure code whose AWS and Google Cloud load balancer TLS
-    # policies are checked (pqassay.yml "load-balancers", iac_lb.py).
+    # Directory with infrastructure code whose AWS, Google Cloud and Azure Front Door
+    # TLS key exchange policies are checked (pqassay.yml "load-balancers", iac_lb.py).
     load_balancers: Path | None = None
 
 
@@ -643,7 +648,16 @@ PROFILES = {"cnsa2": {"groups": ("MLKEM1024", "SecP384r1MLKEM1024"),
                       "cipher_suite": "TLS_AES_256_GCM_SHA384",
                       # Section 8, and the CNSA 2.0 algorithm table.
                       "signature": "mldsa87",
-                      "label": "CNSA 2.0 (ML-KEM-1024)"}}
+                      "label": "CNSA 2.0 (ML-KEM-1024)"},
+            # Exclusive use (CNSA 2.0 FAQ: web servers by 2033; TLS profile
+            # section 7.2.1: a server accepts ML-KEM-1024 only). The server
+            # must refuse every other client; see checks/cnsa_exclusive.py.
+            "cnsa2-exclusive": {"groups": ("MLKEM1024",),
+                                "default_group": "MLKEM1024",
+                                "cipher_suite": "TLS_AES_256_GCM_SHA384",
+                                "signature": "mldsa87",
+                                "exclusive": True,
+                                "label": "CNSA 2.0, exclusive (ML-KEM-1024 only)"}}
 
 
 def _apply_profile(profile: str | None, name: str,
@@ -653,6 +667,9 @@ def _apply_profile(profile: str | None, name: str,
     if profile is None or role is None:
         return
     spec = PROFILES[profile]
+    if spec.get("exclusive"):
+        _check_exclusive(profile, name, role)
+        role.exclusive = True
     role.require_cipher_suite = spec.get("cipher_suite")
     if role.require_group is None:
         role.require_group = spec["default_group"]
@@ -669,6 +686,26 @@ def _apply_profile(profile: str | None, name: str,
         raise ConfigError(f"'profile: {profile}' requires {spec['signature']}, but "
                           f"'{name}.require-signature' is {role.require_signature}; set "
                           f"{spec['signature']} or remove require-signature")
+
+
+# What the TLS checks of a role are about, for the report's scope line.
+EXCLUSIVE_SCOPE = ("exclusive CNSA 2.0 (ML-KEM-1024, TLS_AES_256_GCM_SHA384 and ML-DSA-87 "
+                   "only; nothing else may be accepted or offered, no peer matrix)")
+
+
+def _tls_scope(role: RoleConfig | EndpointConfig | None) -> str:
+    return EXCLUSIVE_SCOPE if role is not None and role.exclusive else HYBRID_GROUP
+
+
+def _check_exclusive(profile: str, name: str, role: RoleConfig | EndpointConfig) -> None:
+    """Exclusive mode covers TLS over TCP, without client certificates."""
+    for key, attr in (("client-certificate", "client_certificate"),
+                      ("quic-port", "quic_port"), ("quic", "quic"), ("grpc", "grpc"),
+                      ("max-handshake-bytes", "max_handshake_bytes"),
+                      ("max-handshake-ms", "max_handshake_ms")):
+        if getattr(role, attr, None):
+            raise ConfigError(f"'profile: {profile}' cannot be combined with "
+                              f"'{name}.{key}' yet")
 
 
 def _load_profile(data: dict) -> str | None:
@@ -871,6 +908,8 @@ def load_config(path: Path, source_root: Path | None = None) -> Config:
             raise ConfigError("'upstream:' is the application behind a reverse proxy and "
                               "needs a 'server:' section for the proxy")
         upstream = _load_upstream(base, root, data["upstream"])
+        if server.exclusive:
+            raise ConfigError(f"'profile: {profile}' cannot be combined with 'upstream:' yet")
     load_balancers = (_load_load_balancers(base, root, data["load-balancers"])
                       if "load-balancers" in data else None)
     return Config(server=server, client=client, strict=strict_raw == "true",
@@ -1001,15 +1040,38 @@ RUNNER_COMMAND = ("docker run --rm -v /var/run/docker.sock:/var/run/docker.sock 
                   "-v /tmp/pqassay:/tmp/pqassay -v \"$PWD:/work\" IMAGE --config pqassay.yml")
 
 
+# Kernel file systems a container gets from its runtime: a path on one of
+# them never comes from the host's disk.
+PSEUDO_FILESYSTEMS = {"proc", "sysfs", "devpts", "devtmpfs", "mqueue", "cgroup", "cgroup2",
+                      "securityfs", "debugfs", "tracefs", "pstore", "bpf", "hugetlbfs",
+                      "binfmt_misc", "configfs", "fusectl", "nsfs"}
+# Directories the runtime fills itself (/dev and /dev/shm are tmpfs).
+RUNTIME_DIRECTORIES = {"/proc", "/sys", "/dev"}
+
+
 def _mount_points(mountinfo: str) -> set[str]:
     """Mount points listed in /proc/self/mountinfo (field 5; octal escapes
-    such as \\040 for a space are decoded)."""
+    such as \\040 for a space are decoded), other than the container's root
+    file system and kernel file systems (type after the " - " separator)."""
     points = set()
     for line in mountinfo.splitlines():
         fields = line.split()
-        if len(fields) > 4:
-            points.add(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), fields[4]))
+        if len(fields) <= 4:
+            continue
+        # Fields 0-5 are fixed, optional fields follow, then "-" and the type.
+        fstype = fields[fields.index("-", 6) + 1] if "-" in fields[6:-1] else ""
+        point = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), fields[4])
+        if (point != "/" and fstype not in PSEUDO_FILESYSTEMS
+                and not _is_mounted(point, RUNTIME_DIRECTORIES)):
+            points.add(point)
     return points
+
+
+def _is_mounted(path: str, points: set[str]) -> bool:
+    """Whether path is a mount point or inside one. GitLab's Docker executor,
+    for example, mounts one /builds volume and runs the job in
+    /builds/<group>/<project>."""
+    return any(path == point or path.startswith(point.rstrip("/") + "/") for point in points)
 
 
 def check_runner_mounts(mountinfo_path: str = "/proc/self/mountinfo") -> None:
@@ -1029,7 +1091,7 @@ def check_runner_mounts(mountinfo_path: str = "/proc/self/mountinfo") -> None:
         return  # not Linux /proc: nothing to check
     missing = [what for what, path in (("TMPDIR " + tmp, tmp), ("the working directory "
                                        + os.getcwd(), os.path.realpath(os.getcwd())))
-               if path not in points]
+               if not _is_mounted(path, points)]
     if missing:
         raise InfraError("pqassay runs in its container image, but "
                          + " and ".join(f"{what} is not mounted from the host"
@@ -3090,18 +3152,23 @@ def starttls_refusal(protocol: str | None, probes: list["Probe"]) -> str | None:
 
 
 def run_session_probe(network: str, ref_image: str, host: str, port: int,
-                      starttls: str | None = None) -> tuple[Probe, list[dict]]:
+                      starttls: str | None = None,
+                      client_args: tuple[str, ...] = ()) -> tuple[Probe, list[dict]]:
+    """Two connections, the second resuming the first's session and also
+    offering psk_ke. client_args go to both s_client calls (for example the
+    groups, cipher suite and signatures of the exclusive CNSA 2.0 profile)."""
     # In mTLS mode both connections present the classical client certificate.
     volume, cert_args = _mtls_identity_args("classical")
     proc = docker_run_probe("--network", network, "--cap-drop", "ALL",
                             "--security-opt", "no-new-privileges", "--read-only",
                             "--tmpfs", "/tmp", *volume, "--entrypoint", "bash", ref_image,
                             "-c", SESSION_SCRIPT, "session-probe", host, str(port),
-                            *starttls_args(starttls), *cert_args,
+                            *starttls_args(starttls), *cert_args, *client_args,
                             timeout=PROBE_TIMEOUT_S)
     out = proc.stdout + "\n" + proc.stderr
     first, _, second = out.partition(SESSION_MARKER)
-    probe = Probe(peer="reference", peer_args=["-sess_out", "then", "-sess_in", "-allow_no_dhe_kex"])
+    probe = Probe(peer="reference", peer_args=["-sess_out", "then", "-sess_in", "-allow_no_dhe_kex",
+                                               *client_args])
     probe.peer_desc = ("OpenSSL 3.5 `s_client`, two connections: the second resumes the "
                        "first's session and also allows resumption without a key exchange")
     parse_s_client(second, probe)
@@ -3968,6 +4035,9 @@ def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
     (s_client -starttls). The Go, rustls, Java and BoringSSL peers and the
     hand-built ClientHellos speak TLS from the first byte, so they are left
     out and the report's scope says so."""
+    if role.exclusive:
+        import cnsa_exclusive  # imported here: it imports this module
+        return cnsa_exclusive.probe(network, host, port, role, ref_image)
     profiles = server_peer_profiles(role) if profiles is None else profiles
     starttls = role.starttls
     tls = starttls_args(starttls)
@@ -4756,8 +4826,8 @@ def explain_old_openssl(cfg: Config, app_images: dict[str, str],
 
 
 def check_load_balancers(root: Path, source_root: Path, strict: bool) -> CheckResult:
-    """load-balancer.tls-policy: the AWS ALB/NLB listeners and Google Cloud
-    SSL policies configured under root (iac_lb.py) must allow post-quantum
+    """load-balancer.tls-policy: the AWS ALB/NLB listeners, Google Cloud SSL
+    policies and Azure Front Door custom domains configured under root (iac_lb.py) must allow post-quantum
     key exchange. Read from the files only: nothing is deployed or
     contacted."""
     import iac_lb  # imported here, like the other optional check modules
@@ -4771,14 +4841,17 @@ def check_load_balancers(root: Path, source_root: Path, strict: bool) -> CheckRe
              "handshake_ok": False,
              "listeners": [{"path": (Path(where) / l.path).as_posix(), "line": l.line,
                             "kind": l.kind, "provider": l.provider, "policy": l.policy,
-                            "explicit": l.explicit, "status": l.status} for l in listeners]}
+                            "explicit": l.explicit, "status": l.status,
+                            **({"groups": list(l.groups)} if l.groups is not None else {})}
+                           for l in listeners]}
     if not listeners:
         return CheckResult("load-balancer.tls-policy", title, "fail" if strict else "warn",
                            f"No load balancer TLS setting found under {where}.",
                            "pqassay.yml has a 'load-balancers:' section, but no Terraform "
                            "aws_lb_listener or google_compute_ssl_policy, CloudFormation "
-                           "AWS::ElasticLoadBalancingV2::Listener or AWS Load Balancer "
-                           f"Controller annotation with TLS was found under {where}. Check "
+                           "AWS::ElasticLoadBalancingV2::Listener, AWS Load Balancer "
+                           "Controller annotation with TLS, or Azure Front Door custom "
+                           f"domain (ARM, Bicep, Terraform) was found under {where}. Check "
                            "the 'path' setting.", probe)
     lines = [f"- {(Path(where) / l.path).as_posix()}:{l.line} {l.kind}: {l.describe()}"
              for l in listeners]
@@ -4870,6 +4943,10 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
         checks += run_go_server_client_role("quic" if cfg.client.quic else "grpc",
                                             app_images["client"], ref_image)
         roles.append("client")
+    elif cfg.client is not None and cfg.client.exclusive:
+        import cnsa_exclusive  # imported here: it imports this module
+        checks += cnsa_exclusive.run_client(ref_image, app_images["client"])
+        roles.append("client")
     elif cfg.client is not None:
         checks += run_client_role(ref_image, legacy_image, app_images["client"],
                                   cfg.client.require_group, cfg.strict,
@@ -4882,7 +4959,8 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
     scope = []
     if cfg.endpoint is not None:
         checks += run_endpoint(cfg.endpoint, ref_image, legacy_image, cfg.strict)
-        scope.append(f"TLS 1.3, X25519MLKEM768, live endpoint {cfg.endpoint.address}")
+        scope.append(f"TLS 1.3, {_tls_scope(cfg.endpoint)}, live endpoint "
+                     f"{cfg.endpoint.address}")
     environment: dict = {}
     if tls:
         environment["reference"] = openssl_version(ref_image)
@@ -4895,7 +4973,8 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
     if peers:
         environment["peers"] = peers
     if roles:
-        scope.append(f"TLS 1.3, X25519MLKEM768, application as {' and '.join(roles)}")
+        scope.append(f"TLS 1.3, {_tls_scope(cfg.server or cfg.client)}, application as "
+                     f"{' and '.join(roles)}")
         if cfg.server is not None and cfg.server.starttls:
             scope.append(f"server reached over STARTTLS ({cfg.server.starttls}): OpenSSL "
                          "clients only, no peer matrix or invalid key share probes")
@@ -4923,7 +5002,8 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                      + " and ".join(ssh_roles))
     if cfg.load_balancers is not None:
         checks.append(check_load_balancers(cfg.load_balancers, cfg.source_root, cfg.strict))
-        scope.append("AWS and Google Cloud load balancer TLS policies in infrastructure code (not deployed)")
+        scope.append("AWS, Google Cloud and Azure Front Door load balancer TLS policies "
+                     "in infrastructure code (not deployed)")
     if cfg.kat is not None:
         import kat  # imported here: it imports this module
         kat_checks = kat.run_kat(app_images["kat"])
@@ -5597,6 +5677,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--sarif-out", type=Path,
                     help="write a SARIF 2.1.0 log of failed and warned checks here, "
                          "for GitHub code scanning")
+    ap.add_argument("--junit-out", type=Path,
+                    help="write a JUnit XML test report here (one test case per check), "
+                         "for GitLab, Jenkins and other CI systems")
     ap.add_argument("--evidence-out", type=Path,
                     help="write an evidence pack for auditors into this directory "
                          "(evidence.md, result, report, CBOM, run metadata, SHA256SUMS)")
@@ -5795,6 +5878,9 @@ def write_outputs(args: argparse.Namespace, result: dict) -> None:
         import sarif
         args.sarif_out.write_text(json.dumps(sarif.build_sarif(
             result, args.config.as_posix(), TOOL_VERSION), indent=2) + "\n", encoding="utf-8")
+    if args.junit_out:
+        import junit
+        args.junit_out.write_text(junit.build_junit(result), encoding="utf-8")
     if args.evidence_out:
         import evidence
         env = dict(os.environ)

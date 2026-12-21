@@ -266,6 +266,39 @@ def _postgres_ssl_groups(lines: list[str], i: int, path: Path,
     return _POSTGRES_SSL_GROUPS(lines, i, path, prefer, flat)
 
 
+# PostgreSQL 18's built-in ssl_groups (postgres --describe-config, 18.7). It
+# replaces OpenSSL's defaults, so a server that never sets ssl_groups offers
+# no hybrid group even on OpenSSL 3.5.
+POSTGRES_DEFAULT_GROUPS = "X25519:prime256v1"
+POSTGRES_SSL_ON_RE = re.compile(r"^\s*ssl\s*=?\s*'?(?:on|true|yes|1)'?\s*(?:#.*)?$", re.I)
+# Settings only postgresql.conf has: a file with "ssl = on" (Dovecot has
+# one too) is taken for postgresql.conf only by its name or one of these.
+POSTGRES_CONF_RE = re.compile(
+    r"^\s*(?:ssl_cert_file|ssl_key_file|ssl_min_protocol_version|listen_addresses|"
+    r"shared_buffers|max_connections)\s*=", re.M)
+POSTGRES_GROUPS_SET_RE = re.compile(r"^\s*(?:ssl_groups|ssl_ecdh_curve)\b", re.M)
+
+
+def _postgres_ssl_groups_default(lines: list[str], i: int, path: Path,
+                                 prefer: str = HYBRID, flat: bool = False) -> Match | None:
+    """postgresql.conf with "ssl = on" and no ssl_groups -> add ssl_groups
+    after the ssl line: PostgreSQL 18's default leaves the hybrid out. A
+    file with ssl_ecdh_curve is PostgreSQL 17 or older, which has no
+    ssl_groups, and is left alone."""
+    if path.suffix.lower() != ".conf" or not POSTGRES_SSL_ON_RE.match(lines[i]):
+        return None
+    text = "\n".join(lines)
+    if not (path.name.startswith("postgresql") or POSTGRES_CONF_RE.search(text)):
+        return None
+    if POSTGRES_GROUPS_SET_RE.search(text):
+        return None
+    fixed = fix_openssl_groups(POSTGRES_DEFAULT_GROUPS, spaced=True, prefer=prefer, flat=flat)
+    if fixed is None:
+        return None
+    return i, i, [lines[i], f"ssl_groups = '{fixed}'"], (
+        "PostgreSQL 18: ssl_groups is not set, and its default (X25519:prime256v1) replaces "
+        "OpenSSL's own defaults, so the hybrid group is left out. Set it: " + EXPLAIN_OPENSSL)
+
 # OpenLDAP: TLSECName (slapd.conf) and olcTLSECName (cn=config LDIF) hand
 # their value to OpenSSL as the group list. slapd.conf splits arguments on
 # spaces, so a value with spaces needs double quotes; an LDIF value runs to
@@ -889,6 +922,7 @@ TLS_TEMPLATES: dict[str, Template] = {
     "java-named-groups": _java_named_groups,
     "erlang-supported-groups": _erlang_supported_groups,
     "postgres-ssl-groups": _postgres_ssl_groups,
+    "postgres-ssl-groups-default": _postgres_ssl_groups_default,
     "openldap-tls-ecname": _openldap_tls_ecname,
 }
 SSH_TEMPLATES: dict[str, Template] = {"openssh-kexalgorithms": _ssh_kex}
@@ -898,7 +932,8 @@ OPENSSL_LIST_TEMPLATES = {"nginx-ssl-ecdh-curve", "nginx-ssl-conf-command",
                           "nginx-proxy-ssl-conf-command",
                           "apache-sslopensslconfcmd", "haproxy-curves", "openssl-cnf-groups",
                           "openssl-source-group-list", "python-set-ecdh-curve",
-                          "postgres-ssl-groups", "perl-ssl-ecdh-curve",
+                          "postgres-ssl-groups", "postgres-ssl-groups-default",
+                          "perl-ssl-ecdh-curve",
                           "openldap-tls-ecname"}
 
 
@@ -966,10 +1001,15 @@ def find_changes_in_file(path: Path, rel: str, templates: dict[str, Template],
 # its chain, the signature schemes, the cipher suite, handshake size or time,
 # session resumption, and client certificates (mutual TLS).
 # The templates only change key exchange settings, so these checks alone
-# must not produce suggestions.
+# must not produce suggestions. The exclusive CNSA 2.0 checks
+# (profile: cnsa2-exclusive) are here too: every template adds the hybrid
+# group and a classical fallback, which an exclusive server must not have.
 NOT_KEY_EXCHANGE = {"cert-fallback", "certificate-chain", "policy-signature", "cipher-suite",
-                    "performance", "session-keys", "client-certificate", "client-certificate-required",
-                    "mldsa-client-auth"}
+                    "performance", "session-keys", "client-certificate",
+                    "client-certificate-required",
+                    "mldsa-client-auth", "exclusive-interop", "exclusive-key-exchange",
+                    "exclusive-cipher-suite", "exclusive-signature", "exclusive-tls13",
+                    "exclusive-resumption"}
 
 
 def failing_kinds(result: dict) -> set[str]:
