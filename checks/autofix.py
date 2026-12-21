@@ -755,6 +755,38 @@ def _dockerfile_godebug(lines: list[str], i: int, path: Path,
         "middlebox that drops large ClientHellos, fix or test that path first.")
 
 
+# RHEL 9 rebuilds ship OpenSSL 3.5, but the system crypto policy DEFAULT
+# leaves ML-KEM out of OpenSSL's default groups; the PQ subpolicy adds the
+# hybrids (tls_library.py). Only images whose update-crypto-policies is
+# installed and was run with DEFAULT:PQ are matched (checked 2026-12-21:
+# almalinux:9 and rockylinux:9; amazonlinux:2023 and oraclelinux:9 lack the
+# command, and AlmaLinux 10 and Fedora 43 already include the hybrids).
+RHEL9_IMAGE_RE = re.compile(
+    r"^\s*FROM\s+(?:--\S+\s+)*(?:\S*/)?(?:almalinux|rockylinux):9(?:[.-][\w.-]*)?(?:@\S+)?"
+    r"(?:\s+AS\s+\S+)?\s*$", re.IGNORECASE)
+DOCKERFILE_FROM_RE = re.compile(r"^\s*FROM\s", re.IGNORECASE)
+CRYPTO_POLICY_PQ_LINE = "RUN update-crypto-policies --set DEFAULT:PQ"
+
+
+def _dockerfile_crypto_policy_pq(lines: list[str], i: int, path: Path,
+                                 prefer: str = HYBRID) -> Match | None:
+    """The final FROM of a Dockerfile on AlmaLinux 9 or Rocky Linux 9 ->
+    switch the system crypto policy to DEFAULT:PQ right after it, unless
+    the Dockerfile already sets a crypto policy."""
+    if path.name != "Dockerfile" and not path.name.endswith(".Dockerfile"):
+        return None
+    if not RHEL9_IMAGE_RE.match(lines[i]):
+        return None
+    if any(DOCKERFILE_FROM_RE.match(line) for line in lines[i + 1:]):
+        return None  # an earlier build stage: the final image is another one
+    if any("update-crypto-policies" in line for line in lines):
+        return None
+    return i, i, [lines[i], CRYPTO_POLICY_PQ_LINE], (
+        "RHEL 9 family: the image's OpenSSL 3.5 supports X25519MLKEM768, but the system-wide "
+        "crypto policy DEFAULT leaves ML-KEM out of OpenSSL's default groups. The PQ "
+        "subpolicy adds the hybrid groups and keeps the classical ones for older clients.")
+
+
 def _in_godebug(lines: list[str], i: int) -> bool:
     """Whether go.mod line i is a godebug directive or inside a godebug block."""
     if re.match(r"^\s*godebug\s+\S", lines[i]):
@@ -917,6 +949,7 @@ TLS_TEMPLATES: dict[str, Template] = {
     "go-curve-preferences": _go_curve_preferences,
     "go-mod-tlsmlkem": _go_mod_tlsmlkem,
     "dockerfile-godebug-tlsmlkem": _dockerfile_godebug,
+    "dockerfile-crypto-policy-pq": _dockerfile_crypto_policy_pq,
     "go-max-version": _go_max_version,
     "traefik-curve-preferences": _traefik,
     "java-named-groups": _java_named_groups,
