@@ -330,9 +330,20 @@ nginx needs `ssl_protocols TLSv1.3;`, `ssl_ecdh_curve MLKEM1024;`,
 `ssl_conf_command Ciphersuites TLS_AES_256_GCM_SHA384;` and only an ML-DSA-87
 certificate.
 
-The exclusive profile has no client role checks yet, and cannot be combined
-with `client-certificate`, `quic-port`, the performance budget or
-`upstream:`; those are configuration errors. Verified fixes are not offered
+In the client role, the application connects once to an OpenSSL 3.5 server
+that accepts only TLS 1.3, `MLKEM1024`, `TLS_AES_256_GCM_SHA384` and an
+ML-DSA-87 certificate issued by an ML-DSA-87 CA (in `$PQASSAY_CA_FILE`).
+`client.exclusive-interop` passes when that handshake completes and the
+application exits 0. The server's trace shows the application's
+ClientHello, and five more checks pass only when it offers nothing else:
+`client.exclusive-key-exchange` (supported groups), `-cipher-suite`,
+`-signature` (signature_algorithms), `-tls13` (supported_versions) and
+`-resumption` (psk_key_exchange_modes: `psk_dhe_ke` only). The transition
+client checks and the peer matrix do not run in this mode.
+
+The exclusive profile cannot be combined with `client-certificate`,
+`quic-port`, `quic`, `grpc`, the performance budget or `upstream:`; those
+are configuration errors. Verified fixes are not offered
 for these checks, because every fix template adds the hybrid group and a
 classical fallback. Examples: `nginx-cnsa2-exclusive-good`,
 `nginx-cnsa2-exclusive-broken-tls12` (keeps CNSA 1.0 for old clients: TLS
@@ -340,7 +351,10 @@ classical fallback. Examples: `nginx-cnsa2-exclusive-good`,
 `nginx-cnsa2-exclusive-broken-psk-ke` (resumes sessions without a key
 exchange when the client allows it) and
 `nginx-cnsa2-good/pqassay.exclusive.yml` (the transition server, which
-fails the key exchange, cipher suite and signature refusals).
+fails the key exchange, cipher suite and signature refusals). Client role:
+`client-cnsa2-exclusive-good` and `client-cnsa2-exclusive-broken-sigalgs`
+(keeps OpenSSL's default signature algorithms, so it also offers ML-DSA-65
+and classical ones).
 
 ### Peer matrix (application as a server)
 
