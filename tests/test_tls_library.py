@@ -209,6 +209,8 @@ class CryptoPolicyTest(unittest.TestCase):
                 (root / "config").write_text(config)
             if backend is not None:
                 (root / "back-ends/opensslcnf.config").write_text(backend)
+            (Path(d) / "usr/bin").mkdir(parents=True)
+            (Path(d) / "usr/bin/update-crypto-policies").write_text("#!/usr/bin/python3\n")
             return tls_library.parse_crypto_policy(Path(d))
 
     def test_default_without_mlkem(self):
@@ -223,6 +225,12 @@ class CryptoPolicyTest(unittest.TestCase):
         hint = tls_library.interop_hint(found)
         self.assertIn("crypto policy (DEFAULT) sets OpenSSL's default groups to *X25519:", hint)
         self.assertIn("RUN update-crypto-policies --set DEFAULT:PQ", hint)
+
+    def test_minimal_image_without_the_command(self):
+        policy = tls_library.CryptoPolicy("DEFAULT", "*X25519:secp256r1", command=False)
+        hint = tls_library.interop_hint(replace(RHEL9_OPENSSL, crypto_policy=policy))
+        self.assertIn("RUN dnf install -y crypto-policies-scripts && update-crypto-policies "
+                      "--set DEFAULT:PQ", hint)
 
     def test_pq_subpolicy(self):
         policy = self.policy("DEFAULT:PQ\n", f"Groups = {RHEL9_PQ_GROUPS}\n")

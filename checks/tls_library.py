@@ -68,6 +68,9 @@ RPM_STRING, RPM_INT32 = 6, 4
 # (the back-end file is a link into /usr/share/crypto-policies).
 CRYPTO_POLICY_CONFIG = "/etc/crypto-policies/config"
 CRYPTO_POLICY_OPENSSL = "/etc/crypto-policies/back-ends/opensslcnf.config"
+# The command that switches policies, from crypto-policies-scripts, which
+# minimal images (amazonlinux:2023, oraclelinux:9) do not install.
+CRYPTO_POLICY_COMMAND = "/usr/bin/update-crypto-policies"
 GROUPS_LINE_RE = re.compile(r"^\s*Groups\s*=\s*(\S.*?)\s*$", re.MULTILINE)
 
 
@@ -75,6 +78,7 @@ GROUPS_LINE_RE = re.compile(r"^\s*Groups\s*=\s*(\S.*?)\s*$", re.MULTILINE)
 class CryptoPolicy:
     name: str             # e.g. "DEFAULT" or "DEFAULT:PQ"
     groups: str | None    # the Groups line it writes for OpenSSL, if found
+    command: bool = True  # whether update-crypto-policies is installed
 
     @property
     def has_pq(self) -> bool | None:
@@ -238,7 +242,9 @@ def parse_crypto_policy(root: Path) -> CryptoPolicy | None:
         # Group names, separators (: /), and the * and ? prefixes; anything
         # else from the image is replaced before it reaches the report.
         groups = re.sub(r"[^A-Za-z0-9:_*?/.-]", "?", m.group(1))[:1000] if m else None
-    return CryptoPolicy(name, groups)
+    command = (root / CRYPTO_POLICY_COMMAND.lstrip("/")).exists() or \
+        (root / CRYPTO_POLICY_COMMAND.lstrip("/")).is_symlink()
+    return CryptoPolicy(name, groups, command)
 
 
 def newest(found: list[SystemOpenSSL]) -> SystemOpenSSL | None:
@@ -262,7 +268,7 @@ def system_openssl(image: str) -> SystemOpenSSL | None:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 # A database the image does not have is simply skipped.
                 q.docker("cp", f"{container}:{path}", str(target), check=False)
-            for path in (CRYPTO_POLICY_CONFIG, CRYPTO_POLICY_OPENSSL):
+            for path in (CRYPTO_POLICY_CONFIG, CRYPTO_POLICY_OPENSSL, CRYPTO_POLICY_COMMAND):
                 target = root / path.lstrip("/")
                 target.parent.mkdir(parents=True, exist_ok=True)
                 # -L: the back-end file is a link, resolved inside the image.
@@ -280,12 +286,15 @@ def interop_hint(found: SystemOpenSSL) -> str:
     OpenSSL is new enough (then the cause is elsewhere)."""
     if found.policy_blocks_pq:
         policy = found.crypto_policy
+        command = ("`RUN update-crypto-policies --set DEFAULT:PQ`" if policy.command else
+                   "`RUN dnf install -y crypto-policies-scripts && update-crypto-policies "
+                   "--set DEFAULT:PQ` (the image does not have update-crypto-policies)")
         return (f"Root cause to check first: the application image ships {found.describe()}. "
                 f"Its system-wide crypto policy ({policy.name}) sets OpenSSL's default groups "
                 f"to {policy.groups}, so an application that uses OpenSSL's default groups "
                 "neither offers nor accepts X25519MLKEM768. Add the PQ subpolicy in the "
-                "Dockerfile with `RUN update-crypto-policies --set DEFAULT:PQ`, or set the "
-                "groups in the application's own TLS configuration.")
+                f"Dockerfile with {command}, or set the groups in the application's own TLS "
+                "configuration.")
     if found.has_pq is not False:
         return ""
     return (f"Root cause to check first: the application image ships {found.describe()}. "
