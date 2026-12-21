@@ -881,14 +881,16 @@ or SSH key exchange configuration.
 ### Root cause: system OpenSSL too old
 
 When a TLS role is set, pqassay reads the package database of the built
-application image (dpkg, including distroless `status.d`, and apk) without
-running it, and names the system OpenSSL in the report ("How this was
+application image (dpkg, including distroless `status.d`; apk; and rpm's
+SQLite database, used by Fedora, RHEL 9 and 10 and their rebuilds and Amazon
+Linux 2023) without running it, and names the system OpenSSL in the report ("How this was
 tested"). If the interop check fails and that OpenSSL is older than 3.5,
 the first release with ML-KEM and `X25519MLKEM768`, the failure says so
 and points to a newer base image. The hint is only a lead: runtimes that
 bundle their own TLS library (Go, Node.js, Java, rustls) do not use the
 system OpenSSL, and images without a package database (scratch, static
-binaries) get no hint. Example: `php-apache-broken-bookworm` (Debian 12,
+binaries) or with an older rpm database (RHEL 8, Amazon Linux 2, SUSE) get
+no hint. Example: `php-apache-broken-bookworm` (Debian 12,
 OpenSSL 3.0).
 
 ## What is tested

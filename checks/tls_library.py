@@ -13,7 +13,15 @@ images without a shell (distroless). Package databases read:
 
 * dpkg (Debian, Ubuntu): /var/lib/dpkg/status, and the per-package files in
   /var/lib/dpkg/status.d/ that distroless images use;
-* apk (Alpine): /lib/apk/db/installed.
+* apk (Alpine): /lib/apk/db/installed;
+* rpm with its SQLite database (RPM 4.16 and later: Fedora, RHEL 9 and 10
+  and their rebuilds, Amazon Linux 2023): rpmdb.sqlite in /var/lib/rpm or
+  /usr/lib/sysimage/rpm, package openssl-libs. The older Berkeley DB
+  database (RHEL 8, Amazon Linux 2) and SUSE's ndb are not read.
+
+Everything copied out of the image is untrusted: symbolic links are not
+followed, and the SQLite database is opened read-only with untrusted schema
+features off and only its header blobs read.
 
 Images without a package database (scratch, static binaries) and runtimes
 that bundle their own TLS library (Go, Node.js, Java, rustls, BoringSSL)
@@ -24,6 +32,8 @@ it says that it applies if the application uses that library.
 from __future__ import annotations
 
 import re
+import sqlite3
+import struct
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -35,14 +45,22 @@ FIRST_PQ_OPENSSL = (3, 5, 0)
 # Packages that carry libssl (the library applications link).
 LIBSSL_PACKAGE_RE = re.compile(r"^libssl\d")
 UPSTREAM_VERSION_RE = re.compile(r"^(?:\d+:)?(\d+)\.(\d+)\.(\d+)")
-DATABASES = ("/var/lib/dpkg/status", "/var/lib/dpkg/status.d", "/lib/apk/db/installed")
+DATABASES = ("/var/lib/dpkg/status", "/var/lib/dpkg/status.d", "/lib/apk/db/installed",
+             "/var/lib/rpm", "/usr/lib/sysimage/rpm")
+# The rpm package that carries libssl on Fedora, RHEL and Amazon Linux.
+RPM_LIBSSL_PACKAGES = {"openssl-libs"}
+RPM_DIRECTORIES = ("var/lib/rpm", "usr/lib/sysimage/rpm")
+MAX_RPMDB_BYTES = 512 * 1024 * 1024
+# RPM header tags (rpmtag.h) and the string type.
+RPM_TAG_NAME, RPM_TAG_VERSION, RPM_TAG_RELEASE, RPM_TAG_EPOCH = 1000, 1001, 1002, 1003
+RPM_STRING, RPM_INT32 = 6, 4
 
 
 @dataclass(frozen=True)
 class SystemOpenSSL:
     package: str        # e.g. "libssl3t64"
     version: str        # the package version, e.g. "3.0.13-0ubuntu3.4"
-    manager: str        # "dpkg" or "apk"
+    manager: str        # "dpkg", "apk" or "rpm"
 
     @property
     def upstream(self) -> tuple[int, int, int] | None:
@@ -79,19 +97,91 @@ def parse_apk(text: str) -> list[SystemOpenSSL]:
     return found
 
 
+def rpm_header_fields(blob: bytes) -> dict[int, str]:
+    """NAME, VERSION, RELEASE and EPOCH of one RPM header blob as stored in
+    rpmdb.sqlite: a count of index entries and the data size (big endian),
+    16-byte entries (tag, type, offset, count), then the data. Anything out
+    of bounds is ignored."""
+    if len(blob) < 8:
+        return {}
+    count, size = struct.unpack(">II", blob[:8])
+    data_start = 8 + 16 * count
+    if count > 100_000 or data_start + size > len(blob):
+        return {}
+    data = blob[data_start:data_start + size]
+    fields = {}
+    for i in range(count):
+        tag, kind, offset, n = struct.unpack(">IIiI", blob[8 + 16 * i:24 + 16 * i])
+        if tag not in (RPM_TAG_NAME, RPM_TAG_VERSION, RPM_TAG_RELEASE, RPM_TAG_EPOCH):
+            continue
+        if not 0 <= offset < len(data):
+            continue
+        if kind == RPM_STRING:
+            end = data.find(b"\0", offset)
+            if end >= 0:
+                fields[tag] = data[offset:end].decode("utf-8", "replace")
+        elif kind == RPM_INT32 and n >= 1 and offset + 4 <= len(data):
+            fields[tag] = str(struct.unpack(">I", data[offset:offset + 4])[0])
+    return fields
+
+
+def parse_rpmdb(path: Path) -> list[SystemOpenSSL]:
+    """openssl-libs in an rpmdb.sqlite (a copy taken from the image)."""
+    try:
+        if path.stat().st_size > MAX_RPMDB_BYTES:
+            return []
+        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    except (OSError, sqlite3.Error):
+        return []
+    found = []
+    try:
+        db.execute("PRAGMA trusted_schema = OFF")
+        db.execute("PRAGMA cell_size_check = ON")
+        for (blob,) in db.execute("SELECT blob FROM Packages"):
+            if not isinstance(blob, bytes):
+                continue
+            fields = rpm_header_fields(blob)
+            name = fields.get(RPM_TAG_NAME, "")
+            if name not in RPM_LIBSSL_PACKAGES or RPM_TAG_VERSION not in fields:
+                continue
+            version = fields[RPM_TAG_VERSION]
+            if RPM_TAG_RELEASE in fields:
+                version += f"-{fields[RPM_TAG_RELEASE]}"
+            if fields.get(RPM_TAG_EPOCH, "0") != "0":
+                version = f"{fields[RPM_TAG_EPOCH]}:{version}"
+            found.append(SystemOpenSSL(name, version, "rpm"))
+    except sqlite3.Error:
+        return []
+    finally:
+        db.close()
+    return found
+
+
+def _regular_file(path: Path) -> bool:
+    """A file copied out of the image that is not a symbolic link (a link
+    could point at a file of this machine)."""
+    return path.is_file() and not path.is_symlink()
+
+
 def parse_databases(root: Path) -> list[SystemOpenSSL]:
     """Parse the databases copied under root (same layout as in the image)."""
     found: list[SystemOpenSSL] = []
     status = root / "var/lib/dpkg/status"
-    if status.is_file():
+    if _regular_file(status):
         found += parse_dpkg(status.read_text(errors="replace"))
     status_d = root / "var/lib/dpkg/status.d"
-    if status_d.is_dir():
-        for path in sorted(p for p in status_d.iterdir() if p.is_file()):
+    if status_d.is_dir() and not status_d.is_symlink():
+        for path in sorted(p for p in status_d.iterdir() if _regular_file(p)):
             found += parse_dpkg(path.read_text(errors="replace"))
     apk = root / "lib/apk/db/installed"
-    if apk.is_file():
+    if _regular_file(apk):
         found += parse_apk(apk.read_text(errors="replace"))
+    for directory in RPM_DIRECTORIES:
+        # Fedora's /var/lib/rpm is a link to /usr/lib/sysimage/rpm: read each
+        # database once, from its real directory.
+        rpmdb = root / directory / "rpmdb.sqlite"
+        if not (root / directory).is_symlink() and _regular_file(rpmdb):
+            found += parse_rpmdb(rpmdb)
     return found
 
 
@@ -130,5 +220,5 @@ def interop_hint(found: SystemOpenSSL) -> str:
             "Post-quantum key exchange (X25519MLKEM768) needs OpenSSL 3.5 or later, so an "
             "application that uses the system OpenSSL cannot negotiate it whatever its "
             "configuration says. Move to a base image with OpenSSL 3.5 or later (for "
-            "example Debian 13 or Ubuntu 26.04). Runtimes that bundle their own TLS library "
-            "(Go, Node.js, Java, rustls) do not use it.")
+            "example Debian 13, Ubuntu 26.04, Fedora 43 or current AlmaLinux 9). Runtimes "
+            "that bundle their own TLS library (Go, Node.js, Java, rustls) do not use it.")
