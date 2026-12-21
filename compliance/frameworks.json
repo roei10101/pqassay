@@ -184,6 +184,8 @@
          "note": "pqassay.yml requires MLKEM1024 (require-group); the check shows the application accepts it and uses it whenever the peer prefers it."},
         {"type": "check", "checks": ["server.policy-group", "client.policy-group"], "policy_group": ["SecP384r1MLKEM1024"], "strength": "partial",
          "note": "SecP384r1MLKEM1024 contains ML-KEM-1024 combined with ECDH P-384. The CNSA 2.0 FAQ does not require hybrids and the CNSA TLS profile names only ML-KEM-1024, so whether this hybrid satisfies an NSS authorizing official is their decision."},
+        {"type": "check", "checks": ["server.exclusive-interop"], "strength": "direct",
+         "note": "profile: cnsa2-exclusive: a client offering only ML-KEM-1024 connected and got it."},
         {"type": "check", "checks": ["kat.mlkem1024-keygen", "kat.mlkem1024-encaps", "kat.mlkem1024-decaps"], "strength": "partial",
          "note": "Known-answer tests show the ML-KEM-1024 implementation computes FIPS 203 results; they do not show that it is used."}
       ],
@@ -211,8 +213,11 @@
       "citation": "Timeframe for web browsers/servers and cloud services (p. 10); CNSA TLS profile section 7.2.1",
       "requirement": "Exclusively use CNSA 2.0 algorithms by 2033: a CNSA server accepts no key establishment other than ML-KEM-1024.",
       "deadline": "2033",
-      "evidence": [],
-      "not_covered": "pqassay tests transition deployments: its classic fallback checks require that clients without post-quantum support still connect, which an exclusive CNSA 2.0 endpoint must refuse. An exclusive-mode profile is not implemented yet."
+      "evidence": [
+        {"type": "check", "checks": ["server.exclusive-interop", "server.exclusive-key-exchange", "server.exclusive-cipher-suite", "server.exclusive-signature", "server.exclusive-tls13"], "strength": "direct",
+         "note": "profile: cnsa2-exclusive. A client that offers only ML-KEM-1024, TLS_AES_256_GCM_SHA384 and ML-DSA-87 connects with exactly those; clients that leave out any one of them (and offer everything else), and TLS 1.2 clients, are refused."}
+      ],
+      "how_to_test": "Set profile: cnsa2-exclusive in pqassay.yml (server role or endpoint). The default profile: cnsa2 tests a transition deployment, which must still serve clients without CNSA 2.0."
     },
     {
       "id": "cnsa2.tls13",
@@ -222,9 +227,11 @@
       "requirement": "CNSA TLS clients and servers negotiate TLS 1.3 and never an earlier version in CNSA-compliant mode.",
       "evidence": [
         {"type": "observation", "checks": ["server.policy-group", "client.policy-group"], "field": "protocol", "values": ["TLSv1.3"], "strength": "partial",
-         "note": "The policy-group handshakes used TLS 1.3. pqassay does not check that TLS 1.2 is refused."}
+         "note": "The policy-group handshakes used TLS 1.3. In the transition profile pqassay does not check that TLS 1.2 is refused."},
+        {"type": "check", "checks": ["server.exclusive-tls13"], "strength": "direct",
+         "note": "profile: cnsa2-exclusive: a TLS 1.2 client was refused, while the CNSA 2.0 client connected with TLS 1.3."}
       ],
-      "how_to_test": "Set require-group: MLKEM1024 in pqassay.yml. Refusal of TLS 1.2 is not checked."
+      "how_to_test": "Set require-group: MLKEM1024 in pqassay.yml. Refusal of TLS 1.2 is checked only with profile: cnsa2-exclusive."
     },
     {
       "id": "cnsa2.tls-aes256",
@@ -236,7 +243,9 @@
         {"type": "observation", "checks": ["server.policy-group"], "field": "cipher", "values": ["TLS_AES_256_GCM_SHA384"], "strength": "partial",
          "note": "The server selected TLS_AES_256_GCM_SHA384 for an OpenSSL 3.5 client offering its default cipher suites, which include it."},
         {"type": "check", "checks": ["server.cipher-suite"], "strength": "direct",
-         "note": "A client offering every TLS 1.3 cipher suite with TLS_AES_256_GCM_SHA384 last still gets it: the server selects it whenever it is offered."}
+         "note": "A client offering every TLS 1.3 cipher suite with TLS_AES_256_GCM_SHA384 last still gets it: the server selects it whenever it is offered."},
+        {"type": "check", "checks": ["server.exclusive-interop", "server.exclusive-cipher-suite"], "strength": "direct",
+         "note": "profile: cnsa2-exclusive: the CNSA 2.0 client got TLS_AES_256_GCM_SHA384, and a client offering every other TLS 1.3 cipher suite was refused."}
       ],
       "how_to_test": "Set profile: cnsa2 in pqassay.yml; it adds the check server.cipher-suite in the server role and for endpoints."
     },
@@ -249,6 +258,8 @@
       "evidence": [
         {"type": "check", "checks": ["server.policy-signature", "client.policy-signature"], "policy_signature": ["mldsa87"], "strength": "direct",
          "note": "The policy requires mldsa87 (require-signature, or profile: cnsa2). Server role: a client that offers ML-DSA-87 first gets an ML-DSA-87 handshake signature. Client role: the application connects to a server whose CA and certificate use ML-DSA-87."},
+        {"type": "check", "checks": ["server.exclusive-interop", "server.exclusive-signature"], "strength": "direct",
+         "note": "profile: cnsa2-exclusive: the CNSA 2.0 client got an ML-DSA-87 handshake signature, and a client offering every other signature scheme was refused."},
         {"type": "observation", "checks": ["server.downgrade"], "field": "signature", "values": ["mldsa87"], "strength": "partial",
          "note": "The server signed the handshake with ML-DSA-87 for a default OpenSSL 3.5 client. The certificates above the leaf are not judged by this observation."},
         {"type": "context", "checks": ["server.certificate-chain"],
