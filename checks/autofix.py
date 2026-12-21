@@ -1001,10 +1001,14 @@ def find_changes_in_file(path: Path, rel: str, templates: dict[str, Template],
 # its chain, the signature schemes, handshake size or time, session
 # resumption, and client certificates (mutual TLS).
 # The templates only change key exchange settings, so these checks alone
-# must not produce suggestions.
+# must not produce suggestions. The exclusive CNSA 2.0 checks
+# (profile: cnsa2-exclusive) are here too: every template adds the hybrid
+# group and a classical fallback, which an exclusive server must not have.
 NOT_KEY_EXCHANGE = {"cert-fallback", "certificate-chain", "policy-signature", "performance",
                     "session-keys", "client-certificate", "client-certificate-required",
-                    "mldsa-client-auth"}
+                    "mldsa-client-auth", "exclusive-interop", "exclusive-key-exchange",
+                    "exclusive-cipher-suite", "exclusive-signature", "exclusive-tls13",
+                    "exclusive-resumption"}
 
 
 def failing_kinds(result: dict) -> set[str]:
