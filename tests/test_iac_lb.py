@@ -111,6 +111,112 @@ class ScanTest(unittest.TestCase):
             ("k8s/app.yaml", 9, iac_lb.DEFAULT_POLICY, False, "classical"),
             ("k8s/app.yaml", 15, PQ, True, "pq")])
 
+    def test_listener_with_a_variable_protocol_and_a_certificate(self):
+        # Only HTTPS and TLS listeners take a certificate, so a listener whose
+        # protocol is a variable but that has one ends TLS: without a policy,
+        # the default applies. Without a certificate it is left out.
+        tf = ('resource "aws_lb_listener" "https" {\n'
+              '  protocol        = var.listener_protocol\n'
+              '  certificate_arn = aws_acm_certificate.site.arn\n'
+              '}\n'
+              'resource "aws_lb_listener" "plain" {\n'
+              '  protocol = var.listener_protocol\n'
+              '}\n')
+        cfn = ("Resources:\n"
+               "  Https:\n"
+               "    Type: AWS::ElasticLoadBalancingV2::Listener\n"
+               "    Properties:\n"
+               "      Protocol: !Ref Protocol\n"
+               "      Certificates:\n"
+               "        - CertificateArn: !Ref Certificate\n")
+        cfn_json = json.dumps({"Resources": {"L": {
+            "Type": "AWS::ElasticLoadBalancingV2::Listener",
+            "Properties": {"Protocol": {"Ref": "Protocol"},
+                           "Certificates": [{"CertificateArn": {"Ref": "C"}}]}}}}, indent=1)
+        self.assertEqual(self.scan({"main.tf": tf, "stack.yaml": cfn, "stack.json": cfn_json}), [
+            ("main.tf", 1, iac_lb.DEFAULT_POLICY, False, "classical"),
+            ("stack.json", 3, iac_lb.DEFAULT_POLICY, False, "classical"),
+            ("stack.yaml", 2, iac_lb.DEFAULT_POLICY, False, "classical")])
+
+    def test_kubernetes_https_by_listen_ports(self):
+        # Certificate discovery: no certificate-arn annotation, an HTTPS
+        # listener from listen-ports, so the default policy applies.
+        text = ("apiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata:\n  name: web\n"
+                "  annotations:\n"
+                "    alb.ingress.kubernetes.io/scheme: internet-facing\n"
+                "    alb.ingress.kubernetes.io/listen-ports: '[{\"HTTP\": 80}, {\"HTTPS\": 443}]'\n"
+                "spec:\n  ingressClassName: alb\n  tls:\n    - hosts:\n        - www.example.com\n"
+                "---\n"
+                "kind: Ingress\nmetadata:\n  name: http-only\n  annotations:\n"
+                "    alb.ingress.kubernetes.io/listen-ports: '[{\"HTTP\": 80}]'\n")
+        self.assertEqual(self.scan({"ingress.yaml": text}), [
+            ("ingress.yaml", 7, iac_lb.DEFAULT_POLICY, False, "classical")])
+
+    def test_kubernetes_ingress_class_params_policy_wins(self):
+        # spec.sslPolicy of IngressClassParams overrides the ssl-policy
+        # annotation of every Ingress of its class, also across files.
+        classes = ("apiVersion: elbv2.k8s.aws/v1beta1\nkind: IngressClassParams\n"
+                   "metadata:\n  name: shared\nspec:\n"
+                   "  sslPolicy: ELBSecurityPolicy-TLS13-1-2-2021-06\n"
+                   "---\n"
+                   "apiVersion: networking.k8s.io/v1\nkind: IngressClass\nmetadata:\n"
+                   "  name: alb-shared\nspec:\n  controller: ingress.k8s.aws/alb\n"
+                   "  parameters:\n    apiGroup: elbv2.k8s.aws\n    kind: IngressClassParams\n"
+                   "    name: shared\n")
+        ingress = ("kind: Ingress\nmetadata:\n  name: web\n  annotations:\n"
+                   f"    alb.ingress.kubernetes.io/ssl-policy: {PQ}\n"
+                   "    alb.ingress.kubernetes.io/certificate-arn: arn:x\n"
+                   "spec:\n  ingressClassName: alb-shared\n"
+                   "---\n"
+                   "kind: Ingress\nmetadata:\n  name: other\n  annotations:\n"
+                   f"    alb.ingress.kubernetes.io/ssl-policy: {PQ}\n"
+                   "spec:\n  ingressClassName: alb\n")
+        self.assertEqual(self.scan({"classes.yaml": classes, "web/ingress.yaml": ingress}), [
+            ("classes.yaml", 6, "ELBSecurityPolicy-TLS13-1-2-2021-06", True, "classical"),
+            ("web/ingress.yaml", 5, "ELBSecurityPolicy-TLS13-1-2-2021-06", True, "classical"),
+            ("web/ingress.yaml", 14, PQ, True, "pq")])
+
+    def test_terraform_alb_module_listeners(self):
+        tf = ('module "alb" {\n'
+              '  source  = "terraform-aws-modules/alb/aws"\n'
+              '  version = "~> 10.0"\n'
+              '  listeners = {\n'
+              '    http-redirect = {\n'
+              '      port     = 80\n'
+              '      protocol = "HTTP"\n'
+              '      redirect = {\n'
+              '        port        = "443"\n'
+              '        protocol    = "HTTPS"  # where it redirects, not a listener\n'
+              '        status_code = "HTTP_301"\n'
+              '      }\n'
+              '    }\n'
+              '    https = {\n'
+              '      port            = 443\n'
+              '      protocol        = "HTTPS"\n'
+              '      certificate_arn = "arn:x"\n'
+              '      forward = {\n'
+              '        target_group_key = "app"\n'
+              '      }\n'
+              '    }\n'
+              '    tls-pq = {\n'
+              '      protocol   = "TLS"\n'
+              f'      ssl_policy = "{PQ}"\n'
+              '    }\n'
+              '  }\n'
+              '}\n'
+              'module "other" {\n'
+              '  source    = "terraform-aws-modules/alb/aws"\n'
+              '  listeners = var.listeners\n'
+              '}\n'
+              'module "unrelated" {\n'
+              '  source    = "./modules/web"\n'
+              '  listeners = { https = { protocol = "HTTPS" } }\n'
+              '}\n')
+        self.assertEqual(self.scan({"alb.tf": tf}), [
+            ("alb.tf", 14, iac_lb.ALB_MODULE_DEFAULT_POLICY, False, "classical"),
+            ("alb.tf", 22, PQ, True, "pq"),
+            ("alb.tf", 28, None, True, "unknown")])
+
     def test_google_cloud_ssl_policies(self):
         tf = (
             'resource "google_compute_ssl_policy" "unset" {\n'
