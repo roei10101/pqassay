@@ -1,0 +1,6 @@
+# pqassay configuration (format version 0).
+# BROKEN: the listener uses ELBSecurityPolicy-TLS13-1-2-2021-06, a TLS 1.3
+# policy from before the post-quantum ones: TLS 1.3 alone does not bring
+# ML-KEM key exchange.
+version: 0
+load-balancers:

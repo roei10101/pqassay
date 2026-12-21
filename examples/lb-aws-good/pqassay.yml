@@ -1,0 +1,7 @@
+# pqassay configuration (format version 0).
+# Good: every AWS load balancer TLS listener in this directory's
+# infrastructure code (Terraform, CloudFormation and a Kubernetes Ingress
+# for the AWS Load Balancer Controller) uses a post-quantum policy.
+version: 0
+load-balancers:
+  path: .
