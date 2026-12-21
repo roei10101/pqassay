@@ -618,13 +618,23 @@ load-balancers:
 `.terraform`, `node_modules` and similar directories) and finds the HTTPS and
 TLS listeners in:
 
-- Terraform: `aws_lb_listener` and `aws_alb_listener` resources (`ssl_policy`);
+- Terraform: `aws_lb_listener` and `aws_alb_listener` resources (`ssl_policy`),
+  and the `listeners` map of the `terraform-aws-modules/alb` module, whose
+  listeners default to `ELBSecurityPolicy-TLS13-1-3-2021-06` (no
+  post-quantum group) when they set no `ssl_policy`;
 - CloudFormation, JSON or YAML: `AWS::ElasticLoadBalancingV2::Listener`
   (`SslPolicy`);
 - Kubernetes manifests for the AWS Load Balancer Controller: an Ingress with
-  `alb.ingress.kubernetes.io/certificate-arn` or `ssl-policy`, and a Service
-  with `service.beta.kubernetes.io/aws-load-balancer-ssl-cert` or
+  `alb.ingress.kubernetes.io/certificate-arn`, `ssl-policy`, or HTTPS in
+  `listen-ports` (certificate discovery); the `spec.sslPolicy` of an
+  `IngressClassParams`, which overrides the `ssl-policy` annotation of every
+  Ingress whose `IngressClass` names it, also when they are in different
+  files; and a Service with `service.beta.kubernetes.io/aws-load-balancer-ssl-cert` or
   `aws-load-balancer-ssl-negotiation-policy`;
+
+A listener whose protocol is a variable or a reference counts as HTTPS or TLS
+when it has a certificate (`certificate_arn`, `Certificates`), since only
+those listeners take one.
 - Terraform for Google Cloud: `google_compute_ssl_policy` and
   `google_compute_region_ssl_policy` resources (`post_quantum_key_exchange`);
 - Azure Front Door custom domains (`Microsoft.Cdn/profiles/customDomains`) in
@@ -653,7 +663,7 @@ configures, not what is running: to test a deployed load balancer, use
 Network Load Balancers, Google Cloud SSL policies in Terraform, and Azure
 Front Door custom domains. Not covered: AWS Classic Load Balancers, CDK or
 Pulumi programs (check their synthesized CloudFormation instead), Terraform
-modules fetched from elsewhere, Google Cloud policies created outside
+modules fetched from elsewhere other than `terraform-aws-modules/alb`, Google Cloud policies created outside
 Terraform, and Azure Application Gateway (it has no key exchange setting). `load-balancers:` can
 be the only section of `pqassay.yml`; then nothing is built and Docker is not
 needed. Examples: the `lb-aws-*`, `lb-gcp-*` and `lb-azure-*` examples.
