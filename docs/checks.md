@@ -920,8 +920,19 @@ and points to a newer base image. The hint is only a lead: runtimes that
 bundle their own TLS library (Go, Node.js, Java, rustls) do not use the
 system OpenSSL, and images without a package database (scratch, static
 binaries) or with an older rpm database (RHEL 8, Amazon Linux 2, SUSE) get
-no hint. Example: `php-apache-broken-bookworm` (Debian 12,
-OpenSSL 3.0).
+no hint. Example: `php-apache-broken-bookworm` (Debian 12, OpenSSL 3.0).
+
+OpenSSL 3.5 is not always enough. On Fedora- and RHEL-family images the
+system-wide crypto policy (`crypto-policies`) writes the groups OpenSSL uses
+by default, and the `DEFAULT` policy of RHEL 9, its rebuilds (AlmaLinux 9.9,
+Rocky Linux 9) and Amazon Linux 2023 leaves ML-KEM out, although they ship
+OpenSSL 3.5 (checked 2026-12-21; Fedora 43 and AlmaLinux 10 include the
+hybrid groups in `DEFAULT`). pqassay reads the policy name and its OpenSSL
+`Groups` line from the image too; when interop fails and the policy has no
+ML-KEM group, the failure says so and names the fix,
+`RUN update-crypto-policies --set DEFAULT:PQ` (the `PQ` subpolicy) or groups
+set in the application. Examples: `openssl-server-broken-rhel9-crypto-policy`
+and `openssl-server-good-rhel9-pq-subpolicy`.
 
 ## What is tested
 
