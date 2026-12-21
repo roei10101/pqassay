@@ -691,6 +691,9 @@ Releases from the next one on also publish the image as
 - Every other option works the same. Files the run writes into the
   mounted directory are owned by root.
 
+The same image runs pqassay in GitLab CI, with a Docker-in-Docker service:
+see [GitLab CI](gitlab.md) *(unreleased)*.
+
 ## How it runs your code
 
 - Your image is built with `docker build` and started on a Docker network
