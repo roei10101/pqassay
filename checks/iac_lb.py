@@ -1,4 +1,5 @@
-"""Load balancer TLS policies in infrastructure code (AWS ELB).
+"""Load balancer TLS policies in infrastructure code (AWS ELB, Google Cloud,
+Azure Front Door).
 
 When TLS ends at a cloud load balancer, the load balancer decides whether a
 client gets post-quantum key exchange, not the application behind it. For
@@ -16,6 +17,33 @@ Sources (checked 2026-12-20):
 - aws-load-balancer-controller docs/guide/ingress/annotations.md and
   docs/guide/service/annotations.md (ssl-policy and ssl-negotiation-policy defaults)
 
+On Google Cloud, Application Load Balancers and proxy Network Load
+Balancers negotiate X25519MLKEM768 by default since October 2026. An SSL
+policy can turn it off until October 2027 with post_quantum_key_exchange
+= DEFERRED (Terraform google_compute_ssl_policy and
+google_compute_region_ssl_policy; DEFAULT and ENABLED keep it on).
+
+Sources (checked 2026-12-20):
+- https://docs.cloud.google.com/load-balancing/docs/post-quantum-tls
+- terraform-provider-google website/docs/r/compute_ssl_policy.html.markdown
+  (post_quantum_key_exchange)
+
+On Azure Front Door (Standard and Premium), each custom domain has a TLS
+key exchange policy (tlsSettings.serverTlsGroupPolicy, API version
+2026-07-01 and later). Standard, the default for new and existing domains,
+offers X25519MLKEM768 and SecP256r1MLKEM768; Enhanced offers
+SecP256r1MLKEM768 and the NIST curves; Custom offers the groups listed in
+serverTlsGroups, which can leave out every hybrid group. Read from ARM
+JSON templates, Bicep, and Terraform (azapi_resource; azurerm has no
+setting for it, so azurerm_cdn_frontdoor_custom_domain gets Standard).
+Azure Application Gateway has no key exchange setting and is not covered.
+
+Sources (checked 2026-12-21):
+- https://learn.microsoft.com/en-us/azure/frontdoor/tls-key-exchange-policy
+- azure-rest-api-specs specification/cdn/resource-manager/Microsoft.Cdn/Cdn/
+  models.tsp (AfdServerTlsGroupPolicy, AfdServerTlsGroup) and the 2026-07-01
+  AFDCustomDomains_Create example
+
 This module reads files only: nothing is deployed or contacted, so the
 check says what the code configures, not what a live load balancer does
 (use `--endpoint` for that).
@@ -32,6 +60,38 @@ RECOMMENDED_POLICY = "ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09"
 RECOMMENDED_FIPS_POLICY = "ELBSecurityPolicy-TLS13-1-2-Res-FIPS-PQ-2025-09"
 PQ_POLICY_RE = re.compile(r"^ELBSecurityPolicy-TLS13-[A-Za-z0-9-]+-PQ-\d{4}-\d{2}$")
 POLICY_RE = re.compile(r"^ELBSecurityPolicy-[A-Za-z0-9-]+$")
+
+# Google Cloud SSL policies: post_quantum_key_exchange values.
+GCP_PQ_ON = {"DEFAULT", "ENABLED"}   # DEFAULT: on since October 2026
+GCP_PQ_DEFERRED = "DEFERRED"         # off until October 2027
+GCP_DEFAULT = "DEFAULT"
+
+# Azure Front Door custom domains: tlsSettings.serverTlsGroupPolicy.
+AZURE_DEFAULT = "Standard"
+AZURE_PQ_POLICIES = {"Standard", "Enhanced"}
+AZURE_CUSTOM = "Custom"
+AZURE_HYBRID_GROUPS = ("X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024")
+AZURE_GROUPS = {*AZURE_HYBRID_GROUPS, "prime256v1", "secp384r1", "secp521r1", "X25519"}
+AZURE_DOMAIN_TYPE = "Microsoft.Cdn/profiles/customDomains"
+
+ADVICE = {
+    "aws": (f"Use a policy whose name ends in -PQ-<date>, for example {RECOMMENDED_POLICY} "
+            f"({RECOMMENDED_FIPS_POLICY} where FIPS is required), which AWS recommends for "
+            "new deployments. These policies offer X25519MLKEM768, SecP256r1MLKEM768 and "
+            "SecP384r1MLKEM1024 with TLS 1.3 and keep the classical groups. Every API, CLI, "
+            "CloudFormation, CDK, Terraform and Load Balancer Controller default is "
+            f"{DEFAULT_POLICY}, which has none; only the AWS console defaults to a "
+            "post-quantum policy."),
+    "gcp": ("Remove post_quantum_key_exchange = \"DEFERRED\" from the Google Cloud SSL "
+            "policy, or set it to \"ENABLED\": the load balancer then offers X25519MLKEM768 "
+            "to TLS 1.3 clients and keeps classical key exchange for the others. DEFERRED "
+            "keeps it off until October 2027."),
+    "azure": ("Use the Standard TLS key exchange policy on the Azure Front Door custom "
+              "domain (serverTlsGroupPolicy \"Standard\", the default), or add "
+              "X25519MLKEM768 to serverTlsGroups with the Custom policy: Standard offers "
+              "X25519MLKEM768 and SecP256r1MLKEM768 to TLS 1.3 clients and keeps classical "
+              "groups for the others."),
+}
 
 SKIP_DIRS = {".git", "node_modules", "vendor", ".terraform", "dist", "build", "target",
              ".venv", "venv", "__pycache__"}
@@ -53,13 +113,70 @@ class Listener:
     policy: str | None  # the policy name; None when it is not a literal
     explicit: bool      # False: no policy set, so the default applies
     raw: str = ""       # the value as written, when it is not a literal
+    provider: str = "aws"   # aws (ELB security policy), gcp (SSL policy) or azure
+    groups: tuple[str, ...] | None = None  # azure Custom: serverTlsGroups, if literal
 
     @property
     def status(self) -> str:
         """pq, classical or unknown (a variable or expression)."""
+        if self.provider == "azure":
+            if self.policy in AZURE_PQ_POLICIES:
+                return "pq"
+            if self.policy != AZURE_CUSTOM or self.groups is None:
+                return "unknown"
+            return "pq" if set(self.groups) & set(AZURE_HYBRID_GROUPS) else "classical"
+        if self.provider == "gcp":
+            value = (self.policy or "").upper()
+            if value in GCP_PQ_ON:
+                return "pq"
+            return "classical" if value == GCP_PQ_DEFERRED else "unknown"
         if self.policy is None or not POLICY_RE.match(self.policy):
             return "unknown"
         return "pq" if PQ_POLICY_RE.match(self.policy) else "classical"
+
+    def describe(self) -> str:
+        """What the setting means, for the report."""
+        status = self.status
+        if status == "unknown":
+            return (f"`{self.raw or self.policy}` is not a value pqassay can read "
+                    "(a variable or expression), not checked")
+        if self.provider == "azure":
+            return self._describe_azure(status)
+        if self.provider == "gcp":
+            if not self.explicit:
+                return ("post_quantum_key_exchange not set: X25519MLKEM768 on by default "
+                        "since October 2026 (post-quantum)")
+            if status == "pq":
+                return f"post_quantum_key_exchange {self.policy} (post-quantum)"
+            return (f"post_quantum_key_exchange {self.policy}: no post-quantum key exchange "
+                    "until October 2027")
+        if status == "pq":
+            return f"{self.policy} (post-quantum)"
+        if self.explicit:
+            return f"{self.policy}, no post-quantum key exchange"
+        return (f"no policy set, so the default {self.policy} applies, "
+                "with no post-quantum key exchange")
+
+    def _describe_azure(self, status: str) -> str:
+        if not self.explicit:
+            return ("no TLS key exchange policy set, so Standard applies: X25519MLKEM768 "
+                    "and SecP256r1MLKEM768 (post-quantum)")
+        if self.policy == "Standard":
+            return "TLS key exchange policy Standard: X25519MLKEM768 and SecP256r1MLKEM768 " \
+                   "(post-quantum)"
+        if self.policy == "Enhanced":
+            return ("TLS key exchange policy Enhanced: SecP256r1MLKEM768 only, so clients "
+                    "that offer no other hybrid group than X25519MLKEM768 fall back to "
+                    "classical key exchange (post-quantum)")
+        groups = ", ".join(self.groups or ()) or "none"
+        hybrids = [g for g in self.groups or () if g in AZURE_HYBRID_GROUPS]
+        if status == "classical":
+            return (f"TLS key exchange policy Custom with groups {groups}: "
+                    "no post-quantum key exchange")
+        note = "" if "X25519MLKEM768" in hybrids else (
+            "; without X25519MLKEM768, clients that offer no other hybrid group fall back "
+            "to classical key exchange")
+        return f"TLS key exchange policy Custom with groups {groups} (post-quantum{note})"
 
 
 def safe(text: str, limit: int = 80) -> str:
@@ -84,7 +201,7 @@ def _files(root: Path):
                 if entry.name not in SKIP_DIRS:
                     stack.append(entry)
                 continue
-            if entry.suffix.lower() not in {".tf", ".json", *YAML_SUFFIXES}:
+            if entry.suffix.lower() not in {".tf", ".json", ".bicep", *YAML_SUFFIXES}:
                 continue
             try:
                 if entry.stat().st_size > MAX_FILE_BYTES:
@@ -110,8 +227,12 @@ def _literal(value: str) -> str | None:
 # Terraform
 # --------------------------------------------------------------------------
 
-TF_RESOURCE_RE = re.compile(r'^\s*resource\s+"(aws_lb_listener|aws_alb_listener)"\s+"([^"]+)"\s*\{')
-TF_ATTR_RE = re.compile(r"^\s*(protocol|ssl_policy)\s*=\s*(.+?)\s*(?:#.*|//.*)?$")
+TF_RESOURCE_RE = re.compile(r'^\s*resource\s+"(aws_lb_listener|aws_alb_listener|'
+                            r'google_compute_ssl_policy|google_compute_region_ssl_policy|'
+                            r'azurerm_cdn_frontdoor_custom_domain|azapi_resource)"'
+                            r'\s+"([^"]+)"\s*\{')
+TF_ATTR_RE = re.compile(r"^\s*(protocol|ssl_policy|post_quantum_key_exchange|type)\s*=\s*(.+?)"
+                        r"\s*(?:#.*|//.*)?$")
 
 
 def _terraform(text: str, rel: str) -> list[Listener]:
@@ -134,6 +255,26 @@ def _terraform(text: str, rel: str) -> list[Listener]:
             if depth <= 0 and j > i:
                 break
         i = j + 1
+        if m.group(1).startswith("az"):
+            kind = f"Terraform {m.group(1)}.{safe(m.group(2))}"
+            if m.group(1) == "azurerm_cdn_frontdoor_custom_domain":
+                # azurerm has no key exchange setting: the default applies.
+                found.append(Listener(rel, start + 1, kind, AZURE_DEFAULT, False, "", "azure"))
+            elif _is_azure_domain_type((_literal(attrs.get("type", '""')) or "")
+                                       .split("@", 1)[0]):
+                found.append(_azure_listener(rel, start + 1, kind,
+                                             "\n".join(lines[start:j + 1]), "="))
+            continue
+        if m.group(1).startswith("google_"):
+            kind = f"Terraform {m.group(1)}.{safe(m.group(2))}"
+            if "post_quantum_key_exchange" in attrs:
+                value = _literal(attrs["post_quantum_key_exchange"])
+                found.append(Listener(rel, start + 1, kind, value, True,
+                                      "" if value else safe(attrs["post_quantum_key_exchange"]),
+                                      "gcp"))
+            else:
+                found.append(Listener(rel, start + 1, kind, GCP_DEFAULT, False, "", "gcp"))
+            continue
         protocol = _literal(attrs.get("protocol", '""')) or ""
         if protocol.upper() not in ("HTTPS", "TLS") and "ssl_policy" not in attrs:
             continue
@@ -264,8 +405,154 @@ def _kubernetes(text: str, rel: str) -> list[Listener]:
     return found
 
 
+# --------------------------------------------------------------------------
+# Azure Front Door custom domains (ARM JSON, Bicep, Terraform azapi)
+# --------------------------------------------------------------------------
+
+def _is_azure_domain_type(full_type: str) -> bool:
+    # Resource types are case-insensitive in Azure Resource Manager.
+    return full_type.lower() == AZURE_DOMAIN_TYPE.lower()
+
+
+def _azure_policy(value: object) -> tuple[str | None, str]:
+    """(policy name, raw text when it is not a literal)."""
+    if isinstance(value, str) and not value.startswith("["):
+        for name in (*AZURE_PQ_POLICIES, AZURE_CUSTOM):
+            if value.lower() == name.lower():
+                return name, ""
+    return None, safe(json.dumps(value) if not isinstance(value, str) else value.lstrip("["))
+
+
+def _azure_groups(value: object) -> tuple[str, ...] | None:
+    """The group names of a literal list, or None for an expression."""
+    if not isinstance(value, list) or not all(
+            isinstance(g, str) and not g.startswith("[") for g in value):
+        return None
+    canonical = {g.lower(): g for g in AZURE_GROUPS}
+    return tuple(canonical.get(g.lower(), safe(g)) for g in value)
+
+
+def _azure_from(rel: str, line: int, kind: str, tls: dict) -> Listener:
+    if "serverTlsGroupPolicy" not in tls:
+        return Listener(rel, line, kind, AZURE_DEFAULT, False, "", "azure")
+    policy, raw = _azure_policy(tls["serverTlsGroupPolicy"])
+    groups = None
+    if policy == AZURE_CUSTOM:  # serverTlsGroups only counts with Custom
+        groups = _azure_groups(tls.get("serverTlsGroups"))
+        if groups is None:
+            raw = (safe(str(tls["serverTlsGroups"]).lstrip("["))
+                   if "serverTlsGroups" in tls else "no serverTlsGroups")
+    return Listener(rel, line, kind, policy, True, raw, "azure", groups)
+
+
+def _arm_resources(resources: object, parent: str = ""):
+    """(full type, resource) for every resource of an ARM template, nested
+    resources included; languageVersion 2.0 templates name them in a map."""
+    items = resources.values() if isinstance(resources, dict) else resources
+    if not isinstance(items, list) and not isinstance(resources, dict):
+        return
+    for res in items:
+        if not isinstance(res, dict) or not isinstance(res.get("type"), str):
+            continue
+        full = res["type"] if "/" in res["type"] or not parent else f"{parent}/{res['type']}"
+        yield full, res
+        yield from _arm_resources(res.get("resources") or [], full)
+
+
+def _arm_json(text: str, rel: str) -> list[Listener]:
+    if "customdomains" not in text.lower():
+        return []
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return []
+    if not isinstance(data, dict) or "resources" not in data:
+        return []
+    found = []
+    lines = text.splitlines()
+    type_lines = [n + 1 for n, l in enumerate(lines)
+                  if re.search(r'"type"\s*:\s*"[^"]*customDomains"', l, re.I)]
+    domains = [res for full, res in _arm_resources(data["resources"])
+               if _is_azure_domain_type(full)]
+    for index, res in enumerate(domains):
+        line = type_lines[index] if index < len(type_lines) else 1
+        name = res.get("name")
+        named = isinstance(name, str) and not name.startswith("[")
+        kind = f"ARM template custom domain {safe(name) if named else '(name from an expression)'}"
+        props = res.get("properties") if isinstance(res.get("properties"), dict) else {}
+        tls = props.get("tlsSettings") if isinstance(props.get("tlsSettings"), dict) else {}
+        found.append(_azure_from(rel, line, kind, tls))
+    return found
+
+
+BICEP_RESOURCE_RE = re.compile(r"^\s*resource\s+(\w+)\s+'([^'@]+)@[^']*'\s*(existing\s*)?=")
+BICEP_STRING_RE = re.compile(r"'(?:[^'\\]|\\.)*'")
+
+
+STRING_LITERAL_RE = re.compile(r"'([^'$\\]*)'|\"([^\"$\\]*)\"")
+
+
+def _hcl_or_bicep_value(block: str, key: str, sep: str) -> tuple[bool, object]:
+    """(found, value) of `key: value` (Bicep) or `key = value` (HCL) in a
+    block, also inside a one-line object: a string literal, a list of string
+    literals, or "[" and the text of anything else (an expression)."""
+    m = re.search(rf"(?<![\w.$])[\"']?{key}[\"']?\s*{re.escape(sep)}\s*", block)
+    if not m:
+        return False, None
+    rest = block[m.end():]
+    if rest.startswith("["):
+        end = rest.find("]")
+        body = rest[1:end] if end >= 0 else rest[1:]
+        items = [t for t in re.split(r"[,\s]+", re.sub(r"(?m)(//|#).*$", "", body)) if t]
+        values = []
+        for item in items:
+            lit = STRING_LITERAL_RE.fullmatch(item)
+            if not lit:
+                return True, "[" + body.strip()
+            values.append(next(g for g in lit.groups() if g is not None))
+        return True, values
+    lit = STRING_LITERAL_RE.match(rest)
+    if lit:
+        return True, next(g for g in lit.groups() if g is not None)
+    return True, "[" + re.split(r"[\n,}]|//|#", rest, maxsplit=1)[0].strip()
+
+
+def _azure_listener(rel: str, line: int, kind: str, block: str, sep: str) -> Listener:
+    tls = {}
+    for key in ("serverTlsGroupPolicy", "serverTlsGroups"):
+        found, value = _hcl_or_bicep_value(block, key, sep)
+        if found:
+            tls[key] = value
+    return _azure_from(rel, line, kind, tls)
+
+
+def _bicep(text: str, rel: str) -> list[Listener]:
+    lines = text.splitlines()
+    profiles_declared = "microsoft.cdn/profiles@" in text.lower()
+    found = []
+    for i, line in enumerate(lines):
+        m = BICEP_RESOURCE_RE.match(line)
+        if not m or m.group(3):
+            continue  # an existing resource is configured elsewhere
+        full = m.group(2)
+        if "/" not in full and profiles_declared:
+            full = f"Microsoft.Cdn/profiles/{full}"  # a child declared in its profile
+        if not _is_azure_domain_type(full):
+            continue
+        depth = 0
+        for j in range(i, len(lines)):
+            stripped = BICEP_STRING_RE.sub("''", lines[j])
+            depth += stripped.count("{") - stripped.count("}")
+            if depth <= 0 and "{" in "".join(lines[i:j + 1]):
+                break
+        found.append(_azure_listener(rel, i + 1, f"Bicep custom domain {safe(m.group(1))}",
+                                     "\n".join(lines[i:j + 1]), ":"))
+    return found
+
+
 def scan(root: Path) -> list[Listener]:
-    """Every AWS ALB/NLB TLS listener configured under root."""
+    """Every AWS ALB/NLB TLS listener, Google Cloud SSL policy and Azure
+    Front Door custom domain configured under root."""
     found: list[Listener] = []
     for path in _files(root):
         try:
@@ -277,7 +564,9 @@ def scan(root: Path) -> list[Listener]:
         if suffix == ".tf":
             found += _terraform(text, rel)
         elif suffix == ".json":
-            found += _cfn_json(text, rel)
+            found += _cfn_json(text, rel) + _arm_json(text, rel)
+        elif suffix == ".bicep":
+            found += _bicep(text, rel)
         else:
             found += _cfn_yaml(text, rel) + _kubernetes(text, rel)
     return sorted(found, key=lambda l: (l.path, l.line))

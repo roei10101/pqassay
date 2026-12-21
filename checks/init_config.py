@@ -3,19 +3,23 @@
 It looks at the Dockerfiles in the repository (it builds and runs nothing)
 and guesses which one is the TLS or SSH server, which port it listens on,
 and whether the protocol upgrades to TLS inside itself (PostgreSQL, MySQL,
-LDAP, SMTP, IMAP). Every guess is written as a comment next to the setting, so the
+LDAP, SMTP, IMAP). It also looks for cloud load balancer TLS settings in Terraform,
+CloudFormation and Kubernetes files (iac_lb.py) and, when it finds any,
+adds a 'load-balancers:' section for the directory that holds them. Every guess is written as a comment next to the setting, so the
 file explains itself; the file is then loaded the same way a real run
 loads it, so what init writes is always a valid configuration.
 """
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import sys
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import iac_lb
 import pqassay
 
 # Directories that hold dependencies or build output, not the application's
@@ -160,12 +164,47 @@ def scan(root: Path) -> list[Candidate]:
     return sorted(candidates, key=lambda c: (-c.score, len(c.dockerfile.parts), str(c.dockerfile)))
 
 
+@dataclass
+class LoadBalancers:
+    path: Path              # relative to the root: the directory that holds them all
+    counts: dict[str, int]  # provider -> settings found
+
+
+PROVIDER_WORDS = {"aws": ("AWS load balancer TLS listener", "AWS load balancer TLS listeners"),
+                  "gcp": ("Google Cloud SSL policy", "Google Cloud SSL policies"),
+                  "azure": ("Azure Front Door custom domain", "Azure Front Door custom domains")}
+
+
+def find_load_balancers(root: Path) -> LoadBalancers | None:
+    """The load balancer TLS settings under root and the deepest directory
+    that holds all of them, or None when there are none."""
+    listeners = iac_lb.scan(root)
+    if not listeners:
+        return None
+    parents = [os.path.dirname(l.path) or "." for l in listeners]
+    common = os.path.normpath(os.path.commonpath(parents)) if "." not in parents else "."
+    path = Path(common)
+    # iac_lb makes repository paths safe for reports; a changed name cannot
+    # be found again, so fall back to the root.
+    if not (root / path).is_dir() or not pqassay._inside((root / path).resolve(), root):
+        path = Path(".")
+    counts: dict[str, int] = {}
+    for l in listeners:
+        counts[l.provider] = counts.get(l.provider, 0) + 1
+    return LoadBalancers(path, counts)
+
+
+def _describe_counts(counts: dict[str, int]) -> str:
+    return " and ".join(f"{n} {PROVIDER_WORDS[p][n != 1]}" for p, n in sorted(counts.items()))
+
+
 def _yaml_path(path: Path) -> str:
     text = path.as_posix()
     return text if re.fullmatch(r"[A-Za-z0-9._/-]+", text) else '"' + text.replace('"', '\\"') + '"'
 
 
-def render(chosen: list[Candidate], others: list[Candidate]) -> str:
+def render(chosen: list[Candidate], others: list[Candidate],
+           load_balancers: LoadBalancers | None = None) -> str:
     out = ["# yaml-language-server: $schema=" + SCHEMA_URL,
            "# pqassay configuration (format version 0), written by `pqassay init`.",
            "# Review every line marked \"guessed\"; docs/usage.md lists all settings.",
@@ -182,6 +221,10 @@ def render(chosen: list[Candidate], others: list[Candidate]) -> str:
         if cand.starttls:
             out.append(f"  starttls: {cand.starttls}  # guessed: the server upgrades to TLS "
                        "inside its protocol")
+    if load_balancers:
+        out.append("load-balancers:")
+        out.append(f"  path: {_yaml_path(load_balancers.path)}  # found "
+                   f"{_describe_counts(load_balancers.counts)} here")
     if others:
         out.append("# Other Dockerfiles found (not checked; pqassay checks one server per role):")
         out += [f"#   {c.dockerfile.as_posix()}" for c in others]
@@ -218,14 +261,16 @@ def main(argv: list[str] | None = None) -> int:
         print(f"pqassay init: {output} exists; use --force to overwrite it", file=sys.stderr)
         return 2
     candidates = scan(root)
-    if not candidates:
+    load_balancers = find_load_balancers(root)
+    if not candidates and not load_balancers:
         print("pqassay init: no Dockerfile found (looked "
-              f"{MAX_DEPTH} directories deep). pqassay builds the application from a "
-              "Dockerfile, or checks a prebuilt image ('image:', docs/usage.md) or a live "
-              "server (--endpoint HOST:PORT).", file=sys.stderr)
+              f"{MAX_DEPTH} directories deep) and no load balancer TLS settings in "
+              "Terraform, CloudFormation or Kubernetes files. pqassay builds the application "
+              "from a Dockerfile, or checks a prebuilt image ('image:', docs/usage.md) or a "
+              "live server (--endpoint HOST:PORT).", file=sys.stderr)
         return 1
     chosen, others = choose(candidates)
-    text = render(chosen, others)
+    text = render(chosen, others, load_balancers)
     # Load what was written exactly as a run would, so init never leaves a
     # file that the next step rejects.
     check = root / f".pqassay-init-{uuid.uuid4().hex[:8]}.yml"
@@ -249,6 +294,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  {what}")
         for note in cand.notes:
             print(f"    note: {note}")
+    if load_balancers:
+        print(f"  load-balancers in {load_balancers.path.as_posix()}: "
+              f"{_describe_counts(load_balancers.counts)}")
     print("Next: run the checks from the repository root with Docker running "
           "(python3 <your pqassay checkout>/checks/pqassay.py --config pqassay.yml), "
           "then add the workflow from docs/usage.md.")

@@ -39,7 +39,8 @@
     },
     "profile": {
       "enum": [
-        "cnsa2"
+        "cnsa2",
+        "cnsa2-exclusive"
       ],
       "description": "The profile pqassay.yml set, if any."
     },
@@ -160,7 +161,7 @@
               },
               "listeners": {
                 "type": "array",
-                "description": "load-balancer.tls-policy only: the AWS load balancer TLS listeners found in the infrastructure code.",
+                "description": "load-balancer.tls-policy only: the AWS load balancer TLS listeners, Google Cloud SSL policies and Azure Front Door custom domains found in the infrastructure code.",
                 "items": {
                   "type": "object",
                   "required": ["path", "line", "kind", "policy", "explicit", "status"],
@@ -169,7 +170,9 @@
                     "path": {"type": "string", "description": "Relative to the root of the code under test."},
                     "line": {"type": "integer", "minimum": 1},
                     "kind": {"type": "string"},
-                    "policy": {"type": ["string", "null"], "description": "The security policy, or null when it is set by a variable or expression."},
+                    "provider": {"enum": ["aws", "gcp", "azure"], "description": "aws: an ELB security policy; gcp: a Google Cloud SSL policy's post_quantum_key_exchange; azure: an Azure Front Door custom domain's TLS key exchange policy (serverTlsGroupPolicy)."},
+                    "policy": {"type": ["string", "null"], "description": "The security policy (aws), post_quantum_key_exchange value (gcp) or serverTlsGroupPolicy (azure: Standard, Enhanced or Custom), or null when it is set by a variable or expression."},
+                    "groups": {"type": "array", "items": {"type": "string"}, "description": "azure only, when written as a list: the serverTlsGroups of a Custom policy."},
                     "explicit": {"type": "boolean", "description": "false: no policy is set and the default applies."},
                     "status": {"enum": ["pq", "classical", "unknown"]}
                   }
