@@ -244,6 +244,36 @@ class TemplateTest(unittest.TestCase):
         self.assertEqual(self.changes("main.go", 'package main\nvar s = "tlsmlkem=0"\n'
                                                  "// tlsmlkem=0\n"), [])
 
+    def test_dockerfile_crypto_policy_pq(self):
+        for line in ("FROM almalinux:9", "FROM rockylinux:9.6-minimal",
+                     "FROM docker.io/rockylinux/rockylinux:9 AS final",
+                     "FROM --platform=linux/amd64 ${REGISTRY}/almalinux:9@sha256:abc",
+                     "from almalinux:9.9"):
+            with self.subTest(line=line):
+                [c] = self.changes("Dockerfile", f"{line}\nCOPY app /app\n")
+                self.assertEqual((c.template, c.start_line, c.new),
+                                 ("dockerfile-crypto-policy-pq", 1,
+                                  [line, "RUN update-crypto-policies --set DEFAULT:PQ"]))
+        # Only the final stage: an earlier build stage is not the image that runs.
+        [c] = self.changes("Dockerfile", "FROM almalinux:9 AS build\nRUN make\n"
+                                         "FROM almalinux:9\nCOPY --from=build /a /a\n")
+        self.assertEqual(c.start_line, 3)
+        self.assertEqual(self.changes("Dockerfile", "FROM almalinux:9 AS build\n"
+                                                    "FROM debian:13\n"), [])
+        # Other images (no command, or the hybrids already in DEFAULT), a
+        # crypto policy already set, or not a Dockerfile: left alone.
+        for name, text in (("Dockerfile", "FROM almalinux:10\n"),
+                           ("Dockerfile", "FROM amazonlinux:2023\n"),
+                           ("Dockerfile", "FROM oraclelinux:9\n"),
+                           ("Dockerfile", "FROM fedora:43\n"),
+                           ("Dockerfile", "FROM almalinux:8\n"),
+                           ("Dockerfile", "FROM almalinux:90\n"),
+                           ("Dockerfile", "FROM almalinux:9\n"
+                                          "RUN update-crypto-policies --set FUTURE\n"),
+                           ("notes.yml", "FROM almalinux:9\n")):
+            with self.subTest(name=name, text=text):
+                self.assertEqual(self.changes(name, text), [])
+
     def test_dockerfile_godebug(self):
         for old, new in (("ENV GODEBUG=tlsmlkem=0", "ENV GODEBUG=tlsmlkem=1"),
                          ("ENV GODEBUG=x509sha1=1,tlsmlkem=0,http2client=0",

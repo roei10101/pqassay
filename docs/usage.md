@@ -291,6 +291,8 @@ on the command line). It knows these key exchange settings:
 - C: OpenSSL group lists (`#define ...GROUPS`, `SSL_CTX_set1_groups_list`), a
   TLS 1.2 maximum (`SSL_CTX_set_max_proto_version`)
 - OpenSSH: `KexAlgorithms`, `-o KexAlgorithms=`
+- AlmaLinux 9 and Rocky Linux 9 images: the system crypto policy, with
+  `RUN update-crypto-policies --set DEFAULT:PQ` after the final `FROM` *(unreleased)*
 
 A change is offered only after it was verified: pqassay applies it to a copy
 of the code, rebuilds the application and runs every check again. It counts
