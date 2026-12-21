@@ -12,8 +12,8 @@
       "description": "Format version. Only 0 exists."
     },
     "profile": {
-      "enum": ["cnsa2"],
-      "description": "A named set of requirements. cnsa2 (NSA CNSA 2.0): every TLS section requires ML-KEM-1024, by default the pure MLKEM1024 group of NSA's TLS profile; set require-group: SecP384r1MLKEM1024 to require the hybrid instead. Needs a server, client or endpoint section."
+      "enum": ["cnsa2", "cnsa2-exclusive"],
+      "description": "A named set of requirements. cnsa2 (NSA CNSA 2.0, transition): every TLS section requires ML-KEM-1024, by default the pure MLKEM1024 group of NSA's TLS profile (set require-group: SecP384r1MLKEM1024 to require the hybrid instead), ML-DSA-87 signatures, and in the server role TLS_AES_256_GCM_SHA384; other clients keep working. cnsa2-exclusive: the server or endpoint talks only to CNSA 2.0 clients (TLS 1.3, ML-KEM-1024, TLS_AES_256_GCM_SHA384, ML-DSA-87) and must refuse every other client; it replaces the fallback checks and the peer matrix, and has no client role. Needs a server, client or endpoint section."
     },
     "strict": {
       "type": "boolean",

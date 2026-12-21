@@ -1,0 +1,11 @@
+# pqassay configuration (format version 0).
+# Paths are relative to the directory of this file.
+# The client image must connect once to $PQASSAY_HOST:$PQASSAY_PORT, trust
+# the CA in $PQASSAY_CA_FILE, and exit 0 only if the TLS handshake succeeded.
+# profile: cnsa2-exclusive: the client must connect to a server that accepts
+# only CNSA 2.0, and offer nothing else (client.exclusive-* checks).
+version: 0
+profile: cnsa2-exclusive
+client:
+  dockerfile: Dockerfile
+  context: .
