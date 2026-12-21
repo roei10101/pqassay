@@ -1,0 +1,7 @@
+# pqassay configuration (format version 0).
+# BROKEN: the regional SSL policy sets post_quantum_key_exchange =
+# "DEFERRED", which keeps X25519MLKEM768 off on the load balancer until
+# October 2027, whatever the application behind it supports.
+version: 0
+load-balancers:
+  path: infra
