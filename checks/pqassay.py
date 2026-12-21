@@ -440,8 +440,8 @@ class Config:
     profile: str | None = None
     # The application behind the server role when that is a reverse proxy.
     upstream: UpstreamConfig | None = None
-    # Directory with infrastructure code whose AWS and Google Cloud load balancer TLS
-    # policies are checked (pqassay.yml "load-balancers", iac_lb.py).
+    # Directory with infrastructure code whose AWS, Google Cloud and Azure Front Door
+    # TLS key exchange policies are checked (pqassay.yml "load-balancers", iac_lb.py).
     load_balancers: Path | None = None
 
 
@@ -689,7 +689,7 @@ def _apply_profile(profile: str | None, name: str,
 
 # What the TLS checks of a role are about, for the report's scope line.
 EXCLUSIVE_SCOPE = ("exclusive CNSA 2.0 (ML-KEM-1024, TLS_AES_256_GCM_SHA384 and ML-DSA-87 "
-                   "only; other clients must be refused, no peer matrix)")
+                   "only; nothing else may be accepted or offered, no peer matrix)")
 
 
 def _tls_scope(role: RoleConfig | EndpointConfig | None) -> str:
@@ -697,13 +697,9 @@ def _tls_scope(role: RoleConfig | EndpointConfig | None) -> str:
 
 
 def _check_exclusive(profile: str, name: str, role: RoleConfig | EndpointConfig) -> None:
-    """Exclusive mode covers a TLS server (or endpoint) reached over TCP."""
-    if name == "client":
-        raise ConfigError(f"'profile: {profile}' checks servers that refuse non-CNSA 2.0 "
-                          "clients; it has no client role checks yet. Use 'profile: cnsa2' "
-                          "for a client")
+    """Exclusive mode covers TLS over TCP, without client certificates."""
     for key, attr in (("client-certificate", "client_certificate"),
-                      ("quic-port", "quic_port"),
+                      ("quic-port", "quic_port"), ("quic", "quic"), ("grpc", "grpc"),
                       ("max-handshake-bytes", "max_handshake_bytes"),
                       ("max-handshake-ms", "max_handshake_ms")):
         if getattr(role, attr, None):
@@ -1043,15 +1039,38 @@ RUNNER_COMMAND = ("docker run --rm -v /var/run/docker.sock:/var/run/docker.sock 
                   "-v /tmp/pqassay:/tmp/pqassay -v \"$PWD:/work\" IMAGE --config pqassay.yml")
 
 
+# Kernel file systems a container gets from its runtime: a path on one of
+# them never comes from the host's disk.
+PSEUDO_FILESYSTEMS = {"proc", "sysfs", "devpts", "devtmpfs", "mqueue", "cgroup", "cgroup2",
+                      "securityfs", "debugfs", "tracefs", "pstore", "bpf", "hugetlbfs",
+                      "binfmt_misc", "configfs", "fusectl", "nsfs"}
+# Directories the runtime fills itself (/dev and /dev/shm are tmpfs).
+RUNTIME_DIRECTORIES = {"/proc", "/sys", "/dev"}
+
+
 def _mount_points(mountinfo: str) -> set[str]:
     """Mount points listed in /proc/self/mountinfo (field 5; octal escapes
-    such as \\040 for a space are decoded)."""
+    such as \\040 for a space are decoded), other than the container's root
+    file system and kernel file systems (type after the " - " separator)."""
     points = set()
     for line in mountinfo.splitlines():
         fields = line.split()
-        if len(fields) > 4:
-            points.add(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), fields[4]))
+        if len(fields) <= 4:
+            continue
+        # Fields 0-5 are fixed, optional fields follow, then "-" and the type.
+        fstype = fields[fields.index("-", 6) + 1] if "-" in fields[6:-1] else ""
+        point = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), fields[4])
+        if (point != "/" and fstype not in PSEUDO_FILESYSTEMS
+                and not _is_mounted(point, RUNTIME_DIRECTORIES)):
+            points.add(point)
     return points
+
+
+def _is_mounted(path: str, points: set[str]) -> bool:
+    """Whether path is a mount point or inside one. GitLab's Docker executor,
+    for example, mounts one /builds volume and runs the job in
+    /builds/<group>/<project>."""
+    return any(path == point or path.startswith(point.rstrip("/") + "/") for point in points)
 
 
 def check_runner_mounts(mountinfo_path: str = "/proc/self/mountinfo") -> None:
@@ -1071,7 +1090,7 @@ def check_runner_mounts(mountinfo_path: str = "/proc/self/mountinfo") -> None:
         return  # not Linux /proc: nothing to check
     missing = [what for what, path in (("TMPDIR " + tmp, tmp), ("the working directory "
                                        + os.getcwd(), os.path.realpath(os.getcwd())))
-               if path not in points]
+               if not _is_mounted(path, points)]
     if missing:
         raise InfraError("pqassay runs in its container image, but "
                          + " and ".join(f"{what} is not mounted from the host"
@@ -4771,8 +4790,8 @@ def explain_old_openssl(cfg: Config, app_images: dict[str, str],
 
 
 def check_load_balancers(root: Path, source_root: Path, strict: bool) -> CheckResult:
-    """load-balancer.tls-policy: the AWS ALB/NLB listeners and Google Cloud
-    SSL policies configured under root (iac_lb.py) must allow post-quantum
+    """load-balancer.tls-policy: the AWS ALB/NLB listeners, Google Cloud SSL
+    policies and Azure Front Door custom domains configured under root (iac_lb.py) must allow post-quantum
     key exchange. Read from the files only: nothing is deployed or
     contacted."""
     import iac_lb  # imported here, like the other optional check modules
@@ -4786,14 +4805,17 @@ def check_load_balancers(root: Path, source_root: Path, strict: bool) -> CheckRe
              "handshake_ok": False,
              "listeners": [{"path": (Path(where) / l.path).as_posix(), "line": l.line,
                             "kind": l.kind, "provider": l.provider, "policy": l.policy,
-                            "explicit": l.explicit, "status": l.status} for l in listeners]}
+                            "explicit": l.explicit, "status": l.status,
+                            **({"groups": list(l.groups)} if l.groups is not None else {})}
+                           for l in listeners]}
     if not listeners:
         return CheckResult("load-balancer.tls-policy", title, "fail" if strict else "warn",
                            f"No load balancer TLS setting found under {where}.",
                            "pqassay.yml has a 'load-balancers:' section, but no Terraform "
                            "aws_lb_listener or google_compute_ssl_policy, CloudFormation "
-                           "AWS::ElasticLoadBalancingV2::Listener or AWS Load Balancer "
-                           f"Controller annotation with TLS was found under {where}. Check "
+                           "AWS::ElasticLoadBalancingV2::Listener, AWS Load Balancer "
+                           "Controller annotation with TLS, or Azure Front Door custom "
+                           f"domain (ARM, Bicep, Terraform) was found under {where}. Check "
                            "the 'path' setting.", probe)
     lines = [f"- {(Path(where) / l.path).as_posix()}:{l.line} {l.kind}: {l.describe()}"
              for l in listeners]
@@ -4885,6 +4907,10 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
         checks += run_go_server_client_role("quic" if cfg.client.quic else "grpc",
                                             app_images["client"], ref_image)
         roles.append("client")
+    elif cfg.client is not None and cfg.client.exclusive:
+        import cnsa_exclusive  # imported here: it imports this module
+        checks += cnsa_exclusive.run_client(ref_image, app_images["client"])
+        roles.append("client")
     elif cfg.client is not None:
         checks += run_client_role(ref_image, legacy_image, app_images["client"],
                                   cfg.client.require_group, cfg.strict,
@@ -4910,7 +4936,8 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
     if peers:
         environment["peers"] = peers
     if roles:
-        scope.append(f"TLS 1.3, {_tls_scope(cfg.server)}, application as {' and '.join(roles)}")
+        scope.append(f"TLS 1.3, {_tls_scope(cfg.server or cfg.client)}, application as "
+                     f"{' and '.join(roles)}")
         if cfg.server is not None and cfg.server.starttls:
             scope.append(f"server reached over STARTTLS ({cfg.server.starttls}): OpenSSL "
                          "clients only, no peer matrix or invalid key share probes")
@@ -4938,7 +4965,8 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                      + " and ".join(ssh_roles))
     if cfg.load_balancers is not None:
         checks.append(check_load_balancers(cfg.load_balancers, cfg.source_root, cfg.strict))
-        scope.append("AWS and Google Cloud load balancer TLS policies in infrastructure code (not deployed)")
+        scope.append("AWS, Google Cloud and Azure Front Door load balancer TLS policies "
+                     "in infrastructure code (not deployed)")
     if cfg.kat is not None:
         import kat  # imported here: it imports this module
         kat_checks = kat.run_kat(app_images["kat"])
@@ -5612,6 +5640,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--sarif-out", type=Path,
                     help="write a SARIF 2.1.0 log of failed and warned checks here, "
                          "for GitHub code scanning")
+    ap.add_argument("--junit-out", type=Path,
+                    help="write a JUnit XML test report here (one test case per check), "
+                         "for GitLab, Jenkins and other CI systems")
     ap.add_argument("--evidence-out", type=Path,
                     help="write an evidence pack for auditors into this directory "
                          "(evidence.md, result, report, CBOM, run metadata, SHA256SUMS)")
@@ -5810,6 +5841,9 @@ def write_outputs(args: argparse.Namespace, result: dict) -> None:
         import sarif
         args.sarif_out.write_text(json.dumps(sarif.build_sarif(
             result, args.config.as_posix(), TOOL_VERSION), indent=2) + "\n", encoding="utf-8")
+    if args.junit_out:
+        import junit
+        args.junit_out.write_text(junit.build_junit(result), encoding="utf-8")
     if args.evidence_out:
         import evidence
         env = dict(os.environ)

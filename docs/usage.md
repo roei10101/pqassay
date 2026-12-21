@@ -649,6 +649,26 @@ exchange configuration, at most 10), so they are marked in the pull
 request's "Files changed" view. The annotation text is pqassay's own; file
 names from the pull request are escaped.
 
+### JUnit XML for other CI systems *(unreleased)*
+
+`--junit-out report.xml` writes a JUnit XML test report, the format GitLab
+(the merge request test report), Jenkins, Azure Pipelines, CircleCI and
+Buildkite read:
+
+- each check is a test case named by its stable id (`server.fallback`,
+  `client.downgrade`, ...), with the role (`server`, `client`, `ssh-server`,
+  `load-balancer`, ...) as its class name;
+- a failed check is a failure whose message is the check's summary and whose
+  text holds its details;
+- a warning is a passing test case whose output starts with `Warning:`,
+  because JUnit has no warning state (with `strict: true` warnings are
+  already failures);
+- a run that ended in an error (the application did not build or start) is
+  one test case, `pqassay.run`, with an error, so the CI does not show an
+  empty, green report.
+
+The exit code does not change: 0 pass, 1 fail, 2 error.
+
 ## Run with Docker only *(unreleased)*
 
 Without Python or a clone of pqassay, the checks run from its container

@@ -147,6 +147,24 @@ def mismatch_details(result, want):
     return lines
 
 
+def junit_errors(text: str, result: dict) -> list[str]:
+    """The JUnit report must parse and hold one test case per check (plus
+    pqassay.run with an error for a run that could not run), with a
+    failure exactly for the failed checks."""
+    import xml.etree.ElementTree as ET
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError as exc:
+        return [f"does not parse: {exc}"]
+    got = {case.get("name"): ("fail" if case.find("failure") is not None else
+                              "error" if case.find("error") is not None else "ok")
+           for case in root.iter("testcase")}
+    want = {c["id"]: "fail" if c["status"] == "fail" else "ok" for c in result["checks"]}
+    if result["overall"] == "error":
+        want["pqassay.run"] = "error"
+    return [] if got == want else [f"test cases {got} != {want}"]
+
+
 def duplicate_check_ids(result):
     """Check ids that appear more than once in a result. Every check id must
     be unique: the comparison with tests/expected.json keys on it, so a
@@ -260,6 +278,7 @@ def main(argv=None):
             out = Path(tmp) / f"{name.replace('/', '_')}.json"
             cbom_out = out.with_suffix(".cbom.json")
             sarif_out = out.with_suffix(".sarif")
+            junit_out = out.with_suffix(".junit.xml")
             run_started = time.monotonic()
             fix_args = []
             if name in fix_expected:
@@ -274,7 +293,7 @@ def main(argv=None):
                  "--ssh-image-prefix", SSH_PREFIX,
                  "--app-image", f"pqassay-example/{config.parent.name}",
                  "--json-out", str(out), "--cbom-out", str(cbom_out),
-                 "--sarif-out", str(sarif_out), *fix_args,
+                 "--sarif-out", str(sarif_out), "--junit-out", str(junit_out), *fix_args,
                  *(["--upstream-app-image", upstream_tag(config)]
                    if config in upstreams else [])],
                 capture_output=True, text=True)
@@ -294,6 +313,7 @@ def main(argv=None):
                 json.loads(cbom_out.read_text()))]
             schema_errors += [f"SARIF {e}" for e in sarif_check.validate(
                 json.loads(sarif_out.read_text()))]
+            schema_errors += [f"JUnit {e}" for e in junit_errors(junit_out.read_text(), result)]
             schema_errors += [f"check id {check_id} appears more than once"
                               for check_id in duplicate_check_ids(result)]
             ok = proc.returncode == want["exit"] and got == want["checks"] and not schema_errors
