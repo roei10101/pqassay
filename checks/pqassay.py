@@ -992,6 +992,48 @@ def check_docker() -> None:
         detail = (proc.stderr.strip().splitlines() or ["no output"])[-1]
         raise InfraError("cannot reach the Docker daemon; start Docker (or check "
                          f"DOCKER_HOST and your permissions) and run again: {detail}")
+    if os.environ.get("PQASSAY_RUNNER_IMAGE"):
+        check_runner_mounts()
+
+
+RUNNER_COMMAND = ("docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "
+                  "-v /tmp/pqassay:/tmp/pqassay -v \"$PWD:/work\" IMAGE --config pqassay.yml")
+
+
+def _mount_points(mountinfo: str) -> set[str]:
+    """Mount points listed in /proc/self/mountinfo (field 5; octal escapes
+    such as \\040 for a space are decoded)."""
+    points = set()
+    for line in mountinfo.splitlines():
+        fields = line.split()
+        if len(fields) > 4:
+            points.add(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), fields[4]))
+    return points
+
+
+def check_runner_mounts(mountinfo_path: str = "/proc/self/mountinfo") -> None:
+    """In the pqassay container image (Dockerfile at the repository root),
+    the host's Docker daemon runs the test containers and resolves every
+    --volume path on the host. pqassay mounts temporary directories, so
+    TMPDIR must be a directory mounted from the host at the same path, and
+    the checked-out code must be mounted at the working directory. Without
+    this the first mounted container sees an empty directory and fails
+    with an error that points at the wrong place."""
+    # TMPDIR as set, not tempfile.gettempdir(): that falls back to /tmp
+    # when TMPDIR does not exist, which is the mistake being reported.
+    tmp = os.path.realpath(os.environ.get("TMPDIR") or tempfile.gettempdir())
+    try:
+        points = _mount_points(Path(mountinfo_path).read_text(encoding="utf-8"))
+    except OSError:
+        return  # not Linux /proc: nothing to check
+    missing = [what for what, path in (("TMPDIR " + tmp, tmp), ("the working directory "
+                                       + os.getcwd(), os.path.realpath(os.getcwd())))
+               if path not in points]
+    if missing:
+        raise InfraError("pqassay runs in its container image, but "
+                         + " and ".join(f"{what} is not mounted from the host"
+                                        for what in missing)
+                         + ". Run it as: " + RUNNER_COMMAND)
 
 
 def _partial_output_tail(exc: subprocess.TimeoutExpired) -> str:
@@ -5506,7 +5548,14 @@ def suggest_fixes(args: argparse.Namespace, cfg: Config, result: dict, run_tag: 
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["init"]:
+        import init_config  # imported here: it imports this module
+        return init_config.main(argv[1:])
+    ap = argparse.ArgumentParser(
+        description=__doc__.splitlines()[0],
+        epilog="'pqassay.py init' writes a first pqassay.yml from the repository's "
+               "Dockerfiles (see 'pqassay.py init --help').")
     ap.add_argument("--config", default="pqassay.yml", type=Path,
                     help="path to pqassay.yml (default: ./pqassay.yml)")
     ap.add_argument("--endpoint", default=None, metavar="HOST[:PORT]",

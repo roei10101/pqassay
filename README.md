@@ -19,6 +19,8 @@ one, a fix that it has already tested land in the pull request.
 > Everything this page claims is backed by an example in [`examples/`](examples) that the
 > self-test runs on every change; anything not listed under
 > [What is tested](docs/checks.md#what-is-tested) has not been tested.
+> Items marked *(unreleased)* are on `main` and not yet in a tagged
+> release.
 
 **Contents:**
 [Why](#why) ·
@@ -66,6 +68,11 @@ A person or an AI coding agent can write the migration; the gate is the same
 ([how to gate agent pull requests](docs/ai-agents.md)).
 
 ## What a report looks like
+
+Full reports on real pull requests are in the public
+[demo repository](https://github.com/roei10101/pqassay-demo): three
+one-line migrations of an nginx server, one that passes, one that fails and
+one that passes with a warning.
 
 An excerpt of a real report, from the self-test run of the
 [`broken-no-fallback`](examples/broken-no-fallback) example on
@@ -146,16 +153,20 @@ pqassay does not need to know your language: anything that runs in a Linux
 container works. The [support matrix](docs/support-matrix.md) records, for
 Go, Python, Node.js, Deno, Bun, .NET, Java, Kotlin/Spring, Rust, PHP, Ruby,
 Elixir/Erlang, gRPC, Swift, C/C++, nginx, Apache, HAProxy, Envoy, Caddy,
-Traefik, OpenSSH and paramiko, from which version the hybrid is on by
-default and which setting usually removes it. Every row has a good and a
-broken example among the more than 180 in [`examples/`](examples)
-([list](docs/examples.md)).
+Traefik, PostgreSQL, MySQL, MariaDB, Redis, RabbitMQ, MongoDB, OpenLDAP,
+OpenSSH and paramiko, from which version the hybrid is on by default and
+which setting usually removes it. Rows link to their examples among the
+more than 180 in [`examples/`](examples) ([list](docs/examples.md)): a good
+and a broken one wherever a version with the hybrid exists, only broken ones
+where none does yet (the official MariaDB and MongoDB images), and none for
+the two rows read from source only (Zig, Node.js `ssh2`).
 
 ## Quick start
 
 1. Make sure your server builds with Docker and starts on its own
    ([quick start for nginx](docs/quickstart.md)).
-2. Add `pqassay.yml`:
+2. Add `pqassay.yml` (or let `checks/pqassay.py init` *(unreleased)* write
+   one from your Dockerfiles):
 
    ```yaml
    version: 0
@@ -204,6 +215,11 @@ broken example among the more than 180 in [`examples/`](examples)
            with:
              source: .pqassay-pr
    ```
+
+   On a public repository, GitHub blocks `pull_request_target` by default
+   since 2 December 2026: allow it for this workflow first
+   ([how](docs/usage.md#public-repositories-allow-pull_request_target-first)),
+   or the run ends with `startup_failure` and no comment.
 
    Every pull request then gets one comment with the result, updated on each
    push. A run takes 2 to 6 minutes, most of it building your image. To
