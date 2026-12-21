@@ -288,8 +288,8 @@ so the Erlang/OTP version decides, not the image's OpenSSL):
 | `rabbitmq-good` | RabbitMQ 4.4 (official image, Erlang/OTP 29) | passes; key share preference warns like every Erlang server: a client that sends an X25519 share first gets X25519 |
 | `rabbitmq-broken-4.1` | RabbitMQ 4.1 (official image, Erlang/OTP 27, although its OpenSSL is 3.5) | interop and downgrade fail |
 
-AWS load balancer TLS policies in infrastructure code (`load-balancers:`;
-nothing is built or run):
+AWS and Google Cloud load balancer TLS policies in infrastructure code
+(`load-balancers:`; nothing is built or run):
 
 | Example | Infrastructure code | Expected |
 | --- | --- | --- |
@@ -298,6 +298,8 @@ nothing is built or run):
 | `lb-aws-broken-cloudformation` | CloudFormation (JSON) listener with `ELBSecurityPolicy-TLS13-1-2-2021-06`, TLS 1.3 but no post-quantum group | fails |
 | `lb-aws-broken-ingress` | Ingress with a certificate and no `ssl-policy`, and an NLB Service with `ELBSecurityPolicy-TLS13-1-2-2021-06` (no post-quantum group) | fails |
 | `lb-aws-warn-variable` | Terraform `ssl_policy = var.ssl_policy`: the value is not known from the code | warns |
+| `lb-gcp-good` | Google Cloud SSL policy with `post_quantum_key_exchange = "ENABLED"` on an HTTPS target proxy | pass |
+| `lb-gcp-broken-deferred` | regional Google Cloud SSL policy with `post_quantum_key_exchange = "DEFERRED"`: no hybrid until October 2027 | fails |
 
 Known-answer test harnesses (Go standard library, with one deliberate bug
 each):
