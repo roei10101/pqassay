@@ -49,6 +49,18 @@ class ExamplesTest(unittest.TestCase):
         self.assertGreater(compared, 100)
 
 
+    def test_init_finds_the_load_balancer_directory_of_the_examples(self):
+        compared = 0
+        for directory in sorted((ROOT / "examples").glob("lb-*")):
+            data = pqassay.parse_config_text((directory / "pqassay.yml").read_text())
+            expected = Path((data["load-balancers"] or {}).get("path", "."))
+            found = init_config.find_load_balancers(directory)
+            with self.subTest(example=directory.name):
+                self.assertEqual(found.path, expected)
+            compared += 1
+        self.assertGreaterEqual(compared, 7)
+
+
 class InitTest(unittest.TestCase):
     def repo(self, files: dict[str, str]) -> Path:
         tmp = tempfile.TemporaryDirectory()
@@ -89,6 +101,30 @@ class InitTest(unittest.TestCase):
         code, _, err = run_init([str(self.repo({"README.md": "x"}))])
         self.assertEqual(code, 1)
         self.assertIn("--endpoint", err)
+        self.assertIn("no load balancer TLS settings", err)
+
+    def test_load_balancers_next_to_the_application(self):
+        root = self.repo({
+            "Dockerfile": "FROM nginx\nEXPOSE 8443\n",
+            "deploy/aws/alb.tf": 'resource "aws_lb_listener" "a" {\n  protocol = "HTTPS"\n}\n',
+            "deploy/gcp/lb.tf": 'resource "google_compute_ssl_policy" "p" {\n  name = "p"\n}\n',
+            "deploy/gcp/other.tf": 'resource "google_compute_ssl_policy" "q" {\n  name = "q"\n}\n'})
+        code, out, _ = run_init([str(root)])
+        self.assertEqual(code, 0)
+        text = (root / "pqassay.yml").read_text()
+        self.assertIn("load-balancers:\n  path: deploy  # found 1 AWS load balancer TLS listener "
+                      "and 2 Google Cloud SSL policies here", text)
+        self.assertIn("load-balancers in deploy:", out)
+        cfg = pqassay.load_config(root / "pqassay.yml")
+        self.assertEqual((cfg.server.port, cfg.load_balancers), (8443, root / "deploy"))
+
+    def test_load_balancers_alone(self):
+        root = self.repo({"infra/main.tf": 'resource "aws_lb_listener" "a" {\n'
+                                           '  protocol = "TLS"\n}\n'})
+        code, _, _ = run_init([str(root)])
+        self.assertEqual(code, 0)
+        cfg = pqassay.load_config(root / "pqassay.yml")
+        self.assertEqual((cfg.server, cfg.load_balancers), (None, root / "infra"))
 
     def test_no_expose_assumes_a_port_and_says_so(self):
         root = self.repo({"Dockerfile": "FROM python:3.15-slim\nCMD [\"python\", \"s.py\"]\n"})
