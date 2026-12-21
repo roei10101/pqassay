@@ -58,6 +58,8 @@ from pathlib import Path
 DEFAULT_POLICY = "ELBSecurityPolicy-2016-08"
 RECOMMENDED_POLICY = "ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09"
 RECOMMENDED_FIPS_POLICY = "ELBSecurityPolicy-TLS13-1-2-Res-FIPS-PQ-2025-09"
+# Default of terraform-aws-modules/alb (see _terraform_alb_modules).
+ALB_MODULE_DEFAULT_POLICY = "ELBSecurityPolicy-TLS13-1-3-2021-06"
 PQ_POLICY_RE = re.compile(r"^ELBSecurityPolicy-TLS13-[A-Za-z0-9-]+-PQ-\d{4}-\d{2}$")
 POLICY_RE = re.compile(r"^ELBSecurityPolicy-[A-Za-z0-9-]+$")
 
@@ -80,8 +82,9 @@ ADVICE = {
             "new deployments. These policies offer X25519MLKEM768, SecP256r1MLKEM768 and "
             "SecP384r1MLKEM1024 with TLS 1.3 and keep the classical groups. Every API, CLI, "
             "CloudFormation, CDK, Terraform and Load Balancer Controller default is "
-            f"{DEFAULT_POLICY}, which has none; only the AWS console defaults to a "
-            "post-quantum policy."),
+            f"{DEFAULT_POLICY}, which has none, and the terraform-aws-modules/alb module "
+            f"defaults to {ALB_MODULE_DEFAULT_POLICY}, which has none either; only the AWS "
+            "console defaults to a post-quantum policy."),
     "gcp": ("Remove post_quantum_key_exchange = \"DEFERRED\" from the Google Cloud SSL "
             "policy, or set it to \"ENABLED\": the load balancer then offers X25519MLKEM768 "
             "to TLS 1.3 clients and keeps classical key exchange for the others. DEFERRED "
@@ -101,6 +104,7 @@ YAML_SUFFIXES = {".yml", ".yaml"}
 
 ALB_POLICY_ANNOTATION = "alb.ingress.kubernetes.io/ssl-policy"
 ALB_CERT_ANNOTATION = "alb.ingress.kubernetes.io/certificate-arn"
+ALB_LISTEN_PORTS_ANNOTATION = "alb.ingress.kubernetes.io/listen-ports"
 NLB_POLICY_ANNOTATION = "service.beta.kubernetes.io/aws-load-balancer-ssl-negotiation-policy"
 NLB_CERT_ANNOTATION = "service.beta.kubernetes.io/aws-load-balancer-ssl-cert"
 
@@ -154,7 +158,9 @@ class Listener:
             return f"{self.policy} (post-quantum)"
         if self.explicit:
             return f"{self.policy}, no post-quantum key exchange"
-        return (f"no policy set, so the default {self.policy} applies, "
+        module = self.kind.startswith("Terraform module.")
+        whose = "the module's default" if module else "the default"
+        return (f"no policy set, so {whose} {self.policy} applies, "
                 "with no post-quantum key exchange")
 
     def _describe_azure(self, status: str) -> str:
@@ -231,8 +237,24 @@ TF_RESOURCE_RE = re.compile(r'^\s*resource\s+"(aws_lb_listener|aws_alb_listener|
                             r'google_compute_ssl_policy|google_compute_region_ssl_policy|'
                             r'azurerm_cdn_frontdoor_custom_domain|azapi_resource)"'
                             r'\s+"([^"]+)"\s*\{')
-TF_ATTR_RE = re.compile(r"^\s*(protocol|ssl_policy|post_quantum_key_exchange|type)\s*=\s*(.+?)"
+TF_ATTR_RE = re.compile(r"^\s*(protocol|ssl_policy|certificate_arn|post_quantum_key_exchange|type)"
+                        r"\s*=\s*(.+?)"
                         r"\s*(?:#.*|//.*)?$")
+
+
+def _is_tls_listener(protocol: str | None, has_policy: bool, has_certificate: bool) -> bool:
+    """Whether a listener ends TLS: its protocol is HTTPS or TLS, it sets a
+    security policy, or its protocol is not a literal (a variable or a
+    reference) and it has a certificate, which only HTTPS and TLS listeners
+    take."""
+    if has_policy:
+        return True
+    if protocol is None:
+        return False  # the default protocol, HTTP or TCP, has no TLS
+    literal = _literal(protocol)
+    if literal is not None:
+        return literal.upper() in ("HTTPS", "TLS")
+    return has_certificate
 
 
 def _terraform(text: str, rel: str) -> list[Listener]:
@@ -275,8 +297,8 @@ def _terraform(text: str, rel: str) -> list[Listener]:
             else:
                 found.append(Listener(rel, start + 1, kind, GCP_DEFAULT, False, "", "gcp"))
             continue
-        protocol = _literal(attrs.get("protocol", '""')) or ""
-        if protocol.upper() not in ("HTTPS", "TLS") and "ssl_policy" not in attrs:
+        if not _is_tls_listener(attrs.get("protocol"), "ssl_policy" in attrs,
+                                "certificate_arn" in attrs):
             continue
         kind = f"Terraform {m.group(1)}.{safe(m.group(2))}"
         if "ssl_policy" in attrs:
@@ -285,6 +307,79 @@ def _terraform(text: str, rel: str) -> list[Listener]:
                                   "" if policy else safe(attrs["ssl_policy"])))
         else:
             found.append(Listener(rel, start + 1, kind, DEFAULT_POLICY, False))
+    return found
+
+
+# The terraform-aws-modules/alb module (v9 and later) creates its listeners
+# from a `listeners` map. An HTTPS or TLS listener without ssl_policy gets
+# the module's own default, not the API's (main.tf:
+# coalesce(each.value.ssl_policy, "ELBSecurityPolicy-TLS13-1-3-2021-06")),
+# and a listener without protocol gets the module's default_protocol (HTTP).
+TF_MODULE_RE = re.compile(r'^\s*module\s+"([^"]+)"\s*\{')
+ALB_MODULE_SOURCE_RE = re.compile(r"terraform-aws-modules/alb/aws|"
+                                  r"terraform-aws-modules/terraform-aws-alb")
+TF_OBJECT_RE = re.compile(r'^\s*"?([\w.-]+)"?\s*=\s*\{')
+
+
+def _tf_depths(lines: list[str], start: int) -> list[tuple[int, int]]:
+    """(line index, brace depth before the line) for the block that opens on
+    line start, up to its closing line."""
+    out, depth = [], 0
+    for j in range(start, len(lines)):
+        out.append((j, depth))
+        # Braces inside strings and comments do not count.
+        code = re.sub(r"(#|//).*$", "", re.sub(r'"(?:[^"\\]|\\.)*"', '""', lines[j]))
+        depth += code.count("{") - code.count("}")
+        if depth <= 0 and j > start:
+            break
+    return out
+
+
+def _terraform_alb_modules(text: str, rel: str) -> list[Listener]:
+    """The listeners of terraform-aws-modules/alb module blocks."""
+    if "module" not in text or not ALB_MODULE_SOURCE_RE.search(text):
+        return []
+    lines = text.splitlines()
+    found = []
+    for i, line in enumerate(lines):
+        m = TF_MODULE_RE.match(line)
+        if not m:
+            continue
+        block = _tf_depths(lines, i)
+        top = {a.group(1): a.group(2) for j, d in block if d == 1
+               for a in [re.match(r"^\s*(source|default_protocol|listeners)\s*=\s*(.+?)\s*$",
+                                  lines[j])] if a}
+        if not ALB_MODULE_SOURCE_RE.search(top.get("source", "")):
+            continue
+        module = f"Terraform module.{safe(m.group(1))}"
+        if "listeners" not in top:
+            continue
+        opened = next((j for j, d in block if d == 1
+                       and re.match(r"^\s*listeners\s*=\s*\{", lines[j])), None)
+        if opened is None:  # listeners = var.listeners, a local or a for expression
+            found.append(Listener(rel, i + 1, f"{module} listeners", None, True,
+                                  safe(top["listeners"])))
+            continue
+        default_protocol = top.get("default_protocol")
+        for j, d in _tf_depths(lines, opened):
+            o = TF_OBJECT_RE.match(lines[j]) if d == 1 and j > opened else None
+            if not o:
+                continue
+            attrs = {}
+            for k, dk in _tf_depths(lines, j):
+                a = TF_ATTR_RE.match(lines[k]) if dk == 1 else None
+                if a:
+                    attrs[a.group(1)] = a.group(2)
+            if not _is_tls_listener(attrs.get("protocol", default_protocol),
+                                    "ssl_policy" in attrs, "certificate_arn" in attrs):
+                continue
+            kind = f"{module} listener {safe(o.group(1))}"
+            if "ssl_policy" in attrs:
+                policy = _literal(attrs["ssl_policy"])
+                found.append(Listener(rel, j + 1, kind, policy, True,
+                                      "" if policy else safe(attrs["ssl_policy"])))
+            else:
+                found.append(Listener(rel, j + 1, kind, ALB_MODULE_DEFAULT_POLICY, False))
     return found
 
 
@@ -306,8 +401,10 @@ def _cfn_json(text: str, rel: str) -> list[Listener]:
         if not isinstance(res, dict) or res.get("Type") != "AWS::ElasticLoadBalancingV2::Listener":
             continue
         props = res.get("Properties") or {}
-        protocol = str(props.get("Protocol", "")).upper()
-        if protocol not in ("HTTPS", "TLS") and "SslPolicy" not in props:
+        protocol = props.get("Protocol")
+        if not _is_tls_listener(None if protocol is None else
+                                json.dumps(protocol) if isinstance(protocol, str) else "{}",
+                                "SslPolicy" in props, bool(props.get("Certificates"))):
             continue
         line = next((n + 1 for n, l in enumerate(lines) if f'"{name}"' in l), 1)
         kind = f"CloudFormation listener {safe(name)}"
@@ -337,6 +434,9 @@ def _yaml_entries(text: str):
         yield n, len(m.group("indent")), m.group("key").strip("\"'"), value
 
 
+CFN_LISTENER_KEYS = ("Protocol", "SslPolicy", "Certificates")
+
+
 def _cfn_yaml(text: str, rel: str) -> list[Listener]:
     if "AWS::ElasticLoadBalancingV2::Listener" not in text:
         return []
@@ -356,15 +456,15 @@ def _cfn_yaml(text: str, rel: str) -> list[Listener]:
         for ln, ind, k, v in entries[idx + 1:]:
             if ind <= owner[1]:
                 break
-            if k in ("Protocol", "SslPolicy") and k not in props:
+            if k in CFN_LISTENER_KEYS and k not in props:
                 props[k] = v
         for ln, ind, k, v in reversed(entries[:idx]):
             if ind <= owner[1]:
                 break
-            if k in ("Protocol", "SslPolicy") and k not in props:
+            if k in CFN_LISTENER_KEYS and k not in props:
                 props[k] = v
-        protocol = (_literal(props.get("Protocol", "")) or "").upper()
-        if protocol not in ("HTTPS", "TLS") and "SslPolicy" not in props:
+        if not _is_tls_listener(props.get("Protocol"), "SslPolicy" in props,
+                                "Certificates" in props):
             continue
         kind = f"CloudFormation listener {safe(owner[2])}"
         if "SslPolicy" in props:
@@ -378,30 +478,114 @@ def _cfn_yaml(text: str, rel: str) -> list[Listener]:
     return found
 
 
-def _kubernetes(text: str, rel: str) -> list[Listener]:
-    if "alb.ingress.kubernetes.io/" not in text and "aws-load-balancer-ssl" not in text:
+@dataclass
+class _K8sObject:
+    """The parts of one Kubernetes object that decide an AWS listener policy."""
+    path: str
+    line: int                     # 1-based line of the object's first key
+    kind: str
+    name: str
+    entries: dict[str, tuple[int, str]]   # key -> (line, value), first occurrence
+    ingress_class: str = ""       # Ingress: spec.ingressClassName or the annotation
+    params: str = ""              # IngressClass: spec.parameters.name of an IngressClassParams
+
+
+def _k8s_objects(text: str, rel: str) -> list[_K8sObject]:
+    """The Ingress, Service, IngressClass and IngressClassParams objects of a
+    YAML file that may configure an AWS load balancer listener."""
+    if not re.search(r"alb\.ingress\.kubernetes\.io/|aws-load-balancer-ssl|IngressClass", text):
         return []
-    found = []
-    # One YAML document at a time: annotations belong to their object.
+    objects = []
     offset = 0
     for doc in re.split(r"(?m)^---\s*$", text):
-        entries = {k: (n + offset, v) for n, _, k, v in _yaml_entries(doc)}
-        name = safe(entries.get("name", (0, ""))[1].strip("\"'")) or "unnamed"
-        for kind_name, policy_key, cert_key in (
-                ("Ingress", ALB_POLICY_ANNOTATION, ALB_CERT_ANNOTATION),
-                ("Service", NLB_POLICY_ANNOTATION, NLB_CERT_ANNOTATION)):
-            if policy_key in entries:
-                line, value = entries[policy_key]
-                policy = _literal(value)
-                found.append(Listener(rel, line, f"Kubernetes {kind_name} {name} "
-                                      f"({policy_key})", policy, True,
-                                      "" if policy else safe(value)))
-            elif cert_key in entries:
-                line, _ = entries[cert_key]
-                found.append(Listener(rel, line, f"Kubernetes {kind_name} {name} "
-                                      f"(no {policy_key.rsplit('/', 1)[1]} annotation)",
-                                      DEFAULT_POLICY, False))
+        listed = [(n + offset, indent, k, v) for n, indent, k, v in _yaml_entries(doc)]
         offset += doc.count("\n")
+        if not listed:
+            continue
+        entries: dict[str, tuple[int, str]] = {}
+        for n, _, k, v in listed:
+            entries.setdefault(k, (n, v))
+        top = {k: v.strip("\"'") for _, indent, k, v in listed if indent == 0}
+        name = next((v for _, indent, k, v in listed if k == "name" and indent > 0), "")
+        obj = _K8sObject(rel, listed[0][0], top.get("kind", ""),
+                         safe(name.strip("\"'")) or "unnamed", entries)
+        if obj.kind == "Ingress":
+            value = entries.get("ingressClassName", entries.get("kubernetes.io/ingress.class",
+                                                                (0, "")))[1]
+            obj.ingress_class = value.strip("\"'")
+        elif obj.kind == "IngressClass":
+            obj.params = _ingress_class_params(listed)
+        objects.append(obj)
+    return objects
+
+
+def _ingress_class_params(listed: list[tuple[int, int, str, str]]) -> str:
+    """The IngressClassParams an IngressClass names in spec.parameters, or ""."""
+    keys = [k for _, _, k, _ in listed]
+    if "parameters" not in keys:
+        return ""
+    at = keys.index("parameters")
+    depth = listed[at][1]
+    params: dict[str, str] = {}
+    for _, indent, k, v in listed[at + 1:]:
+        if indent <= depth:
+            break
+        params.setdefault(k, v.strip("\"'"))
+    return params.get("name", "") if params.get("kind") == "IngressClassParams" else ""
+
+
+def _kubernetes(objects: list[_K8sObject]) -> list[Listener]:
+    """AWS Load Balancer Controller listeners: an IngressClassParams
+    spec.sslPolicy, which overrides the ssl-policy annotation of every
+    Ingress of its class; an Ingress with an HTTPS listener (a certificate-arn
+    annotation, or HTTPS in listen-ports, for certificate discovery); a
+    Service with a TLS listener (ssl-cert annotation)."""
+    found = []
+    params = {o.name: o for o in objects if o.kind == "IngressClassParams"}
+    class_params = {o.name: o.params for o in objects if o.kind == "IngressClass" and o.params}
+    for o in objects:
+        if o.kind == "IngressClassParams" and "sslPolicy" in o.entries:
+            line, value = o.entries["sslPolicy"]
+            policy = _literal(value)
+            found.append(Listener(o.path, line, f"Kubernetes IngressClassParams {o.name} "
+                                  "(spec.sslPolicy)", policy, True,
+                                  "" if policy else safe(value)))
+    for o in objects:
+        if o.kind == "IngressClassParams" or o.kind == "IngressClass":
+            continue
+        is_service = NLB_POLICY_ANNOTATION in o.entries or NLB_CERT_ANNOTATION in o.entries
+        if o.kind == "Service" or (is_service and o.kind != "Ingress"):
+            policy_key, cert_key, kind_name = NLB_POLICY_ANNOTATION, NLB_CERT_ANNOTATION, "Service"
+            tls = cert_key in o.entries
+        else:
+            policy_key, cert_key, kind_name = ALB_POLICY_ANNOTATION, ALB_CERT_ANNOTATION, "Ingress"
+            class_obj = params.get(class_params.get(o.ingress_class, ""))
+            listen_ports = o.entries.get(ALB_LISTEN_PORTS_ANNOTATION, (0, ""))[1]
+            tls = (cert_key in o.entries or "HTTPS" in listen_ports.upper()
+                   or (class_obj is not None and "certificateArn" in class_obj.entries))
+            if class_obj is not None and "sslPolicy" in class_obj.entries:
+                if tls or policy_key in o.entries:
+                    # The class's policy applies; the annotation, if any, is ignored.
+                    line = o.entries.get(policy_key, o.entries.get(cert_key, (o.line, "")))[0]
+                    value = class_obj.entries["sslPolicy"][1]
+                    policy = _literal(value)
+                    ignored = ("; its ssl-policy annotation is ignored"
+                               if policy_key in o.entries else "")
+                    found.append(Listener(o.path, line, f"Kubernetes Ingress {o.name} (policy from "
+                                          f"IngressClassParams {class_obj.name}{ignored})",
+                                          policy, True, "" if policy else safe(value)))
+                continue
+        if policy_key in o.entries:
+            line, value = o.entries[policy_key]
+            policy = _literal(value)
+            found.append(Listener(o.path, line, f"Kubernetes {kind_name} {o.name} "
+                                  f"({policy_key})", policy, True, "" if policy else safe(value)))
+        elif tls:
+            line = o.entries.get(cert_key, o.entries.get(ALB_LISTEN_PORTS_ANNOTATION,
+                                                         (o.line, "")))[0]
+            found.append(Listener(o.path, line, f"Kubernetes {kind_name} {o.name} "
+                                  f"(no {policy_key.rsplit('/', 1)[1]} annotation)",
+                                  DEFAULT_POLICY, False))
     return found
 
 
@@ -554,6 +738,7 @@ def scan(root: Path) -> list[Listener]:
     """Every AWS ALB/NLB TLS listener, Google Cloud SSL policy and Azure
     Front Door custom domain configured under root."""
     found: list[Listener] = []
+    k8s: list[_K8sObject] = []  # resolved together: an Ingress's class may be in another file
     for path in _files(root):
         try:
             text = path.read_text(encoding="utf-8")
@@ -562,11 +747,13 @@ def scan(root: Path) -> list[Listener]:
         rel = safe(path.relative_to(root).as_posix(), 200)
         suffix = path.suffix.lower()
         if suffix == ".tf":
-            found += _terraform(text, rel)
+            found += _terraform(text, rel) + _terraform_alb_modules(text, rel)
         elif suffix == ".json":
             found += _cfn_json(text, rel) + _arm_json(text, rel)
         elif suffix == ".bicep":
             found += _bicep(text, rel)
         else:
-            found += _cfn_yaml(text, rel) + _kubernetes(text, rel)
+            found += _cfn_yaml(text, rel)
+            k8s += _k8s_objects(text, rel)
+    found += _kubernetes(k8s)
     return sorted(found, key=lambda l: (l.path, l.line))
