@@ -6,7 +6,9 @@ nginx server in five minutes.
 Add `pqassay.yml` to your repository. `pqassay init` *(unreleased)*
 writes a first one from your Dockerfiles: it picks the server's
 Dockerfile and its TLS (or SSH) port from `EXPOSE`, notices PostgreSQL,
-MySQL and LDAP servers that upgrade to TLS inside their protocol, and
+MySQL and LDAP servers that upgrade to TLS inside their protocol, adds a
+`load-balancers:` section for the directory that holds AWS or Google Cloud
+load balancer TLS settings (Terraform, CloudFormation, Kubernetes), and
 marks every guess with a comment. It builds and runs nothing, and does not overwrite an existing
 file without `--force` (`--stdout` prints the file instead):
 
