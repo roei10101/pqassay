@@ -166,6 +166,8 @@ Client role:
 | `python-grpc-client-good` | gRPC client on grpcio 1.86.1, default `grpc.ssl_channel_credentials` (`grpc: true`) | all pass |
 | `python-grpc-client-broken-1.82` | the same client on grpcio 1.82.0 | gRPC interop and gRPC downgrade fail: it offers only P-256 |
 | `client-policy-cnsa-good` | `SecP384r1MLKEM1024:X25519MLKEM768:X25519:P-256`, `require-group: SecP384r1MLKEM1024` | all pass; the Go server agrees on `SecP384r1MLKEM1024` (the policy group, so no warning) |
+| `client-cnsa2-good` | `MLKEM1024:X25519MLKEM768:X25519:P-256`, default cipher suites, `profile: cnsa2` | all pass, including the policy group, policy signature (ML-DSA-87) and cipher suite checks |
+| `client-cnsa2-broken-cipher` | the same client with TLS 1.3 cipher suites limited to AES-128 and ChaCha20 (`SSL_CTX_set_ciphersuites`) | only the cipher suite check fails: it cannot connect to a server that accepts only `TLS_AES_256_GCM_SHA384` |
 | `client-policy-broken-not-preferred` | `X25519MLKEM768:SecP384r1MLKEM1024:X25519:P-256`, `require-group: SecP384r1MLKEM1024` | only the policy check fails: the client takes `X25519MLKEM768` when the server lets it choose |
 | `client-hostile-output` | `X25519MLKEM768`, prints text that tries to break out of the report and issue workflow commands | fallback fails; the text shows up only inside a code block |
 | `client-broken-classical-keyshare` | `X25519MLKEM768:*X25519:P-256` (hybrid listed first, but the only key share is X25519) | hybrid preference fails and the Java 27 server falls back to `X25519`; interop and the Go, rustls, BoringSSL and OpenSSL 4.1 servers reach `X25519MLKEM768` only after a HelloRetryRequest, which the results name |
