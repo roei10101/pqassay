@@ -89,6 +89,70 @@ class ResumptionTest(unittest.TestCase):
         self.assertEqual(self.check({"completed": False}).status, "warn")
 
 
+HELLO_TRACE = """Received TLS Record
+Header:
+  Version = TLS 1.0 (0x301)
+  Content Type = Handshake (22)
+  Length = 1729
+    ClientHello, Length=1725
+      client_version=0x303 (TLS 1.2)
+      cipher_suites (len=6)
+        {0x13, 0x02} TLS_AES_256_GCM_SHA384
+        {0x13, 0x01} TLS_AES_128_GCM_SHA256
+        {0x00, 0xFF} TLS_EMPTY_RENEGOTIATION_INFO_SCSV
+      compression_methods (len=1)
+        No Compression (0x00)
+      extensions, length = 1638
+        extension_type=supported_groups(10), length=6
+          MLKEM1024 (514)
+          ecdh_x25519 (29)
+        extension_type=session_ticket(35), length=0
+        extension_type=signature_algorithms(13), length=6
+          mldsa87 (0x0906)
+          ecdsa_secp256r1_sha256 (0x0403)
+        extension_type=supported_versions(43), length=5
+          TLS 1.3 (772)
+          TLS 1.2 (771)
+        extension_type=psk_key_exchange_modes(45), length=3
+          psk_ke (0)
+          psk_dhe_ke (1)
+        extension_type=key_share(51), length=1574
+          NamedGroup: MLKEM1024 (514)
+Sent TLS Record
+    ServerHello, Length=1610
+"""
+
+
+class ClientTest(unittest.TestCase):
+    def test_parse_client_hello(self):
+        hello = cnsa_exclusive.parse_client_hello(HELLO_TRACE)
+        self.assertEqual(hello, {
+            "ciphers": ["TLS_AES_256_GCM_SHA384", "TLS_AES_128_GCM_SHA256"],
+            "groups": ["MLKEM1024", "ecdh_x25519"],
+            "sigalgs": ["mldsa87", "ecdsa_secp256r1_sha256"],
+            "versions": ["TLS 1.3", "TLS 1.2"],
+            "psk_modes": ["psk_ke", "psk_dhe_ke"]})
+        self.assertIsNone(cnsa_exclusive.parse_client_hello("no handshake\n"))
+
+    def test_client_checks(self):
+        p = pqassay.Probe(peer="reference", peer_args=[], role="client", handshake_ok=True,
+                          group="MLKEM1024", app_exit=0, client_hellos=1)
+        hello = cnsa_exclusive.parse_client_hello(HELLO_TRACE)
+        status = {c.id: c.status for c in cnsa_exclusive.client_checks(p, hello)}
+        self.assertEqual(status, {
+            "client.exclusive-interop": "pass", "client.exclusive-key-exchange": "fail",
+            "client.exclusive-cipher-suite": "fail", "client.exclusive-signature": "fail",
+            "client.exclusive-tls13": "fail", "client.exclusive-resumption": "fail"})
+        clean = {key: [value[0]] for key, value in hello.items()}
+        clean["psk_modes"] = ["psk_dhe_ke"]
+        self.assertTrue(all(c.status == "pass"
+                            for c in cnsa_exclusive.client_checks(p, clean)))
+        none = cnsa_exclusive.client_checks(
+            pqassay.Probe(peer="reference", peer_args=[], role="client", app_exit=1,
+                          client_hellos=0), None)
+        self.assertTrue(all(c.status == "fail" for c in none))
+
+
 class ConfigTest(unittest.TestCase):
     def load(self, text):
         with tempfile.TemporaryDirectory() as d:
@@ -105,12 +169,15 @@ class ConfigTest(unittest.TestCase):
         endpoint = self.load("version: 0\nprofile: cnsa2-exclusive\nendpoint:\n"
                              "  host: example.com\n").endpoint
         self.assertTrue(endpoint.exclusive)
+        client = self.load("version: 0\nprofile: cnsa2-exclusive\nclient:\n"
+                           "  dockerfile: Dockerfile\n").client
+        self.assertTrue(client.exclusive)
         self.assertFalse(self.load("version: 0\nprofile: cnsa2\nserver:\n  port: 1\n")
                          .server.exclusive)
 
     def test_unsupported_combinations_are_errors(self):
         for text, message in (
-                ("client:\n  dockerfile: Dockerfile\n", "no client role checks"),
+                ("client:\n  dockerfile: Dockerfile\n  quic: true\n", "'client.quic'"),
                 ("server:\n  port: 1\n  require-group: SecP384r1MLKEM1024\n",
                  "requires ML-KEM-1024"),
                 ("server:\n  port: 1\n  client-certificate: required\n",
