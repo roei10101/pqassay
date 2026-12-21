@@ -107,7 +107,7 @@ reached over STARTTLS (`starttls: postgres`):
 | Example | `ssl_groups` | Expected |
 | --- | --- | --- |
 | `postgres-good` | `'X25519MLKEM768 / X25519:P-256'` | all pass |
-| `postgres-broken-groups` | `'X25519:prime256v1'` (from before the migration) | interop and downgrade fail; verified fix `'X25519MLKEM768 / X25519:prime256v1'` |
+| `postgres-broken-groups` | `'X25519:prime256v1'` (PostgreSQL 18's default, written out) | interop and downgrade fail; verified fix `'X25519MLKEM768 / X25519:prime256v1'` |
 | `postgres-broken-17` | PostgreSQL 17 on the same OpenSSL 3.5: no `ssl_groups`, and `ssl_ecdh_curve` takes one curve (default `prime256v1`) | interop and downgrade fail |
 
 MySQL and MariaDB from their official images, reached over STARTTLS
@@ -119,14 +119,15 @@ MySQL and MariaDB from their official images, reached over STARTTLS
 | `mysql-broken-97` | MySQL 9.7 LTS on the same OpenSSL 3.5: accepts only P-256, P-384 and P-521 | interop and downgrade fail |
 | `mariadb-broken-official` | MariaDB 11.8 LTS (official image, Ubuntu 24.04, OpenSSL 3.0) | interop and downgrade fail |
 
-Redis with TLS (official `redis` images; Redis has no key exchange group
-setting, so the system OpenSSL decides):
+Redis and Valkey with TLS (official `redis` and `valkey/valkey` images;
+neither has a key exchange group setting, so the system OpenSSL decides):
 
 | Example | Server | Expected |
 | --- | --- | --- |
 | `redis-good` | Redis 8 (Debian trixie, OpenSSL 3.5), `tls-protocols "TLSv1.2 TLSv1.3"` | all pass |
 | `redis-broken-7.4` | Redis 7.4 (Debian bookworm, OpenSSL 3.0) | interop and downgrade fail |
 | `redis-broken-tls12` | Redis 8 with `tls-protocols "TLSv1.2"` | interop and downgrade fail, classical clients connect with TLS 1.2 (warnings) |
+| `valkey-broken-bookworm` | Valkey 8, the official image's bookworm variant (OpenSSL 3.0); the default `valkey:8` tag is trixie (OpenSSL 3.5) | interop and downgrade fail |
 
 MongoDB with `net.tls.mode: requireTLS` (official `mongo` image; mongod uses
 the system OpenSSL):
@@ -285,6 +286,17 @@ so the Erlang/OTP version decides, not the image's OpenSSL):
 | --- | --- | --- |
 | `rabbitmq-good` | RabbitMQ 4.4 (official image, Erlang/OTP 29) | passes; key share preference warns like every Erlang server: a client that sends an X25519 share first gets X25519 |
 | `rabbitmq-broken-4.1` | RabbitMQ 4.1 (official image, Erlang/OTP 27, although its OpenSSL is 3.5) | interop and downgrade fail |
+
+AWS load balancer TLS policies in infrastructure code (`load-balancers:`;
+nothing is built or run):
+
+| Example | Infrastructure code | Expected |
+| --- | --- | --- |
+| `lb-aws-good` | Terraform ALB listener with `ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09`, a CloudFormation (YAML) NLB listener with the FIPS PQ policy, and an Ingress with the PQ `ssl-policy` | pass |
+| `lb-aws-broken-default` | Terraform HTTPS listener with no `ssl_policy`, so `ELBSecurityPolicy-2016-08` | fails |
+| `lb-aws-broken-cloudformation` | CloudFormation (JSON) listener with `ELBSecurityPolicy-TLS13-1-2-2021-06`, TLS 1.3 but no post-quantum group | fails |
+| `lb-aws-broken-ingress` | Ingress with a certificate and no `ssl-policy`, and an NLB Service with `ELBSecurityPolicy-TLS13-1-2-2021-06` (no post-quantum group) | fails |
+| `lb-aws-warn-variable` | Terraform `ssl_policy = var.ssl_policy`: the value is not known from the code | warns |
 
 Known-answer test harnesses (Go standard library, with one deliberate bug
 each):

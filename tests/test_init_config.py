@@ -1,0 +1,138 @@
+"""Tests for checks/init_config.py (pqassay init). No Docker needed."""
+
+import contextlib
+import io
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "checks"))
+
+import pqassay  # noqa: E402
+import init_config  # noqa: E402
+
+ROLES = ("server", "client", "ssh-server", "ssh-client", "kat", "endpoint", "upstream")
+
+
+def run_init(argv):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = pqassay.main(["init", *argv])
+    return code, out.getvalue(), err.getvalue()
+
+
+class ExamplesTest(unittest.TestCase):
+    def test_init_agrees_with_the_hand_written_example_configs(self):
+        """Every example with one server or SSH server role built from its
+        own Dockerfile: init guesses the same role, port, STARTTLS protocol
+        and Dockerfile as the example's pqassay.yml."""
+        compared = 0
+        for directory in sorted((ROOT / "examples").iterdir()):
+            config = directory / "pqassay.yml"
+            if not config.is_file():
+                continue
+            data = pqassay.parse_config_text(config.read_text(encoding="utf-8"))
+            roles = [r for r in ROLES if r in data]
+            if roles not in (["server"], ["ssh-server"]) or "image" in data[roles[0]]:
+                continue
+            section = data[roles[0]]
+            chosen, _ = init_config.choose(init_config.scan(directory))
+            got = [(c.role, c.port, c.starttls, c.dockerfile.as_posix()) for c in chosen
+                   if c.role == roles[0]]
+            expected = (roles[0], int(section["port"]), section.get("starttls"),
+                        section.get("dockerfile", "Dockerfile"))
+            with self.subTest(example=directory.name):
+                self.assertEqual(got, [expected])
+            compared += 1
+        self.assertGreater(compared, 100)
+
+
+class InitTest(unittest.TestCase):
+    def repo(self, files: dict[str, str]) -> Path:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        for name, text in files.items():
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text(text, encoding="utf-8")
+        return root
+
+    def test_writes_a_valid_config_and_explains_the_guesses(self):
+        root = self.repo({"Dockerfile": "FROM nginx:1.29\nEXPOSE 80 443\n"})
+        code, out, _ = run_init([str(root)])
+        self.assertEqual(code, 0)
+        text = (root / "pqassay.yml").read_text()
+        self.assertIn("port: 443  # guessed from EXPOSE", text)
+        self.assertIn("EXPOSE lists 80, 443; 443 was picked", out)
+        cfg = pqassay.load_config(root / "pqassay.yml")
+        self.assertEqual(cfg.server.port, 443)
+        self.assertEqual(list(root.glob(".pqassay-init-*")), [])  # validation file removed
+
+    def test_does_not_overwrite_without_force(self):
+        root = self.repo({"Dockerfile": "FROM nginx\nEXPOSE 8443\n", "pqassay.yml": "keep\n"})
+        code, _, err = run_init([str(root)])
+        self.assertEqual(code, 2)
+        self.assertIn("--force", err)
+        self.assertEqual((root / "pqassay.yml").read_text(), "keep\n")
+        self.assertEqual(run_init([str(root), "--force"])[0], 0)
+
+    def test_stdout(self):
+        root = self.repo({"Dockerfile": "FROM nginx\nEXPOSE 8443\n"})
+        code, out, _ = run_init([str(root), "--stdout"])
+        self.assertEqual(code, 0)
+        self.assertIn("server:\n  dockerfile: Dockerfile\n  port: 8443", out)
+        self.assertFalse((root / "pqassay.yml").exists())
+
+    def test_no_dockerfile(self):
+        code, _, err = run_init([str(self.repo({"README.md": "x"}))])
+        self.assertEqual(code, 1)
+        self.assertIn("--endpoint", err)
+
+    def test_no_expose_assumes_a_port_and_says_so(self):
+        root = self.repo({"Dockerfile": "FROM python:3.15-slim\nCMD [\"python\", \"s.py\"]\n"})
+        code, out, _ = run_init([str(root)])
+        self.assertEqual(code, 0)
+        self.assertIn("port: 8443  # guessed: no EXPOSE line", (root / "pqassay.yml").read_text())
+        self.assertIn("8443 is assumed", out)
+
+    def test_server_and_ssh_server_in_one_repository(self):
+        root = self.repo({"web/Dockerfile": "FROM nginx\nCOPY nginx.conf /etc/\nEXPOSE 8443\n",
+                          "web/nginx.conf": "",
+                          "ssh/Dockerfile": "FROM ubuntu:26.04\nRUN apt-get install openssh-server\n"
+                                            "EXPOSE 2222\n"})
+        code, _, _ = run_init([str(root)])
+        self.assertEqual(code, 0)
+        cfg = pqassay.load_config(root / "pqassay.yml")
+        self.assertEqual((cfg.server.port, cfg.ssh_server.port), (8443, 2222))
+        text = (root / "pqassay.yml").read_text()
+        self.assertIn("  dockerfile: web/Dockerfile\n  context: web\n", text)
+
+    def test_context_is_the_root_when_copy_sources_live_there(self):
+        root = self.repo({"docker/Dockerfile": "FROM nginx\nCOPY conf/nginx.conf /etc/\n"
+                                               "EXPOSE 8443\n",
+                          "conf/nginx.conf": ""})
+        [cand] = init_config.scan(root)
+        self.assertEqual((cand.dockerfile.as_posix(), cand.context.as_posix()),
+                         ("docker/Dockerfile", "."))
+
+    def test_dependency_directories_and_symlinks_are_skipped(self):
+        root = self.repo({"node_modules/x/Dockerfile": "FROM node\nEXPOSE 443\n",
+                          "app/Dockerfile": "FROM nginx\nEXPOSE 8443\n"})
+        (root / "link").symlink_to(root / "node_modules")
+        self.assertEqual([c.dockerfile.as_posix() for c in init_config.scan(root)],
+                         ["app/Dockerfile"])
+
+    def test_more_servers_are_listed_as_comments(self):
+        root = self.repo({"a/Dockerfile": "FROM nginx\nEXPOSE 443\n",
+                          "b/Dockerfile": "FROM caddy\nEXPOSE 8443\n"})
+        code, _, _ = run_init([str(root)])
+        self.assertEqual(code, 0)
+        text = (root / "pqassay.yml").read_text()
+        self.assertIn("dockerfile: a/Dockerfile", text)
+        self.assertIn("#   b/Dockerfile", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

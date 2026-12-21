@@ -35,7 +35,8 @@ The workflow then:
 - checks that every reference image of that commit is published on GHCR, so
   users pull them instead of building them;
 - creates the GitHub release with the changelog section as its notes
-  (0.x versions are marked as pre-releases, i.e. betas);
+  (a full release, not a pre-release, so that it becomes "Latest" and can
+  be listed on the Marketplace);
 - moves the major tag (`v0`) to the release, so `uses: ...@v0` gets it.
 
 If any step fails, nothing is released and the major tag is not moved. Fix
@@ -51,11 +52,20 @@ the problem, delete the tag (`git push origin :vX.Y.Z`) and tag again.
   new action inputs and configuration keys (`python3 tools/changelog.py
   preview` shows them as release notes).
 
-Still open, each Roei's decision:
+## After each release
 
-- [ ] Marketplace listing: check that the name `pqassay` is free there, on
-      PyPI and for the domains wanted; the action's description already fits
-      the Marketplace's 125 characters.
+GitHub does not list a new release on the Marketplace by itself, and the
+API cannot do it, so the owner does it by hand:
+
+1. Open the release on GitHub and choose **Edit**.
+2. Tick **Publish this Action to the GitHub Marketplace** and wait for
+   "Everything looks good!".
+3. Keep the categories **Security** (primary) and **Testing**.
+4. Choose **Update release** and confirm with two-factor authentication.
+
+The listing is https://github.com/marketplace/actions/pqassay. Its page is
+built from `action.yml` (name, description of at most 125 characters,
+branding) and the README.
 
 ## Repository settings (one time)
 

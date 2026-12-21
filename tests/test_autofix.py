@@ -552,6 +552,23 @@ class ProposeTest(InRepo):
         self.assertIn("got worse: `server.fallback`", report)
         self.assertIn("not verified as a fix; do not apply blindly", report)
 
+    def test_not_verified_when_the_change_stops_the_application(self):
+        def does_not_start(cfg, suffix):
+            raise pqassay.InfraError(
+                "the application container exited during start-up (exit code 1):\n"
+                "FATAL:  unrecognized configuration parameter \"ssl_groups\"\n"
+                "``` not a fence")
+        fixes = autofix.propose(self.cfg, self.result, does_not_start)
+        self.assertEqual(fixes["status"], "not-verified")
+        self.assertEqual(fixes["message"], "the changed application could not be checked: the "
+                         "application container exited during start-up (exit code 1)")
+        self.assertEqual(fixes["error_output"][0],
+                         'FATAL:  unrecognized configuration parameter "ssl_groups"')
+        report = "\n".join(autofix.render(fixes))
+        self.assertIn("(exit code 1).\n\nOutput with the change:\n\n````\nFATAL:", report)
+        self.assertNotIn("TLS library", report)
+        self.assertIn("not verified as a fix; do not apply blindly", report)
+
     def test_flat_list_is_the_second_attempt(self):
         seen = []
 
@@ -729,6 +746,18 @@ class ImageBumpTest(unittest.TestCase):
         # generic Debian one.
         [(_, template, new, _, _)] = image_bump.find_upgrades(["FROM redis:7.4-bookworm"])
         self.assertEqual((template, new), ("image-redis-8", "FROM redis:8-trixie"))
+
+    def test_ubuntu_resolute(self):
+        f = image_bump.ubuntu_resolute
+        self.assertEqual(f("ubuntu", "24.04"), "26.04")
+        self.assertEqual(f("ubuntu", "22.04"), "26.04")
+        self.assertEqual(f("ubuntu", "20.04"), "26.04")
+        self.assertEqual(f("ubuntu", "noble"), "resolute")
+        self.assertEqual(f("ubuntu", "jammy-20251013"), "resolute")
+        self.assertIsNone(f("ubuntu", "26.04"))
+        self.assertIsNone(f("ubuntu", "25.10"))  # not an LTS release
+        self.assertIsNone(f("ubuntu", "latest"))
+        self.assertIsNone(f("swift", "6.4.4-noble"))
 
     def test_image_digest_is_the_hash_of_the_manifest_bytes(self):
         raw = b'{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json"}'
