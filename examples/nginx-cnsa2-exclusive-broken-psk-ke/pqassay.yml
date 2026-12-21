@@ -1,0 +1,13 @@
+# pqassay configuration (format version 0).
+# Paths are relative to the directory of this file.
+# BROKEN: psk_ke resumption (see nginx.conf).
+# profile: cnsa2-exclusive checks a server that talks only to CNSA 2.0
+# clients: TLS 1.3, ML-KEM-1024, TLS_AES_256_GCM_SHA384 and ML-DSA-87. Every
+# other client must be refused, so the fallback checks and the peer matrix
+# are replaced by the server.exclusive-* checks.
+version: 0
+profile: cnsa2-exclusive
+server:
+  dockerfile: Dockerfile
+  context: .
+  port: 8443

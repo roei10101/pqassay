@@ -1,4 +1,4 @@
-"""Load balancer TLS policies in infrastructure code (AWS ELB).
+"""Load balancer TLS policies in infrastructure code (AWS ELB, Google Cloud).
 
 When TLS ends at a cloud load balancer, the load balancer decides whether a
 client gets post-quantum key exchange, not the application behind it. For
@@ -16,6 +16,17 @@ Sources (checked 2026-12-20):
 - aws-load-balancer-controller docs/guide/ingress/annotations.md and
   docs/guide/service/annotations.md (ssl-policy and ssl-negotiation-policy defaults)
 
+On Google Cloud, Application Load Balancers and proxy Network Load
+Balancers negotiate X25519MLKEM768 by default since October 2026. An SSL
+policy can turn it off until October 2027 with post_quantum_key_exchange
+= DEFERRED (Terraform google_compute_ssl_policy and
+google_compute_region_ssl_policy; DEFAULT and ENABLED keep it on).
+
+Sources (checked 2026-12-20):
+- https://docs.cloud.google.com/load-balancing/docs/post-quantum-tls
+- terraform-provider-google website/docs/r/compute_ssl_policy.html.markdown
+  (post_quantum_key_exchange)
+
 This module reads files only: nothing is deployed or contacted, so the
 check says what the code configures, not what a live load balancer does
 (use `--endpoint` for that).
@@ -32,6 +43,25 @@ RECOMMENDED_POLICY = "ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09"
 RECOMMENDED_FIPS_POLICY = "ELBSecurityPolicy-TLS13-1-2-Res-FIPS-PQ-2025-09"
 PQ_POLICY_RE = re.compile(r"^ELBSecurityPolicy-TLS13-[A-Za-z0-9-]+-PQ-\d{4}-\d{2}$")
 POLICY_RE = re.compile(r"^ELBSecurityPolicy-[A-Za-z0-9-]+$")
+
+# Google Cloud SSL policies: post_quantum_key_exchange values.
+GCP_PQ_ON = {"DEFAULT", "ENABLED"}   # DEFAULT: on since October 2026
+GCP_PQ_DEFERRED = "DEFERRED"         # off until October 2027
+GCP_DEFAULT = "DEFAULT"
+
+ADVICE = {
+    "aws": (f"Use a policy whose name ends in -PQ-<date>, for example {RECOMMENDED_POLICY} "
+            f"({RECOMMENDED_FIPS_POLICY} where FIPS is required), which AWS recommends for "
+            "new deployments. These policies offer X25519MLKEM768, SecP256r1MLKEM768 and "
+            "SecP384r1MLKEM1024 with TLS 1.3 and keep the classical groups. Every API, CLI, "
+            "CloudFormation, CDK, Terraform and Load Balancer Controller default is "
+            f"{DEFAULT_POLICY}, which has none; only the AWS console defaults to a "
+            "post-quantum policy."),
+    "gcp": ("Remove post_quantum_key_exchange = \"DEFERRED\" from the Google Cloud SSL "
+            "policy, or set it to \"ENABLED\": the load balancer then offers X25519MLKEM768 "
+            "to TLS 1.3 clients and keeps classical key exchange for the others. DEFERRED "
+            "keeps it off until October 2027."),
+}
 
 SKIP_DIRS = {".git", "node_modules", "vendor", ".terraform", "dist", "build", "target",
              ".venv", "venv", "__pycache__"}
@@ -53,13 +83,40 @@ class Listener:
     policy: str | None  # the policy name; None when it is not a literal
     explicit: bool      # False: no policy set, so the default applies
     raw: str = ""       # the value as written, when it is not a literal
+    provider: str = "aws"   # aws (ELB security policy) or gcp (SSL policy)
 
     @property
     def status(self) -> str:
         """pq, classical or unknown (a variable or expression)."""
+        if self.provider == "gcp":
+            value = (self.policy or "").upper()
+            if value in GCP_PQ_ON:
+                return "pq"
+            return "classical" if value == GCP_PQ_DEFERRED else "unknown"
         if self.policy is None or not POLICY_RE.match(self.policy):
             return "unknown"
         return "pq" if PQ_POLICY_RE.match(self.policy) else "classical"
+
+    def describe(self) -> str:
+        """What the setting means, for the report."""
+        status = self.status
+        if status == "unknown":
+            return (f"`{self.raw or self.policy}` is not a value pqassay can read "
+                    "(a variable or expression), not checked")
+        if self.provider == "gcp":
+            if not self.explicit:
+                return ("post_quantum_key_exchange not set: X25519MLKEM768 on by default "
+                        "since October 2026 (post-quantum)")
+            if status == "pq":
+                return f"post_quantum_key_exchange {self.policy} (post-quantum)"
+            return (f"post_quantum_key_exchange {self.policy}: no post-quantum key exchange "
+                    "until October 2027")
+        if status == "pq":
+            return f"{self.policy} (post-quantum)"
+        if self.explicit:
+            return f"{self.policy}, no post-quantum key exchange"
+        return (f"no policy set, so the default {self.policy} applies, "
+                "with no post-quantum key exchange")
 
 
 def safe(text: str, limit: int = 80) -> str:
@@ -110,8 +167,11 @@ def _literal(value: str) -> str | None:
 # Terraform
 # --------------------------------------------------------------------------
 
-TF_RESOURCE_RE = re.compile(r'^\s*resource\s+"(aws_lb_listener|aws_alb_listener)"\s+"([^"]+)"\s*\{')
-TF_ATTR_RE = re.compile(r"^\s*(protocol|ssl_policy)\s*=\s*(.+?)\s*(?:#.*|//.*)?$")
+TF_RESOURCE_RE = re.compile(r'^\s*resource\s+"(aws_lb_listener|aws_alb_listener|'
+                            r'google_compute_ssl_policy|google_compute_region_ssl_policy)"'
+                            r'\s+"([^"]+)"\s*\{')
+TF_ATTR_RE = re.compile(r"^\s*(protocol|ssl_policy|post_quantum_key_exchange)\s*=\s*(.+?)"
+                        r"\s*(?:#.*|//.*)?$")
 
 
 def _terraform(text: str, rel: str) -> list[Listener]:
@@ -134,6 +194,16 @@ def _terraform(text: str, rel: str) -> list[Listener]:
             if depth <= 0 and j > i:
                 break
         i = j + 1
+        if m.group(1).startswith("google_"):
+            kind = f"Terraform {m.group(1)}.{safe(m.group(2))}"
+            if "post_quantum_key_exchange" in attrs:
+                value = _literal(attrs["post_quantum_key_exchange"])
+                found.append(Listener(rel, start + 1, kind, value, True,
+                                      "" if value else safe(attrs["post_quantum_key_exchange"]),
+                                      "gcp"))
+            else:
+                found.append(Listener(rel, start + 1, kind, GCP_DEFAULT, False, "", "gcp"))
+            continue
         protocol = _literal(attrs.get("protocol", '""')) or ""
         if protocol.upper() not in ("HTTPS", "TLS") and "ssl_policy" not in attrs:
             continue
@@ -265,7 +335,8 @@ def _kubernetes(text: str, rel: str) -> list[Listener]:
 
 
 def scan(root: Path) -> list[Listener]:
-    """Every AWS ALB/NLB TLS listener configured under root."""
+    """Every AWS ALB/NLB TLS listener and Google Cloud SSL policy configured
+    under root."""
     found: list[Listener] = []
     for path in _files(root):
         try:
