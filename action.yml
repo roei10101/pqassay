@@ -97,6 +97,7 @@ inputs:
       failed and what pqassay does not cover. Comma-separated: cnsa2 (NSA
       CNSA 2.0), omb (OMB M-26-15), nist (FIPS 203, SP 800-227, NIST IR 8547),
       ietf (RFC 10024, RFC 10042), eu (EU PQC roadmap), uk (NCSC timelines),
+      vendors (ASD/CISA/NSA post-quantum questions to ask your vendors),
       or all. Empty (the default): no compliance report. Written as
       compliance.md, compliance.html, compliance.json and, where Chrome is
       installed (GitHub's Ubuntu runners), compliance.pdf.

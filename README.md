@@ -19,6 +19,8 @@ one, a fix that it has already tested land in the pull request.
 > Everything this page claims is backed by an example in [`examples/`](examples) that the
 > self-test runs on every change; anything not listed under
 > [What is tested](docs/checks.md#what-is-tested) has not been tested.
+> Items marked *(unreleased)* are on `main` and not yet in a tagged
+> release.
 
 **Contents:**
 [Why](#why) ·
@@ -66,6 +68,11 @@ A person or an AI coding agent can write the migration; the gate is the same
 ([how to gate agent pull requests](docs/ai-agents.md)).
 
 ## What a report looks like
+
+Full reports on real pull requests are in the public
+[demo repository](https://github.com/roei10101/pqassay-demo): three
+one-line migrations of an nginx server, one that passes, one that fails and
+one that passes with a warning.
 
 An excerpt of a real report, from the self-test run of the
 [`broken-no-fallback`](examples/broken-no-fallback) example on
@@ -146,16 +153,20 @@ pqassay does not need to know your language: anything that runs in a Linux
 container works. The [support matrix](docs/support-matrix.md) records, for
 Go, Python, Node.js, Deno, Bun, .NET, Java, Kotlin/Spring, Rust, PHP, Ruby,
 Elixir/Erlang, gRPC, Swift, C/C++, nginx, Apache, HAProxy, Envoy, Caddy,
-Traefik, OpenSSH and paramiko, from which version the hybrid is on by
-default and which setting usually removes it. Every row has a good and a
-broken example among the more than 180 in [`examples/`](examples)
-([list](docs/examples.md)).
+Traefik, PostgreSQL, MySQL, MariaDB, Redis, RabbitMQ, MongoDB, OpenLDAP,
+OpenSSH and paramiko, from which version the hybrid is on by default and
+which setting usually removes it. Rows link to their examples among the
+more than 180 in [`examples/`](examples) ([list](docs/examples.md)): a good
+and a broken one wherever a version with the hybrid exists, only broken ones
+where none does yet (the official MariaDB and MongoDB images), and none for
+the two rows read from source only (Zig, Node.js `ssh2`).
 
 ## Quick start
 
 1. Make sure your server builds with Docker and starts on its own
    ([quick start for nginx](docs/quickstart.md)).
-2. Add `pqassay.yml`:
+2. Add `pqassay.yml` (or let `checks/pqassay.py init` *(unreleased)* write
+   one from your Dockerfiles):
 
    ```yaml
    version: 0
@@ -205,6 +216,11 @@ broken example among the more than 180 in [`examples/`](examples)
              source: .pqassay-pr
    ```
 
+   On a public repository, GitHub blocks `pull_request_target` by default
+   since 2 December 2026: allow it for this workflow first
+   ([how](docs/usage.md#public-repositories-allow-pull_request_target-first)),
+   or the run ends with `startup_failure` and no comment.
+
    Every pull request then gets one comment with the result, updated on each
    push. A run takes 2 to 6 minutes, most of it building your image. To
    block merging on a failure, make the `pqassay` job a required status
@@ -221,6 +237,7 @@ broken example among the more than 180 in [`examples/`](examples)
 | **CBOM** | A CycloneDX 1.7 cryptography bill of materials of what was actually negotiated | always written | [usage](docs/usage.md#cbom) |
 | **Evidence pack** | Commit, run, peers, every check and the observed cryptographic inventory, with `SHA256SUMS`; optionally signed with a GitHub artifact attestation and verifiable offline | `evidence: "true"`, `sign: "true"` | [usage](docs/usage.md#evidence-pack), [signed evidence](docs/signed-evidence.md) |
 | **Compliance report** | The checks mapped to 36 cited requirements of NSA CNSA 2.0, OMB M-26-15, NIST (FIPS 203, SP 800-227, IR 8547), RFC 10024 and RFC 10042, the EU roadmap and the UK NCSC timelines, including what the run does not prove; Markdown, HTML and PDF ([sample](docs/sample-compliance/compliance.md)) | `compliance: all` | [compliance](docs/compliance.md) |
+| **Organisation report** *(unreleased)* | The newest result of every repository in one table: pass, fail, stale, the key exchange negotiated, the most failed checks, and altered packs | `checks/org_report.py packs/` | [organisation report](docs/org-report.md) |
 | **Monitoring** | The TLS server checks against a live endpoint on a schedule, with one issue kept open while it fails | `endpoint: example.com` | [monitoring](docs/monitoring.md) |
 | **AI coding agents** | An MCP server, so the agent runs the checks before it opens the pull request | `.mcp.json` | [MCP](docs/mcp.md), [agents](docs/ai-agents.md) |
 
@@ -268,7 +285,7 @@ use the YAML language server.
 | `evidence` | `false` | Upload the evidence pack as a workflow artifact. |
 | `evidence-artifact-name` | `pqassay-evidence` | Name of the evidence artifact. |
 | `evidence-retention-days` | `90` | Days to keep the evidence artifact. |
-| `compliance` | | Add a compliance report: `cnsa2`, `omb`, `nist`, `ietf`, `eu`, `uk` (comma-separated) or `all`. |
+| `compliance` | | Add a compliance report: `cnsa2`, `omb`, `nist`, `ietf`, `eu`, `uk`, `vendors` *(unreleased)* (comma-separated) or `all`. |
 | `compliance-pdf` | `true` | `false` skips the PDF copy of the compliance report. |
 | `sign` | `false` | Sign the evidence pack with a GitHub artifact attestation. |
 | `code-scanning` | `false` | Upload failed and warned checks to GitHub code scanning. |
@@ -364,6 +381,8 @@ than blaming your code.
   endpoint
 - [docs/compliance.md](docs/compliance.md): the compliance report for
   auditors
+- [docs/org-report.md](docs/org-report.md): the newest result of many
+  repositories in one report
 - [docs/signed-evidence.md](docs/signed-evidence.md): signing the evidence
   pack and verifying it offline, with the trust model
 - [docs/ai-agents.md](docs/ai-agents.md) and [docs/mcp.md](docs/mcp.md):

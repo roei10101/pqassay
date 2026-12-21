@@ -1,0 +1,9 @@
+# The pqassay image (Dockerfile) needs only checks/, reference/,
+# compliance/, schema/ and kat/.
+*
+!checks/
+!reference/
+!compliance/
+!schema/
+!kat/
+**/__pycache__
