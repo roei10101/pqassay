@@ -165,6 +165,8 @@ Client role:
 | `client-mldsa-broken-sigalgs` | `X25519MLKEM768:X25519:P-256`, signature schemes limited to ECDSA and RSA-PSS (`SSL_CTX_set1_sigalgs_list`), `require-signature: mldsa65` | only the signature policy check fails |
 | `client-mtls-good` | `X25519MLKEM768:X25519:P-256`, loads `$PQASSAY_CLIENT_CERT_FILE` (`client-certificate: required`) | all pass, including both client certificate checks |
 | `client-good-migration/pqassay.mtls.yml` | the same client as `client-good-migration`, which ignores the client certificate | fails: no client certificate, so every OpenSSL handshake fails |
+| `client-cnsa2-exclusive-good` | C client on OpenSSL 3.5: TLS 1.3 only, `MLKEM1024`, `TLS_AES_256_GCM_SHA384` and `mldsa87` only, `profile: cnsa2-exclusive` | all pass: it connects to a CNSA 2.0-only server and offers nothing else |
+| `client-cnsa2-exclusive-broken-sigalgs` | same, but OpenSSL's default signature algorithms | only the signature check fails: it also offers ML-DSA-65, ML-DSA-44 and classical signatures |
 | `client-mtls-weak-no-mldsa` | as `client-mtls-good`, signature schemes limited to ECDSA and RSA-PSS | passes with a warning: cannot authenticate with an ML-DSA certificate (fails with `pqassay.strict.yml`) |
 | `quic-go-client-good` | HTTP/3 client on quic-go 0.66 (Go 1.27.5), default `tls.Config` (`quic: true`) | all pass |
 | `quic-go-client-broken-curve-preferences` | the same client with `CurvePreferences: X25519, P-256` | QUIC interop and QUIC downgrade fail |
