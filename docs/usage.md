@@ -53,10 +53,12 @@ upstream:                  # optional; the application behind a reverse proxy
   port: 9443
   # host: app              # name the proxy uses to reach it (default: app)
   # path: /                # HTTP path requested through the proxy
+load-balancers:            # optional; AWS load balancer TLS policies in infrastructure code
+  path: infra              # directory to read (default: the directory of pqassay.yml)
 ```
 
-At least one of `server`, `client`, `ssh-server`, `ssh-client` and `kat` is
-required. `dockerfile` and `context` default to `Dockerfile` and the directory
+At least one of `server`, `client`, `ssh-server`, `ssh-client`, `kat` and
+`load-balancers` is required. `dockerfile` and `context` default to `Dockerfile` and the directory
 of `pqassay.yml`; paths are relative to that directory and must stay inside
 the repository.
 `startup-timeout` (server roles only, 1 to 600 seconds, default 30) is how
@@ -79,6 +81,11 @@ probes speak TLS (and, for mutual TLS, HTTP) from the first byte or over QUIC.
 `max-handshake-bytes` and `max-handshake-ms` (TLS server role only) set a
 performance budget and turn on the check `server.performance`; see
 [Performance budget](checks.md#performance-budget-optional).
+`load-balancers` *(unreleased)* reads the AWS load balancer listeners
+declared in Terraform, CloudFormation and Kubernetes manifests under `path`
+and checks that each one uses a post-quantum TLS policy; it builds and runs
+nothing, so it can be the only section. See
+[Load balancers in infrastructure code](checks.md#load-balancers-in-infrastructure-code-optional).
 Instead of `dockerfile` and `context`, any role can name a prebuilt image
 with `image:`; see [Testing a prebuilt image](#testing-a-prebuilt-image).
 Unknown or repeated keys are errors, with a suggestion for likely typos, so a

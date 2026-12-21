@@ -42,6 +42,7 @@ FULL_MATRIX = [
     {"group": "ssh-server", "shard": "1/1", "only": ""},
     {"group": "ssh-client", "shard": "1/1", "only": ""},
     {"group": "kat", "shard": "1/1", "only": ""},
+    {"group": "load-balancers", "shard": "1/1", "only": ""},
 ]
 DOCS_RE = re.compile(r"^(docs/.+|changelog\.d/.+\.md|[^/]+\.md|LICENSE)$")
 EXAMPLE_RE = re.compile(r"^examples/([^/]+)/.+$")

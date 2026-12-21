@@ -205,5 +205,10 @@
   "mongodb-broken-official": {"exit": 1, "checks": {"server.interop": "fail", "server.fallback": "pass", "server.downgrade": "fail", "server.keyshare-preference": "warn", "server.peer.go-default": "fail", "server.peer.go-classical": "pass", "server.peer.go-nist-only": "pass", "server.peer.go-split-clienthello": "fail", "server.peer.rustls-default": "fail", "server.peer.rustls-classical": "pass", "server.peer.java27-default": "fail", "server.peer.java21-default": "pass", "server.peer.boringssl-default": "fail", "server.peer.boringssl-classical": "pass", "server.peer.openssl41-default": "fail"}},
   "ldap-good": {"exit": 0, "checks": {"server.interop": "pass", "server.fallback": "pass", "server.downgrade": "pass", "server.keyshare-preference": "pass", "server.session-keys": "pass"}},
   "ldap-broken-ecname": {"exit": 1, "checks": {"server.interop": "fail", "server.fallback": "pass", "server.downgrade": "fail", "server.keyshare-preference": "warn"}},
-  "ldap-broken-noble": {"exit": 1, "checks": {"server.interop": "fail", "server.fallback": "pass", "server.downgrade": "fail", "server.keyshare-preference": "warn"}}
+  "ldap-broken-noble": {"exit": 1, "checks": {"server.interop": "fail", "server.fallback": "pass", "server.downgrade": "fail", "server.keyshare-preference": "warn"}},
+  "lb-aws-good": {"exit": 0, "checks": {"load-balancer.tls-policy": "pass"}},
+  "lb-aws-broken-default": {"exit": 1, "checks": {"load-balancer.tls-policy": "fail"}},
+  "lb-aws-broken-cloudformation": {"exit": 1, "checks": {"load-balancer.tls-policy": "fail"}},
+  "lb-aws-broken-ingress": {"exit": 1, "checks": {"load-balancer.tls-policy": "fail"}},
+  "lb-aws-warn-variable": {"exit": 0, "checks": {"load-balancer.tls-policy": "warn"}}
 }
