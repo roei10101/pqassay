@@ -49,6 +49,10 @@ nginx (Ubuntu 26.04 package, system OpenSSL 3.5), configured with
 | `nginx-cnsa2-good` | `"MLKEM1024:X25519MLKEM768 / X25519:P-256"`, `TLS_AES_256_GCM_SHA384` first with `ssl_prefer_server_ciphers on`, an ML-DSA-87 certificate next to the P-256 one, `profile: cnsa2` | all pass, including the policy group check for `MLKEM1024`, the cipher suite check and the policy signature check for `mldsa87` |
 | `nginx-cnsa2-broken-cipher-order` | same, but nginx follows the client's order of cipher suites | only the cipher suite check fails: a client that prefers `TLS_AES_128_GCM_SHA256` gets it |
 | `nginx-cnsa2-broken-mldsa65` | same as the good one, but the ML-DSA certificate is ML-DSA-65 | only the policy signature check fails: a client that offers ML-DSA-87 gets a P-256 signature |
+| `nginx-cnsa2-exclusive-good` | TLS 1.3 only, `ssl_ecdh_curve MLKEM1024;`, only `TLS_AES_256_GCM_SHA384`, only an ML-DSA-87 certificate, `profile: cnsa2-exclusive` | all pass: the CNSA 2.0 client connects and every other client is refused |
+| `nginx-cnsa2-exclusive-broken-tls12` | same, but it keeps CNSA 1.0 for old clients: TLS 1.2, ECDH P-384 and a P-384 certificate | the key exchange, signature and TLS 1.2 refusal checks fail |
+| `nginx-cnsa2-exclusive-broken-psk-ke` | as `nginx-cnsa2-exclusive-good`, plus `ssl_conf_command Options AllowNoDHEKEX,PreferNoDHEKEX` | only the resumption check fails: a client that allows `psk_ke` resumes without a key exchange |
+| `nginx-cnsa2-good/pqassay.exclusive.yml` | the CNSA 2.0 transition server checked with `profile: cnsa2-exclusive` | the key exchange, cipher suite and signature refusal checks fail; TLS 1.2 is refused |
 | `nginx-good-migration/pqassay.cnsa2.yml` | `"X25519MLKEM768 / X25519:P-256"`, `profile: cnsa2` | the policy group check fails (no ML-KEM-1024), and so do the cipher suite and policy signature checks |
 | `nginx-cert-chain-good` | `"X25519MLKEM768 / X25519:P-256"`, P-256 leaf from a P-384 issuing CA | all pass, including the certificate chain check |
 | `nginx-cert-chain-weak-p256-ca` | same, but the issuing CA has a P-256 key | passes with a certificate chain warning (Chrome distrusts P-256 CA keys from 2027-03-15); `pqassay.strict.yml` fails |
@@ -163,6 +167,8 @@ Client role:
 | `client-mldsa-broken-sigalgs` | `X25519MLKEM768:X25519:P-256`, signature schemes limited to ECDSA and RSA-PSS (`SSL_CTX_set1_sigalgs_list`), `require-signature: mldsa65` | only the signature policy check fails |
 | `client-mtls-good` | `X25519MLKEM768:X25519:P-256`, loads `$PQASSAY_CLIENT_CERT_FILE` (`client-certificate: required`) | all pass, including both client certificate checks |
 | `client-good-migration/pqassay.mtls.yml` | the same client as `client-good-migration`, which ignores the client certificate | fails: no client certificate, so every OpenSSL handshake fails |
+| `client-cnsa2-exclusive-good` | C client on OpenSSL 3.5: TLS 1.3 only, `MLKEM1024`, `TLS_AES_256_GCM_SHA384` and `mldsa87` only, `profile: cnsa2-exclusive` | all pass: it connects to a CNSA 2.0-only server and offers nothing else |
+| `client-cnsa2-exclusive-broken-sigalgs` | same, but OpenSSL's default signature algorithms | only the signature check fails: it also offers ML-DSA-65, ML-DSA-44 and classical signatures |
 | `client-mtls-weak-no-mldsa` | as `client-mtls-good`, signature schemes limited to ECDSA and RSA-PSS | passes with a warning: cannot authenticate with an ML-DSA certificate (fails with `pqassay.strict.yml`) |
 | `quic-go-client-good` | HTTP/3 client on quic-go 0.66 (Go 1.27.5), default `tls.Config` (`quic: true`) | all pass |
 | `quic-go-client-broken-curve-preferences` | the same client with `CurvePreferences: X25519, P-256` | QUIC interop and QUIC downgrade fail |
@@ -302,6 +308,8 @@ AWS and Google Cloud load balancer TLS policies in infrastructure code
 | `lb-aws-warn-variable` | Terraform `ssl_policy = var.ssl_policy`: the value is not known from the code | warns |
 | `lb-gcp-good` | Google Cloud SSL policy with `post_quantum_key_exchange = "ENABLED"` on an HTTPS target proxy | pass |
 | `lb-gcp-broken-deferred` | regional Google Cloud SSL policy with `post_quantum_key_exchange = "DEFERRED"`: no hybrid until October 2027 | fails |
+| `lb-azure-good` | Azure Front Door custom domain (Bicep) with the `Standard` TLS key exchange policy (`X25519MLKEM768`, `SecP256r1MLKEM768`) | pass |
+| `lb-azure-broken-custom-groups` | Azure Front Door custom domain (ARM template) with a `Custom` policy listing only `X25519` and `prime256v1` | fails |
 
 Known-answer test harnesses (Go standard library, with one deliberate bug
 each):
