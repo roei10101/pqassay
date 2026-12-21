@@ -440,7 +440,7 @@ class Config:
     profile: str | None = None
     # The application behind the server role when that is a reverse proxy.
     upstream: UpstreamConfig | None = None
-    # Directory with infrastructure code whose AWS load balancer TLS
+    # Directory with infrastructure code whose AWS and Google Cloud load balancer TLS
     # policies are checked (pqassay.yml "load-balancers", iac_lb.py).
     load_balancers: Path | None = None
 
@@ -4767,68 +4767,54 @@ def explain_old_openssl(cfg: Config, app_images: dict[str, str],
 
 
 def check_load_balancers(root: Path, source_root: Path, strict: bool) -> CheckResult:
-    """load-balancer.tls-policy: the AWS ALB/NLB listeners configured under
-    root (iac_lb.py) must use a security policy with post-quantum key
-    exchange. Read from the files only: nothing is deployed or contacted."""
+    """load-balancer.tls-policy: the AWS ALB/NLB listeners and Google Cloud
+    SSL policies configured under root (iac_lb.py) must allow post-quantum
+    key exchange. Read from the files only: nothing is deployed or
+    contacted."""
     import iac_lb  # imported here, like the other optional check modules
     listeners = iac_lb.scan(root)
     try:
         where = root.relative_to(source_root).as_posix() or "."
     except ValueError:
         where = str(root)
-    title = "Load balancers: AWS TLS security policy (from infrastructure code)"
+    title = "Load balancers: TLS policy (from infrastructure code)"
     probe = {"peer": "none (read from infrastructure code)", "role": "load-balancer",
-             "handshake_ok": False, "listeners": [{"path": (Path(where) / l.path).as_posix(), "line": l.line,
-                            "kind": l.kind, "policy": l.policy, "explicit": l.explicit,
-                            "status": l.status} for l in listeners]}
+             "handshake_ok": False,
+             "listeners": [{"path": (Path(where) / l.path).as_posix(), "line": l.line,
+                            "kind": l.kind, "provider": l.provider, "policy": l.policy,
+                            "explicit": l.explicit, "status": l.status} for l in listeners]}
     if not listeners:
         return CheckResult("load-balancer.tls-policy", title, "fail" if strict else "warn",
-                           f"No AWS load balancer TLS listener found under {where}.",
+                           f"No load balancer TLS setting found under {where}.",
                            "pqassay.yml has a 'load-balancers:' section, but no Terraform "
-                           "aws_lb_listener, CloudFormation AWS::ElasticLoadBalancingV2::"
-                           "Listener or AWS Load Balancer Controller annotation with TLS was "
-                           f"found under {where}. Check the 'path' setting.", probe)
-    lines = []
-    for l in listeners:
-        place = f"{(Path(where) / l.path).as_posix()}:{l.line} {l.kind}"
-        if l.status == "pq":
-            lines.append(f"- {place}: {l.policy} (post-quantum)")
-        elif l.status == "unknown":
-            lines.append(f"- {place}: policy `{l.raw or l.policy}` is not a security policy "
-                         "name pqassay can read (a variable or expression), not checked")
-        elif l.explicit:
-            lines.append(f"- {place}: {l.policy}, no post-quantum key exchange")
-        else:
-            lines.append(f"- {place}: no policy set, so the default {l.policy} applies, "
-                         "with no post-quantum key exchange")
+                           "aws_lb_listener or google_compute_ssl_policy, CloudFormation "
+                           "AWS::ElasticLoadBalancingV2::Listener or AWS Load Balancer "
+                           f"Controller annotation with TLS was found under {where}. Check "
+                           "the 'path' setting.", probe)
+    lines = [f"- {(Path(where) / l.path).as_posix()}:{l.line} {l.kind}: {l.describe()}"
+             for l in listeners]
     classical = [l for l in listeners if l.status == "classical"]
     unknown = [l for l in listeners if l.status == "unknown"]
-    advice = (f"Use a policy whose name ends in -PQ-<date>, for example "
-              f"{iac_lb.RECOMMENDED_POLICY} ({iac_lb.RECOMMENDED_FIPS_POLICY} where FIPS is "
-              "required), which AWS recommends for new deployments. These policies offer "
-              "X25519MLKEM768, SecP256r1MLKEM768 and SecP384r1MLKEM1024 with TLS 1.3 and "
-              "keep the classical groups. Every API, CLI, CloudFormation, CDK, Terraform and "
-              f"Load Balancer Controller default is {iac_lb.DEFAULT_POLICY}, which has none; "
-              "only the AWS console defaults to a post-quantum policy.")
+    advice = "\n".join(iac_lb.ADVICE[p] for p in sorted({l.provider for l in classical + unknown}))
     if classical:
         status = "fail"
-        summary = (f"{len(classical)} of {len(listeners)} AWS load balancer TLS listener(s) "
-                   "use a security policy without post-quantum key exchange.")
+        summary = (f"{len(classical)} of {len(listeners)} load balancer TLS setting(s) "
+                   "have no post-quantum key exchange.")
         details = ("Clients connect to the load balancer, so its policy decides the key "
                    "exchange whatever the application behind it supports.\n"
                    + "\n".join(lines) + "\n" + advice)
     elif unknown:
         status = "fail" if strict else "warn"
-        summary = (f"{len(unknown)} of {len(listeners)} AWS load balancer TLS listener(s) "
-                   "take their security policy from a variable or expression that pqassay "
-                   "cannot read.")
-        details = "\n".join(lines) + "\nMake sure the value is a -PQ- policy. " + advice
+        summary = (f"{len(unknown)} of {len(listeners)} load balancer TLS setting(s) "
+                   "come from a variable or expression that pqassay cannot read.")
+        details = ("\n".join(lines) + "\nMake sure the value allows post-quantum key "
+                   "exchange.\n" + advice)
     else:
         status = "pass"
-        summary = (f"All {len(listeners)} AWS load balancer TLS listener(s) use a security "
-                   "policy with post-quantum key exchange.")
+        summary = (f"All {len(listeners)} load balancer TLS setting(s) allow post-quantum "
+                   "key exchange.")
         details = "\n".join(lines) + ("\nRead from the infrastructure code: a deployed load "
-                                     "balancer can differ; check it with --endpoint.")
+                                      "balancer can differ; check it with --endpoint.")
     return CheckResult("load-balancer.tls-policy", title, status, summary, details, probe)
 
 
@@ -4953,7 +4939,7 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                      + " and ".join(ssh_roles))
     if cfg.load_balancers is not None:
         checks.append(check_load_balancers(cfg.load_balancers, cfg.source_root, cfg.strict))
-        scope.append("AWS load balancer TLS policies in infrastructure code (not deployed)")
+        scope.append("AWS and Google Cloud load balancer TLS policies in infrastructure code (not deployed)")
     if cfg.kat is not None:
         import kat  # imported here: it imports this module
         kat_checks = kat.run_kat(app_images["kat"])

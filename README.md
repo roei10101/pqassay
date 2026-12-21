@@ -144,7 +144,7 @@ flowchart LR
 | TLS 1.3 client | interoperability, classic fallback, prefers the hybrid, rejects invalid hybrid key shares, no classical retry after a failed handshake, optional policy group, optional HTTP/3 (QUIC) or gRPC client; exit code must match what the server saw | the same, as servers; quic-go and grpc-go servers for QUIC and gRPC |
 | SSH server | `mlkem768x25519-sha256` interoperability, classic fallback, no downgrade, OpenSSH 9.x clients | OpenSSH 10.2, 9.6, 8.9, Go `x/crypto/ssh`, Dropbear 2025/2020, PuTTY 0.83, libssh 0.12/0.11 |
 | SSH client | interoperability, classic fallback, prefers post-quantum | OpenSSH 10.2 and 8.9, Go, Dropbear, libssh |
-| AWS load balancer in front *(unreleased)* | every HTTPS/TLS listener in Terraform, CloudFormation and AWS Load Balancer Controller manifests uses a post-quantum security policy (a missing policy means the classical default) | none: reads code |
+| Cloud load balancer in front *(unreleased)* | AWS: every HTTPS/TLS listener in Terraform, CloudFormation and AWS Load Balancer Controller manifests uses a post-quantum security policy (a missing policy means the classical default); Google Cloud: no SSL policy defers post-quantum key exchange | none: reads code |
 | Known-answer tests (optional) | ML-KEM-512/768/1024 and X25519 against Wycheproof vectors, and the TLS and SSH hybrid combiners, through a small JSON harness | none |
 
 Details, peer versions and the exact pass rules: [docs/checks.md](docs/checks.md).

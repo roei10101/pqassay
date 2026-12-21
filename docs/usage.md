@@ -6,7 +6,9 @@ nginx server in five minutes.
 Add `pqassay.yml` to your repository. `pqassay init` *(unreleased)*
 writes a first one from your Dockerfiles: it picks the server's
 Dockerfile and its TLS (or SSH) port from `EXPOSE`, notices PostgreSQL,
-MySQL and LDAP servers that upgrade to TLS inside their protocol, and
+MySQL and LDAP servers that upgrade to TLS inside their protocol, adds a
+`load-balancers:` section for the directory that holds AWS or Google Cloud
+load balancer TLS settings (Terraform, CloudFormation, Kubernetes), and
 marks every guess with a comment. It builds and runs nothing, and does not overwrite an existing
 file without `--force` (`--stdout` prints the file instead):
 
@@ -54,7 +56,7 @@ upstream:                  # optional; the application behind a reverse proxy
   port: 9443
   # host: app              # name the proxy uses to reach it (default: app)
   # path: /                # HTTP path requested through the proxy
-load-balancers:            # optional; AWS load balancer TLS policies in infrastructure code
+load-balancers:            # optional; cloud load balancer TLS policies in infrastructure code
   path: infra              # directory to read (default: the directory of pqassay.yml)
 ```
 
@@ -83,8 +85,9 @@ probes speak TLS (and, for mutual TLS, HTTP) from the first byte or over QUIC.
 performance budget and turn on the check `server.performance`; see
 [Performance budget](checks.md#performance-budget-optional).
 `load-balancers` *(unreleased)* reads the AWS load balancer listeners
-declared in Terraform, CloudFormation and Kubernetes manifests under `path`
-and checks that each one uses a post-quantum TLS policy; it builds and runs
+declared in Terraform, CloudFormation and Kubernetes manifests, and the
+Google Cloud SSL policies declared in Terraform, under `path`, and checks
+that each one allows post-quantum key exchange; it builds and runs
 nothing, so it can be the only section. See
 [Load balancers in infrastructure code](checks.md#load-balancers-in-infrastructure-code-optional).
 Instead of `dockerfile` and `context`, any role can name a prebuilt image
@@ -283,7 +286,7 @@ on the command line). It knows these key exchange settings:
 - Java: `jdk.tls.namedGroups`
 - OpenLDAP: `TLSECName`, `olcTLSECName`
 - Erlang/Elixir: `supported_groups`
-- PostgreSQL 18+: `ssl_groups`
+- PostgreSQL 18+: `ssl_groups`, added after `ssl = on` when it is missing (the default leaves the hybrid out)
 - Redis and Valkey: `tls-protocols` without TLSv1.3
 - C: OpenSSL group lists (`#define ...GROUPS`, `SSL_CTX_set1_groups_list`), a
   TLS 1.2 maximum (`SSL_CTX_set_max_proto_version`)

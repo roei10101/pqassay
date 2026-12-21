@@ -586,6 +586,14 @@ and [Network](https://docs.aws.amazon.com/elasticloadbalancing/latest/network/de
 Load Balancers, the Terraform AWS provider's `aws_lb_listener` page and the
 AWS Load Balancer Controller's annotation guides (checked 2026-12-20).
 
+On Google Cloud, Application Load Balancers and proxy Network Load Balancers
+negotiate `X25519MLKEM768` by default since October 2026. An SSL policy can
+turn that off until October 2027 with `post_quantum_key_exchange =
+"DEFERRED"`; `DEFAULT` (or no value) and `ENABLED` keep it on. Sources:
+Google Cloud's [post-quantum TLS](https://docs.cloud.google.com/load-balancing/docs/post-quantum-tls)
+page and the Terraform Google provider's `google_compute_ssl_policy` page
+(checked 2026-12-20).
+
 ```yaml
 load-balancers:
   path: infra            # default: the directory of pqassay.yml
@@ -601,24 +609,31 @@ TLS listeners in:
 - Kubernetes manifests for the AWS Load Balancer Controller: an Ingress with
   `alb.ingress.kubernetes.io/certificate-arn` or `ssl-policy`, and a Service
   with `service.beta.kubernetes.io/aws-load-balancer-ssl-cert` or
-  `aws-load-balancer-ssl-negotiation-policy`.
+  `aws-load-balancer-ssl-negotiation-policy`;
+- Terraform for Google Cloud: `google_compute_ssl_policy` and
+  `google_compute_region_ssl_policy` resources (`post_quantum_key_exchange`).
 
-- **Pass**: every listener names a `-PQ-` policy.
-- **Fail**: a listener names a classical policy, or names none and so gets
-  `ELBSecurityPolicy-2016-08`. The report and code scanning point at the
-  file and line, and name the policy to use.
+- **Pass**: every AWS listener names a `-PQ-` policy and no Google Cloud SSL
+  policy defers post-quantum key exchange.
+- **Fail**: an AWS listener names a classical policy, or names none and so
+  gets `ELBSecurityPolicy-2016-08`; or a Google Cloud SSL policy sets
+  `DEFERRED`. The report and code scanning point at the file and line, and
+  say what to set.
 - **Warning** (failure with `strict: true`): a policy is not a literal (a
   Terraform variable, a CloudFormation `Ref`), so its value is unknown here;
   or no listener was found under `path`.
 
 The check reads code; it deploys and contacts nothing. It says what the code
 configures, not what is running: to test a deployed load balancer, use
-[`endpoint:`](usage.md) against its address. Only AWS Application and Network
-Load Balancers are covered: not Classic Load Balancers, CDK or Pulumi
-programs (check their synthesized CloudFormation instead), Terraform modules
-fetched from elsewhere, Google Cloud or Azure. `load-balancers:` can be the
-only section of `pqassay.yml`; then nothing is built and Docker is not needed.
-Examples: the `lb-aws-*` examples.
+[`endpoint:`](usage.md) against its address. Covered: AWS Application and
+Network Load Balancers, and Google Cloud SSL policies in Terraform. Not
+covered: AWS Classic Load Balancers, CDK or Pulumi programs (check their
+synthesized CloudFormation instead), Terraform modules fetched from
+elsewhere, Google Cloud policies created outside Terraform, and Azure (Azure
+Front Door's default key exchange policy already includes the hybrids, and
+its key exchange policy has no Terraform setting yet). `load-balancers:` can
+be the only section of `pqassay.yml`; then nothing is built and Docker is not
+needed. Examples: the `lb-aws-*` and `lb-gcp-*` examples.
 
 ### STARTTLS servers (optional)
 
@@ -634,7 +649,7 @@ server:
 
 | Protocol | Upgrade | Tested with |
 | --- | --- | --- |
-| `postgres` | `SSLRequest` | PostgreSQL 18 and 17 on OpenSSL 3.5: examples `postgres-good`, `postgres-broken-groups`, `postgres-broken-17` |
+| `postgres` | `SSLRequest` | PostgreSQL 18 and 17 on OpenSSL 3.5: examples `postgres-good`, `postgres-broken-groups`, `postgres-broken-default-groups`, `postgres-broken-17` |
 | `mysql` | the SSL flag in the client's handshake response | MySQL 26.10 and 9.7 on OpenSSL 3.5, MariaDB 11.8 on OpenSSL 3.0: examples `mysql-good`, `mysql-broken-97`, `mariadb-broken-official` |
 | `ldap` | the StartTLS extended operation (RFC 4511) | OpenLDAP 2.6 on OpenSSL 3.5 and 3.0: examples `ldap-good`, `ldap-broken-ecname`, `ldap-broken-noble` |
 
@@ -671,7 +686,9 @@ any host (`'%'`). OpenLDAP answers StartTLS with result code 2 when it has
 no certificate and key.
 
 PostgreSQL 18 takes a group list in `ssl_groups`, with OpenSSL's tuple
-syntax: `ssl_groups = 'X25519MLKEM768 / X25519:P-256'`. Before 18, the
+syntax: `ssl_groups = 'X25519MLKEM768 / X25519:P-256'`. It must be set:
+its default, `X25519:prime256v1`, replaces OpenSSL's defaults and leaves
+the hybrid out (example `postgres-broken-default-groups`). Before 18, the
 setting was `ssl_ecdh_curve` and took a single curve, so a PostgreSQL 17
 server cannot offer the hybrid group even on OpenSSL 3.5 (it refuses to
 start with `ssl_ecdh_curve = X25519MLKEM768`: "ECDH: unrecognized curve
@@ -953,8 +970,9 @@ Tests of pqassay itself:
   certificates (mutual TLS) are checked in both roles with
   `client-certificate: required`.
 - Load balancer policies are read from infrastructure code for AWS
-  Application and Network Load Balancers only (Terraform, CloudFormation,
-  AWS Load Balancer Controller annotations), not from deployed resources.
+  Application and Network Load Balancers (Terraform, CloudFormation, AWS
+  Load Balancer Controller annotations) and Google Cloud SSL policies
+  (Terraform) only, not from deployed resources.
 - Not covered yet: liboqs as a peer, and ACVP vectors. Known-answer tests
   cover ML-KEM-512, ML-KEM-768, ML-KEM-1024 and X25519, and only for
   repositories that provide a `kat:` harness.
