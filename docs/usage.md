@@ -6,7 +6,9 @@ nginx server in five minutes.
 Add `pqassay.yml` to your repository. `pqassay init` *(unreleased)*
 writes a first one from your Dockerfiles: it picks the server's
 Dockerfile and its TLS (or SSH) port from `EXPOSE`, notices PostgreSQL,
-MySQL and LDAP servers that upgrade to TLS inside their protocol, and
+MySQL and LDAP servers that upgrade to TLS inside their protocol, adds a
+`load-balancers:` section for the directory that holds AWS or Google Cloud
+load balancer TLS settings (Terraform, CloudFormation, Kubernetes), and
 marks every guess with a comment. It builds and runs nothing, and does not overwrite an existing
 file without `--force` (`--stdout` prints the file instead):
 
@@ -19,7 +21,8 @@ The full set of settings:
 ```yaml
 version: 0
 strict: false              # optional; true turns warnings into failures
-# profile: cnsa2           # optional; requires ML-KEM-1024 and ML-DSA-87 (docs/checks.md)
+# profile: cnsa2           # optional; requires ML-KEM-1024 and ML-DSA-87 (docs/checks.md);
+#                          # cnsa2-exclusive: the server must refuse non-CNSA 2.0 clients
 server:
   dockerfile: Dockerfile   # builds an image that starts your TLS server
   context: .
@@ -283,7 +286,7 @@ on the command line). It knows these key exchange settings:
 - Java: `jdk.tls.namedGroups`
 - OpenLDAP: `TLSECName`, `olcTLSECName`
 - Erlang/Elixir: `supported_groups`
-- PostgreSQL 18+: `ssl_groups`
+- PostgreSQL 18+: `ssl_groups`, added after `ssl = on` when it is missing (the default leaves the hybrid out)
 - Redis and Valkey: `tls-protocols` without TLSv1.3
 - C: OpenSSL group lists (`#define ...GROUPS`, `SSL_CTX_set1_groups_list`), a
   TLS 1.2 maximum (`SSL_CTX_set_max_proto_version`)
@@ -645,6 +648,26 @@ line the report lists under "Where to look" (lines that look like key
 exchange configuration, at most 10), so they are marked in the pull
 request's "Files changed" view. The annotation text is pqassay's own; file
 names from the pull request are escaped.
+
+### JUnit XML for other CI systems *(unreleased)*
+
+`--junit-out report.xml` writes a JUnit XML test report, the format GitLab
+(the merge request test report), Jenkins, Azure Pipelines, CircleCI and
+Buildkite read:
+
+- each check is a test case named by its stable id (`server.fallback`,
+  `client.downgrade`, ...), with the role (`server`, `client`, `ssh-server`,
+  `load-balancer`, ...) as its class name;
+- a failed check is a failure whose message is the check's summary and whose
+  text holds its details;
+- a warning is a passing test case whose output starts with `Warning:`,
+  because JUnit has no warning state (with `strict: true` warnings are
+  already failures);
+- a run that ended in an error (the application did not build or start) is
+  one test case, `pqassay.run`, with an error, so the CI does not show an
+  empty, green report.
+
+The exit code does not change: 0 pass, 1 fail, 2 error.
 
 ## Run with Docker only *(unreleased)*
 
