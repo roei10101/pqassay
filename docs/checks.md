@@ -311,7 +311,7 @@ talks only to CNSA 2.0 clients, as CNSA 2.0 requires of web servers and
 cloud services by 2033. An exclusive server must refuse every other client,
 so this profile replaces the transition checks (interoperability with
 `X25519MLKEM768`, classic fallback, downgrade, key-share preference, the
-peer matrix and the other server checks) with five checks, all made with
+peer matrix and the other server checks) with six checks, all made with
 the OpenSSL 3.5 reference client:
 
 | Check | The client offers | Passes when |
@@ -321,6 +321,7 @@ the OpenSSL 3.5 reference client:
 | `server.exclusive-cipher-suite` | every other TLS 1.3 cipher suite, and the profile's group and signature | it is refused (section 7.1) |
 | `server.exclusive-signature` | ML-DSA-65, ML-DSA-44 and the classical signature schemes, and the profile's group and cipher suite | it is refused (section 8) |
 | `server.exclusive-tls13` | TLS 1.2 with OpenSSL's default TLS 1.2 cipher suites | it is refused (section 6) |
+| `server.exclusive-resumption` | the CNSA 2.0 offer twice, resuming the first session and also allowing `psk_ke` | the resumed connection runs a new ML-KEM-1024 key exchange, or the server does not resume (section 9); run only when the CNSA 2.0 client connects |
 
 Each refusal probe differs from the CNSA 2.0 client in one respect only,
 so a failure names the setting to remove. A refusal counts only when the
@@ -333,10 +334,11 @@ The exclusive profile has no client role checks yet, and cannot be combined
 with `client-certificate`, `quic-port`, the performance budget or
 `upstream:`; those are configuration errors. Verified fixes are not offered
 for these checks, because every fix template adds the hybrid group and a
-classical fallback. Session resumption (section 9, no `psk_ke`) is not
-checked in this mode. Examples: `nginx-cnsa2-exclusive-good`,
+classical fallback. Examples: `nginx-cnsa2-exclusive-good`,
 `nginx-cnsa2-exclusive-broken-tls12` (keeps CNSA 1.0 for old clients: TLS
-1.2, ECDH P-384 and a P-384 certificate) and
+1.2, ECDH P-384 and a P-384 certificate),
+`nginx-cnsa2-exclusive-broken-psk-ke` (resumes sessions without a key
+exchange when the client allows it) and
 `nginx-cnsa2-good/pqassay.exclusive.yml` (the transition server, which
 fails the key exchange, cipher suite and signature refusals).
 
