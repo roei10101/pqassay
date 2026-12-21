@@ -635,7 +635,7 @@ server:
 
 | Protocol | Upgrade | Tested with |
 | --- | --- | --- |
-| `postgres` | `SSLRequest` | PostgreSQL 18 and 17 on OpenSSL 3.5: examples `postgres-good`, `postgres-broken-groups`, `postgres-broken-17` |
+| `postgres` | `SSLRequest` | PostgreSQL 18 and 17 on OpenSSL 3.5: examples `postgres-good`, `postgres-broken-groups`, `postgres-broken-default-groups`, `postgres-broken-17` |
 | `mysql` | the SSL flag in the client's handshake response | MySQL 26.10 and 9.7 on OpenSSL 3.5, MariaDB 11.8 on OpenSSL 3.0: examples `mysql-good`, `mysql-broken-97`, `mariadb-broken-official` |
 | `ldap` | the StartTLS extended operation (RFC 4511) | OpenLDAP 2.6 on OpenSSL 3.5 and 3.0: examples `ldap-good`, `ldap-broken-ecname`, `ldap-broken-noble` |
 
@@ -672,7 +672,9 @@ any host (`'%'`). OpenLDAP answers StartTLS with result code 2 when it has
 no certificate and key.
 
 PostgreSQL 18 takes a group list in `ssl_groups`, with OpenSSL's tuple
-syntax: `ssl_groups = 'X25519MLKEM768 / X25519:P-256'`. Before 18, the
+syntax: `ssl_groups = 'X25519MLKEM768 / X25519:P-256'`. It must be set:
+its default, `X25519:prime256v1`, replaces OpenSSL's defaults and leaves
+the hybrid out (example `postgres-broken-default-groups`). Before 18, the
 setting was `ssl_ecdh_curve` and took a single curve, so a PostgreSQL 17
 server cannot offer the hybrid group even on OpenSSL 3.5 (it refuses to
 start with `ssl_ecdh_curve = X25519MLKEM768`: "ECDH: unrecognized curve
