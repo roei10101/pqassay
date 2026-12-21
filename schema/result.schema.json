@@ -297,7 +297,7 @@
     },
     "environment": {
       "type": "object",
-      "description": "Versions of the peers that were used, keyed by peer id (reference, legacy, openssh-10, ...). peers holds the TLS peer matrix, ssh_peers the SSH peer matrix, reference_images the source of each reference image.",
+      "description": "Versions of the peers that were used, keyed by peer id (reference, legacy, openssh-10, ...). peers holds the TLS peer matrix, ssh_peers the SSH peer matrix, reference_images the source of each reference image, app_images the prebuilt application images.",
       "properties": {
         "peers": {
           "type": "object",
@@ -314,6 +314,13 @@
         "reference_images": {
           "type": "object",
           "description": "Where each reference image came from: the registry digest (name@sha256:...) when pulled, or the build directory when built locally. Absent with --no-build.",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "app_images": {
+          "type": "object",
+          "description": "The prebuilt application image (pqassay.yml image) of each role that has one, keyed by role: the digest Docker records for its repository (repository@sha256:...), otherwise the reference with the local image ID. Absent with --no-build.",
           "additionalProperties": {
             "type": "string"
           }

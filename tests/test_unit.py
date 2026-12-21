@@ -963,6 +963,13 @@ class ReferenceSourcesTest(unittest.TestCase):
                       "reference `built locally from reference/openssl-3.5`", report)
 
 
+    def test_report_names_the_tested_prebuilt_image(self):
+        result = {"overall": "pass", "checks": [], "scope": "test", "strict": False,
+                  "environment": {"app_images": {"server": f"ghcr.io/o/app@{self.DIGEST}"}}}
+        self.assertIn(f"- Prebuilt application image: server `ghcr.io/o/app@{self.DIGEST}`",
+                      pqassay.render_markdown(result))
+
+
 class ReportEscapingTest(unittest.TestCase):
     HOSTILE = ("normal line\n```\n## Injected heading\n</details><img src=x onerror=alert(1)>\n"
                "\x1b[31m::error::fake\x1b[0m @someone\n" + "A" * 5000)
@@ -1288,6 +1295,46 @@ class PrebuiltImageTest(unittest.TestCase):
         with mock.patch.object(pqassay, "docker", docker):
             pqassay.use_prebuilt_image("t", "ghcr.io/o/app:1", True)
         self.assertIn(("pull", "--quiet", "ghcr.io/o/app:1"), calls)
+
+    def test_the_registry_digest_of_the_tested_image_is_recorded(self):
+        from unittest import mock
+        docker, _ = self.fake_docker(local=True)
+
+        def with_digests(*args, **kwargs):
+            proc = docker(*args, **kwargs)
+            if args[:2] == ("image", "inspect") and "{{.Id}} {{json .RepoDigests}}" in args:
+                proc.stdout += ' ["ghcr.io/other/app@sha256:' + "c" * 64 + '",' \
+                    ' "ghcr.io/o/app@sha256:' + "d" * 64 + '"]'
+            return proc
+        with mock.patch.object(pqassay, "docker", with_digests), \
+                mock.patch.dict(pqassay.APP_IMAGE_SOURCES, clear=True):
+            pqassay.use_prebuilt_image("t", "ghcr.io/o/app:1", True)
+            self.assertEqual(pqassay.APP_IMAGE_SOURCES,
+                             {"ghcr.io/o/app:1": "ghcr.io/o/app@sha256:" + "d" * 64})
+
+    def test_an_image_without_a_registry_digest_is_named_by_its_id(self):
+        from unittest import mock
+        docker, _ = self.fake_docker(local=True)
+        with mock.patch.object(pqassay, "docker", docker), \
+                mock.patch.dict(pqassay.APP_IMAGE_SOURCES, clear=True):
+            pqassay.use_prebuilt_image("t", "app:pr", True)
+            self.assertEqual(pqassay.APP_IMAGE_SOURCES,
+                             {"app:pr": "app:pr (image ID sha256:" + "b" * 64 + ")"})
+
+    def test_prebuilt_image_source_matches_docker_hub_names(self):
+        digest = "nginx@sha256:" + "e" * 64
+        for image in ("nginx:1.29", "docker.io/library/nginx:1.29", "library/nginx",
+                      "nginx@sha256:" + "e" * 64):
+            self.assertEqual(pqassay.prebuilt_image_source(image, "sha256:1", f'["{digest}"]'),
+                             digest, image)
+        self.assertEqual(pqassay.prebuilt_image_source(
+            "localhost:5000/app", "sha256:1", '["localhost:5000/app@sha256:' + "f" * 64 + '"]'),
+            "localhost:5000/app@sha256:" + "f" * 64)
+        self.assertEqual(pqassay.prebuilt_image_source("my/nginx:1", "sha256:1",
+                                                       f'["{digest}"]'),
+                         "my/nginx:1 (image ID sha256:1)")
+        self.assertEqual(pqassay.prebuilt_image_source("app:1", "sha256:1", "null"),
+                         "app:1 (image ID sha256:1)")
 
     def test_a_missing_image_that_cannot_be_pulled_is_an_error(self):
         from unittest import mock

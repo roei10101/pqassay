@@ -1244,8 +1244,51 @@ def use_prebuilt_image(tag: str, image: str, allow_pull: bool) -> None:
             raise InfraError(f"the image {image} is not on this Docker daemon and could not "
                              f"be pulled: {(pulled.stderr or pulled.stdout).strip()[-500:]}")
     docker("tag", image, tag, timeout=60)
-    image_id = docker("image", "inspect", "--format", "{{.Id}}", image, timeout=60).stdout
-    log(f"using the prebuilt image {image} ({image_id.strip()[:19]})")
+    proc = docker("image", "inspect", "--format", "{{.Id}} {{json .RepoDigests}}", image,
+                  timeout=60)
+    image_id, _, digests = proc.stdout.strip().partition(" ")
+    log(f"using the prebuilt image {image} ({image_id[:19]})")
+    APP_IMAGE_SOURCES[image] = prebuilt_image_source(image, image_id, digests)
+
+
+# What each prebuilt application image of this run was, by its reference in
+# pqassay.yml: see prebuilt_image_source. Reported under "How this was tested".
+APP_IMAGE_SOURCES: dict[str, str] = {}
+
+
+def _repository(image: str) -> str:
+    """The repository of an image reference, without tag or digest, and
+    without the Docker Hub prefixes Docker leaves out of RepoDigests:
+    "registry:5000/team/app:1.2@sha256:..." -> "registry:5000/team/app",
+    "docker.io/library/nginx:1.29" -> "nginx"."""
+    name = image.split("@", 1)[0]
+    slash = name.rfind("/")
+    colon = name.rfind(":")
+    if colon > slash:
+        name = name[:colon]
+    for prefix in ("docker.io/", "index.docker.io/"):
+        if name.startswith(prefix):
+            name = name[len(prefix):]
+    if name.startswith("library/") and name.count("/") == 1:
+        name = name[len("library/"):]
+    return name
+
+
+def prebuilt_image_source(image: str, image_id: str, repo_digests: str) -> str:
+    """How the report names a prebuilt application image: the digest Docker
+    records for the same repository (repository@sha256:...), which for a
+    pulled image is the reference to pull exactly what was tested, otherwise
+    the reference with the local image ID (the classic image store records
+    no digest for an image built on the runner; the containerd store does)."""
+    try:
+        digests = json.loads(repo_digests) or []
+    except json.JSONDecodeError:
+        digests = []
+    repository = _repository(image)
+    for digest in digests:
+        if isinstance(digest, str) and _repository(digest) == repository:
+            return digest
+    return f"{image} (image ID {image_id})" if image_id else image
 
 
 # A build at least this slow logs its slowest steps, so that a slow CI run
@@ -4975,6 +5018,13 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
         scope.append("known-answer tests of ML-KEM-768 and X25519")
     if used_images:
         environment["reference_images"] = used_images
+    app_sources = {name: APP_IMAGE_SOURCES[role.image]
+                   for name, role in (("server", cfg.server), ("client", cfg.client),
+                                      ("ssh-server", cfg.ssh_server),
+                                      ("ssh-client", cfg.ssh_client), ("kat", cfg.kat))
+                   if role is not None and role.image in APP_IMAGE_SOURCES}
+    if app_sources:
+        environment["app_images"] = app_sources
     environment["pqassay"] = tool_version()
     explain_old_openssl(cfg, app_images, checks, environment)
 
@@ -5448,6 +5498,9 @@ def render_markdown(result: dict) -> str:
             out.append(f"- SSH peer matrix: {', '.join(sorted(set(value.values())))}")
         elif key == "reference_images":
             out.append("- Reference images: " + ", ".join(
+                f"{name} `{source}`" for name, source in sorted(value.items())))
+        elif key == "app_images":
+            out.append("- Prebuilt application image: " + ", ".join(
                 f"{name} `{source}`" for name, source in sorted(value.items())))
         else:
             out.append(f"- {labels.get(key, key)}: {value}")
