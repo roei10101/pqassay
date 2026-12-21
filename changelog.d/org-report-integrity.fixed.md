@@ -1,0 +1,1 @@
+Organisation report: a pack whose `SHA256SUMS` does not list `result.json` or `run.json` is marked altered instead of verified, and a run dated in the future is treated as undated, so it can no longer hide the newer runs of its repository.
