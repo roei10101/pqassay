@@ -54,7 +54,7 @@ upstream:                  # optional; the application behind a reverse proxy
   port: 9443
   # host: app              # name the proxy uses to reach it (default: app)
   # path: /                # HTTP path requested through the proxy
-load-balancers:            # optional; AWS load balancer TLS policies in infrastructure code
+load-balancers:            # optional; cloud load balancer TLS policies in infrastructure code
   path: infra              # directory to read (default: the directory of pqassay.yml)
 ```
 
@@ -83,8 +83,9 @@ probes speak TLS (and, for mutual TLS, HTTP) from the first byte or over QUIC.
 performance budget and turn on the check `server.performance`; see
 [Performance budget](checks.md#performance-budget-optional).
 `load-balancers` *(unreleased)* reads the AWS load balancer listeners
-declared in Terraform, CloudFormation and Kubernetes manifests under `path`
-and checks that each one uses a post-quantum TLS policy; it builds and runs
+declared in Terraform, CloudFormation and Kubernetes manifests, and the
+Google Cloud SSL policies declared in Terraform, under `path`, and checks
+that each one allows post-quantum key exchange; it builds and runs
 nothing, so it can be the only section. See
 [Load balancers in infrastructure code](checks.md#load-balancers-in-infrastructure-code-optional).
 Instead of `dockerfile` and `context`, any role can name a prebuilt image
