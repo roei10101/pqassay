@@ -9,6 +9,9 @@
     "openresty-broken-ecdh-curve": "verified",
     "nginx-broken-tls12-only": "verified",
     "redis-broken-tls12": "verified",
+    "ldap-broken-noble": "verified",
+    "ssh-baseline": "verified",
+    "rabbitmq-broken-4.1": "verified",
     "redis-broken-7.4": "verified",
     "openssl-cnf-broken-groups": "verified",
     "php-apache-broken-curves": "verified",
@@ -16,10 +19,12 @@
     "haproxy-broken-curves": "verified",
     "haproxy-proxy-broken-upstream-curves": "verified",
     "proxy-broken-upstream-groups": "verified",
+    "proxy-broken-upstream-tls12": "verified",
     "caddy-broken-curves": "verified",
     "envoy-broken-ecdh-curves": "verified",
     "envoy-proxy-broken-default-upstream": "verified",
     "go-net-http-broken-curve-preferences": "verified",
+    "go-net-http-broken-godebug-env": "verified",
     "go-net-http-broken-gomod-1.23": "verified",
     "go-net-http-broken-max-tls12": "verified",
     "traefik-broken-curve-preferences": "verified",
@@ -212,6 +217,16 @@
         ]
       }
     ],
+    "curl-client-broken-ubuntu24": [
+      {
+        "path": "examples/curl-client-broken-ubuntu24/Dockerfile",
+        "line": 6,
+        "template": "image-ubuntu-26.04",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/ubuntu:26.04@sha256:<new digest>"
+        ]
+      }
+    ],
     "client-hostile-output": [
       {
         "path": "examples/client-hostile-output/client.c",
@@ -219,6 +234,16 @@
         "template": "openssl-source-group-list",
         "new": [
           "#define TLS_GROUPS \"X25519MLKEM768 / X25519:P-256\""
+        ]
+      }
+    ],
+    "ssh-baseline": [
+      {
+        "path": "examples/ssh-baseline/Dockerfile",
+        "line": 9,
+        "template": "image-ubuntu-26.04",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/ubuntu:26.04@sha256:<new digest>"
         ]
       }
     ],
@@ -259,6 +284,16 @@
         "template": "openssh-kexalgorithms",
         "new": [
           "KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256"
+        ]
+      }
+    ],
+    "ssh-client-baseline": [
+      {
+        "path": "examples/ssh-client-baseline/Dockerfile",
+        "line": 7,
+        "template": "image-ubuntu-26.04",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/ubuntu:26.04@sha256:<new digest>"
         ]
       }
     ],
@@ -405,6 +440,16 @@
         ]
       }
     ],
+    "go-net-http-broken-godebug-env": [
+      {
+        "path": "examples/go-net-http-broken-godebug-env/Dockerfile",
+        "line": 12,
+        "template": "dockerfile-godebug-tlsmlkem",
+        "new": [
+          "ENV GODEBUG=tlsmlkem=1"
+        ]
+      }
+    ],
     "go-net-http-broken-max-tls12": [
       {
         "path": "examples/go-net-http-broken-max-tls12/main.go",
@@ -540,6 +585,16 @@
         "template": "erlang-supported-groups",
         "new": [
           "[supported_groups: [:x25519mlkem768, :x25519, :secp256r1, :secp384r1]]"
+        ]
+      }
+    ],
+    "rabbitmq-broken-4.1": [
+      {
+        "path": "examples/rabbitmq-broken-4.1/Dockerfile",
+        "line": 8,
+        "template": "image-rabbitmq-4.4",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/rabbitmq:4.4@sha256:<new digest>"
         ]
       }
     ],
@@ -706,6 +761,16 @@
         "template": "openssl-source-group-list",
         "new": [
           "      ecdhCurve: \"X25519MLKEM768 / X25519:prime256v1:secp384r1\","
+        ]
+      }
+    ],
+    "swift-nio-broken-curves": [
+      {
+        "path": "examples/swift-nio-broken-curves/Dockerfile",
+        "line": 24,
+        "template": "image-ubuntu-26.04",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/ubuntu:26.04@sha256:<new digest>"
         ]
       }
     ],
@@ -899,6 +964,16 @@
         ]
       }
     ],
+    "proxy-broken-upstream-tls12": [
+      {
+        "path": "examples/proxy-broken-upstream-tls12/nginx.conf",
+        "line": 32,
+        "template": "nginx-ssl-protocols",
+        "new": [
+          "            proxy_ssl_protocols TLSv1.2 TLSv1.3;"
+        ]
+      }
+    ],
     "proxy-weak-upstream-classical/pqassay.strict.yml": [
       {
         "path": "examples/proxy-weak-upstream-classical/nginx.conf",
@@ -935,7 +1010,7 @@
     "postgres-broken-groups": [
       {
         "path": "examples/postgres-broken-groups/postgresql.conf",
-        "line": 11,
+        "line": 12,
         "template": "postgres-ssl-groups",
         "new": [
           "ssl_groups = 'X25519MLKEM768 / X25519:prime256v1'"
@@ -962,6 +1037,16 @@
         ]
       }
     ],
+    "valkey-broken-bookworm": [
+      {
+        "path": "examples/valkey-broken-bookworm/Dockerfile",
+        "line": 18,
+        "template": "image-debian-trixie",
+        "new": [
+          "FROM mirror.gcr.io/valkey/valkey:8-trixie@sha256:<new digest>"
+        ]
+      }
+    ],
     "ldap-broken-ecname": [
       {
         "path": "examples/ldap-broken-ecname/slapd.conf",
@@ -969,6 +1054,16 @@
         "template": "openldap-tls-ecname",
         "new": [
           "TLSECName \"X25519MLKEM768 / X25519:prime256v1\""
+        ]
+      }
+    ],
+    "ldap-broken-noble": [
+      {
+        "path": "examples/ldap-broken-noble/Dockerfile",
+        "line": 7,
+        "template": "image-ubuntu-26.04",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/ubuntu:26.04@sha256:<new digest>"
         ]
       }
     ]

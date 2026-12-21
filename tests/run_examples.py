@@ -75,7 +75,8 @@ def config_key(config):
 # CI runs one job per group so they run in parallel; an example belongs to
 # every group whose role its configuration has.
 GROUPS = {"tls-server": "server", "tls-client": "client",
-          "ssh-server": "ssh-server", "ssh-client": "ssh-client", "kat": "kat"}
+          "ssh-server": "ssh-server", "ssh-client": "ssh-client", "kat": "kat",
+          "load-balancers": "load-balancers"}
 
 
 def upstream_tag(config):
@@ -107,6 +108,15 @@ def select_shard(configs, index, count):
 MISMATCH_DETAIL_CHARS = 2000
 # Lines of the application's output shown for a mismatched check.
 MISMATCH_APP_LINES = 10
+
+
+# Lines of pqassay's stderr shown when it wrote no result.
+NO_RESULT_LINES = 40
+
+
+def tail_lines(text, n):
+    """The last n lines of text."""
+    return (text or "").rstrip("\n").splitlines()[-n:]
 
 
 def mismatch_details(result, want):
@@ -219,8 +229,11 @@ def main(argv=None):
                 needed.append(name)
     errors = [e for e in parallel(reference, needed) if e]
     say(f"reference images ready in {time.monotonic() - started:.0f}s")
+    # Examples that only read files (load-balancers:) have no image.
+    with_image = sorted({c.parent.name for c in configs
+                         if (config_sections(c) & set(GROUPS.values())) - {"load-balancers"}})
     errors += [e for e in parallel(lambda name: build(f"pqassay-example/{name}",
-                                                      ROOT / "examples" / name), examples) if e]
+                                                      ROOT / "examples" / name), with_image) if e]
     # The application behind a reverse proxy (upstream:), one image per config.
     upstreams = {config: pqassay.load_config(config).upstream for config in configs}
     upstreams = {c: u for c, u in upstreams.items() if u is not None}
@@ -265,6 +278,14 @@ def main(argv=None):
                  *(["--upstream-app-image", upstream_tag(config)]
                    if config in upstreams else [])],
                 capture_output=True, text=True)
+            if not out.is_file():
+                # pqassay ended without writing its result (a crash or a
+                # kill): report this example and keep running the others.
+                say("\n".join([
+                    f"FAIL {name} ({time.monotonic() - run_started:.0f}s): exit={proc.returncode}, "
+                    "no result file written",
+                    *(f"     {line}" for line in tail_lines(proc.stderr, NO_RESULT_LINES))]))
+                return False
             result = json.loads(out.read_text())
             got = {c["id"]: c["status"] for c in result["checks"]}
             want = expected[name]

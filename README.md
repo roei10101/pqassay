@@ -14,7 +14,7 @@ Java 27 and 21, BoringSSL (Chrome's TLS library), OpenSSH 10.2, 9.6 and 8.9,
 Dropbear, PuTTY and libssh. The verdict, the reason and, when it can find
 one, a fix that it has already tested land in the pull request.
 
-> **Status: beta (v0.1.3).** The checks work and are tested, but the
+> **Status: beta (v0.2.0).** The checks work and are tested, but the
 > configuration format and the report layout may still change before 1.0.
 > Everything this page claims is backed by an example in [`examples/`](examples) that the
 > self-test runs on every change; anything not listed under
@@ -69,6 +69,11 @@ A person or an AI coding agent can write the migration; the gate is the same
 
 ## What a report looks like
 
+Full reports on real pull requests are in the public
+[demo repository](https://github.com/roei10101/pqassay-demo): three
+one-line migrations of an nginx server, one that passes, one that fails and
+one that passes with a warning.
+
 An excerpt of a real report, from the self-test run of the
 [`broken-no-fallback`](examples/broken-no-fallback) example on
 2026-12-18 (a server that offers only `X25519MLKEM768`, checked in
@@ -119,7 +124,7 @@ flowchart LR
 1. **Build.** The application is built from the pull request with its own
    Dockerfile. In the recommended secure mode the workflow and `pqassay.yml`
    come from the base branch, so a pull request cannot switch the gate off.
-2. **Control** *(unreleased)*. Before the application is judged, every
+2. **Control**. Before the application is judged, every
    client pqassay uses connects to two reference servers whose answer is
    known. A wrong answer makes the run inconclusive instead of passing or
    failing your code.
@@ -135,10 +140,11 @@ flowchart LR
 
 | Role of your application | Checks | Peers |
 | --- | --- | --- |
-| TLS 1.3 server | hybrid interoperability, classic fallback, no downgrade, key-share preference, rejects invalid hybrid key shares, fresh key exchange on resumption, ClientHello split across TCP segments, ML-DSA certificate fallback, certificate chain *(unreleased)*, optional policy group or CNSA 2.0 profile *(unreleased)*, optional handshake size and time budget, optional reverse proxy in the path, STARTTLS for PostgreSQL *(unreleased)* | OpenSSL 3.5, 4.1 and 3.0, Go, rustls, Java 27 and 21, BoringSSL |
-| TLS 1.3 client | interoperability, classic fallback, prefers the hybrid, rejects invalid hybrid key shares, no classical retry after a failed handshake, optional policy group; exit code must match what the server saw | the same, as servers |
+| TLS 1.3 server | hybrid interoperability, classic fallback, no downgrade, key-share preference, rejects invalid hybrid key shares, fresh key exchange on resumption, ClientHello split across TCP segments, ML-DSA certificate fallback, certificate chain, optional policy group, required ML-DSA signature or CNSA 2.0 profile, optional handshake size and time budget, optional reverse proxy in the path, optional HTTP/3 (QUIC) port, optional client certificates (mutual TLS), STARTTLS for PostgreSQL, MySQL and LDAP | OpenSSL 3.5, 4.1 and 3.0, Go, rustls, Java 27 and 21, BoringSSL; quic-go for HTTP/3 |
+| TLS 1.3 client | interoperability, classic fallback, prefers the hybrid, rejects invalid hybrid key shares, no classical retry after a failed handshake, optional policy group, optional HTTP/3 (QUIC) or gRPC client; exit code must match what the server saw | the same, as servers; quic-go and grpc-go servers for QUIC and gRPC |
 | SSH server | `mlkem768x25519-sha256` interoperability, classic fallback, no downgrade, OpenSSH 9.x clients | OpenSSH 10.2, 9.6, 8.9, Go `x/crypto/ssh`, Dropbear 2025/2020, PuTTY 0.83, libssh 0.12/0.11 |
 | SSH client | interoperability, classic fallback, prefers post-quantum | OpenSSH 10.2 and 8.9, Go, Dropbear, libssh |
+| AWS load balancer in front *(unreleased)* | every HTTPS/TLS listener in Terraform, CloudFormation and AWS Load Balancer Controller manifests uses a post-quantum security policy (a missing policy means the classical default) | none: reads code |
 | Known-answer tests (optional) | ML-KEM-512/768/1024 and X25519 against Wycheproof vectors, and the TLS and SSH hybrid combiners, through a small JSON harness | none |
 
 Details, peer versions and the exact pass rules: [docs/checks.md](docs/checks.md).
@@ -147,16 +153,20 @@ pqassay does not need to know your language: anything that runs in a Linux
 container works. The [support matrix](docs/support-matrix.md) records, for
 Go, Python, Node.js, Deno, Bun, .NET, Java, Kotlin/Spring, Rust, PHP, Ruby,
 Elixir/Erlang, gRPC, Swift, C/C++, nginx, Apache, HAProxy, Envoy, Caddy,
-Traefik, OpenSSH and paramiko, from which version the hybrid is on by
-default and which setting usually removes it. Every row has a good and a
-broken example among the more than 130 in [`examples/`](examples)
-([list](docs/examples.md)).
+Traefik, PostgreSQL, MySQL, MariaDB, Redis, RabbitMQ, MongoDB, OpenLDAP,
+OpenSSH and paramiko, from which version the hybrid is on by default and
+which setting usually removes it. Rows link to their examples among the
+more than 180 in [`examples/`](examples) ([list](docs/examples.md)): a good
+and a broken one wherever a version with the hybrid exists, only broken ones
+where none does yet (the official MariaDB and MongoDB images), and none for
+the two rows read from source only (Zig, Node.js `ssh2`).
 
 ## Quick start
 
 1. Make sure your server builds with Docker and starts on its own
    ([quick start for nginx](docs/quickstart.md)).
-2. Add `pqassay.yml`:
+2. Add `pqassay.yml` (or let `checks/pqassay.py init` *(unreleased)* write
+   one from your Dockerfiles):
 
    ```yaml
    version: 0
@@ -169,7 +179,7 @@ broken example among the more than 130 in [`examples/`](examples)
 3. Try it locally (Docker and Python 3.10+):
 
    ```sh
-   git clone --depth 1 --branch v0.1.3 https://github.com/roei10101/pqassay /tmp/pqassay
+   git clone --depth 1 --branch v0.2.0 https://github.com/roei10101/pqassay /tmp/pqassay
    python3 /tmp/pqassay/checks/pqassay.py --config pqassay.yml
    ```
 
@@ -206,6 +216,11 @@ broken example among the more than 130 in [`examples/`](examples)
              source: .pqassay-pr
    ```
 
+   On a public repository, GitHub blocks `pull_request_target` by default
+   since 2 December 2026: allow it for this workflow first
+   ([how](docs/usage.md#public-repositories-allow-pull_request_target-first)),
+   or the run ends with `startup_failure` and no comment.
+
    Every pull request then gets one comment with the result, updated on each
    push. A run takes 2 to 6 minutes, most of it building your image. To
    block merging on a failure, make the `pqassay` job a required status
@@ -216,11 +231,11 @@ broken example among the more than 130 in [`examples/`](examples)
 
 | | What you get | Turn it on | Docs |
 | --- | --- | --- | --- |
-| **Verified fixes** | The setting that breaks the run is rewritten (nginx, Apache, HAProxy, Caddy, Envoy, Traefik, `openssl.cnf`, Go, Node, Python, Java, Erlang/Elixir, OpenSSL group lists in C, OpenSSH); a Debian base image too old for the hybrid is upgraded, and *(unreleased)* Node.js, Python `cryptography` pins and rustls's `ring` provider too. A fix is offered only after a full re-run passes | on by default (`suggest-fixes`) | [usage](docs/usage.md#verified-fixes) |
+| **Verified fixes** | The setting that breaks the run is rewritten (nginx, Apache, HAProxy, Caddy, Envoy, Traefik, `openssl.cnf`, Go, Node, Python, Perl, Java, OpenLDAP, Erlang/Elixir, PostgreSQL, Redis/Valkey, OpenSSL settings in C, OpenSSH); a base image whose TLS library is too old for the hybrid is upgraded (Debian, Temurin, Erlang/OTP, Envoy, .NET, Deno, Node.js, Redis, RabbitMQ), and so are Python `cryptography` pins and rustls's `ring` provider. A fix is offered only after a full re-run passes | on by default (`suggest-fixes`) | [usage](docs/usage.md#verified-fixes) |
 | **What the pull request changed** | The base branch is checked too, and the report says which checks the pull request fixed or broke and how the handshake size changed | `compare-base: "true"` | [usage](docs/usage.md#show-what-the-pull-request-changed) |
 | **Code scanning** | Failed and warned checks as alerts on the configuration lines, in the Security tab | `code-scanning: "true"` | [usage](docs/usage.md#code-scanning-sarif) |
 | **CBOM** | A CycloneDX 1.7 cryptography bill of materials of what was actually negotiated | always written | [usage](docs/usage.md#cbom) |
-| **Evidence pack** | Commit, run, peers, every check and the observed cryptographic inventory, with `SHA256SUMS`; optionally signed with a GitHub artifact attestation *(unreleased)* and verifiable offline | `evidence: "true"`, `sign: "true"` | [usage](docs/usage.md#evidence-pack), [signed evidence](docs/signed-evidence.md) |
+| **Evidence pack** | Commit, run, peers, every check and the observed cryptographic inventory, with `SHA256SUMS`; optionally signed with a GitHub artifact attestation and verifiable offline | `evidence: "true"`, `sign: "true"` | [usage](docs/usage.md#evidence-pack), [signed evidence](docs/signed-evidence.md) |
 | **Compliance report** | The checks mapped to 36 cited requirements of NSA CNSA 2.0, OMB M-26-15, NIST (FIPS 203, SP 800-227, IR 8547), RFC 10024 and RFC 10042, the EU roadmap and the UK NCSC timelines, including what the run does not prove; Markdown, HTML and PDF ([sample](docs/sample-compliance/compliance.md)) | `compliance: all` | [compliance](docs/compliance.md) |
 | **Monitoring** | The TLS server checks against a live endpoint on a schedule, with one issue kept open while it fails | `endpoint: example.com` | [monitoring](docs/monitoring.md) |
 | **AI coding agents** | An MCP server, so the agent runs the checks before it opens the pull request | `.mcp.json` | [MCP](docs/mcp.md), [agents](docs/ai-agents.md) |
@@ -271,7 +286,7 @@ use the YAML language server.
 | `evidence-retention-days` | `90` | Days to keep the evidence artifact. |
 | `compliance` | | Add a compliance report: `cnsa2`, `omb`, `nist`, `ietf`, `eu`, `uk`, `vendors` *(unreleased)* (comma-separated) or `all`. |
 | `compliance-pdf` | `true` | `false` skips the PDF copy of the compliance report. |
-| `sign` | `false` | Sign the evidence pack with a GitHub artifact attestation *(unreleased)*. |
+| `sign` | `false` | Sign the evidence pack with a GitHub artifact attestation. |
 | `code-scanning` | `false` | Upload failed and warned checks to GitHub code scanning. |
 | `github-token` | `github.token` | Token used only for the comment and the monitoring issue; never given to the application. |
 
@@ -310,7 +325,7 @@ request cannot add Markdown to the comment or run workflow commands. See
   simulate an active attacker.
 - ML-DSA is checked for the server's handshake signature, for full chains
   only with `require-signature`, and for client certificates only with
-  `client-certificate: required`. The certificate chain check *(unreleased)*
+  `client-certificate: required`. The certificate chain check
   reads the chain the server sends but does not validate it against a root
   store.
 - Known-answer tests run only if the repository provides a harness.
@@ -348,7 +363,7 @@ and `pqassay.yml` come from the base branch.
 suggested changes that a person applies.
 
 **What if a reference peer itself misbehaves?** The known-answer controls
-*(unreleased)* catch it: the run ends as inconclusive (exit code 2) rather
+catch it: the run ends as inconclusive (exit code 2) rather
 than blaming your code.
 
 ## Documentation

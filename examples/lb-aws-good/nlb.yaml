@@ -1,0 +1,16 @@
+# Network Load Balancer TLS listener in CloudFormation, FIPS variant of the
+# post-quantum policy.
+AWSTemplateFormatVersion: "2010-09-09"
+Resources:
+  TlsListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref Nlb
+      Port: 443
+      Protocol: TLS
+      SslPolicy: ELBSecurityPolicy-TLS13-1-2-Res-FIPS-PQ-2025-09
+      Certificates:
+        - CertificateArn: !Ref CertificateArn
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref TargetGroup

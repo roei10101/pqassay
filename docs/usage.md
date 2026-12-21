@@ -3,7 +3,18 @@
 New here? [The quick start](quickstart.md) walks through checking an
 nginx server in five minutes.
 
-Add `pqassay.yml` to your repository:
+Add `pqassay.yml` to your repository. `pqassay init` *(unreleased)*
+writes a first one from your Dockerfiles: it picks the server's
+Dockerfile and its TLS (or SSH) port from `EXPOSE`, notices PostgreSQL,
+MySQL and LDAP servers that upgrade to TLS inside their protocol, and
+marks every guess with a comment. It builds and runs nothing, and does not overwrite an existing
+file without `--force` (`--stdout` prints the file instead):
+
+```sh
+python3 <your pqassay checkout>/checks/pqassay.py init
+```
+
+The full set of settings:
 
 ```yaml
 version: 0
@@ -42,10 +53,12 @@ upstream:                  # optional; the application behind a reverse proxy
   port: 9443
   # host: app              # name the proxy uses to reach it (default: app)
   # path: /                # HTTP path requested through the proxy
+load-balancers:            # optional; AWS load balancer TLS policies in infrastructure code
+  path: infra              # directory to read (default: the directory of pqassay.yml)
 ```
 
-At least one of `server`, `client`, `ssh-server`, `ssh-client` and `kat` is
-required. `dockerfile` and `context` default to `Dockerfile` and the directory
+At least one of `server`, `client`, `ssh-server`, `ssh-client`, `kat` and
+`load-balancers` is required. `dockerfile` and `context` default to `Dockerfile` and the directory
 of `pqassay.yml`; paths are relative to that directory and must stay inside
 the repository.
 `startup-timeout` (server roles only, 1 to 600 seconds, default 30) is how
@@ -68,6 +81,11 @@ probes speak TLS (and, for mutual TLS, HTTP) from the first byte or over QUIC.
 `max-handshake-bytes` and `max-handshake-ms` (TLS server role only) set a
 performance budget and turn on the check `server.performance`; see
 [Performance budget](checks.md#performance-budget-optional).
+`load-balancers` *(unreleased)* reads the AWS load balancer listeners
+declared in Terraform, CloudFormation and Kubernetes manifests under `path`
+and checks that each one uses a post-quantum TLS policy; it builds and runs
+nothing, so it can be the only section. See
+[Load balancers in infrastructure code](checks.md#load-balancers-in-infrastructure-code-optional).
 Instead of `dockerfile` and `context`, any role can name a prebuilt image
 with `image:`; see [Testing a prebuilt image](#testing-a-prebuilt-image).
 Unknown or repeated keys are errors, with a suggestion for likely typos, so a
@@ -167,6 +185,22 @@ Rules for this mode, because `pull_request_target` runs with a write token:
 - Changes to `pqassay.yml` itself only take effect once merged into the base
   branch.
 
+### Public repositories: allow `pull_request_target` first
+
+Since 2 December 2026, GitHub blocks the `pull_request_target` event by
+default in public repositories
+([GitHub changelog](https://blog.github.com/changelog/2026-11-02-pull_request_target-blocked-by-default-december-2/)).
+Without an Actions policy that allows it, the workflow above does not start:
+the run ends with `startup_failure`, no job runs and pqassay posts no
+comment. Private and internal repositories are not affected.
+
+To allow it for this workflow only, open the repository's **Settings >
+Actions > Policies**, choose **New policy**, allow the `pull_request_target`
+event and target the workflow file `.github/workflows/pqassay.yml`. An
+organization owner can set the same policy for all repositories at once. If
+you cannot change the policy, use the [simple mode](#simple-pull_request)
+instead; it does not need it.
+
 pqassay rejects a build context or Dockerfile that resolves (after following
 symlinks) outside the pull request checkout, and the source-line hints ignore
 symlinks.
@@ -230,7 +264,8 @@ on the command line). It knows these key exchange settings:
 <!-- One line per stack, in this order, so that new fix templates do not
      edit the same lines. -->
 - nginx: `ssl_ecdh_curve`, `ssl_conf_command Groups`, `ssl_protocols` without TLSv1.3,
-  and `proxy_ssl_conf_command Groups` for the proxied application
+  and `proxy_ssl_conf_command Groups` and `proxy_ssl_protocols` for the proxied
+  application
 - Apache: `SSLOpenSSLConfCmd Curves|Groups`, `SSLProtocol` without TLSv1.3
 - HAProxy: `ssl-default-bind-curves`, `curves` on a `bind` line, and
   `ssl-default-server-curves` or `curves` on a `server` line for its backends
@@ -239,7 +274,8 @@ on the command line). It knows these key exchange settings:
 - Envoy: `ecdh_curves`, and a TLS 1.3 maximum for upstream connections in YAML
   (`tls_maximum_protocol_version`)
 - Traefik: `curvePreferences`
-- Go: `CurvePreferences`, `MaxVersion` below TLS 1.3, a `go.mod` go line older than 1.24, `tlsmlkem=0`
+- Go: `CurvePreferences`, `MaxVersion` below TLS 1.3, a `go.mod` go line older than 1.24,
+  `tlsmlkem=0` in `go.mod`, `//go:debug` or a Dockerfile `ENV GODEBUG`
 - Node: `ecdhCurve`
 - Python: `set_ecdh_curve`, `set_groups`, `maximum_version` below TLS 1.3
 - Perl: `SSL_ecdh_curve`
@@ -264,7 +300,9 @@ reviewer can apply it with one click. pqassay never commits anything.
 - If no setting matches, or the change does not make the checks pass (for
   example because the TLS library itself is too old), the report says that
   no verified fix was found, and shows what was tried, marked as not
-  verified.
+  verified. When the change stops the application from starting (a
+  setting its version does not know, for example), the report shows the
+  application's last output lines instead.
 - Rewrites keep the classical groups you had, put `X25519MLKEM768` first in
   its own group tuple (OpenSSL) or first in the list, and add `X25519` and
   `P-256` (or `curve25519-sha256` and `sntrup761x25519` for SSH) when they
@@ -284,7 +322,12 @@ reviewer can apply it with one click. pqassay never commits anything.
   3.3) become `10.0-resolute` (Ubuntu 26.04, OpenSSL 3.5); Deno before
   2.4.2 becomes the current Deno image of the same flavour; Node.js before
   22 (bundled OpenSSL 3.0) becomes Node 24 LTS; Debian `redis` images
-  before 8 (bookworm, OpenSSL 3.0) become Redis 8 (trixie, OpenSSL 3.5).
+  before 8 (bookworm, OpenSSL 3.0) become Redis 8 (trixie, OpenSSL 3.5);
+  RabbitMQ 4.1 to 4.3 (Erlang/OTP 27) becomes the 4.4 line (OTP 29);
+  `ubuntu` 20.04, 22.04 and 24.04 (OpenSSL 3.0 or older, OpenSSH without
+  ML-KEM) become 26.04 (OpenSSL 3.5, OpenSSH 10.2).
+  RabbitMQ 3.x is left alone, as moving to 4.x needs feature flags enabled
+  first.
 - Library pins in pip requirements files are upgraded the same way:
   `cryptography` before 48 (no ML-KEM, so paramiko silently leaves
   `mlkem768x25519-sha256` out) becomes the newest release from PyPI.
@@ -421,7 +464,7 @@ you, pin the action by its full commit SHA instead, with the version in a
 comment:
 
 ```yaml
-      - uses: roei10101/pqassay@<full commit SHA>   # v0.1.3
+      - uses: roei10101/pqassay@<full commit SHA>   # v0.2.0
 ```
 
 Use `@v0` if you prefer to get fixes without updating the workflow.
@@ -601,6 +644,32 @@ line the report lists under "Where to look" (lines that look like key
 exchange configuration, at most 10), so they are marked in the pull
 request's "Files changed" view. The annotation text is pqassay's own; file
 names from the pull request are escaped.
+
+## Run with Docker only *(unreleased)*
+
+Without Python or a clone of pqassay, the checks run from its container
+image. It drives your Docker daemon through its socket: your application,
+the reference peers and the test clients run as ordinary containers next
+to it, exactly as in the GitHub Action. From the root of your repository:
+
+```sh
+docker build -t pqassay https://github.com/roei10101/pqassay.git#main
+docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+  -v /tmp/pqassay:/tmp/pqassay -v "$PWD:/work" pqassay --config pqassay.yml
+```
+
+Releases from the next one on also publish the image as
+`ghcr.io/roei10101/pqassay:<version>`, so the first command is not needed.
+
+- The socket mount gives the container full control of your Docker
+  daemon, as the `docker` command itself has. Run only images you trust
+  this way.
+- `/tmp/pqassay` must be mounted at the same path: pqassay mounts
+  temporary directories into the test containers, and your daemon looks
+  those paths up on your machine. pqassay stops with a message that says
+  so when it, or the working directory, is not mounted.
+- Every other option works the same. Files the run writes into the
+  mounted directory are owned by root.
 
 ## How it runs your code
 

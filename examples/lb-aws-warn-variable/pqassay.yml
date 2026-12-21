@@ -1,0 +1,6 @@
+# pqassay configuration (format version 0).
+# WARNING: the policy comes from a Terraform variable, whose value pqassay
+# cannot read from the code, so the check warns (fails with strict: true).
+version: 0
+load-balancers:
+  path: infra
