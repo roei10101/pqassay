@@ -35,6 +35,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
@@ -434,6 +435,9 @@ class Config:
     profile: str | None = None
     # The application behind the server role when that is a reverse proxy.
     upstream: UpstreamConfig | None = None
+    # Directory with infrastructure code whose AWS load balancer TLS
+    # policies are checked (pqassay.yml "load-balancers", iac_lb.py).
+    load_balancers: Path | None = None
 
 
 def _parse_scalar(raw: str) -> str:
@@ -625,7 +629,7 @@ def _budget(section: dict, role: str, key: str, kind: type, low: float, high: fl
 
 
 TOP_LEVEL_KEYS = {"version", "server", "client", "ssh-server", "ssh-client", "kat", "strict",
-                  "endpoint", "upstream", "profile"}
+                  "endpoint", "upstream", "profile", "load-balancers"}
 
 # Profiles (pqassay.yml "profile"): one word that sets the requirements of a
 # standard. cnsa2 = NSA CNSA 2.0: ML-KEM-1024 key establishment. The default
@@ -686,6 +690,7 @@ ROLE_KEYS = {"server": {"dockerfile", "context", "image", "port", "require-group
              "ssh-client": {"dockerfile", "context", "image"},
              "kat": {"dockerfile", "context", "image"},
              "upstream": {"dockerfile", "context", "port", "startup-timeout", "host", "path"},
+             "load-balancers": {"path"},
              "endpoint": {"host", "port", "require-group", "require-signature", "quic-port",
                           "max-handshake-bytes", "max-handshake-ms"}}
 
@@ -817,7 +822,8 @@ def load_config(path: Path, source_root: Path | None = None) -> Config:
         raise ConfigError("'strict' must be true or false")
     profile = _load_profile(data)
     if "endpoint" in data:
-        others = {"server", "client", "ssh-server", "ssh-client", "kat", "upstream"} & set(data)
+        others = {"server", "client", "ssh-server", "ssh-client", "kat", "upstream",
+                  "load-balancers"} & set(data)
         if others:
             raise ConfigError("'endpoint:' checks a live server and cannot be combined with "
                               f"{', '.join(sorted(others))}; use a separate configuration "
@@ -826,9 +832,10 @@ def load_config(path: Path, source_root: Path | None = None) -> Config:
         _apply_profile(profile, "endpoint", endpoint)
         return Config(server=None, client=None, strict=strict_raw == "true",
                       endpoint=endpoint, profile=profile)
-    if not {"server", "client", "ssh-server", "ssh-client", "kat"} & set(data):
+    if not {"server", "client", "ssh-server", "ssh-client", "kat", "load-balancers"} & set(data):
         raise ConfigError("at least one of the 'server:', 'client:', 'ssh-server:', "
-                          "'ssh-client:', 'kat:' or 'endpoint:' sections is required")
+                          "'ssh-client:', 'kat:', 'load-balancers:' or 'endpoint:' sections "
+                          "is required")
     if source_root is None:
         base = path.resolve().parent
         root = Path.cwd().resolve()
@@ -863,9 +870,29 @@ def load_config(path: Path, source_root: Path | None = None) -> Config:
             raise ConfigError("'upstream:' is the application behind a reverse proxy and "
                               "needs a 'server:' section for the proxy")
         upstream = _load_upstream(base, root, data["upstream"])
+    load_balancers = (_load_load_balancers(base, root, data["load-balancers"])
+                      if "load-balancers" in data else None)
     return Config(server=server, client=client, strict=strict_raw == "true",
                   source_root=root, ssh_server=ssh_server, ssh_client=ssh_client, kat=kat,
-                  upstream=upstream, profile=profile)
+                  upstream=upstream, profile=profile, load_balancers=load_balancers)
+
+
+def _load_load_balancers(base: Path, root: Path, section: object) -> Path:
+    """load-balancers: path (default: the configuration file's directory),
+    a directory with Terraform, CloudFormation or Kubernetes files."""
+    if not isinstance(section, dict):
+        raise ConfigError("'load-balancers:' must be a section, e.g. 'load-balancers:' "
+                          "followed by an indented 'path: infra'")
+    unknown = set(section) - ROLE_KEYS["load-balancers"]
+    if unknown:
+        raise ConfigError(_unknown_keys_message("in 'load-balancers'", unknown,
+                                                ROLE_KEYS["load-balancers"]))
+    path = (base / str(section.get("path", "."))).resolve()
+    if not _inside(path, root):
+        raise ConfigError(f"'load-balancers' path must be inside {root}")
+    if not path.is_dir():
+        raise ConfigError(f"'load-balancers' path is not a directory: {path}")
+    return path
 
 
 # --------------------------------------------------------------------------
@@ -965,6 +992,48 @@ def check_docker() -> None:
         detail = (proc.stderr.strip().splitlines() or ["no output"])[-1]
         raise InfraError("cannot reach the Docker daemon; start Docker (or check "
                          f"DOCKER_HOST and your permissions) and run again: {detail}")
+    if os.environ.get("PQASSAY_RUNNER_IMAGE"):
+        check_runner_mounts()
+
+
+RUNNER_COMMAND = ("docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "
+                  "-v /tmp/pqassay:/tmp/pqassay -v \"$PWD:/work\" IMAGE --config pqassay.yml")
+
+
+def _mount_points(mountinfo: str) -> set[str]:
+    """Mount points listed in /proc/self/mountinfo (field 5; octal escapes
+    such as \\040 for a space are decoded)."""
+    points = set()
+    for line in mountinfo.splitlines():
+        fields = line.split()
+        if len(fields) > 4:
+            points.add(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), fields[4]))
+    return points
+
+
+def check_runner_mounts(mountinfo_path: str = "/proc/self/mountinfo") -> None:
+    """In the pqassay container image (Dockerfile at the repository root),
+    the host's Docker daemon runs the test containers and resolves every
+    --volume path on the host. pqassay mounts temporary directories, so
+    TMPDIR must be a directory mounted from the host at the same path, and
+    the checked-out code must be mounted at the working directory. Without
+    this the first mounted container sees an empty directory and fails
+    with an error that points at the wrong place."""
+    # TMPDIR as set, not tempfile.gettempdir(): that falls back to /tmp
+    # when TMPDIR does not exist, which is the mistake being reported.
+    tmp = os.path.realpath(os.environ.get("TMPDIR") or tempfile.gettempdir())
+    try:
+        points = _mount_points(Path(mountinfo_path).read_text(encoding="utf-8"))
+    except OSError:
+        return  # not Linux /proc: nothing to check
+    missing = [what for what, path in (("TMPDIR " + tmp, tmp), ("the working directory "
+                                       + os.getcwd(), os.path.realpath(os.getcwd())))
+               if path not in points]
+    if missing:
+        raise InfraError("pqassay runs in its container image, but "
+                         + " and ".join(f"{what} is not mounted from the host"
+                                        for what in missing)
+                         + ". Run it as: " + RUNNER_COMMAND)
 
 
 def _partial_output_tail(exc: subprocess.TimeoutExpired) -> str:
@@ -4650,6 +4719,72 @@ def explain_old_openssl(cfg: Config, app_images: dict[str, str],
                 checks[i] = replace(check, details=f"{check.details}\n\n{hint}".strip())
 
 
+def check_load_balancers(root: Path, source_root: Path, strict: bool) -> CheckResult:
+    """load-balancer.tls-policy: the AWS ALB/NLB listeners configured under
+    root (iac_lb.py) must use a security policy with post-quantum key
+    exchange. Read from the files only: nothing is deployed or contacted."""
+    import iac_lb  # imported here, like the other optional check modules
+    listeners = iac_lb.scan(root)
+    try:
+        where = root.relative_to(source_root).as_posix() or "."
+    except ValueError:
+        where = str(root)
+    title = "Load balancers: AWS TLS security policy (from infrastructure code)"
+    probe = {"peer": "none (read from infrastructure code)", "role": "load-balancer",
+             "handshake_ok": False, "listeners": [{"path": (Path(where) / l.path).as_posix(), "line": l.line,
+                            "kind": l.kind, "policy": l.policy, "explicit": l.explicit,
+                            "status": l.status} for l in listeners]}
+    if not listeners:
+        return CheckResult("load-balancer.tls-policy", title, "fail" if strict else "warn",
+                           f"No AWS load balancer TLS listener found under {where}.",
+                           "pqassay.yml has a 'load-balancers:' section, but no Terraform "
+                           "aws_lb_listener, CloudFormation AWS::ElasticLoadBalancingV2::"
+                           "Listener or AWS Load Balancer Controller annotation with TLS was "
+                           f"found under {where}. Check the 'path' setting.", probe)
+    lines = []
+    for l in listeners:
+        place = f"{(Path(where) / l.path).as_posix()}:{l.line} {l.kind}"
+        if l.status == "pq":
+            lines.append(f"- {place}: {l.policy} (post-quantum)")
+        elif l.status == "unknown":
+            lines.append(f"- {place}: policy `{l.raw or l.policy}` is not a security policy "
+                         "name pqassay can read (a variable or expression), not checked")
+        elif l.explicit:
+            lines.append(f"- {place}: {l.policy}, no post-quantum key exchange")
+        else:
+            lines.append(f"- {place}: no policy set, so the default {l.policy} applies, "
+                         "with no post-quantum key exchange")
+    classical = [l for l in listeners if l.status == "classical"]
+    unknown = [l for l in listeners if l.status == "unknown"]
+    advice = (f"Use a policy whose name ends in -PQ-<date>, for example "
+              f"{iac_lb.RECOMMENDED_POLICY} ({iac_lb.RECOMMENDED_FIPS_POLICY} where FIPS is "
+              "required), which AWS recommends for new deployments. These policies offer "
+              "X25519MLKEM768, SecP256r1MLKEM768 and SecP384r1MLKEM1024 with TLS 1.3 and "
+              "keep the classical groups. Every API, CLI, CloudFormation, CDK, Terraform and "
+              f"Load Balancer Controller default is {iac_lb.DEFAULT_POLICY}, which has none; "
+              "only the AWS console defaults to a post-quantum policy.")
+    if classical:
+        status = "fail"
+        summary = (f"{len(classical)} of {len(listeners)} AWS load balancer TLS listener(s) "
+                   "use a security policy without post-quantum key exchange.")
+        details = ("Clients connect to the load balancer, so its policy decides the key "
+                   "exchange whatever the application behind it supports.\n"
+                   + "\n".join(lines) + "\n" + advice)
+    elif unknown:
+        status = "fail" if strict else "warn"
+        summary = (f"{len(unknown)} of {len(listeners)} AWS load balancer TLS listener(s) "
+                   "take their security policy from a variable or expression that pqassay "
+                   "cannot read.")
+        details = "\n".join(lines) + "\nMake sure the value is a -PQ- policy. " + advice
+    else:
+        status = "pass"
+        summary = (f"All {len(listeners)} AWS load balancer TLS listener(s) use a security "
+                   "policy with post-quantum key exchange.")
+        details = "\n".join(lines) + ("\nRead from the infrastructure code: a deployed load "
+                                     "balancer can differ; check it with --endpoint.")
+    return CheckResult("load-balancer.tls-policy", title, status, summary, details, probe)
+
+
 def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                app_images: dict[str, str], build: bool, allow_pull: bool = True,
                ssh_images: dict[str, str] | None = None, ensure_peers: bool = True,
@@ -4763,6 +4898,9 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
             environment["ssh_peers"] = ssh_peers
         scope.append(f"SSH key exchange, {ssh_kex.MLKEM_KEX}, application as "
                      + " and ".join(ssh_roles))
+    if cfg.load_balancers is not None:
+        checks.append(check_load_balancers(cfg.load_balancers, cfg.source_root, cfg.strict))
+        scope.append("AWS load balancer TLS policies in infrastructure code (not deployed)")
     if cfg.kat is not None:
         import kat  # imported here: it imports this module
         kat_checks = kat.run_kat(app_images["kat"])
@@ -5000,7 +5138,7 @@ def _kex_list(names: list) -> str:
 
 TOOL_REPOSITORY = "roei10101/pqassay"
 # Newest release; a test keeps it equal to the newest CHANGELOG version.
-TOOL_VERSION = "0.1.3"
+TOOL_VERSION = "0.2.0"
 # Version of the JSON result format (schema/result.schema.json). Bump only
 # when a field is removed or changes meaning.
 RESULT_SCHEMA_VERSION = 1
@@ -5182,6 +5320,9 @@ def render_markdown(result: dict) -> str:
         p = c["probe"]
         if p["role"] == "kat":
             out += _render_kat_problem(c)
+            continue
+        if p["role"] == "load-balancer":
+            out += [f"### {ICONS[c['status']]}: {c['title']}", "", c["details"], ""]
             continue
         app_is_client = p["role"] in ("client", "ssh-client")
         peer_kind = "Server" if app_is_client else "Client"
@@ -5407,7 +5548,14 @@ def suggest_fixes(args: argparse.Namespace, cfg: Config, result: dict, run_tag: 
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["init"]:
+        import init_config  # imported here: it imports this module
+        return init_config.main(argv[1:])
+    ap = argparse.ArgumentParser(
+        description=__doc__.splitlines()[0],
+        epilog="'pqassay.py init' writes a first pqassay.yml from the repository's "
+               "Dockerfiles (see 'pqassay.py init --help').")
     ap.add_argument("--config", default="pqassay.yml", type=Path,
                     help="path to pqassay.yml (default: ./pqassay.yml)")
     ap.add_argument("--endpoint", default=None, metavar="HOST[:PORT]",
@@ -5550,7 +5698,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.no_build and cfg.upstream and not args.upstream_app_image:
             raise ConfigError("--no-build with an upstream: section requires "
                               "--upstream-app-image")
-        check_docker()
+        if any((cfg.server, cfg.client, cfg.ssh_server, cfg.ssh_client, cfg.kat, cfg.endpoint)):
+            check_docker()  # a load-balancers: section alone reads files only
         result = run_checks(cfg, args.ref_image, args.legacy_image,
                             {"server": server_image, "client": client_image,
                              "ssh-server": ssh_image, "ssh-client": ssh_client_image,
@@ -5579,6 +5728,18 @@ def main(argv: list[str] | None = None) -> int:
                 result["endpoint"] = parse_endpoint(args.endpoint).address
             except ConfigError:
                 pass
+    except Exception as exc:
+        # An unexpected exception is a pqassay bug. Report it as an error
+        # instead of ending without a result, so the pull request still
+        # gets a report and the log keeps the traceback for the bug report.
+        traceback.print_exc()
+        remove_live_resources()
+        result = {"schema_version": RESULT_SCHEMA_VERSION, "tool": "pqassay",
+                  "overall": "error", "scope": "", "checks": [],
+                  "error": (f"internal error: {type(exc).__name__}: {exc}. This is a bug "
+                            "in pqassay, not in the code under test; the log above has "
+                            "the traceback to include in a bug report.")}
+        code = 2
 
     with _OUTPUT_LOCK:
         if deadline is not None:

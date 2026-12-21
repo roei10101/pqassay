@@ -41,6 +41,22 @@ or as part of a run: `python3 checks/pqassay.py --evidence-out evidence/ --compl
 | `ietf` (`rfc`, `rfc10024`, `rfc10042`) | RFC 10024 (TLS 1.3 hybrids, August 2026); RFC 10042 (SSH hybrids, August 2026) | Anyone implementing these key exchanges |
 | `eu` (`eu-roadmap`, `nis`) | NIS Cooperation Group, Coordinated Implementation Roadmap for the Transition to PQC, v1.1 (June 2025) | EU Member States and operators of high- and medium-risk use cases |
 | `uk` (`ncsc`, `uk-ncsc`) | NCSC, Timelines for migration to post-quantum cryptography (March 2025) | UK organisations, in particular critical national infrastructure |
+| `vendors` (`vendor-questions`, `pq-vendor-questions`) *(unreleased)* | ASD's ACSC with CISA and NSA, Post-quantum questions to ask your vendors (November 2026 update) | Vendors answering customers' procurement and assurance questions |
+
+### Answering the vendor questions
+
+*(unreleased)* `vendors` maps the 31 questions of *Post-quantum questions to
+ask your vendors* (ASD's ACSC with CISA and NSA, updated November 2026) to
+what a run shows. The questions are for buyers to ask in procurement,
+contract renewals and vendor assurance, so a vendor can attach the report to
+its answers. A run gives evidence for the technical questions (the CBOM,
+which flows are still classical, the algorithms negotiated, interoperability
+with independent implementations, known-answer tests, handshake size) and
+says which questions need other evidence: hardware and firmware, risk
+assessments, governance, licensing and communication. The web version does
+not number the questions, so the report cites the phase and the position of
+the question within it, for example "Implement post-quantum cryptographic
+algorithms, question 3".
 
 ## Statuses
 
@@ -137,6 +153,37 @@ Coverage is the strongest evidence a run can give: `direct`, `partial`,
 | `uk.no-fallback-in-use` | NCSC PQC timelines, Planning your PQC migration: Executing your migration plan | direct | `client.downgrade`, `client.peer.*-default`, `server.downgrade`, `server.keyshare-preference`, `server.peer.*-default`, `ssh-client.downgrade`, `ssh-server.downgrade`, `ssh-server.ntru-clients` |
 | `uk.interop-testing` | NCSC PQC timelines, Planning your PQC migration: Executing your migration plan | partial | `client.fallback`, `client.peer.*`, `server.fallback`, `server.peer.*`, `ssh-client.fallback`, `ssh-client.peer.*`, `ssh-server.fallback`, `ssh-server.peer.*` |
 | `uk.migration-2035` | NCSC PQC timelines, Executive summary: key milestones; Timelines for PQC migration | context | `client.interop`, `server.interop`, `ssh-client.interop`, `ssh-server.interop` |
+| `vendors.inventory` | PQ vendor questions, Locate and inventory cryptographic dependencies, question 1 | partial | `cbom.json` |
+| `vendors.crypto-locations` | PQ vendor questions, Locate and inventory cryptographic dependencies, question 2 | context | `client.interop`, `server.interop`, `ssh-client.interop`, `ssh-server.interop` |
+| `vendors.hardcoded-crypto` | PQ vendor questions, Locate and inventory cryptographic dependencies, question 3 | not covered | Whether algorithms are hardcoded is a property of the source code and hardware; a run shows the behaviour of one build, not whether it could be changed. |
+| `vendors.third-party-crypto` | PQ vendor questions, Locate and inventory cryptographic dependencies, question 4 | not covered | pqassay names the system OpenSSL of a TLS application image when it predates post-quantum key exchange, but does not list the cryptographic libraries a product bundles; a software bill of materials is the evidence for this question. |
+| `vendors.crypto-updates` | PQ vendor questions, Locate and inventory cryptographic dependencies, question 5 | not covered | How updates reach customers is a release process. Running pqassay on every pull request shows that each change keeps post-quantum key exchange working, not how customers receive it. |
+| `vendors.hardware-roots-of-trust` | PQ vendor questions, Locate and inventory cryptographic dependencies, question 6 | not covered | Hardware and firmware are outside pqassay, which tests the network protocols of software running in containers. |
+| `vendors.firmware-authenticity` | PQ vendor questions, Locate and inventory cryptographic dependencies, question 7 | not covered | Hardware and firmware are outside pqassay, which tests the network protocols of software running in containers. |
+| `vendors.firmware-pqc-signatures` | PQ vendor questions, Locate and inventory cryptographic dependencies, question 8 | not covered | Hardware and firmware are outside pqassay, which tests the network protocols of software running in containers. |
+| `vendors.classical-data-flows` | PQ vendor questions, Assess risk to individual systems, question 1 | partial | `client.downgrade`, `client.interop`, `server.downgrade`, `server.interop`, `server.proxy-upstream-group`, `ssh-client.downgrade`, `ssh-client.interop`, `ssh-server.downgrade`, `ssh-server.interop` |
+| `vendors.data-lifespan` | PQ vendor questions, Assess risk to individual systems, question 2 | not covered | An organisational matter for the vendor; one application's test run cannot evidence it. |
+| `vendors.crqc-risk-assessment` | PQ vendor questions, Assess risk to individual systems, question 3 | not covered | An organisational matter for the vendor; one application's test run cannot evidence it. |
+| `vendors.separate-risks` | PQ vendor questions, Assess risk to individual systems, question 4 | context | `client.interop`, `client.policy-signature`, `server.certificate-chain`, `server.interop`, `server.policy-signature` |
+| `vendors.stronger-settings` | PQ vendor questions, Assess risk to individual systems, question 5 | partial | `client.policy-group`, `server.policy-group` |
+| `vendors.authentication-mechanisms` | PQ vendor questions, Assess risk to individual systems, question 6 | partial | `client.policy-signature`, `server.certificate-chain` (context), `server.downgrade`, `server.policy-signature` |
+| `vendors.ready-by-2030` | PQ vendor questions, Triage and prioritise systems for PQC transition, question 1 | context | `client.interop`, `server.interop`, `ssh-client.interop`, `ssh-server.interop` |
+| `vendors.hardware-replacement` | PQ vendor questions, Triage and prioritise systems for PQC transition, question 2 | not covered | Hardware and firmware are outside pqassay, which tests the network protocols of software running in containers. |
+| `vendors.hybrid-to-pqc-only` | PQ vendor questions, Triage and prioritise systems for PQC transition, question 3 | partial | `client.downgrade`, `client.interop`, `client.policy-group`, `server.downgrade`, `server.interop`, `server.policy-group` |
+| `vendors.risk-based-priorities` | PQ vendor questions, Triage and prioritise systems for PQC transition, question 4 | not covered | An organisational matter for the vendor; one application's test run cannot evidence it. |
+| `vendors.governance` | PQ vendor questions, Triage and prioritise systems for PQC transition, question 5 | not covered | An organisational matter for the vendor; one application's test run cannot evidence it. |
+| `vendors.algorithms` | PQ vendor questions, Implement post-quantum cryptographic algorithms, question 1 | direct | `client.downgrade`, `client.interop`, `client.policy-group`, `server.downgrade`, `server.interop`, `server.policy-group`, `ssh-client.downgrade`, `ssh-client.interop`, `ssh-server.downgrade`, `ssh-server.interop`, `cbom.json` |
+| `vendors.production-ready` | PQ vendor questions, Implement post-quantum cryptographic algorithms, question 2 | partial | `client.fallback`, `client.peer.*`, `server.fallback`, `server.peer.*`, `ssh-client.fallback`, `ssh-client.peer.*`, `ssh-server.fallback`, `ssh-server.peer.*` |
+| `vendors.library-validation` | PQ vendor questions, Implement post-quantum cryptographic algorithms, question 3 | partial | `client.hybrid-share-validation`, `kat.*`, `server.hybrid-share-validation` |
+| `vendors.key-and-certificate-sizes` | PQ vendor questions, Implement post-quantum cryptographic algorithms, question 4 | partial | `server.certificate-chain` (context), `server.performance` |
+| `vendors.customer-enablement` | PQ vendor questions, Implement post-quantum cryptographic algorithms, question 5 | partial | `client.fallback`, `client.peer.*`, `server.fallback`, `server.peer.*`, `ssh-client.fallback`, `ssh-client.peer.*`, `ssh-server.fallback`, `ssh-server.peer.*` |
+| `vendors.base-licensing` | PQ vendor questions, Implement post-quantum cryptographic algorithms, question 6 | not covered | A commercial matter for the vendor. |
+| `vendors.change-notification` | PQ vendor questions, Communicate with vendors and educate relevant stakeholders, question 1 | not covered | Customer communication is a vendor process. A pqassay report on each pull request can be cited in release notes, but is not itself a notification. |
+| `vendors.transition-guides` | PQ vendor questions, Communicate with vendors and educate relevant stakeholders, question 2 | not covered | An organisational matter for the vendor; one application's test run cannot evidence it. |
+| `vendors.classical-deprecation` | PQ vendor questions, Communicate with vendors and educate relevant stakeholders, question 3 | context | `client.fallback`, `server.fallback`, `ssh-client.fallback`, `ssh-server.fallback` |
+| `vendors.staff-training` | PQ vendor questions, Communicate with vendors and educate relevant stakeholders, question 4 | not covered | An organisational matter for the vendor; one application's test run cannot evidence it. |
+| `vendors.roadmap-2030` | PQ vendor questions, Communicate with vendors and educate relevant stakeholders, question 5 | not covered | A roadmap is a statement of intent; vendors.ready-by-2030 shows the current state of the tested build. |
+| `vendors.standards-participation` | PQ vendor questions, Communicate with vendors and educate relevant stakeholders, question 6 | not covered | An organisational matter for the vendor; one application's test run cannot evidence it. |
 
 ## Sample
 
@@ -157,7 +204,9 @@ instead, so they run without Docker.
 Every citation was checked against the primary document on the date in
 `verified`. When a framework is revised, update the document entry and the
 affected requirements, set `verified` to the date of the new check, and
-raise `mapping_version` if a requirement id changes meaning. The unit tests
+raise `mapping_version` if a requirement id changes meaning. A document added or checked
+later than the rest carries its own `verified` date, which the report shows
+with the source. The unit tests
 fail when a requirement points to a check id that no longer exists, when a
 requirement without evidence does not say why, and when this page misses a
 requirement.

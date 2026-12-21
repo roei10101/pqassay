@@ -34,7 +34,7 @@ server:
 You need Docker and Python 3.10 or later:
 
 ```sh
-git clone --depth 1 --branch v0.1.3 https://github.com/roei10101/pqassay /tmp/pqassay
+git clone --depth 1 --branch v0.2.0 https://github.com/roei10101/pqassay /tmp/pqassay
 python3 /tmp/pqassay/checks/pqassay.py --config pqassay.yml
 ```
 
@@ -66,5 +66,8 @@ Run step 3 again: every check should pass.
 
 Add the workflow from the usage guide's
 [secure mode](usage.md#recommended-secure-mode-pull_request_target)
-section. From then on every pull request gets a comment that says whether the
+section. On a public repository, first allow `pull_request_target` for
+that workflow
+([how](usage.md#public-repositories-allow-pull_request_target-first)).
+From then on every pull request gets a comment that says whether the
 migration still works, and why not if it does not.

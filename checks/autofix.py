@@ -243,6 +243,15 @@ NGINX = _openssl_value_line(re.compile(
 NGINX_CONF_COMMAND = _openssl_value_line(re.compile(
     r'^(?P<pre>\s*ssl_conf_command\s+(?:Groups|Curves)\s+)(?P<q>"?)(?P<v>[^";\s][^";]*?)'
     r'(?P=q)(?P<post>\s*;.*)$'), "nginx: " + EXPLAIN_OPENSSL, quote_always=True)
+# The groups nginx offers the application it proxies to (proxy_pass https://).
+NGINX_PROXY_CONF_COMMAND = _openssl_value_line(re.compile(
+    r'^(?P<pre>\s*proxy_ssl_conf_command\s+(?:Groups|Curves)\s+)(?P<q>"?)(?P<v>[^";\s][^";]*?)'
+    r'(?P=q)(?P<post>\s*;.*)$'),
+    "nginx (connections to the proxied application): "
+    + EXPLAIN_OPENSSL.replace("for clients without", "for backend servers without"),
+    quote_always=True)
+
+
 # postgresql.conf (PostgreSQL 18+): ssl_groups = '<OpenSSL group list>'.
 # String values with spaces need single quotes there.
 _POSTGRES_SSL_GROUPS = _openssl_value_line(re.compile(
@@ -324,12 +333,13 @@ PERL_ECDH_CURVE = _openssl_value_line(re.compile(
 
 
 NGINX_PROTOCOLS_RE = re.compile(
-    r"^(?P<pre>\s*ssl_protocols\s+)(?P<v>[^;]*?)(?P<post>\s*;.*)$")
+    r"^(?P<pre>\s*(?P<proxy>proxy_)?ssl_protocols\s+)(?P<v>[^;]*?)(?P<post>\s*;.*)$")
 
 
 def _nginx_ssl_protocols(lines: list[str], i: int, path: Path,
                          prefer: str = HYBRID) -> Match | None:
-    """nginx ssl_protocols without TLSv1.3 -> add it, keep the rest."""
+    """nginx ssl_protocols (clients) or proxy_ssl_protocols (the proxied
+    application) without TLSv1.3 -> add it, keep the rest."""
     m = NGINX_PROTOCOLS_RE.match(lines[i])
     if not m:
         return None
@@ -337,7 +347,14 @@ def _nginx_ssl_protocols(lines: list[str], i: int, path: Path,
     if not protocols or "TLSv1.3" in protocols or any(
             not re.fullmatch(r"SSLv[23]|TLSv1(?:\.[0-3])?", p) for p in protocols):
         return None  # already there, or a variable/unknown token: leave it
-    return i, i, [f"{m.group('pre')}{' '.join(protocols + ['TLSv1.3'])}{m.group('post')}"], (
+    new = f"{m.group('pre')}{' '.join(protocols + ['TLSv1.3'])}{m.group('post')}"
+    if m.group("proxy"):
+        return i, i, [new], (
+            "nginx: post-quantum key exchange exists only in TLS 1.3, and "
+            "proxy_ssl_protocols leaves it out of the connections to the proxied "
+            "application. Add TLSv1.3; the versions already listed keep working for older "
+            "backend servers.")
+    return i, i, [new], (
         "nginx: post-quantum key exchange exists only in TLS 1.3, and ssl_protocols leaves "
         "it out. Add TLSv1.3; the versions already listed keep working for older clients.")
 
@@ -719,6 +736,25 @@ def _go_mod_tlsmlkem(lines: list[str], i: int, path: Path,
                   "godebug tlsmlkem=1"], EXPLAIN_GO_MOD
 
 
+DOCKERFILE_GODEBUG_RE = re.compile(
+    r"""^(?P<pre>\s*ENV\s+(?:\S+=\S+\s+)*GODEBUG(?:=|\s+)["']?(?:[\w.-]+=[\w.-]+,)*)"""
+    r"tlsmlkem=0(?P<post>(?:,[\w.-]+=[\w.-]+)*[\"']?(?:\s.*)?)$", re.IGNORECASE)
+
+
+def _dockerfile_godebug(lines: list[str], i: int, path: Path,
+                        prefer: str = HYBRID) -> Match | None:
+    """Dockerfile ENV GODEBUG=...tlsmlkem=0... -> tlsmlkem=1."""
+    if path.name != "Dockerfile" and not path.name.endswith(".Dockerfile"):
+        return None
+    m = DOCKERFILE_GODEBUG_RE.match(lines[i])
+    if not m:
+        return None
+    return i, i, [f"{m.group('pre')}tlsmlkem=1{m.group('post')}"], (
+        "Go crypto/tls: GODEBUG=tlsmlkem=0 removes X25519MLKEM768 from the default curves at "
+        "run time (Go 1.24+). Set it to 1, or drop the setting. If it was added for a "
+        "middlebox that drops large ClientHellos, fix or test that path first.")
+
+
 def _in_godebug(lines: list[str], i: int) -> bool:
     """Whether go.mod line i is a godebug directive or inside a godebug block."""
     if re.match(r"^\s*godebug\s+\S", lines[i]):
@@ -863,6 +899,7 @@ def _ssh_kex(lines: list[str], i: int, path: Path,
 TLS_TEMPLATES: dict[str, Template] = {
     "nginx-ssl-ecdh-curve": NGINX,
     "nginx-ssl-conf-command": NGINX_CONF_COMMAND,
+    "nginx-proxy-ssl-conf-command": NGINX_PROXY_CONF_COMMAND,
     "apache-sslopensslconfcmd": _apache,
     "apache-sslprotocol": _apache_ssl_protocol,
     "haproxy-curves": _haproxy,
@@ -879,8 +916,7 @@ TLS_TEMPLATES: dict[str, Template] = {
     "envoy-upstream-tls13": _envoy_upstream_tls13,
     "go-curve-preferences": _go_curve_preferences,
     "go-mod-tlsmlkem": _go_mod_tlsmlkem,
-
-
+    "dockerfile-godebug-tlsmlkem": _dockerfile_godebug,
     "go-max-version": _go_max_version,
     "traefik-curve-preferences": _traefik,
     "java-named-groups": _java_named_groups,
@@ -893,6 +929,7 @@ SSH_TEMPLATES: dict[str, Template] = {"openssh-kexalgorithms": _ssh_kex}
 # Templates that write an OpenSSL group list, which can put a policy group
 # first (see fix_openssl_groups).
 OPENSSL_LIST_TEMPLATES = {"nginx-ssl-ecdh-curve", "nginx-ssl-conf-command",
+                          "nginx-proxy-ssl-conf-command",
                           "apache-sslopensslconfcmd", "haproxy-curves", "openssl-cnf-groups",
                           "openssl-source-group-list", "python-set-ecdh-curve",
                           "postgres-ssl-groups", "postgres-ssl-groups-default",
@@ -1350,6 +1387,10 @@ FLAT_NOTE = (" Written as one plain list: the version with group tuples did not 
              "checks, and some TLS libraries, such as BoringSSL, do not accept tuples.")
 
 
+# Lines of output kept from a changed application that could not be checked.
+ERROR_OUTPUT_LINES = 15
+
+
 def _try(cfg: "pqassay.Config", result: dict, changes: list[Change], run_checks: RunChecks,
          time_left: Callable[[], float | None], estimated_run_s: float) -> dict:
     """Verify one set of changes."""
@@ -1373,11 +1414,19 @@ def _try(cfg: "pqassay.Config", result: dict, changes: list[Change], run_checks:
         try:
             after = run_checks(_relocate(cfg, root), "fix")
         except (pqassay.ConfigError, pqassay.InfraError) as exc:
-            first = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
-            return {**entry, "status": "not-verified",
-                    "message": f"the changed application could not be checked: {first[:300]}",
-                    "verification": {"overall": "error", "checks": [],
-                                     "seconds": round(time.monotonic() - started)}}
+            text = str(exc).strip()
+            first, _, rest = text.partition("\n")
+            first = first.rstrip(":").strip() or type(exc).__name__
+            failed = {**entry, "status": "not-verified",
+                      "message": f"the changed application could not be checked: {first[:300]}",
+                      "verification": {"overall": "error", "checks": [],
+                                       "seconds": round(time.monotonic() - started)}}
+            # The rest is usually the application's own start-up output (a
+            # setting it rejects, for example): it says why the change failed.
+            details = [line for line in rest.splitlines() if line.strip()]
+            if details:
+                failed["error_output"] = details[-ERROR_OUTPUT_LINES:]
+            return failed
     verified, outcome = judge(result, after)
     return {**entry, "status": "verified" if verified else "not-verified",
             "verification": {"overall": after.get("overall"), "checks": outcome,
@@ -1431,14 +1480,24 @@ def render(fixes: dict | None) -> list[str]:
         worse = [c["id"] for c in fixes.get("verification", {}).get("checks", [])
                  if c["before"] == "pass" and c["after"] not in ("pass", None)]
         why = fixes.get("message") or "with it, the checks still did not pass"
-        details = []
-        if still:
-            details.append("still failing: " + ", ".join(f"`{_id_md(i)}`" for i in still[:8]))
-        if worse:
-            details.append("got worse: " + ", ".join(f"`{_id_md(i)}`" for i in worse[:8]))
-        out.append(f"pqassay tried a configuration change, but {why}" + (f" ({'; '.join(details)})" if details else "") + ". The "
-                   "cause is probably outside the configuration, for example a TLS library "
-                   "without post-quantum support.")
+        if fixes.get("verification", {}).get("overall") == "error":
+            # The change itself broke the application, so the output it
+            # left says more than a guess about the TLS library.
+            out.append(f"pqassay tried a configuration change, but {why}.")
+            if fixes.get("error_output"):
+                out += ["", "Output with the change:", "",
+                        *pqassay.code_block(fixes["error_output"])]
+        else:
+            details = []
+            if still:
+                details.append("still failing: "
+                               + ", ".join(f"`{_id_md(i)}`" for i in still[:8]))
+            if worse:
+                details.append("got worse: " + ", ".join(f"`{_id_md(i)}`" for i in worse[:8]))
+            out.append(f"pqassay tried a configuration change, but {why}"
+                       + (f" ({'; '.join(details)})" if details else "") + ". The cause is "
+                       "probably outside the configuration, for example a TLS library "
+                       "without post-quantum support.")
     if status in ("skipped", "not-verified") and fixes.get("patch"):
         out += ["", "<details><summary>The change pqassay tried (not verified as a fix; do "
                 "not apply blindly)</summary>", ""]

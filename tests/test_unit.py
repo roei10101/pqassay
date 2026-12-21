@@ -2324,6 +2324,56 @@ class DockerPreflightTest(unittest.TestCase):
             self.run_with(subprocess.TimeoutExpired("docker", 30))
 
 
+class RunnerMountsTest(unittest.TestCase):
+    """The pqassay container image: TMPDIR and the working directory must
+    be mounted from the host (see the Dockerfile at the repository root)."""
+    MOUNTINFO = ("22 1 0:21 / / rw - overlay overlay rw\n"
+                 "30 22 8:1 /home/me/repo /work rw - ext4 /dev/sda1 rw\n"
+                 "31 22 8:1 /tmp/pqassay /tmp/pqassay rw - ext4 /dev/sda1 rw\n"
+                 "32 22 8:1 /home/me/my\\040repo /my\\040dir rw - ext4 /dev/sda1 rw\n")
+
+    def check(self, mountinfo, cwd="/work", tmp="/tmp/pqassay"):
+        import tempfile
+        from unittest import mock
+        with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as f:
+            f.write(mountinfo)
+        self.addCleanup(os.unlink, f.name)
+        with mock.patch.dict(os.environ, {"TMPDIR": tmp}), \
+                mock.patch.object(pqassay.os, "getcwd", return_value=cwd), \
+                mock.patch.object(pqassay.os.path, "realpath", side_effect=lambda p: p):
+            pqassay.check_runner_mounts(f.name)
+
+    def test_mount_points_decode_octal_escapes(self):
+        self.assertIn("/my dir", pqassay._mount_points(self.MOUNTINFO))
+
+    def test_both_mounted(self):
+        self.check(self.MOUNTINFO)
+
+    def test_tmpdir_not_mounted(self):
+        with self.assertRaisesRegex(pqassay.InfraError,
+                                    r"TMPDIR /tmp/pqassay is not mounted from the host\. "
+                                    r"Run it as: docker run .*-v /tmp/pqassay:/tmp/pqassay"):
+            self.check(self.MOUNTINFO.replace("/tmp/pqassay /tmp/pqassay", "/x /x"))
+
+    def test_working_directory_not_mounted(self):
+        with self.assertRaisesRegex(pqassay.InfraError,
+                                    r"the working directory /elsewhere is not mounted"):
+            self.check(self.MOUNTINFO, cwd="/elsewhere")
+
+    def test_only_inside_the_image(self):
+        from unittest import mock
+        import subprocess
+        done = subprocess.CompletedProcess([], 0, "29.0.1\n", "")
+        with mock.patch.object(pqassay.subprocess, "run", return_value=done), \
+                mock.patch.object(pqassay, "check_runner_mounts") as mounts:
+            with mock.patch.dict(os.environ, {"PQASSAY_RUNNER_IMAGE": ""}):
+                pqassay.check_docker()
+            mounts.assert_not_called()
+            with mock.patch.dict(os.environ, {"PQASSAY_RUNNER_IMAGE": "1"}):
+                pqassay.check_docker()
+            mounts.assert_called_once()
+
+
 class ToolVersionTest(unittest.TestCase):
     def test_action_ref_or_local(self):
         from unittest import mock
@@ -2824,3 +2874,30 @@ class DocsVersionTest(unittest.TestCase):
             self.assertTrue(tags, doc)
             self.assertEqual(set(tags), {f"v{versions[0]}"}, doc)
         self.assertEqual(pqassay.TOOL_VERSION, versions[0])
+
+
+class InternalErrorTest(unittest.TestCase):
+    """An unexpected exception still produces an error result."""
+
+    def test_a_crash_is_reported_as_an_internal_error(self):
+        import contextlib
+        import io
+        import tempfile
+        from unittest import mock
+
+        def crash():
+            raise RuntimeError("boom")
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(pqassay, "check_docker", crash), \
+                mock.patch.object(pqassay, "remove_live_resources") as cleanup, \
+                contextlib.redirect_stderr(io.StringIO()) as stderr:
+            out = Path(tmp) / "result.json"
+            code = pqassay.main(["--endpoint", "example.com", "--json-out", str(out)])
+            result = json.loads(out.read_text())
+        self.assertEqual(code, 2)
+        self.assertEqual(result["overall"], "error")
+        self.assertTrue(result["error"].startswith("internal error: RuntimeError: boom."),
+                        result["error"])
+        self.assertIn("Traceback", stderr.getvalue())
+        cleanup.assert_called_once_with()
