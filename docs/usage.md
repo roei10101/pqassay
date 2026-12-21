@@ -698,6 +698,10 @@ Releases from the next one on also publish the image as
 The same image runs pqassay in GitLab CI, with a Docker-in-Docker service:
 see [GitLab CI](gitlab.md) *(unreleased)*.
 
+On GitHub Enterprise Server the action skips the steps the server cannot
+run and says how to replace them: see
+[GitHub Enterprise Server](ghes.md) *(unreleased)*.
+
 ## How it runs your code
 
 - Your image is built with `docker build` and started on a Docker network
