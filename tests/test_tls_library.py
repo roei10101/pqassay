@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 import unittest.mock
+from dataclasses import replace
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -182,6 +183,79 @@ class RpmTest(unittest.TestCase):
             (Path(d) / "lib/apk/db").mkdir(parents=True)
             (Path(d) / "lib/apk/db/installed").symlink_to(secret)
             self.assertEqual(tls_library.parse_databases(Path(d)), [])
+
+
+# /etc/crypto-policies/back-ends/opensslcnf.config of almalinux:9 (9.9),
+# DEFAULT policy, and the Groups line after update-crypto-policies --set
+# DEFAULT:PQ.
+RHEL9_DEFAULT_OPENSSLCNF = """CipherString = @SECLEVEL=2:kEECDH:kRSA:kEDH:kPSK:kDHEPSK:kECDHEPSK:kRSAPSK:-aDSS:-3DES:!DES:!RC4:!RC2:!IDEA:-SEED:!eNULL:!aNULL:!MD5:-SHA384:-CAMELLIA:-ARIA:-AESCCM8
+Ciphersuites = TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256:TLS_AES_128_CCM_SHA256
+TLS.MinProtocol = TLSv1.2
+TLS.MaxProtocol = TLSv1.3
+Groups = *X25519:secp256r1:X448:secp521r1:secp384r1:ffdhe2048:ffdhe3072:ffdhe4096:ffdhe6144:ffdhe8192
+"""
+RHEL9_PQ_GROUPS = ("*?X25519MLKEM768:?x25519_mlkem768:?SecP256r1MLKEM768:?p256_mlkem768:"
+                   "?SecP384r1MLKEM1024:?p384_mlkem1024/*X25519:secp256r1:X448:secp521r1:"
+                   "secp384r1:ffdhe2048:ffdhe3072:ffdhe4096:ffdhe6144:ffdhe8192")
+RHEL9_OPENSSL = tls_library.SystemOpenSSL("openssl-libs", "1:3.5.9-1.el9_9", "rpm")
+
+
+class CryptoPolicyTest(unittest.TestCase):
+    def policy(self, config: str | None, backend: str | None):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / "etc/crypto-policies"
+            (root / "back-ends").mkdir(parents=True)
+            if config is not None:
+                (root / "config").write_text(config)
+            if backend is not None:
+                (root / "back-ends/opensslcnf.config").write_text(backend)
+            return tls_library.parse_crypto_policy(Path(d))
+
+    def test_default_without_mlkem(self):
+        policy = self.policy("# comment\nDEFAULT\n", RHEL9_DEFAULT_OPENSSLCNF)
+        self.assertEqual(policy.name, "DEFAULT")
+        self.assertTrue(policy.groups.startswith("*X25519:secp256r1"))
+        self.assertIs(policy.has_pq, False)
+        found = replace(RHEL9_OPENSSL, crypto_policy=policy)
+        self.assertTrue(found.policy_blocks_pq)
+        self.assertEqual(found.describe(), "OpenSSL 3.5.9 (rpm package openssl-libs "
+                         "1:3.5.9-1.el9_9), crypto policy DEFAULT without ML-KEM groups")
+        hint = tls_library.interop_hint(found)
+        self.assertIn("crypto policy (DEFAULT) sets OpenSSL's default groups to *X25519:", hint)
+        self.assertIn("RUN update-crypto-policies --set DEFAULT:PQ", hint)
+
+    def test_pq_subpolicy(self):
+        policy = self.policy("DEFAULT:PQ\n", f"Groups = {RHEL9_PQ_GROUPS}\n")
+        found = replace(RHEL9_OPENSSL, crypto_policy=policy)
+        self.assertIs(policy.has_pq, True)
+        self.assertFalse(found.policy_blocks_pq)
+        self.assertEqual(tls_library.interop_hint(found), "")
+        self.assertTrue(found.describe().endswith("crypto policy DEFAULT:PQ with ML-KEM"))
+
+    def test_old_openssl_keeps_the_version_hint(self):
+        policy = self.policy("DEFAULT\n", RHEL9_DEFAULT_OPENSSLCNF)
+        old = tls_library.SystemOpenSSL("openssl-libs", "1:3.0.7-24.el9", "rpm", policy)
+        self.assertFalse(old.policy_blocks_pq)
+        self.assertIn("needs OpenSSL 3.5 or later", tls_library.interop_hint(old))
+
+    def test_missing_or_unreadable_files(self):
+        self.assertIsNone(self.policy(None, RHEL9_DEFAULT_OPENSSLCNF))
+        policy = self.policy("DEFAULT\n", None)
+        self.assertEqual((policy.name, policy.groups, policy.has_pq), ("DEFAULT", None, None))
+        found = replace(RHEL9_OPENSSL, crypto_policy=policy)
+        self.assertFalse(found.policy_blocks_pq)
+        self.assertEqual(found.describe(), "OpenSSL 3.5.9 (rpm package openssl-libs "
+                         "1:3.5.9-1.el9_9), crypto policy DEFAULT")
+        hostile = self.policy("<b>x</b>\n", "Groups = X25519:<img src=x>`[a](javascript:x)`\n")
+        self.assertEqual(hostile.name, "?b?x??b?")
+        self.assertNotRegex(hostile.groups, r"[<>`\[\]() ]")
+
+    def test_linked_config_is_not_followed_on_this_machine(self):
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as outside:
+            (Path(outside) / "config").write_text("DEFAULT\n")
+            (Path(d) / "etc/crypto-policies").mkdir(parents=True)
+            (Path(d) / "etc/crypto-policies/config").symlink_to(Path(outside) / "config")
+            self.assertIsNone(tls_library.parse_crypto_policy(Path(d)))
 
 
 class HintTest(unittest.TestCase):

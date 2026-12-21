@@ -19,6 +19,16 @@ images without a shell (distroless). Package databases read:
   /usr/lib/sysimage/rpm, package openssl-libs. The older Berkeley DB
   database (RHEL 8, Amazon Linux 2) and SUSE's ndb are not read.
 
+OpenSSL 3.5 is not enough on Fedora- and RHEL-family images: the
+system-wide crypto policy (crypto-policies) writes the groups OpenSSL
+offers and accepts by default, and the DEFAULT policy of RHEL 9, its
+rebuilds and Amazon Linux 2023 leaves ML-KEM out; the PQ subpolicy
+(`update-crypto-policies --set DEFAULT:PQ`) adds the hybrid groups. Fedora
+43 and RHEL 10 rebuilds include them in DEFAULT. The policy name
+(/etc/crypto-policies/config) and the OpenSSL groups it produces
+(/etc/crypto-policies/back-ends/opensslcnf.config, a link that is followed
+inside the image) are read as well.
+
 Everything copied out of the image is untrusted: symbolic links are not
 followed, and the SQLite database is opened read-only with untrusted schema
 features off and only its header blobs read.
@@ -35,7 +45,7 @@ import re
 import sqlite3
 import struct
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pqassay as q
@@ -54,6 +64,22 @@ MAX_RPMDB_BYTES = 512 * 1024 * 1024
 # RPM header tags (rpmtag.h) and the string type.
 RPM_TAG_NAME, RPM_TAG_VERSION, RPM_TAG_RELEASE, RPM_TAG_EPOCH = 1000, 1001, 1002, 1003
 RPM_STRING, RPM_INT32 = 6, 4
+# crypto-policies: the policy in effect and the OpenSSL settings it produces
+# (the back-end file is a link into /usr/share/crypto-policies).
+CRYPTO_POLICY_CONFIG = "/etc/crypto-policies/config"
+CRYPTO_POLICY_OPENSSL = "/etc/crypto-policies/back-ends/opensslcnf.config"
+GROUPS_LINE_RE = re.compile(r"^\s*Groups\s*=\s*(\S.*?)\s*$", re.MULTILINE)
+
+
+@dataclass(frozen=True)
+class CryptoPolicy:
+    name: str             # e.g. "DEFAULT" or "DEFAULT:PQ"
+    groups: str | None    # the Groups line it writes for OpenSSL, if found
+
+    @property
+    def has_pq(self) -> bool | None:
+        """Whether the OpenSSL groups include an ML-KEM group."""
+        return None if self.groups is None else "mlkem" in self.groups.lower()
 
 
 @dataclass(frozen=True)
@@ -61,6 +87,7 @@ class SystemOpenSSL:
     package: str        # e.g. "libssl3t64"
     version: str        # the package version, e.g. "3.0.13-0ubuntu3.4"
     manager: str        # "dpkg", "apk" or "rpm"
+    crypto_policy: CryptoPolicy | None = None
 
     @property
     def upstream(self) -> tuple[int, int, int] | None:
@@ -72,9 +99,20 @@ class SystemOpenSSL:
         upstream = self.upstream
         return None if upstream is None else upstream >= FIRST_PQ_OPENSSL
 
+    @property
+    def policy_blocks_pq(self) -> bool:
+        """OpenSSL 3.5 or later whose system crypto policy leaves out ML-KEM."""
+        return bool(self.has_pq and self.crypto_policy and self.crypto_policy.has_pq is False)
+
     def describe(self) -> str:
         upstream = ".".join(map(str, self.upstream)) if self.upstream else "unknown version"
-        return f"OpenSSL {upstream} ({self.manager} package {self.package} {self.version})"
+        text = f"OpenSSL {upstream} ({self.manager} package {self.package} {self.version})"
+        if self.crypto_policy is not None:
+            text += f", crypto policy {self.crypto_policy.name}"
+            if self.crypto_policy.has_pq is not None:
+                text += (" with ML-KEM" if self.crypto_policy.has_pq
+                         else " without ML-KEM groups")
+        return text
 
 
 def parse_dpkg(text: str) -> list[SystemOpenSSL]:
@@ -185,6 +223,24 @@ def parse_databases(root: Path) -> list[SystemOpenSSL]:
     return found
 
 
+def parse_crypto_policy(root: Path) -> CryptoPolicy | None:
+    """The crypto policy copied under root, or None if the image has none."""
+    config = root / CRYPTO_POLICY_CONFIG.lstrip("/")
+    if not _regular_file(config):
+        return None
+    lines = [l.strip() for l in config.read_text(errors="replace").splitlines()
+             if l.strip() and not l.lstrip().startswith("#")]
+    name = re.sub(r"[^A-Za-z0-9:_.-]", "?", lines[0])[:80] if lines else "unknown"
+    backend = root / CRYPTO_POLICY_OPENSSL.lstrip("/")
+    groups = None
+    if _regular_file(backend):
+        m = GROUPS_LINE_RE.search(backend.read_text(errors="replace"))
+        # Group names, separators (: /), and the * and ? prefixes; anything
+        # else from the image is replaced before it reaches the report.
+        groups = re.sub(r"[^A-Za-z0-9:_*?/.-]", "?", m.group(1))[:1000] if m else None
+    return CryptoPolicy(name, groups)
+
+
 def newest(found: list[SystemOpenSSL]) -> SystemOpenSSL | None:
     """The libssl with the highest version (images can keep an old one for
     compatibility, e.g. libssl1.1 next to libssl3)."""
@@ -206,7 +262,15 @@ def system_openssl(image: str) -> SystemOpenSSL | None:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 # A database the image does not have is simply skipped.
                 q.docker("cp", f"{container}:{path}", str(target), check=False)
-            return newest(parse_databases(root))
+            for path in (CRYPTO_POLICY_CONFIG, CRYPTO_POLICY_OPENSSL):
+                target = root / path.lstrip("/")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                # -L: the back-end file is a link, resolved inside the image.
+                q.docker("cp", "-L", f"{container}:{path}", str(target), check=False)
+            found = newest(parse_databases(root))
+            if found is None:
+                return None
+            return replace(found, crypto_policy=parse_crypto_policy(root))
     finally:
         q.docker("rm", "--force", container, check=False)
 
@@ -214,6 +278,14 @@ def system_openssl(image: str) -> SystemOpenSSL | None:
 def interop_hint(found: SystemOpenSSL) -> str:
     """Root cause note for a failed interop check, or "" when the system
     OpenSSL is new enough (then the cause is elsewhere)."""
+    if found.policy_blocks_pq:
+        policy = found.crypto_policy
+        return (f"Root cause to check first: the application image ships {found.describe()}. "
+                f"Its system-wide crypto policy ({policy.name}) sets OpenSSL's default groups "
+                f"to {policy.groups}, so an application that uses OpenSSL's default groups "
+                "neither offers nor accepts X25519MLKEM768. Add the PQ subpolicy in the "
+                "Dockerfile with `RUN update-crypto-policies --set DEFAULT:PQ`, or set the "
+                "groups in the application's own TLS configuration.")
     if found.has_pq is not False:
         return ""
     return (f"Root cause to check first: the application image ships {found.describe()}. "
