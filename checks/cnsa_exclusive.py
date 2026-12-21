@@ -71,6 +71,10 @@ def probe(network: str, host: str, port: int, role, ref_image: str) -> list[q.Ch
         raise q.InfraError(refusal)
     checks = [check_interop(cnsa)]
     checks += [check_refusal(spec, p, cnsa) for spec, p in zip(REFUSALS, refusals)]
+    if cnsa.handshake_ok:
+        session, conns = q.run_session_probe(network, ref_image, host, port, role.starttls,
+                                             tuple(PROFILE_ARGS))
+        checks.append(check_resumption(session, conns))
     return checks
 
 
@@ -130,3 +134,35 @@ def check_refusal(spec: tuple, p: q.Probe, cnsa: q.Probe) -> q.CheckResult:
     return q.CheckResult(
         check_id, title, "pass",
         f"Refused a client that offered {offered}.", "", asdict(p))
+
+
+def check_resumption(p: q.Probe, conns: list[dict]) -> q.CheckResult:
+    """A resumed session runs a new ML-KEM-1024 key exchange (psk_dhe_ke),
+    even for a client that also offers psk_ke (TLS profile section 9)."""
+    title = "Server: Resumed sessions run a new key exchange (no psk_ke)"
+    first, second = (conns + [{}, {}])[:2]
+    source = ("NSA's CNSA 2.0 TLS profile (draft-becker-cnsa2-tls-profile, section 9) "
+              "forbids psk_ke: every resumption needs a new key exchange")
+    if not first.get("completed") or not second.get("completed"):
+        return q.CheckResult(
+            "server.exclusive-resumption", title, "warn",
+            "Inconclusive: one of two consecutive CNSA 2.0 connections did not complete.",
+            "The server accepted a single CNSA 2.0 handshake, but not two in a row with "
+            "session resumption, so resumption cannot be judged.", asdict(p))
+    if second.get("resumed") and not second.get("share_group"):
+        p.errors.append("second connection: resumed with no key_share in the ServerHello")
+        return q.CheckResult(
+            "server.exclusive-resumption", title, "fail",
+            "Resumed a session without a key exchange (psk_ke).",
+            f"{source}. A client that also offered psk_ke resumed with no key_share in the "
+            "ServerHello, so the connection's keys come only from the earlier session and "
+            "have no forward secrecy. In OpenSSL this comes from the AllowNoDHEKEX and "
+            "PreferNoDHEKEX options (nginx: ssl_conf_command Options); remove them.",
+            asdict(p))
+    if not first.get("ticket"):
+        summary = "The server sent no session ticket, so every connection is a full handshake."
+    elif not second.get("resumed"):
+        summary = "The server sent a session ticket but did not resume with it."
+    else:
+        summary = f"The resumed connection ran a new {second['share_group']} key exchange."
+    return q.CheckResult("server.exclusive-resumption", title, "pass", summary, "", asdict(p))

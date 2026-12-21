@@ -67,6 +67,28 @@ class CheckTest(unittest.TestCase):
         self.assertIn("so was the CNSA 2.0 client", c.summary)
 
 
+class ResumptionTest(unittest.TestCase):
+    def check(self, second, first=None):
+        first = first or {"completed": True, "ticket": True}
+        return cnsa_exclusive.check_resumption(probe(), [first, second])
+
+    def test_psk_ke_fails(self):
+        c = self.check({"completed": True, "resumed": True, "share_group": None})
+        self.assertEqual((c.id, c.status), ("server.exclusive-resumption", "fail"))
+        self.assertIn("section 9", c.details)
+
+    def test_psk_dhe_ke_passes(self):
+        c = self.check({"completed": True, "resumed": True, "share_group": "MLKEM1024"})
+        self.assertEqual(c.status, "pass")
+        self.assertIn("new MLKEM1024 key exchange", c.summary)
+        no_ticket = self.check({"completed": True}, {"completed": True, "ticket": False})
+        self.assertEqual(no_ticket.status, "pass")
+        self.assertIn("no session ticket", no_ticket.summary)
+
+    def test_incomplete_connections_are_inconclusive(self):
+        self.assertEqual(self.check({"completed": False}).status, "warn")
+
+
 class ConfigTest(unittest.TestCase):
     def load(self, text):
         with tempfile.TemporaryDirectory() as d:

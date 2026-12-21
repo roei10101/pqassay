@@ -3109,18 +3109,23 @@ def starttls_refusal(protocol: str | None, probes: list["Probe"]) -> str | None:
 
 
 def run_session_probe(network: str, ref_image: str, host: str, port: int,
-                      starttls: str | None = None) -> tuple[Probe, list[dict]]:
+                      starttls: str | None = None,
+                      client_args: tuple[str, ...] = ()) -> tuple[Probe, list[dict]]:
+    """Two connections, the second resuming the first's session and also
+    offering psk_ke. client_args go to both s_client calls (for example the
+    groups, cipher suite and signatures of the exclusive CNSA 2.0 profile)."""
     # In mTLS mode both connections present the classical client certificate.
     volume, cert_args = _mtls_identity_args("classical")
     proc = docker_run_probe("--network", network, "--cap-drop", "ALL",
                             "--security-opt", "no-new-privileges", "--read-only",
                             "--tmpfs", "/tmp", *volume, "--entrypoint", "bash", ref_image,
                             "-c", SESSION_SCRIPT, "session-probe", host, str(port),
-                            *starttls_args(starttls), *cert_args,
+                            *starttls_args(starttls), *cert_args, *client_args,
                             timeout=PROBE_TIMEOUT_S)
     out = proc.stdout + "\n" + proc.stderr
     first, _, second = out.partition(SESSION_MARKER)
-    probe = Probe(peer="reference", peer_args=["-sess_out", "then", "-sess_in", "-allow_no_dhe_kex"])
+    probe = Probe(peer="reference", peer_args=["-sess_out", "then", "-sess_in", "-allow_no_dhe_kex",
+                                               *client_args])
     probe.peer_desc = ("OpenSSL 3.5 `s_client`, two connections: the second resumes the "
                        "first's session and also allows resumption without a key exchange")
     parse_s_client(second, probe)

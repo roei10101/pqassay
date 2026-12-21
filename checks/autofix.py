@@ -972,7 +972,8 @@ def find_changes_in_file(path: Path, rel: str, templates: dict[str, Template],
 NOT_KEY_EXCHANGE = {"cert-fallback", "certificate-chain", "policy-signature", "performance",
                     "session-keys", "client-certificate", "client-certificate-required",
                     "mldsa-client-auth", "exclusive-interop", "exclusive-key-exchange",
-                    "exclusive-cipher-suite", "exclusive-signature", "exclusive-tls13"}
+                    "exclusive-cipher-suite", "exclusive-signature", "exclusive-tls13",
+                    "exclusive-resumption"}
 
 
 def failing_kinds(result: dict) -> set[str]:
