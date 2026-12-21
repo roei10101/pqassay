@@ -626,6 +626,40 @@ jobs:
           print("prebuilt image tested:", checks["server.fallback"])
           PY
 
+  runner-image:
+    # The pqassay container image (Dockerfile at the repository root) runs a
+    # whole example through the host's Docker socket, with the mounts the
+    # usage guide gives, and must get the example's expected result.
+    needs: changes
+    if: ${{ needs.changes.outputs.core == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the image
+        run: docker build --quiet --tag pqassay-selftest/runner .
+      - name: Run an example with Docker only
+        working-directory: examples/good-migration
+        run: |
+          mkdir -p /tmp/pqassay
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            -v /tmp/pqassay:/tmp/pqassay -v "$PWD:/work" pqassay-selftest/runner \
+            --config pqassay.yml --json-out /tmp/pqassay/result.json
+          python3 -c "import json; r = json.load(open('/tmp/pqassay/result.json')); assert r['overall'] == 'pass', r['overall']"
+      - name: A missing mount is reported, not misread as an application failure
+        working-directory: examples/good-migration
+        run: |
+          set +e
+          out=$(docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "$PWD:/work" pqassay-selftest/runner --config pqassay.yml 2>&1)
+          code=$?
+          set -e
+          echo "$out" | tail -5
+          test "$code" = 2
+          echo "$out" | grep -q "is not mounted from the host"
+
   required:
     # The one check that branch protection and the merge queue require. It
     # passes only if every job of this workflow passed or was skipped on
@@ -652,6 +686,7 @@ jobs:
       - action-compliance
       - action-monitor
       - action-prebuilt-image
+      - runner-image
       - action-signed-evidence
       - reusable-signed
       - reusable-signed-verify
@@ -678,7 +713,7 @@ jobs:
           if selected.get("core") == "false":
               may_skip |= {"mutants", "action-hostile-output", "action-code-scanning",
                            "action-artifact", "action-compliance", "action-monitor",
-                           "action-prebuilt-image", "action-signed-evidence",
+                           "action-prebuilt-image", "runner-image", "action-signed-evidence",
                            "reusable-signed", "reusable-signed-verify"}
           bad = {job: r["result"] for job, r in needs.items()
                  if r["result"] != "success"

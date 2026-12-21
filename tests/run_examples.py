@@ -75,7 +75,8 @@ def config_key(config):
 # CI runs one job per group so they run in parallel; an example belongs to
 # every group whose role its configuration has.
 GROUPS = {"tls-server": "server", "tls-client": "client",
-          "ssh-server": "ssh-server", "ssh-client": "ssh-client", "kat": "kat"}
+          "ssh-server": "ssh-server", "ssh-client": "ssh-client", "kat": "kat",
+          "load-balancers": "load-balancers"}
 
 
 def upstream_tag(config):
@@ -228,8 +229,11 @@ def main(argv=None):
                 needed.append(name)
     errors = [e for e in parallel(reference, needed) if e]
     say(f"reference images ready in {time.monotonic() - started:.0f}s")
+    # Examples that only read files (load-balancers:) have no image.
+    with_image = sorted({c.parent.name for c in configs
+                         if (config_sections(c) & set(GROUPS.values())) - {"load-balancers"}})
     errors += [e for e in parallel(lambda name: build(f"pqassay-example/{name}",
-                                                      ROOT / "examples" / name), examples) if e]
+                                                      ROOT / "examples" / name), with_image) if e]
     # The application behind a reverse proxy (upstream:), one image per config.
     upstreams = {config: pqassay.load_config(config).upstream for config in configs}
     upstreams = {c: u for c, u in upstreams.items() if u is not None}

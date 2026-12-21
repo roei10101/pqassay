@@ -100,11 +100,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-        # 0.x releases are betas: marked as pre-releases on GitHub.
+        # Not a pre-release, 0.x included: the Marketplace listing and
+        # "Latest" show the newest full release only. The README states the
+        # beta status instead.
         run: |
-          prerelease=()
-          if [[ "$TAG" == v0.* ]]; then prerelease=(--prerelease); fi
-          gh release create "$TAG" --verify-tag "${prerelease[@]}" --title "pqassay $TAG" \
+          gh release create "$TAG" --verify-tag --title "pqassay $TAG" \
             --notes-file "$RUNNER_TEMP/notes.md"
       - name: Move the major tag
         env:
@@ -112,3 +112,48 @@ jobs:
         run: |
           git tag --force "$MAJOR" "$GITHUB_SHA"
           git push --force origin "refs/tags/$MAJOR"
+
+  # The pqassay container image (Dockerfile at the repository root), for
+  # running the checks with Docker only (docs/usage.md). Pushed after the
+  # release exists, as ghcr.io/<owner>/<repo>:<version> and :<major>
+  # (0.2.1 and 0), with build provenance.
+  image:
+    needs: [verify, release]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Log in to GHCR
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: echo "$TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+      - name: Build and push
+        id: push
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          image="ghcr.io/${REPOSITORY,,}"
+          major="${VERSION%%.*}"
+          docker build --tag "$image:$VERSION" --tag "$image:$major" .
+          # The image must start and find its own files before it is pushed.
+          docker run --rm "$image:$VERSION" --print-reference-tags > /dev/null
+          docker push "$image:$VERSION"
+          docker push "$image:$major"
+          digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$image:$VERSION")
+          echo "name=$image" >> "$GITHUB_OUTPUT"
+          echo "digest=${digest#*@}" >> "$GITHUB_OUTPUT"
+      - name: Attest build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ steps.push.outputs.name }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          create-storage-record: false

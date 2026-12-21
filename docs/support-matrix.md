@@ -9,8 +9,8 @@ what this page records.
 
 Every row that names examples was checked by running the stack's official
 container image against the reference peers (OpenSSL 3.5 for TLS, OpenSSH
-10 for SSH) and the rest of the peer matrix, and
-has a good example and at least one broken example in
+10 for SSH) and the rest of the peer matrix, and has at least one broken
+example and, where some release offers the hybrid, a good example in
 [`examples/`](../examples) that the self-test runs on every change (see
 [examples.md](examples.md)). Versions were checked in December 2026.
 "Hybrid from" is the first release we saw offering `X25519MLKEM768` without
@@ -67,6 +67,23 @@ recommended it until guidelines 5.8 (May 2026), which added
 key-share preference warning; deleting the line and keeping OpenSSL's
 defaults avoids that.
 
+## Databases, message brokers and directories
+
+These servers speak TLS either from the first byte or after an upgrade
+inside their own protocol (`starttls:` in pqassay.yml: PostgreSQL, MySQL
+and MariaDB, LDAP). Most of them use the image's system OpenSSL, so the
+official image's base distribution decides.
+
+| Server | TLS done by | Hybrid by default from | What usually breaks it | Examples |
+| --- | --- | --- | --- | --- |
+| PostgreSQL | the system OpenSSL | not by default: PostgreSQL 18's default `ssl_groups` is `X25519:prime256v1` (checked: 18.7). Setting `ssl_groups = 'X25519MLKEM768 / X25519:P-256'` on `postgres:18` (Debian trixie, OpenSSL 3.5) works | the default `ssl_groups`; PostgreSQL 17 and older, whose `ssl_ecdh_curve` takes a single curve and rejects `X25519MLKEM768` at start-up | `postgres-*` |
+| MySQL | the OpenSSL it is built with | MySQL 26.7 (tested: 26.10, Oracle Linux 9, OpenSSL 3.5), through its `tls_kex` default | MySQL 9.7 LTS and older: they accept only P-256, P-384 and P-521 on the same OpenSSL 3.5, with no setting to change it | `mysql-*` |
+| MariaDB | the system OpenSSL | no official image yet: `mariadb:11.8` and `12` are Ubuntu 24.04 with OpenSSL 3.0 | the official images | `mariadb-*` |
+| Redis | the system OpenSSL; there is no group setting | `redis:8` (Debian trixie, OpenSSL 3.5) | Redis 7 Debian images (bookworm, OpenSSL 3.0); `tls-protocols "TLSv1.2"` | `redis-*` |
+| RabbitMQ | Erlang/OTP `ssl`, as Elixir and Erlang | RabbitMQ 4.4 (Erlang/OTP 29); 4.1 to 4.3 run OTP 27, although the images ship OpenSSL 3.5. Like every Erlang server it keeps a client's first X25519 share (key-share warning) | RabbitMQ 4.3 and older | `rabbitmq-*` |
+| MongoDB | the system OpenSSL | no official image yet: `mongo:8` (8.3.18) is Ubuntu 24.04 with OpenSSL 3.0 | the official images | `mongodb-*` |
+| OpenLDAP `slapd` | the system OpenSSL | OpenLDAP 2.6 on Ubuntu 26.04 (OpenSSL 3.5), with no `TLSECName` | a `TLSECName` without the hybrid; Ubuntu 24.04. In `slapd.conf`, a `TLSECName` value with spaces (group tuples) must be quoted, or slapd does not start | `ldap-*` |
+
 ## Clients (the application calls a TLS service)
 
 The client role checks what the application offers when it connects out,
@@ -87,6 +104,7 @@ library as servers in that language, so the base image decides.
 | Rust with rustls | rustls | as on the server side | the `ring` provider | `rust-rustls-client-*` |
 | Zig `std.crypto.tls.Client` | Zig's standard library | Zig 0.14.0 (source: checked 0.13.0, 0.14.0, 0.14.1, 0.15.1 and 0.17.1; not run). 0.13 offered the pre-standard `X25519Kyber768Draft00`, which current servers ignore | an old Zig; there is no group setting | none yet |
 
+## SSH
 
 | Stack | Hybrid by default from | Examples |
 | --- | --- | --- |
