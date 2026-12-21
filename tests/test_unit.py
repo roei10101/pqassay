@@ -1549,6 +1549,28 @@ class PolicyGroupTest(unittest.TestCase):
         self.assertIn("section 7.1", check.details)
         self.assertEqual(pqassay.check_cipher_suite(required, failed_probe()).status, "fail")
 
+    def test_client_cipher_suite(self):
+        required = "TLS_AES_256_GCM_SHA384"
+        check = pqassay.check_client_cipher_suite(
+            required, ok_probe("MLKEM1024", role="client", app_exit=0))
+        self.assertEqual((check.id, check.status), ("client.cipher-suite", "pass"))
+        # The client reached the server but no handshake completed: it does
+        # not offer the required suite.
+        refused = failed_probe(role="client", app_exit=1)
+        refused.client_hellos = 1
+        check = pqassay.check_client_cipher_suite(required, refused)
+        self.assertEqual(check.status, "fail")
+        self.assertIn("accepts only TLS_AES_256_GCM_SHA384", check.summary)
+        self.assertIn("section 7.1", check.details)
+        # Exit code 0 without a completed handshake is never trusted, and a
+        # client that never connects fails with the shared explanation.
+        self.assertEqual(pqassay.check_client_cipher_suite(
+            required, failed_probe(role="client", app_exit=0)).status, "fail")
+        never = failed_probe(role="client", app_exit=1)
+        never.client_hellos = 0
+        silent = pqassay.check_client_cipher_suite(required, never)
+        self.assertIn("did not start a TLS handshake", silent.summary)
+
     def test_policy_offer(self):
         self.assertEqual(pqassay.policy_offer(self.REQ),
                          "SecP384r1MLKEM1024:X25519MLKEM768:X25519")
