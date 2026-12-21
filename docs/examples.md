@@ -299,6 +299,8 @@ AWS and Google Cloud load balancer TLS policies in infrastructure code
 | `lb-aws-warn-variable` | Terraform `ssl_policy = var.ssl_policy`: the value is not known from the code | warns |
 | `lb-gcp-good` | Google Cloud SSL policy with `post_quantum_key_exchange = "ENABLED"` on an HTTPS target proxy | pass |
 | `lb-gcp-broken-deferred` | regional Google Cloud SSL policy with `post_quantum_key_exchange = "DEFERRED"`: no hybrid until October 2027 | fails |
+| `lb-azure-good` | Azure Front Door custom domain (Bicep) with the `Standard` TLS key exchange policy (`X25519MLKEM768`, `SecP256r1MLKEM768`) | pass |
+| `lb-azure-broken-custom-groups` | Azure Front Door custom domain (ARM template) with a `Custom` policy listing only `X25519` and `prime256v1` | fails |
 
 Known-answer test harnesses (Go standard library, with one deliberate bug
 each):
