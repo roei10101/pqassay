@@ -895,6 +895,24 @@
         ]
       }
     ],
+    "client-broken-middlebox-retry/pqassay.strict.yml": [
+      {
+        "path": "examples/client-broken-middlebox-retry/client.c",
+        "line": 32,
+        "template": "openssl-source-group-list",
+        "new": [
+          "#define TLS_GROUPS \"X25519MLKEM768 / X25519:P-256\""
+        ]
+      },
+      {
+        "path": "examples/client-broken-middlebox-retry/client.c",
+        "line": 34,
+        "template": "openssl-source-group-list",
+        "new": [
+          "#define RETRY_GROUPS \"X25519MLKEM768 / X25519:P-256\""
+        ]
+      }
+    ],
     "dotnet-client-broken-default-tag": [
       {
         "path": "examples/dotnet-client-broken-default-tag/Dockerfile",
