@@ -118,6 +118,10 @@ class InitTest(unittest.TestCase):
         cfg = pqassay.load_config(root / "pqassay.yml")
         self.assertEqual((cfg.server.port, cfg.load_balancers), (8443, root / "deploy"))
 
+    def test_every_load_balancer_provider_has_words(self):
+        import iac_lb
+        self.assertLessEqual(set(iac_lb.ADVICE), set(init_config.PROVIDER_WORDS))
+
     def test_load_balancers_alone(self):
         root = self.repo({"infra/main.tf": 'resource "aws_lb_listener" "a" {\n'
                                            '  protocol = "TLS"\n}\n'})

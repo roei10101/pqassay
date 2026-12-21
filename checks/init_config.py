@@ -170,7 +170,8 @@ class LoadBalancers:
 
 
 PROVIDER_WORDS = {"aws": ("AWS load balancer TLS listener", "AWS load balancer TLS listeners"),
-                  "gcp": ("Google Cloud SSL policy", "Google Cloud SSL policies")}
+                  "gcp": ("Google Cloud SSL policy", "Google Cloud SSL policies"),
+                  "azure": ("Azure Front Door custom domain", "Azure Front Door custom domains")}
 
 
 def find_load_balancers(root: Path) -> LoadBalancers | None:
