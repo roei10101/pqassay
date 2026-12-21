@@ -1,0 +1,105 @@
+"""Tests for profile: cnsa2-exclusive (checks/cnsa_exclusive.py)."""
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "checks"))
+import cnsa_exclusive  # noqa: E402
+import pqassay  # noqa: E402
+
+
+def probe(ok=True, group="MLKEM1024", cipher="TLS_AES_256_GCM_SHA384", signature="mldsa87",
+          protocol="TLSv1.3"):
+    if not ok:
+        return pqassay.Probe(peer="reference", peer_args=[], errors=["handshake failure"])
+    return pqassay.Probe(peer="reference", peer_args=[], handshake_ok=True, protocol=protocol,
+                         group=group, cipher=cipher, signature=signature)
+
+
+def spec(check_id):
+    return next(s for s in cnsa_exclusive.REFUSALS if s[0] == check_id)
+
+
+class OffersTest(unittest.TestCase):
+    def test_each_refusal_probe_leaves_out_only_its_own_requirement(self):
+        for check_id, _, _, args, _, _ in cnsa_exclusive.REFUSALS:
+            offer = dict(zip(args[::2], args[1::2])) if "-tls1_2" not in args else {}
+            if check_id == "server.exclusive-tls13":
+                self.assertEqual(args, ["-tls1_2"])
+                continue
+            groups = offer["-groups"].split(":")
+            ciphers = offer["-ciphersuites"].split(":")
+            sigalgs = offer["-sigalgs"].split(":")
+            missing = {"server.exclusive-key-exchange": "MLKEM1024" not in groups,
+                       "server.exclusive-cipher-suite":
+                           "TLS_AES_256_GCM_SHA384" not in ciphers,
+                       "server.exclusive-signature": "mldsa87" not in sigalgs}
+            self.assertEqual([k for k, v in missing.items() if v], [check_id])
+        self.assertIn("SecP384r1MLKEM1024", cnsa_exclusive.OTHER_GROUPS.split(":"))
+        self.assertIn("X25519MLKEM768", cnsa_exclusive.OTHER_GROUPS.split(":"))
+
+
+class CheckTest(unittest.TestCase):
+    def test_interop(self):
+        c = cnsa_exclusive.check_interop(probe())
+        self.assertEqual((c.id, c.status), ("server.exclusive-interop", "pass"))
+        self.assertEqual(cnsa_exclusive.check_interop(probe(ok=False)).status, "fail")
+        wrong = cnsa_exclusive.check_interop(probe(signature="ecdsa_secp256r1_sha256"))
+        self.assertEqual(wrong.status, "fail")
+        self.assertIn("signature ecdsa_secp256r1_sha256", wrong.summary)
+
+    def test_refusal(self):
+        s = spec("server.exclusive-key-exchange")
+        refused = cnsa_exclusive.check_refusal(s, probe(ok=False), probe())
+        self.assertEqual((refused.id, refused.status), ("server.exclusive-key-exchange", "pass"))
+        accepted = cnsa_exclusive.check_refusal(s, probe(group="X25519MLKEM768"), probe())
+        self.assertEqual(accepted.status, "fail")
+        self.assertIn("group X25519MLKEM768", accepted.summary)
+        self.assertIn("section 7.2.1", accepted.details)
+
+    def test_refusal_is_not_credited_when_every_client_is_refused(self):
+        c = cnsa_exclusive.check_refusal(spec("server.exclusive-tls13"), probe(ok=False),
+                                         probe(ok=False))
+        self.assertEqual(c.status, "fail")
+        self.assertIn("so was the CNSA 2.0 client", c.summary)
+
+
+class ConfigTest(unittest.TestCase):
+    def load(self, text):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "Dockerfile").write_text("FROM scratch\n")
+            path = Path(d) / "pqassay.yml"
+            path.write_text(text)
+            return pqassay.load_config(path)
+
+    def test_profile_sets_exclusive_mode(self):
+        cfg = self.load("version: 0\nprofile: cnsa2-exclusive\nserver:\n  port: 1\n")
+        self.assertTrue(cfg.server.exclusive)
+        self.assertEqual(cfg.server.require_group, "MLKEM1024")
+        self.assertEqual(cfg.server.require_signature, "mldsa87")
+        endpoint = self.load("version: 0\nprofile: cnsa2-exclusive\nendpoint:\n"
+                             "  host: example.com\n").endpoint
+        self.assertTrue(endpoint.exclusive)
+        self.assertFalse(self.load("version: 0\nprofile: cnsa2\nserver:\n  port: 1\n")
+                         .server.exclusive)
+
+    def test_unsupported_combinations_are_errors(self):
+        for text, message in (
+                ("client:\n  dockerfile: Dockerfile\n", "no client role checks"),
+                ("server:\n  port: 1\n  require-group: SecP384r1MLKEM1024\n",
+                 "requires ML-KEM-1024"),
+                ("server:\n  port: 1\n  client-certificate: required\n",
+                 "'server.client-certificate'"),
+                ("server:\n  port: 1\n  quic-port: 1\n", "'server.quic-port'"),
+                ("server:\n  port: 1\n  max-handshake-ms: 50\n", "'server.max-handshake-ms'")):
+            with self.subTest(message):
+                with self.assertRaises(pqassay.ConfigError) as ctx:
+                    self.load("version: 0\nprofile: cnsa2-exclusive\n" + text)
+                self.assertIn(message, str(ctx.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()
