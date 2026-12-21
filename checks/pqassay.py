@@ -689,7 +689,7 @@ def _apply_profile(profile: str | None, name: str,
 
 # What the TLS checks of a role are about, for the report's scope line.
 EXCLUSIVE_SCOPE = ("exclusive CNSA 2.0 (ML-KEM-1024, TLS_AES_256_GCM_SHA384 and ML-DSA-87 "
-                   "only; other clients must be refused, no peer matrix)")
+                   "only; nothing else may be accepted or offered, no peer matrix)")
 
 
 def _tls_scope(role: RoleConfig | EndpointConfig | None) -> str:
@@ -697,13 +697,9 @@ def _tls_scope(role: RoleConfig | EndpointConfig | None) -> str:
 
 
 def _check_exclusive(profile: str, name: str, role: RoleConfig | EndpointConfig) -> None:
-    """Exclusive mode covers a TLS server (or endpoint) reached over TCP."""
-    if name == "client":
-        raise ConfigError(f"'profile: {profile}' checks servers that refuse non-CNSA 2.0 "
-                          "clients; it has no client role checks yet. Use 'profile: cnsa2' "
-                          "for a client")
+    """Exclusive mode covers TLS over TCP, without client certificates."""
     for key, attr in (("client-certificate", "client_certificate"),
-                      ("quic-port", "quic_port"),
+                      ("quic-port", "quic_port"), ("quic", "quic"), ("grpc", "grpc"),
                       ("max-handshake-bytes", "max_handshake_bytes"),
                       ("max-handshake-ms", "max_handshake_ms")):
         if getattr(role, attr, None):
@@ -4899,6 +4895,10 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
         checks += run_go_server_client_role("quic" if cfg.client.quic else "grpc",
                                             app_images["client"], ref_image)
         roles.append("client")
+    elif cfg.client is not None and cfg.client.exclusive:
+        import cnsa_exclusive  # imported here: it imports this module
+        checks += cnsa_exclusive.run_client(ref_image, app_images["client"])
+        roles.append("client")
     elif cfg.client is not None:
         checks += run_client_role(ref_image, legacy_image, app_images["client"],
                                   cfg.client.require_group, cfg.strict,
@@ -4924,7 +4924,8 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
     if peers:
         environment["peers"] = peers
     if roles:
-        scope.append(f"TLS 1.3, {_tls_scope(cfg.server)}, application as {' and '.join(roles)}")
+        scope.append(f"TLS 1.3, {_tls_scope(cfg.server or cfg.client)}, application as "
+                     f"{' and '.join(roles)}")
         if cfg.server is not None and cfg.server.starttls:
             scope.append(f"server reached over STARTTLS ({cfg.server.starttls}): OpenSSL "
                          "clients only, no peer matrix or invalid key share probes")
