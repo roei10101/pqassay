@@ -111,6 +111,36 @@ class ScanTest(unittest.TestCase):
             ("k8s/app.yaml", 9, iac_lb.DEFAULT_POLICY, False, "classical"),
             ("k8s/app.yaml", 15, PQ, True, "pq")])
 
+    def test_google_cloud_ssl_policies(self):
+        tf = (
+            'resource "google_compute_ssl_policy" "unset" {\n'
+            '  name    = "unset"\n'
+            '  profile = "MODERN"\n'
+            '}\n'
+            'resource "google_compute_ssl_policy" "deferred" {\n'
+            '  post_quantum_key_exchange = "DEFERRED"\n'
+            '}\n'
+            'resource "google_compute_region_ssl_policy" "enabled" {\n'
+            '  region                    = "europe-west1"\n'
+            '  post_quantum_key_exchange = "ENABLED" # explicit\n'
+            '}\n'
+            'resource "google_compute_ssl_policy" "variable" {\n'
+            '  post_quantum_key_exchange = var.pq\n'
+            '}\n'
+            'resource "google_compute_target_https_proxy" "no_policy" {\n'
+            '  name = "p"\n'
+            '}\n')
+        self.assertEqual(self.scan({"lb.tf": tf}), [
+            ("lb.tf", 1, "DEFAULT", False, "pq"),
+            ("lb.tf", 5, "DEFERRED", True, "classical"),
+            ("lb.tf", 8, "ENABLED", True, "pq"),
+            ("lb.tf", 12, None, True, "unknown"),
+        ])
+        deferred = iac_lb.Listener("a", 1, "k", "DEFERRED", True, "", "gcp")
+        self.assertIn("until October 2027", deferred.describe())
+        self.assertIn("on by default since October 2026",
+                      iac_lb.Listener("a", 1, "k", "DEFAULT", False, "", "gcp").describe())
+
     def test_skipped_files(self):
         tf = 'resource "aws_lb_listener" "a" {\n  protocol = "HTTPS"\n}\n'
         self.assertEqual(self.scan({".terraform/modules/x/main.tf": tf,
@@ -154,6 +184,20 @@ class CheckTest(unittest.TestCase):
         self.assertEqual((check["id"], check["status"]), ("load-balancer.tls-policy", "fail"))
         self.assertIn("default ELBSecurityPolicy-2016-08", check["details"])
         self.assertEqual(check["probe"]["listeners"][0]["path"], "infra/a.tf")
+
+    def test_google_cloud_deferred_fails_with_its_own_advice(self):
+        tf = ('resource "google_compute_ssl_policy" "a" {\n'
+              '  post_quantum_key_exchange = "DEFERRED"\n}\n'
+              'resource "aws_lb_listener" "b" {\n'
+              '  protocol   = "HTTPS"\n'
+              '  ssl_policy = "ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09"\n}\n')
+        code, result = self.run_pqassay({"infra/a.tf": tf})
+        [check] = result["checks"]
+        self.assertEqual((code, check["status"]), (1, "fail"))
+        self.assertIn("1 of 2 load balancer TLS setting(s)", check["summary"])
+        self.assertIn('set it to "ENABLED"', check["details"])
+        self.assertNotIn("-PQ-<date>", check["details"])  # no AWS advice for a PQ AWS policy
+        self.assertEqual([l["provider"] for l in check["probe"]["listeners"]], ["gcp", "aws"])
 
     def test_nothing_found_warns_and_strict_fails(self):
         self.assertEqual(self.run_pqassay({})[1]["checks"][0]["status"], "warn")

@@ -511,7 +511,7 @@ jobs:
                     for r in fw["requirements"]}
           expect = {
               "cnsa2.kem-mlkem1024": "partial",      # a hybrid, not pure ML-KEM-1024
-              "cnsa2.web-exclusive-2033": "not-covered",
+              "cnsa2.web-exclusive-2033": "not-shown",  # needs profile: cnsa2-exclusive
               "omb.tls13": "evidenced",
               "omb.pqc-key-establishment": "evidenced",
               "nist.encaps-key-check": "evidenced",
