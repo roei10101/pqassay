@@ -171,7 +171,11 @@ class LoadBalancers:
 
 PROVIDER_WORDS = {"aws": ("AWS load balancer TLS listener", "AWS load balancer TLS listeners"),
                   "gcp": ("Google Cloud SSL policy", "Google Cloud SSL policies"),
-                  "azure": ("Azure Front Door custom domain", "Azure Front Door custom domains")}
+                  "azure": ("Azure Front Door custom domain", "Azure Front Door custom domains"),
+                  "ingress-nginx": ("ingress-nginx curve setting", "ingress-nginx curve settings"),
+                  "envoy-gateway": ("Envoy Gateway curve list", "Envoy Gateway curve lists"),
+                  "traefik": ("Traefik curvePreferences list", "Traefik curvePreferences lists"),
+                  "istio": ("Istio ecdhCurves list", "Istio ecdhCurves lists")}
 
 
 def find_load_balancers(root: Path) -> LoadBalancers | None:
