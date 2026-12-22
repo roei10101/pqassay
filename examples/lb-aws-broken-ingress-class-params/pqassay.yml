@@ -1,0 +1,8 @@
+# pqassay configuration (format version 0).
+# BROKEN: the Ingress asks for a post-quantum policy with its ssl-policy
+# annotation, but its IngressClass points at IngressClassParams whose
+# spec.sslPolicy overrides that annotation with
+# ELBSecurityPolicy-TLS13-1-2-2021-06 (no post-quantum group).
+version: 0
+load-balancers:
+  path: k8s
