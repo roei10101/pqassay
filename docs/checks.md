@@ -479,6 +479,18 @@ affects only the clients that allow it; that is why both findings are
 warnings. Reuse of the ML-KEM half cannot happen on the server side: its
 ciphertext comes from a fresh encapsulation to the client's key.
 
+In the client role, `client.psk-modes` covers the client's half: it warns
+(fails with `strict: true`) when the application's first ClientHello lists
+`psk_ke` in its psk_key_exchange_modes, because a server may then resume
+its sessions with no key exchange at all. It is reported only when the
+application offers `psk_ke`. With default settings, the OpenSSL 3.5 and
+4.1, rustls, BoringSSL and Java 21 and 27 clients of the peer matrix offer
+`psk_dhe_ke` alone (Go, without a session cache, sends no PSK modes at
+all). OpenSSL adds `psk_ke` with
+`SSL_OP_ALLOW_NO_DHE_KEX` or `Options = AllowNoDHEKEX` in `openssl.cnf`
+(example: `client-weak-psk-ke`). Reuse of the client's own key shares
+across connections is not checked: the application connects once per probe.
+
 ### Performance budget (optional)
 
 Every report on a TLS server also has a collapsed "Handshake size" table:
