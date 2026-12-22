@@ -29,6 +29,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -836,6 +837,27 @@ def parse_endpoint(text: str) -> EndpointConfig:
     return EndpointConfig(host=_check_host(host, "--endpoint"), port=int(port))
 
 
+def image_config(image: str, port: int | None, starttls: str | None) -> Config:
+    """--image REF --port N [--starttls PROTOCOL]: the TLS server checks
+    against a prebuilt image, without a pqassay.yml; the same as a
+    configuration with only a 'server:' section that has 'image:'."""
+    if not IMAGE_RE.fullmatch(image):
+        raise ConfigError(f"--image is not a Docker image reference: {image!r}")
+    if port is None:
+        raise ConfigError("--image needs --port, the TCP port the image's TLS server "
+                          "listens on inside the container")
+    if not 1 <= port <= 65535:
+        raise ConfigError(f"--port must be between 1 and 65535, got {port}")
+    section: dict = {"image": image, "port": port}
+    if starttls is not None:
+        if starttls not in STARTTLS_PROTOCOLS:
+            raise ConfigError(f"--starttls must be one of {', '.join(STARTTLS_PROTOCOLS)}, "
+                              f"got {starttls!r}")
+        section["starttls"] = starttls
+    cwd = Path.cwd().resolve()
+    return Config(server=_load_role(cwd, cwd, "server", section, True), client=None)
+
+
 def load_config(path: Path, source_root: Path | None = None) -> Config:
     """Load pqassay.yml.
 
@@ -1425,6 +1447,10 @@ class Probe:
     # Client role, OpenSSL servers only: how many ClientHellos the server
     # received from the application (None: not counted).
     client_hellos: int | None = None
+    # Client role, OpenSSL servers only: the PSK key exchange modes in the
+    # application's first ClientHello (psk_key_exchange_modes), e.g.
+    # ["psk_dhe_ke"]; None if it sent no such extension.
+    psk_modes: list[str] | None = None
     # OpenSSL peers only: the server's handshake signature, e.g. "mldsa65" or
     # "ecdsa_secp256r1_sha256" (server role: as s_client reports it; client
     # role: the reference server's CertificateVerify).
@@ -1789,18 +1815,21 @@ def parse_server_trace(trace: str) -> list[dict]:
     True once the client's Finished message was received, "offered": the
     client's supported_groups, "client_tls13": whether the client offered
     TLS 1.3 at all (supported_versions)}, plus "hello_retry_request": True
-    when the server sent one. A ClientHello that answers a HelloRetryRequest is
+    when the server sent one, and "psk_modes": the client's
+    psk_key_exchange_modes, e.g. ["psk_dhe_ke"], when it sent that extension
+    in its first ClientHello. A ClientHello that answers a HelloRetryRequest is
     counted as part of the same handshake.
     Works with the trace formats of OpenSSL 3.0 and 3.5.
     """
     handshakes: list[dict] = []
     direction = None
     message = None
-    in_groups = in_versions = False
+    in_groups = in_versions = in_psk = False
     for line in trace.splitlines():
         m = RECORD_RE.match(line)
         if m:
             direction, message, in_groups, in_versions = m.group(1), None, False, False
+            in_psk = False
             continue
         if direction == "Received" and message == "ClientHello" and handshakes:
             if "extension_type=" in line:
@@ -1809,6 +1838,14 @@ def parse_server_trace(trace: str) -> list[dict]:
                 in_groups = ("extension_type=supported_groups(10)" in line
                              and not handshakes[-1]["offered"])
                 in_versions = "extension_type=supported_versions(43)" in line
+                in_psk = ("extension_type=psk_key_exchange_modes(45)" in line
+                          and "psk_modes" not in handshakes[-1])
+                if in_psk:
+                    handshakes[-1]["psk_modes"] = []
+                continue
+            m = re.match(r"^\s+(psk_(?:dhe_)?ke) \(\d+\)\s*$", line)
+            if in_psk and m:
+                handshakes[-1]["psk_modes"].append(m.group(1))
                 continue
             # Without a supported_versions extension a client offers TLS 1.2
             # at most (RFC 8446, section 4.2.1).
@@ -1898,6 +1935,7 @@ def fill_client_probe(probe: Probe, trace: str, app_exit: int, app_output: str) 
     probe.client_hellos = len(handshakes)
     if handshakes:
         probe.offered_groups = handshakes[0]["offered"]
+        probe.psk_modes = handshakes[0].get("psk_modes")
         first = handshakes[0]
         if "client_signature" in first:
             probe.client_auth = first["client_signature"]
@@ -2526,8 +2564,9 @@ def parse_certificate_text(text: str) -> dict:
     subject, issuer, key ("EC P-256", "RSA 2048", "ML-DSA-65", "ED25519"),
     signature algorithm, notBefore and notAfter (ISO 8601, UTC, None if
     unreadable) and whether it is a CA."""
-    subject = _cert_field(text, r"^\s*Subject:\s*(.*)$") or ""
-    issuer = _cert_field(text, r"^\s*Issuer:\s*(.*)$") or ""
+    # [ \t]*, not \s*: an empty name must not run on into the next line.
+    subject = _cert_field(text, r"^\s*Subject:[ \t]*(.*)$") or ""
+    issuer = _cert_field(text, r"^\s*Issuer:[ \t]*(.*)$") or ""
     algorithm = _cert_field(text, r"^\s*Public Key Algorithm:\s*(.*)$") or "unknown"
     bits = _cert_field(text, r"Public-Key: \((\d+) bit\)")
     curve = _cert_field(text, r"^\s*NIST CURVE:\s*(.*)$") or _cert_field(
@@ -2638,6 +2677,11 @@ def check_certificate_chain(p: Probe, strict: bool = False,
         if WEAK_SIGNATURE_RE.search(cert.get("signature", "")) and not cert.get("self_signed"):
             failures.append(f"{label} is signed with {cert['signature']}, which browsers "
                             "no longer accept.")
+        if not cert.get("issuer"):
+            failures.append(f"{label} has an empty issuer name. RFC 5280 (section 4.1.2.4) "
+                            "requires one, and Java clients refuse to parse such a "
+                            "certificate; give it an issuer (for a self-signed certificate, "
+                            "a subject such as CN=<host name>).")
         if index > 0 and cert.get("key") == "EC P-256":
             warnings.append(f"{label} is a CA with an ECDSA P-256 key.")
     top = chain[-1] if chain else {}
@@ -3430,6 +3474,21 @@ def check_client_classical_retry(probe: Probe, answers: dict,
                       "It is a warning; set 'strict: true' in pqassay.yml to fail on it."))
         probe.errors.append("retried without the hybrid group after: "
                             + ", ".join(retried + cut))
+    elif untested := [m for m in CLIENT_MIDDLEBOX_MODES if m in answers
+                      and answers[m].get("response") not in MIDDLEBOX_CUT]:
+        # The control got a hybrid ClientHello, but a middlebox persona did
+        # not: its run says nothing about a retry after a reset or a close.
+        status = "fail" if strict else "warn"
+        summary = ("Inconclusive: the application did not retry without the hybrid group "
+                   "after a failed hybrid handshake, but the middlebox test did not run ("
+                   + "; ".join(f"{m}: {answers[m].get('response') or 'no answer'}"
+                               for m in untested) + ").")
+        details = ("The middlebox persona cuts the connection only when the ClientHello "
+                   f"carries an {HYBRID_GROUP} key share. Here it saw none, although the same "
+                   "application sent one to the other test servers, so whether it falls back "
+                   "to classical groups after a reset or a closed connection is unknown. "
+                   "If this repeats, please report it as a pqassay issue.")
+        probe.errors.append("middlebox persona not exercised: " + ", ".join(untested))
     else:
         status = "pass"
         summary = ("The application did not retry without the hybrid group after a failed "
@@ -3454,8 +3513,19 @@ def check_peer(profile: PeerProfile, p: Probe, policy_group: str | None = None) 
     peer_kind = "server" if role == "client" else "client"
     retry = " after a HelloRetryRequest" if p.hello_retry_request else ""
     common = _client_outcome(p) if role == "client" else None
+    rejected = _rejected_certificate(p) if role == "server" else None
     if common:
         status, summary, details = common
+    elif rejected:
+        status = "fail"
+        summary = "The client rejected the server's certificate, before the key exchange mattered."
+        details = (f"This client stopped the handshake at the application's certificate "
+                   f"({rejected}), so this row says nothing about post-quantum support: "
+                   "clients built on the same TLS library cannot connect to this server at "
+                   "all, whatever the key exchange. Common causes are an empty issuer name "
+                   "(RFC 5280, section 4.1.2.4, requires one; Java refuses it), a malformed "
+                   "extension, or a key or signature type this client does not implement. The "
+                   "certificate chain check shows the certificate the server sends.")
     elif profile.expects == "hybrid":
         if not p.handshake_ok:
             status, summary = "fail", "Handshake failed."
@@ -3534,6 +3604,25 @@ def check_peer(profile: PeerProfile, p: Probe, policy_group: str | None = None) 
         else:
             status, summary, details = "pass", f"Connected over TLS 1.3 with {p.group}{retry}.", ""
     return CheckResult(f"{role}.peer.{profile.id}", title, status, summary, details, asdict(p))
+
+
+# Errors with which a peer matrix client reports that it could not parse or
+# accept the server's certificate, as Java (SunJSSE), Go (crypto/tls) and
+# rustls word them. The handshake stops there, so the key exchange is not
+# what failed.
+CERT_REJECTED_RE = re.compile(
+    r"Failed to parse server certificates|failed to parse certificate from server"
+    r"|invalid peer certificate", re.I)
+
+
+def _rejected_certificate(p: Probe) -> str | None:
+    """The peer's error, shortened, when it rejected the server's certificate."""
+    if p.handshake_ok:
+        return None
+    for error in p.errors:
+        if CERT_REJECTED_RE.search(error):
+            return error.strip()[:200]
+    return None
 
 
 def _client_outcome(p: Probe) -> tuple[str, str, str] | None:
@@ -3631,6 +3720,32 @@ def check_client_fallback(p: Probe) -> CheckResult:
     else:
         status, summary, details = "pass", f"Connected over TLS 1.3 with {p.group}.", ""
     return CheckResult("client.fallback", title, status, summary, details, asdict(p))
+
+
+def check_client_psk_modes(p: Probe, strict: bool = False) -> CheckResult | None:
+    """The client must not offer TLS 1.3 session resumption without a key
+    exchange (psk_ke). Reported only when it does: almost every client
+    offers psk_dhe_ke alone, and one without TLS 1.3 or tickets offers
+    nothing to judge."""
+    if not p.psk_modes or "psk_ke" not in p.psk_modes:
+        return None
+    title = "Client: Resumes sessions only with a fresh key exchange"
+    status = "fail" if strict else "warn"
+    summary = ("The application offers to resume TLS 1.3 sessions without a key exchange "
+               f"(psk_key_exchange_modes: {', '.join(p.psk_modes)}).")
+    details = (
+        "With psk_ke (RFC 8446, section 4.2.9), a server may resume the session with no new "
+        f"key exchange at all: neither {HYBRID_GROUP} nor any classical group. The resumed "
+        "connection's keys then come only from the session that issued the ticket. It is "
+        "only as quantum-resistant as that first handshake, and it has no forward secrecy: "
+        "whoever later learns the resumption secret or the server's ticket key can decrypt "
+        "it. Servers that prefer psk_ke exist (OpenSSL: PreferNoDHEKEX). Offer psk_dhe_ke "
+        "only. In OpenSSL the psk_ke offer comes from SSL_OP_ALLOW_NO_DHE_KEX, set in code "
+        "or by 'Options = AllowNoDHEKEX' in openssl.cnf; remove it. "
+        + ("This repository sets 'strict: true', so it is a failure." if strict else
+           "It is a warning; set 'strict: true' in pqassay.yml to fail on it."))
+    probe = replace(p, errors=["the first ClientHello offered psk_ke"])
+    return CheckResult("client.psk-modes", title, status, summary, details, asdict(probe))
 
 
 def check_client_downgrade(p: Probe) -> CheckResult:
@@ -4705,6 +4820,9 @@ def run_client_role(ref_image: str, legacy_image: str, app_image: str,
     if mldsa_auth is not None:
         checks += [check_client_certificate(downgrade),
                    check_client_mldsa_auth(mldsa_auth, downgrade, strict)]
+    psk_check = check_client_psk_modes(downgrade, strict)
+    if psk_check is not None:
+        checks.append(psk_check)
     for judge in (check_client_hybrid_share_validation, check_client_classical_retry):
         share_check = judge(replace(share_probe, errors=[]), share_answers, strict)
         if share_check is not None:
@@ -5374,7 +5492,8 @@ def tool_version() -> str:
     return f"{repo}@{ref}" if repo else "local checkout"
 
 
-def reproduce_command(config: Path, endpoint: str | None = None) -> str:
+def reproduce_command(config: Path, endpoint: str | None = None,
+                      image_args: list[str] | None = None) -> str:
     """Shell commands that run the same checks on a developer machine."""
     # Empty when the action is used from the same repository (uses: ./) or
     # outside of an action: then point at the newest release.
@@ -5396,6 +5515,9 @@ def reproduce_command(config: Path, endpoint: str | None = None) -> str:
             target = None
         if target:
             return f"{clone}\npython3 /tmp/pqassay/checks/pqassay.py --endpoint {target}"
+    if image_args:
+        return (f"{clone}\npython3 /tmp/pqassay/checks/pqassay.py "
+                + " ".join(shlex.quote(a) for a in image_args))
     return f"{clone}\npython3 /tmp/pqassay/checks/pqassay.py --config {config_arg}"
 
 
@@ -5764,6 +5886,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--endpoint", default=None, metavar="HOST[:PORT]",
                     help="monitor mode: check a live TLS server (port 443 by default) "
                          "instead of building an application; --config is not read")
+    ap.add_argument("--image", default=None, metavar="IMAGE",
+                    help="check the TLS server in a prebuilt image (local, or pulled from "
+                         "its registry) instead of building one; needs --port; "
+                         "--config is not read")
+    ap.add_argument("--port", type=int, default=None,
+                    help="with --image: the port its TLS server listens on in the container")
+    ap.add_argument("--starttls", default=None, metavar="PROTOCOL",
+                    help="with --image: the protocol that upgrades to TLS, e.g. postgres "
+                         "(see the 'starttls' key in docs/usage.md)")
     ap.add_argument("--source", type=Path, default=None,
                     help="secure mode: directory with a checkout of the code under test; "
                          "the config file is read from the current (trusted) checkout")
@@ -5861,10 +5992,19 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if getattr(args, "compliance_error", None):
             raise ConfigError(args.compliance_error)
+        if (args.port is not None or args.starttls is not None) and not args.image:
+            raise ConfigError("--port and --starttls go with --image")
+        if args.endpoint and args.image:
+            raise ConfigError("use either --endpoint (a live server) or --image (a "
+                              "prebuilt image), not both")
         if args.endpoint:
             if args.source or args.compare_base:
                 raise ConfigError("--endpoint cannot be combined with --source or --compare-base")
             cfg = Config(server=None, client=None, endpoint=parse_endpoint(args.endpoint))
+        elif args.image:
+            if args.source or args.compare_base:
+                raise ConfigError("--image cannot be combined with --source or --compare-base")
+            cfg = image_config(args.image, args.port, args.starttls)
         else:
             cfg = load_config(args.config, args.source)
             if args.compare_base and any(
@@ -5959,8 +6099,21 @@ def main(argv: list[str] | None = None) -> int:
 _OUTPUT_LOCK = threading.Lock()
 
 
+def image_arguments(args: argparse.Namespace) -> list[str]:
+    """The --image, --port and --starttls arguments of this run, if any."""
+    if not getattr(args, "image", None):
+        return []
+    out = ["--image", args.image]
+    if args.port is not None:
+        out += ["--port", str(args.port)]
+    if args.starttls is not None:
+        out += ["--starttls", args.starttls]
+    return out
+
+
 def write_outputs(args: argparse.Namespace, result: dict) -> None:
-    result["reproduce"] = reproduce_command(args.config, getattr(args, "endpoint", None))
+    result["reproduce"] = reproduce_command(args.config, getattr(args, "endpoint", None),
+                                            image_arguments(args))
     markdown = render_markdown(result)
     if args.json_out:
         args.json_out.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
@@ -5969,8 +6122,8 @@ def write_outputs(args: argparse.Namespace, result: dict) -> None:
     cbom_doc = None
     if args.cbom_out or args.evidence_out:
         import cbom  # checks/ is on sys.path when run as a script
-        application = os.environ.get("GITHUB_REPOSITORY") or \
-            args.config.resolve().parent.name
+        application = (os.environ.get("GITHUB_REPOSITORY") or getattr(args, "image", None)
+                       or args.config.resolve().parent.name)
         cbom_doc = cbom.build_cbom(result, application)
     if args.cbom_out:
         args.cbom_out.write_text(json.dumps(cbom_doc, indent=2) + "\n", encoding="utf-8")

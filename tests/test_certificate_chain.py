@@ -123,6 +123,28 @@ class ParseTest(unittest.TestCase):
         self.assertTrue(pqassay.chain_needs_check(chain))
 
 
+# A self-signed certificate with empty subject and issuer names and the host
+# name only in a critical subjectAltName, as recorded from OpenSSL 3.5.
+EMPTY_NAMES = LEAF_P256.replace("Issuer: CN=Example Issuing CA", "Issuer: ").replace(
+    "Subject: CN=app", "Subject: ").replace("Jan  6", "Jun  6")
+
+
+class EmptyNameTest(unittest.TestCase):
+    def test_empty_names_do_not_run_on_into_the_next_line(self):
+        cert = pqassay.parse_certificate_text(EMPTY_NAMES)
+        self.assertEqual((cert["subject"], cert["issuer"]), ("", ""))
+        self.assertFalse(cert["self_signed"])
+        chain, _ = pqassay.parse_chain_output(output(EMPTY_NAMES))
+        self.assertTrue(pqassay.chain_needs_check(chain))
+
+    def test_an_empty_issuer_fails(self):
+        result = check(EMPTY_NAMES)
+        self.assertEqual(result.status, "fail")
+        self.assertIn("empty issuer name", result.summary)
+        self.assertIn("RFC 5280", result.summary)
+        self.assertIn("#1 (leaf, no subject)", result.summary)
+
+
 class CheckTest(unittest.TestCase):
     def test_p384_chain_passes(self):
         result = check(LEAF_P256.replace("Jan  6", "Jun  6"), CA_P384)

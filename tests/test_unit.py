@@ -106,6 +106,7 @@ class ParseServerTraceTest(unittest.TestCase):
         self.assertEqual(self.parse("s_server-3.5-hybrid-after-hrr.txt"),
                          [{"group": "X25519MLKEM768", "tls13": True, "completed": True,
                            "offered": ["X25519", "X25519MLKEM768"], "client_tls13": True,
+                           "psk_modes": ["psk_dhe_ke"],
                            # From the server's CertificateVerify.
                            "signature": "ecdsa_secp256r1_sha256",
                            "hello_retry_request": True}])
@@ -126,7 +127,7 @@ class ParseServerTraceTest(unittest.TestCase):
                            # OpenSSL 3.0 prints X25519MLKEM768 as "UNKNOWN (4588)".
                            "offered": ["X25519MLKEM768", "X25519", "secp256r1", "X448",
                                        "secp384r1", "secp521r1", "ffdhe2048", "ffdhe3072"],
-                           "client_tls13": True,
+                           "client_tls13": True, "psk_modes": ["psk_dhe_ke"],
                            "signature": "ecdsa_secp256r1_sha256"}])
 
     def test_p384_on_3_0_is_a_known_classical_group(self):
@@ -152,10 +153,32 @@ class ParseServerTraceTest(unittest.TestCase):
         self.assertEqual(check.status, "warn")
         self.assertEqual(check.summary, "Connected, but with TLSv1.2 (secp256r1).")
 
+    def test_client_offering_psk_ke(self):
+        # The psk_key_exchange_modes lines of an OpenSSL 3.5 client with
+        # AllowNoDHEKEX, as s_server -trace prints them.
+        trace = (FIXTURES / "s_server-3.0-no-shared-group.txt").read_text().replace(
+            "          psk_dhe_ke (1)\n", "          psk_dhe_ke (1)\n          psk_ke (0)\n", 1)
+        self.assertIn("psk_ke (0)", trace)
+        p = pqassay.Probe(peer="reference", peer_args=[], role="client")
+        pqassay.fill_client_probe(p, trace, 1, "")
+        self.assertEqual(p.psk_modes, ["psk_dhe_ke", "psk_ke"])
+        check = pqassay.check_client_psk_modes(p)
+        self.assertEqual((check.id, check.status), ("client.psk-modes", "warn"))
+        self.assertIn("psk_dhe_ke, psk_ke", check.summary)
+        self.assertIn("AllowNoDHEKEX", check.details)
+        self.assertEqual(check.probe["errors"], ["the first ClientHello offered psk_ke"])
+        self.assertEqual(pqassay.check_client_psk_modes(p, strict=True).status, "fail")
+        # Only psk_dhe_ke, or no extension at all: nothing to report.
+        p.psk_modes = ["psk_dhe_ke"]
+        self.assertIsNone(pqassay.check_client_psk_modes(p))
+        p.psk_modes = None
+        self.assertIsNone(pqassay.check_client_psk_modes(p))
+
     def test_no_shared_group(self):
         self.assertEqual(self.parse("s_server-3.0-no-shared-group.txt"),
                          [{"group": None, "tls13": False, "completed": False,
-                           "offered": ["X25519MLKEM768"], "client_tls13": True}])
+                           "offered": ["X25519MLKEM768"], "client_tls13": True,
+                           "psk_modes": ["psk_dhe_ke"]}])
 
     def test_client_offering_a_nist_curve_hybrid_is_explained(self):
         # A real OpenSSL 3.5 client with -groups SecP256r1MLKEM768:X25519:P-256
@@ -1227,6 +1250,67 @@ class ConfigSchemaTest(unittest.TestCase):
             self.assertNotEqual(self.validate(data, self.schema), [], data)
 
 
+class ImageCommandLineTest(unittest.TestCase):
+    """--image REF --port N: the server checks against an image, no pqassay.yml."""
+
+    def run_main(self, argv):
+        import contextlib
+        import io
+        import tempfile
+        from unittest import mock
+        seen = {}
+
+        def fake_run_checks(cfg, *args, **kwargs):
+            seen["cfg"] = cfg
+            return {"overall": "pass", "scope": "test", "checks": [], "environment": {},
+                    "strict": False}
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(pqassay, "check_docker", lambda: None), \
+                mock.patch.object(pqassay, "run_checks", fake_run_checks), \
+                mock.patch.dict(os.environ, {"GITHUB_ACTION_REPOSITORY": "",
+                                             "GITHUB_ACTION_REF": "",
+                                             "GITHUB_ACTION_PATH": ""}), \
+                contextlib.redirect_stderr(io.StringIO()), \
+                contextlib.redirect_stdout(io.StringIO()):
+            out = Path(tmp) / "result.json"
+            cwd = os.getcwd()
+            os.chdir(tmp)  # no pqassay.yml here: --image must not read one
+            try:
+                code = pqassay.main([*argv, "--json-out", str(out)])
+            finally:
+                os.chdir(cwd)
+            return code, json.loads(out.read_text()), seen.get("cfg")
+
+    def test_image_and_port_make_a_server_role(self):
+        code, result, cfg = self.run_main(["--image", "ghcr.io/acme/db:1", "--port", "5432",
+                                           "--starttls", "postgres"])
+        self.assertEqual(code, 0)
+        self.assertEqual((cfg.server.image, cfg.server.port, cfg.server.starttls),
+                         ("ghcr.io/acme/db:1", 5432, "postgres"))
+        self.assertIsNone(cfg.server.dockerfile)
+        self.assertIsNone(cfg.client)
+        self.assertTrue(result["reproduce"].endswith(
+            "checks/pqassay.py --image ghcr.io/acme/db:1 --port 5432 --starttls postgres"),
+            result["reproduce"])
+
+    def test_wrong_combinations_are_configuration_errors(self):
+        for argv, message in (
+                (["--image", "app:1"], "--image needs --port"),
+                (["--image", "app:1", "--port", "0"], "between 1 and 65535"),
+                (["--image", "app:1", "--port", "443", "--starttls", "gopher"],
+                 "--starttls must be one of"),
+                (["--image", "app 1", "--port", "443"], "not a Docker image reference"),
+                (["--port", "443"], "go with --image"),
+                (["--image", "app:1", "--port", "443", "--endpoint", "example.com"],
+                 "not both"),
+                (["--image", "app:1", "--port", "443", "--source", "src"],
+                 "cannot be combined")):
+            code, result, cfg = self.run_main(argv)
+            self.assertEqual(code, 2, argv)
+            self.assertIsNone(cfg, argv)
+            self.assertIn(message, result["error"], argv)
+
+
 class PrebuiltImageTest(unittest.TestCase):
     """pqassay.yml "image": test a prebuilt image instead of building one."""
 
@@ -1673,6 +1757,43 @@ class PolicyGroupTest(unittest.TestCase):
 SERVER_PEER_PROFILES_BY_ID = {prof.id: prof for prof in pqassay.SERVER_PEER_PROFILES}
 
 
+class RejectedCertificateTest(unittest.TestCase):
+    """A peer that refuses the server's certificate is not a key exchange failure."""
+
+    JAVA = ("javax.net.ssl.SSLHandshakeException: (bad_certificate) Failed to parse server "
+            "certificates")
+
+    def test_java_refusing_the_certificate_names_the_certificate(self):
+        for peer in ("java27-default", "java21-default"):
+            probe = failed_probe()
+            probe.errors = [self.JAVA]
+            check = pqassay.check_peer(SERVER_PEER_PROFILES_BY_ID[peer], probe)
+            self.assertEqual(check.status, "fail")
+            self.assertIn("rejected the server's certificate", check.summary)
+            self.assertIn("Failed to parse server certificates", check.details)
+            self.assertNotIn("post-quantum support.", check.summary)
+            self.assertNotIn("X25519:P-256", check.details)
+
+    def test_go_and_rustls_wordings_are_recognised(self):
+        for error in ("tls: failed to parse certificate from server: x509: malformed issuer",
+                      "invalid peer certificate: BadEncoding"):
+            probe = failed_probe()
+            probe.errors = [error]
+            self.assertIsNotNone(pqassay._rejected_certificate(probe), error)
+
+    def test_other_failures_keep_their_explanation(self):
+        probe = failed_probe()
+        probe.errors = ["javax.net.ssl.SSLHandshakeException: Received fatal alert: "
+                        "handshake_failure"]
+        check = pqassay.check_peer(SERVER_PEER_PROFILES_BY_ID["java21-default"], probe)
+        self.assertIn("without post-quantum support", check.summary)
+        # In the client role the certificate is the peer's, not the application's.
+        probe = failed_probe(role="client", app_exit=1)
+        probe.errors = [self.JAVA]
+        check = pqassay.check_peer(CLIENT_PROFILES["go-default"], probe)
+        self.assertNotIn("rejected the server's certificate", check.summary)
+
+
 class HelloRetryRequestNamingTest(unittest.TestCase):
     """A result reached only after a HelloRetryRequest says so."""
 
@@ -1814,10 +1935,15 @@ class ClientHybridShareTest(unittest.TestCase):
         c = self.retry(self.middlebox(reset=["middlebox_reset"], close=["middlebox_closed"]))
         self.assertEqual(c.status, "pass")
         self.assertIn("nor after a middlebox reset or closed the connection", c.summary)
-        # The middlebox never saw a hybrid ClientHello: nothing to judge.
-        self.assertEqual(self.retry(self.middlebox(reset=["no_hybrid_share"],
-                                                   reset_response="no_hybrid_share")).status,
-                         "pass")
+        # The middlebox never saw a hybrid ClientHello: the reset part was not
+        # tested, so the check cannot claim it passed.
+        c = self.retry(self.middlebox(reset=["no_hybrid_share"],
+                                      reset_response="no_hybrid_share"))
+        self.assertEqual(c.status, "warn")
+        self.assertIn("Inconclusive", c.summary)
+        self.assertIn("middlebox-reset: no_hybrid_share", c.summary)
+        self.assertEqual(self.retry(self.middlebox(reset_response="no_client_hello"),
+                                    strict=True).status, "fail")
 
 
 def session_trace(resumed=False, share="AA" * 1088 + "11" * 32, ticket=False,
