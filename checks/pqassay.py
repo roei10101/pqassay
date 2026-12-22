@@ -29,6 +29,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -384,6 +385,10 @@ class RoleConfig:
     # TLS server role only: the application protocol that upgrades to TLS
     # (pqassay.yml "starttls"), e.g. "postgres"; None for TLS from the start.
     starttls: str | None = None
+    # Server role only: environment variables for the application container
+    # (pqassay.yml "env"), as (name, value) pairs. Values are configuration,
+    # never secrets, and are never written to the report.
+    env: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass
@@ -595,7 +600,44 @@ def _load_role(base: Path, root: Path, name: str, section: object,
                       quic_port=quic_port, quic=quic, grpc=grpc,
                       startup_timeout=startup_timeout,
                       max_handshake_bytes=max_bytes, max_handshake_ms=max_ms,
-                      starttls=starttls, image=image)
+                      starttls=starttls, image=image, env=_load_env(name, section.get("env")))
+
+
+ENV_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _load_env(name: str, raw: object) -> tuple[tuple[str, str], ...]:
+    """pqassay.yml "env": NAME=value pairs separated by spaces, quoted like a
+    shell word where a value has spaces. Error messages name the variable,
+    never its value."""
+    if raw is None:
+        return ()
+    try:
+        words = shlex.split(str(raw))
+    except ValueError as exc:
+        raise ConfigError(f"'{name}.env' cannot be read as NAME=value pairs: {exc}") from None
+    pairs: dict[str, str] = {}
+    for word in words:
+        key, eq, value = word.partition("=")
+        if not eq or not ENV_NAME_RE.fullmatch(key):
+            shown = key if ENV_NAME_RE.fullmatch(key) else "an entry"
+            raise ConfigError(f"'{name}.env': {shown} is not NAME=value")
+        if key.upper().startswith("PQASSAY_"):
+            raise ConfigError(f"'{name}.env': {key} is reserved: pqassay sets the "
+                              "PQASSAY_ variables itself")
+        if key in pairs:
+            raise ConfigError(f"'{name}.env': {key} is set twice")
+        if "\n" in value or "\r" in value or "\0" in value:
+            raise ConfigError(f"'{name}.env': the value of {key} has a line break")
+        pairs[key] = value
+    if not pairs:
+        raise ConfigError(f"'{name}.env' names no variable")
+    return tuple(pairs.items())
+
+
+def env_summary(role: "RoleConfig") -> str:
+    """The variables a role sets, for reports: names only, never values."""
+    return ", ".join(key for key, _ in role.env) + " (values not shown)" if role.env else ""
 
 
 # A Docker image reference: [registry[:port]/]name[:tag][@sha256:digest].
@@ -722,7 +764,8 @@ def _load_profile(data: dict) -> str | None:
 # Keys of each section; schema/pqassay.schema.json must list the same.
 ROLE_KEYS = {"server": {"dockerfile", "context", "image", "port", "require-group",
                         "require-signature", "startup-timeout", "client-certificate",
-                        "quic-port", "max-handshake-bytes", "max-handshake-ms", "starttls"},
+                        "quic-port", "max-handshake-bytes", "max-handshake-ms", "starttls",
+                        "env"},
              "client": {"dockerfile", "context", "image", "require-group", "require-signature",
                         "client-certificate", "quic", "grpc"},
              "ssh-server": {"dockerfile", "context", "image", "port", "startup-timeout"},
@@ -3678,6 +3721,9 @@ def check_client_downgrade(p: Probe) -> CheckResult:
 # Source hints
 # --------------------------------------------------------------------------
 
+PQASSAY_CONFIG_NAME_RE = re.compile(r"pqassay(?:\.[\w-]+)?\.ya?ml", re.I)
+
+
 def find_config_hints(root: Path, source_root: Path, limit: int = 15) -> list[str]:
     pattern = re.compile("|".join(CONFIG_HINT_PATTERNS))
     hints: list[str] = []
@@ -3691,6 +3737,10 @@ def find_config_hints(root: Path, source_root: Path, limit: int = 15) -> list[st
         if any(parent.is_symlink() for parent in path.parents if _inside(parent, root)):
             continue
         if path.suffix.lower() not in HINT_FILE_SUFFIXES and path.name not in HINT_FILE_NAMES:
+            continue
+        # pqassay's own configuration is not the application's, and its
+        # server: env values must stay out of the report.
+        if PQASSAY_CONFIG_NAME_RE.fullmatch(path.name):
             continue
         try:
             if path.stat().st_size > 512 * 1024:
@@ -3831,6 +3881,16 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
         # Only these peers can present a client certificate; the others
         # would only show that the server asks for one.
         profiles = [prof for prof in profiles if prof.image in MTLS_PEER_IMAGES]
+    env_tmp = None
+    if role.env:
+        # An env file rather than --env arguments, so that the values stay
+        # out of process lists and of any logged command line.
+        env_tmp = tempfile.TemporaryDirectory(prefix="pqassay-env-")
+        env_file = Path(env_tmp.name) / "server.env"
+        env_file.touch(mode=0o600)
+        env_file.write_text("".join(f"{key}={value}\n" for key, value in role.env),
+                            encoding="utf-8")
+        app_args += ["--env-file", str(env_file)]
     docker("network", "create", "--internal", network)
     try:
         if upstream is not None:
@@ -3870,6 +3930,8 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
         MTLS_CLIENT_DIR = None
         if mtls_tmp is not None:
             mtls_tmp.cleanup()
+        if env_tmp is not None:
+            env_tmp.cleanup()
     if upstream is not None:
         trace = run_proxy_upstream_probe(role, upstream, ref_image, app_image)
         checks.append(check_proxy_upstream_group(trace, upstream, strict))
@@ -5106,6 +5168,8 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                    if role is not None and role.image in APP_IMAGE_SOURCES}
     if app_sources:
         environment["app_images"] = app_sources
+    if cfg.server is not None and cfg.server.env:
+        environment["server_env"] = env_summary(cfg.server)
     environment["pqassay"] = tool_version()
     explain_old_openssl(cfg, app_images, checks, environment)
 
@@ -5570,7 +5634,8 @@ def render_markdown(result: dict) -> str:
               "openssh-8.9": "SSH client", "kat_vectors": "Known-answer test vectors",
               "pqassay": "pqassay version", "controls": "Known-answer controls",
               "server_app_openssl": "System OpenSSL in the application image (server)",
-              "client_app_openssl": "System OpenSSL in the application image (client)"}
+              "client_app_openssl": "System OpenSSL in the application image (client)",
+              "server_env": "Environment variables set for the server by pqassay.yml"}
     out += ["<details><summary>How this was tested</summary>", ""]
     for key, value in env.items():
         if key == "peers":

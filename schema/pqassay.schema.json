@@ -158,6 +158,10 @@
         "starttls": {
           "enum": ["postgres", "mysql", "ldap", "smtp", "imap"],
           "description": "The application protocol that upgrades the connection to TLS before the handshake, for servers that do not speak TLS from the first byte. The OpenSSL checks run over the upgrade; the peer matrix and the invalid key share probes are left out. Cannot be combined with max-handshake-ms."
+        },
+        "env": {
+          "type": "string",
+          "description": "Environment variables for the server container, as NAME=value pairs separated by spaces (quote a value that has spaces), e.g. 'MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1 TLS_GROUPS=X25519MLKEM768:X25519'. Values are literal text from this file: never put a real secret here. The report names the variables, never the values. Names starting with PQASSAY_ are reserved."
         }
       }
     },

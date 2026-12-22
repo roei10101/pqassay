@@ -1227,6 +1227,81 @@ class ConfigSchemaTest(unittest.TestCase):
             self.assertNotEqual(self.validate(data, self.schema), [], data)
 
 
+class ServerEnvTest(unittest.TestCase):
+    """server.env: variables for images configured through the environment."""
+
+    def load(self, env_line):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "pqassay.yml"
+            path.write_text("version: 0\nserver:\n  image: mariadb:11.8\n  port: 3306\n"
+                            + env_line)
+            return pqassay.load_config(path)
+
+    def test_pairs_are_parsed_with_shell_quoting(self):
+        role = self.load("  env: A=1 GROUPS='X25519MLKEM768 / X25519' EMPTY=\n").server
+        self.assertEqual(role.env, (("A", "1"), ("GROUPS", "X25519MLKEM768 / X25519"),
+                                    ("EMPTY", "")))
+        self.assertEqual(pqassay.env_summary(role), "A, GROUPS, EMPTY (values not shown)")
+        self.assertEqual(self.load("").server.env, ())
+        self.assertEqual(pqassay.env_summary(self.load("").server), "")
+
+    def test_errors_never_show_values(self):
+        for line, message in (("  env: TOKEN\n", "TOKEN is not NAME=value"),
+                              ("  env: 1BAD=hunter2\n", "an entry is not NAME=value"),
+                              ("  env: PQASSAY_HOST=hunter2\n", "reserved"),
+                              ("  env: A=hunter2 A=hunter2\n", "A is set twice"),
+                              ("  env: A='hunter2\n", "cannot be read"),
+                              ("  env: ''\n", "names no variable")):
+            with self.subTest(line=line):
+                with self.assertRaises(pqassay.ConfigError) as ctx:
+                    self.load(line)
+                self.assertIn(message, str(ctx.exception))
+                self.assertNotIn("hunter2", str(ctx.exception))
+
+    def test_values_reach_the_container_through_a_private_env_file(self):
+        from unittest import mock
+        role = self.load("  env: SECRETISH=hunter2 B=2\n").server
+        seen = {}
+
+        def fake_docker(*args, **kwargs):
+            if args[:1] == ("run",):
+                path = Path(args[args.index("--env-file") + 1])
+                seen["file"] = path.read_text()
+                seen["mode"] = path.stat().st_mode & 0o777
+                seen["args"] = args
+                raise pqassay.InfraError("stop here")
+            return subprocess.CompletedProcess(args, 0, "", "")
+        import subprocess
+        with mock.patch.object(pqassay, "docker", fake_docker), \
+                self.assertRaises(pqassay.InfraError):
+            pqassay.run_server_role(role, "ref", "legacy", "app", False)
+        self.assertEqual(seen["file"], "SECRETISH=hunter2\nB=2\n")
+        self.assertEqual(seen["mode"], 0o600)
+        self.assertFalse(any("hunter2" in a for a in seen["args"]))
+        self.assertFalse(Path(seen["args"][seen["args"].index("--env-file") + 1]).exists())
+
+    def test_config_hints_skip_pqassay_configuration_files(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "pqassay.yml").write_text("server:\n  env: TLS_GROUPS=X25519:P-256\n")
+            (root / "pqassay.broken.yml").write_text("  env: TLS_GROUPS=X25519:P-256\n")
+            (root / "nginx.conf").write_text("ssl_ecdh_curve X25519:P-256;\n")
+            hints = pqassay.find_config_hints(root, root)
+        self.assertEqual(hints, ["nginx.conf:1: ssl_ecdh_curve X25519:P-256;"])
+
+    def test_report_and_evidence_name_variables_only(self):
+        import cbom
+        import evidence
+        result = {"overall": "pass", "checks": [], "scope": "test", "strict": False,
+                  "environment": {"server_env": "A, B (values not shown)"}}
+        self.assertIn("- Environment variables set for the server by pqassay.yml: A, B "
+                      "(values not shown)", pqassay.render_markdown(result))
+        self.assertIn("Environment variables set for the server by pqassay.yml: A, B",
+                      evidence.render_evidence(result, cbom.build_cbom(result, "x"), {}, {}))
+
+
 class PrebuiltImageTest(unittest.TestCase):
     """pqassay.yml "image": test a prebuilt image instead of building one."""
 
@@ -1392,7 +1467,8 @@ class ConfigErrorMessageTest(unittest.TestCase):
     def test_suggests_the_closest_section_key(self):
         msg = self.load("version: 0\nserver:\n  prot: 4433\n")
         self.assertIn("unknown keys in 'server': 'prot' (did you mean 'port'?)", msg)
-        self.assertIn("Allowed: client-certificate, context, dockerfile, image, max-handshake-bytes", msg)
+        self.assertIn("Allowed: client-certificate, context, dockerfile, env, image, "
+                      "max-handshake-bytes", msg)
 
     def test_client_has_no_port(self):
         msg = self.load("version: 0\nclient:\n  port: 4433\n")
