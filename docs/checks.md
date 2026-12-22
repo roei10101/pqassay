@@ -1000,6 +1000,13 @@ ML-KEM group, the failure says so and names the fix,
 set in the application. Examples: `openssl-server-broken-rhel9-crypto-policy`
 and `openssl-server-good-rhel9-pq-subpolicy`.
 
+*(unreleased)* GnuTLS is read too. The report names its package next to the
+system OpenSSL, and when interop fails and the GnuTLS library does not know
+the X25519-MLKEM768 group at all, the failure says that no setting can add
+it to an application that uses GnuTLS. GnuTLS 3.8 has the group on Fedora 43
+and AlmaLinux 10, but not on Ubuntu 26.04, whose GnuTLS 3.8.12 is built
+without a post-quantum backend (checked 2026-12-22 with GNU wget there).
+
 ## What is tested
 
 Every run starts with known-answer controls. Before the application is

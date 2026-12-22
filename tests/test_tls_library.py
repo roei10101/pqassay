@@ -309,7 +309,7 @@ class HintTest(unittest.TestCase):
         passed = pqassay.CheckResult("server.fallback", "t", "pass", "s", "", {})
         checks, environment = [failed, passed], {}
         old = tls_library.SystemOpenSSL("libssl3", "3.0.22-1~deb12u2", "dpkg")
-        with unittest.mock.patch.object(tls_library, "system_openssl", return_value=old):
+        with unittest.mock.patch.object(tls_library, "system_libraries", return_value=(old, None)):
             pqassay.explain_old_openssl(cfg, {"server": "app"}, checks, environment)
         self.assertEqual(environment["server_app_openssl"],
                          "OpenSSL 3.0.22 (dpkg package libssl3 3.0.22-1~deb12u2)")
@@ -321,9 +321,57 @@ class HintTest(unittest.TestCase):
                              client=None)
         failed = pqassay.CheckResult("server.interop", "t", "fail", "s", "x", {})
         checks, environment = [failed], {}
-        with unittest.mock.patch.object(tls_library, "system_openssl", return_value=None):
+        with unittest.mock.patch.object(tls_library, "system_libraries",
+                                        return_value=(None, None)):
             pqassay.explain_old_openssl(cfg, {"server": "app"}, checks, environment)
         self.assertEqual((checks[0].details, environment), ("x", {}))
+
+    def test_gnutls_without_mlkem(self):
+        # GNU wget on Ubuntu 26.04 (recorded 2026-12-22): OpenSSL 3.5.5 is
+        # installed too, but wget uses GnuTLS 3.8.12, built without ML-KEM.
+        cfg = pqassay.Config(server=None, client=pqassay.RoleConfig(dockerfile=Path("D"),
+                                                                    context=Path(".")))
+        failed = pqassay.CheckResult("client.interop", "t", "fail", "s", "x", {})
+        checks, environment = [failed], {}
+        openssl = tls_library.SystemOpenSSL("libssl3t64", "3.5.5-1ubuntu3.7", "dpkg")
+        gnutls = tls_library.SystemGnuTLS("libgnutls30t64", "3.8.12-2ubuntu1.1", "dpkg", False)
+        with unittest.mock.patch.object(tls_library, "system_libraries",
+                                        return_value=(openssl, gnutls)):
+            pqassay.explain_old_openssl(cfg, {"client": "app"}, checks, environment)
+        self.assertEqual(environment["client_app_gnutls"], "GnuTLS 3.8.12 (dpkg package "
+                         "libgnutls30t64 3.8.12-2ubuntu1.1), built without ML-KEM")
+        self.assertTrue(checks[0].details.startswith(
+            "x\n\nThe application image also ships GnuTLS 3.8.12"), checks[0].details)
+        self.assertIn("no setting can add it", checks[0].details)
+        # A GnuTLS with ML-KEM, or one whose library was not found: no note.
+        for has_pq in (True, None):
+            self.assertEqual(tls_library.gnutls_hint(
+                tls_library.SystemGnuTLS("gnutls", "3.8.13-1.fc43", "rpm", has_pq)), "")
+
+    def test_gnutls_package_and_library(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "var/lib/dpkg").mkdir(parents=True)
+            (root / "var/lib/dpkg/status").write_text(
+                "Package: libssl3t64\nStatus: install ok installed\nVersion: 3.5.5-1\n\n"
+                "Package: libgnutls30t64\nStatus: install ok installed\n"
+                "Version: 3.8.12-2ubuntu1.1\n")
+            self.assertEqual(tls_library.parse_gnutls(root),
+                             tls_library.SystemGnuTLS("libgnutls30t64", "3.8.12-2ubuntu1.1",
+                                                      "dpkg", None))
+            self.assertEqual([f.package for f in tls_library.parse_databases(root)],
+                             ["libssl3t64"])
+            library = root / "usr/lib64/libgnutls.so.30"
+            library.parent.mkdir(parents=True)
+            library.write_bytes(b"\0GROUP-X25519\0X25519\0")
+            self.assertIs(tls_library.parse_gnutls(root).has_pq, False)
+            library.write_bytes(b"\0X25519-MLKEM768\0SECP256R1-MLKEM768\0")
+            self.assertIs(tls_library.parse_gnutls(root).has_pq, True)
+            # A link is not followed outside the copy.
+            library.unlink()
+            library.symlink_to("/etc/hostname")
+            self.assertIsNone(tls_library.parse_gnutls(root).has_pq)
 
 
 if __name__ == "__main__":

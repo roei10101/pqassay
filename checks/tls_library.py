@@ -33,6 +33,13 @@ Everything copied out of the image is untrusted: symbolic links are not
 followed, and the SQLite database is opened read-only with untrusted schema
 features off and only its header blobs read.
 
+GnuTLS (GNU wget on Debian and Ubuntu, for example) is read too:
+its package and whether its library knows the X25519-MLKEM768 group at all.
+GnuTLS 3.8.12 has it on Fedora 43 and AlmaLinux 10, where the library is
+built with a post-quantum backend, but not on Ubuntu 26.04 (checked
+2026-12-22: the library has no X25519-MLKEM768 name and gnutls-cli rejects
++GROUP-X25519-MLKEM768); there no setting can add it.
+
 Images without a package database (scratch, static binaries) and runtimes
 that bundle their own TLS library (Go, Node.js, Java, rustls, BoringSSL)
 are not covered: the hint is only added when a system OpenSSL is found, and
@@ -72,6 +79,17 @@ CRYPTO_POLICY_OPENSSL = "/etc/crypto-policies/back-ends/opensslcnf.config"
 # minimal images (amazonlinux:2023, oraclelinux:9) do not install.
 CRYPTO_POLICY_COMMAND = "/usr/bin/update-crypto-policies"
 GROUPS_LINE_RE = re.compile(r"^\s*Groups\s*=\s*(\S.*?)\s*$", re.MULTILINE)
+# GnuTLS: its packages, and where distributions put the library (the
+# version-1 soname, a link that is followed inside the image).
+DPKG_GNUTLS_RE = re.compile(r"^libgnutls30")
+APK_RPM_GNUTLS_PACKAGES = {"gnutls"}
+GNUTLS_LIBRARIES = ("/usr/lib/x86_64-linux-gnu/libgnutls.so.30",
+                    "/usr/lib/aarch64-linux-gnu/libgnutls.so.30",
+                    "/usr/lib64/libgnutls.so.30", "/usr/lib/libgnutls.so.30")
+MAX_LIBRARY_BYTES = 64 * 1024 * 1024
+# The group's name in GnuTLS's priority strings (GROUP-X25519-MLKEM768); a
+# library built without a post-quantum backend does not contain it.
+GNUTLS_HYBRID_NAME = b"X25519-MLKEM768"
 
 
 @dataclass(frozen=True)
@@ -119,22 +137,47 @@ class SystemOpenSSL:
         return text
 
 
-def parse_dpkg(text: str) -> list[SystemOpenSSL]:
+@dataclass(frozen=True)
+class SystemGnuTLS:
+    package: str        # e.g. "libgnutls30t64"
+    version: str        # the package version, e.g. "3.8.12-2ubuntu1.1"
+    manager: str        # "dpkg", "apk" or "rpm"
+    has_pq: bool | None = None  # whether the library knows X25519-MLKEM768
+
+    def describe(self) -> str:
+        m = UPSTREAM_VERSION_RE.match(self.version)
+        upstream = ".".join(m.groups()) if m else "unknown version"
+        text = f"GnuTLS {upstream} ({self.manager} package {self.package} {self.version})"
+        if self.has_pq is not None:
+            text += ", with ML-KEM" if self.has_pq else ", built without ML-KEM"
+        return text
+
+
+def _is_libssl(package: str) -> bool:
+    return bool(LIBSSL_PACKAGE_RE.match(package))
+
+
+def _is_gnutls(package: str) -> bool:
+    return bool(DPKG_GNUTLS_RE.match(package)) or package in APK_RPM_GNUTLS_PACKAGES
+
+
+def parse_dpkg(text: str, wanted=_is_libssl) -> list[SystemOpenSSL]:
+    """Installed packages that wanted(name) accepts (libssl by default)."""
     found = []
     for stanza in re.split(r"\n\s*\n", text):
         fields = dict(re.findall(r"^([A-Za-z-]+): ?(.*)$", stanza, re.MULTILINE))
         package, version = fields.get("Package", ""), fields.get("Version", "")
         status = fields.get("Status", "install ok installed")
-        if LIBSSL_PACKAGE_RE.match(package) and version and status.endswith(" installed"):
+        if wanted(package) and version and status.endswith(" installed"):
             found.append(SystemOpenSSL(package, version, "dpkg"))
     return found
 
 
-def parse_apk(text: str) -> list[SystemOpenSSL]:
+def parse_apk(text: str, wanted=_is_libssl) -> list[SystemOpenSSL]:
     found = []
     for stanza in re.split(r"\n\s*\n", text):
         fields = dict(re.findall(r"^([A-Za-z]):(.*)$", stanza, re.MULTILINE))
-        if LIBSSL_PACKAGE_RE.match(fields.get("P", "")) and fields.get("V"):
+        if wanted(fields.get("P", "")) and fields.get("V"):
             found.append(SystemOpenSSL(fields["P"], fields["V"], "apk"))
     return found
 
@@ -167,8 +210,10 @@ def rpm_header_fields(blob: bytes) -> dict[int, str]:
     return fields
 
 
-def parse_rpmdb(path: Path) -> list[SystemOpenSSL]:
-    """openssl-libs in an rpmdb.sqlite (a copy taken from the image)."""
+def parse_rpmdb(path: Path, wanted=lambda name: name in RPM_LIBSSL_PACKAGES
+                ) -> list[SystemOpenSSL]:
+    """openssl-libs (or the packages wanted accepts) in an rpmdb.sqlite (a
+    copy taken from the image)."""
     try:
         if path.stat().st_size > MAX_RPMDB_BYTES:
             return []
@@ -184,7 +229,7 @@ def parse_rpmdb(path: Path) -> list[SystemOpenSSL]:
                 continue
             fields = rpm_header_fields(blob)
             name = fields.get(RPM_TAG_NAME, "")
-            if name not in RPM_LIBSSL_PACKAGES or RPM_TAG_VERSION not in fields:
+            if not wanted(name) or RPM_TAG_VERSION not in fields:
                 continue
             version = fields[RPM_TAG_VERSION]
             if RPM_TAG_RELEASE in fields:
@@ -205,26 +250,49 @@ def _regular_file(path: Path) -> bool:
     return path.is_file() and not path.is_symlink()
 
 
-def parse_databases(root: Path) -> list[SystemOpenSSL]:
-    """Parse the databases copied under root (same layout as in the image)."""
+def parse_databases(root: Path, gnutls: bool = False) -> list[SystemOpenSSL]:
+    """Parse the databases copied under root (same layout as in the image):
+    the libssl packages, or with gnutls the GnuTLS ones."""
+    dpkg_or_apk = _is_gnutls if gnutls else _is_libssl
+    rpm = (lambda name: name in APK_RPM_GNUTLS_PACKAGES) if gnutls else \
+        (lambda name: name in RPM_LIBSSL_PACKAGES)
     found: list[SystemOpenSSL] = []
     status = root / "var/lib/dpkg/status"
     if _regular_file(status):
-        found += parse_dpkg(status.read_text(errors="replace"))
+        found += parse_dpkg(status.read_text(errors="replace"), dpkg_or_apk)
     status_d = root / "var/lib/dpkg/status.d"
     if status_d.is_dir() and not status_d.is_symlink():
         for path in sorted(p for p in status_d.iterdir() if _regular_file(p)):
-            found += parse_dpkg(path.read_text(errors="replace"))
+            found += parse_dpkg(path.read_text(errors="replace"), dpkg_or_apk)
     apk = root / "lib/apk/db/installed"
     if _regular_file(apk):
-        found += parse_apk(apk.read_text(errors="replace"))
+        found += parse_apk(apk.read_text(errors="replace"), dpkg_or_apk)
     for directory in RPM_DIRECTORIES:
         # Fedora's /var/lib/rpm is a link to /usr/lib/sysimage/rpm: read each
         # database once, from its real directory.
         rpmdb = root / directory / "rpmdb.sqlite"
         if not (root / directory).is_symlink() and _regular_file(rpmdb):
-            found += parse_rpmdb(rpmdb)
+            found += parse_rpmdb(rpmdb, rpm)
     return found
+
+
+def gnutls_has_pq(root: Path) -> bool | None:
+    """Whether the GnuTLS library copied under root knows X25519-MLKEM768,
+    or None when no library was copied. The file is only searched as bytes,
+    never loaded."""
+    for path in GNUTLS_LIBRARIES:
+        library = root / path.lstrip("/")
+        if _regular_file(library) and library.stat().st_size <= MAX_LIBRARY_BYTES:
+            return GNUTLS_HYBRID_NAME in library.read_bytes()
+    return None
+
+
+def parse_gnutls(root: Path) -> SystemGnuTLS | None:
+    """The GnuTLS package copied under root and what its library knows."""
+    found = newest(parse_databases(root, gnutls=True))
+    if found is None:
+        return None
+    return SystemGnuTLS(found.package, found.version, found.manager, gnutls_has_pq(root))
 
 
 def parse_crypto_policy(root: Path) -> CryptoPolicy | None:
@@ -256,9 +324,15 @@ def newest(found: list[SystemOpenSSL]) -> SystemOpenSSL | None:
 
 def system_openssl(image: str) -> SystemOpenSSL | None:
     """The newest system libssl in image, or None if there is none we can read."""
+    return system_libraries(image)[0]
+
+
+def system_libraries(image: str) -> tuple[SystemOpenSSL | None, SystemGnuTLS | None]:
+    """The newest system libssl in image and its GnuTLS, each None if the
+    image has none we can read."""
     created = q.docker("create", image, check=False)
     if created.returncode != 0:
-        return None
+        return None, None
     container = created.stdout.strip()
     try:
         with tempfile.TemporaryDirectory(prefix="pqassay-pkgdb-") as tmp:
@@ -273,10 +347,17 @@ def system_openssl(image: str) -> SystemOpenSSL | None:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 # -L: the back-end file is a link, resolved inside the image.
                 q.docker("cp", "-L", f"{container}:{path}", str(target), check=False)
+            gnutls = None
+            if newest(parse_databases(root, gnutls=True)) is not None:
+                for path in GNUTLS_LIBRARIES:
+                    target = root / path.lstrip("/")
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    q.docker("cp", "-L", f"{container}:{path}", str(target), check=False)
+                gnutls = parse_gnutls(root)
             found = newest(parse_databases(root))
-            if found is None:
-                return None
-            return replace(found, crypto_policy=parse_crypto_policy(root))
+            if found is not None:
+                found = replace(found, crypto_policy=parse_crypto_policy(root))
+            return found, gnutls
     finally:
         q.docker("rm", "--force", container, check=False)
 
@@ -323,6 +404,18 @@ def ignores_policy(found: SystemOpenSSL, negotiated: str | None) -> bool:
     expected = policy_expected_group(policy.groups)
     group = _group_name(negotiated)
     return expected is not None and "mlkem" not in group and group != expected
+
+
+def gnutls_hint(found: SystemGnuTLS | None) -> str:
+    """Note for a failed interop check when the image's GnuTLS cannot do
+    X25519MLKEM768 at all, or ""."""
+    if found is None or found.has_pq is not False:
+        return ""
+    return (f"The application image also ships {found.describe()}: its library does not "
+            "know X25519MLKEM768, so if the application uses GnuTLS (GNU wget on Ubuntu "
+            "does, for example) no setting can add it. Use a distribution whose GnuTLS has "
+            "ML-KEM (Fedora 43 and AlmaLinux 10 do; Ubuntu 26.04 does not, checked "
+            "2026-12-22), or a build of the application that uses OpenSSL 3.5 or later.")
 
 
 def interop_hint(found: SystemOpenSSL, negotiated: str | None = None) -> str:
