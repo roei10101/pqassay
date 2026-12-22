@@ -102,6 +102,28 @@ class SshChecksTest(unittest.TestCase):
         failed = ssh_kex.check_ssh_interop(probe("ssh-10-no-match.txt"))
         self.assertEqual(failed.status, "fail")
         self.assertIn("is not in the server's list", failed.details)
+        self.assertIn("Add it first in the server's KexAlgorithms", failed.details)
+        self.assertNotIn("upgrade", failed.details.lower())
+
+    def test_missing_mlkem_advice_by_server_software(self):
+        from dataclasses import replace
+        failed = probe("ssh-10-no-match.txt")
+        # OpenSSH before 9.9 has no mlkem768x25519-sha256: no setting helps.
+        old = ssh_kex.check_ssh_interop(
+            replace(failed, server_software="OpenSSH_9.6p1 Ubuntu-3ubuntu13.14"))
+        self.assertIn("the server reports OpenSSH_9.6p1 Ubuntu-3ubuntu13.14: OpenSSH added "
+                      "mlkem768x25519-sha256 in 9.9, so no setting adds it", old.details)
+        self.assertNotIn("KexAlgorithms", old.details)
+        # tinysshd 20250501 (Ubuntu 26.04, recorded 2026-12-22) has no
+        # key exchange setting and offers sntrup761 only.
+        tiny = ssh_kex.check_ssh_interop(replace(failed, server_software="tinyssh YykEOlPL"))
+        self.assertIn("KexAlgorithms", tiny.details)
+        self.assertIn("The server reports tinyssh YykEOlPL: if it has no such setting, or "
+                      "its version predates mlkem768x25519-sha256, upgrade it", tiny.details)
+        for software in ("OpenSSH_9.9p2", None):
+            with self.subTest(software=software):
+                self.assertNotIn("upgrade", ssh_kex.check_ssh_interop(
+                    replace(failed, server_software=software)).details.lower())
 
     def test_fallback(self):
         ok = probe("ssh-8.9-classic-ok.txt", peer="openssh-8.9")

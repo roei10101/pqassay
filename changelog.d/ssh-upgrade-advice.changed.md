@@ -1,0 +1,1 @@
+When an SSH server's list lacks mlkem768x25519-sha256, the advice now depends on the software it reports: OpenSSH before 9.9 is told to upgrade (no setting can add the method), and other servers are told to upgrade if they have no such setting.
