@@ -732,7 +732,9 @@ run and says how to replace them: see
   for spaces and no `#` (it starts a comment); nothing is read from the
   runner's environment, so never put a real secret there. They reach the
   container through a private env file, and the report and the evidence
-  pack name the variables, never their values. Names starting with
+  pack name the variables, never their values; only the application's
+  own output that a report quotes (start-up errors, its log tail) can
+  show a value, if the application prints it. Names starting with
   `PQASSAY_` are reserved (`examples/openssl-server-env-groups`).
 - The GitHub token is only available to the step that writes the PR comment,
   never to the step that builds and runs your application.

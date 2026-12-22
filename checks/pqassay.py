@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import calendar
+import contextlib
 import difflib
 import functools
 import hashlib
@@ -388,7 +389,7 @@ class RoleConfig:
     # Server role only: environment variables for the application container
     # (pqassay.yml "env"), as (name, value) pairs. Values are configuration,
     # never secrets, and are never written to the report.
-    env: tuple[tuple[str, str], ...] = ()
+    env: tuple[tuple[str, str], ...] = field(default=(), repr=False)
 
 
 @dataclass
@@ -633,6 +634,31 @@ def _load_env(name: str, raw: object) -> tuple[tuple[str, str], ...]:
     if not pairs:
         raise ConfigError(f"'{name}.env' names no variable")
     return tuple(pairs.items())
+
+
+@contextlib.contextmanager
+def server_env_args(role: "RoleConfig"):
+    """docker run arguments that give the server its pqassay.yml env: an env
+    file rather than --env arguments, so that the values stay out of process
+    lists and logged command lines. The file is 0600 in a private directory,
+    removed on leaving the block, or by remove_live_resources when the run
+    deadline ends the process first."""
+    if not role.env:
+        yield []
+        return
+    directory = tempfile.mkdtemp(prefix="pqassay-env-")
+    with _LIVE_LOCK:
+        _LIVE_DIRS.add(directory)
+    try:
+        env_file = Path(directory) / "server.env"
+        fd = os.open(env_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write("".join(f"{key}={value}\n" for key, value in role.env))
+        yield ["--env-file", str(env_file)]
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
+        with _LIVE_LOCK:
+            _LIVE_DIRS.discard(directory)
 
 
 def env_summary(role: "RoleConfig") -> str:
@@ -1007,6 +1033,9 @@ class DockerTimeout(InfraError):
 # yet, so that the run deadline (see main) can clean them up.
 _LIVE_RESOURCES: dict[str, set[str]] = {"container": set(), "network": set()}
 _LIVE_LOCK = threading.Lock()
+# Private directories (the server's env file) to delete as well: the
+# deadline ends the process with os._exit, which skips every finally.
+_LIVE_DIRS: set[str] = set()
 
 
 def _track_resources(args: tuple[str, ...]) -> None:
@@ -1022,10 +1051,14 @@ def _track_resources(args: tuple[str, ...]) -> None:
 
 
 def remove_live_resources() -> None:
-    """Best effort: remove the containers and networks still running."""
+    """Best effort: remove the containers and networks still running, and
+    the private directories still on disk."""
     with _LIVE_LOCK:
         containers = sorted(_LIVE_RESOURCES["container"])
         networks = sorted(_LIVE_RESOURCES["network"])
+        directories = sorted(_LIVE_DIRS)
+    for directory in directories:
+        shutil.rmtree(directory, ignore_errors=True)
     for kind, names, rm in (("container", containers, ["rm", "--force"]),
                             ("network", networks, ["network", "rm"])):
         if names:
@@ -3724,6 +3757,23 @@ def check_client_downgrade(p: Probe) -> CheckResult:
 PQASSAY_CONFIG_NAME_RE = re.compile(r"pqassay(?:\.[\w-]+)?\.ya?ml", re.I)
 
 
+def is_pqassay_config(path: Path, text: str) -> bool:
+    """Whether a file is a pqassay configuration, whatever its name (the
+    action's config input can name any file): a pqassay*.yml name, or YAML
+    that pqassay itself parses as version 0 with a section. Such a file is
+    not the application's configuration, and its server: env values must
+    stay out of reports."""
+    if PQASSAY_CONFIG_NAME_RE.fullmatch(path.name):
+        return True
+    if path.suffix.lower() not in (".yml", ".yaml"):
+        return False
+    try:
+        data = parse_config_text(text)
+    except ConfigError:
+        return False
+    return str(data.get("version")) == "0" and bool(set(data) & (TOP_LEVEL_KEYS - {"version"}))
+
+
 def find_config_hints(root: Path, source_root: Path, limit: int = 15) -> list[str]:
     pattern = re.compile("|".join(CONFIG_HINT_PATTERNS))
     hints: list[str] = []
@@ -3738,16 +3788,15 @@ def find_config_hints(root: Path, source_root: Path, limit: int = 15) -> list[st
             continue
         if path.suffix.lower() not in HINT_FILE_SUFFIXES and path.name not in HINT_FILE_NAMES:
             continue
-        # pqassay's own configuration is not the application's, and its
-        # server: env values must stay out of the report.
-        if PQASSAY_CONFIG_NAME_RE.fullmatch(path.name):
-            continue
         try:
             if path.stat().st_size > 512 * 1024:
                 continue
-            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
+        if is_pqassay_config(path, text):
+            continue
+        lines = text.splitlines()
         for lineno, line in enumerate(lines, start=1):
             if pattern.search(line):
                 # Paths relative to the repository root, as they appear in
@@ -3881,57 +3930,47 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
         # Only these peers can present a client certificate; the others
         # would only show that the server asks for one.
         profiles = [prof for prof in profiles if prof.image in MTLS_PEER_IMAGES]
-    env_tmp = None
-    if role.env:
-        # An env file rather than --env arguments, so that the values stay
-        # out of process lists and of any logged command line.
-        env_tmp = tempfile.TemporaryDirectory(prefix="pqassay-env-")
-        env_file = Path(env_tmp.name) / "server.env"
-        env_file.touch(mode=0o600)
-        env_file.write_text("".join(f"{key}={value}\n" for key, value in role.env),
-                            encoding="utf-8")
-        app_args += ["--env-file", str(env_file)]
-    docker("network", "create", "--internal", network)
-    try:
-        if upstream is not None:
-            # The application behind the proxy starts first, so that the
-            # proxy can resolve and reach it when it starts.
-            docker("run", "--detach", "--name", behind, "--network", network,
-                   "--network-alias", upstream.host, *_hardened_run_args(), upstream_image,
-                   timeout=120)
+    # The server's env file exists only while its container may start.
+    with server_env_args(role) as env_args:
+        docker("network", "create", "--internal", network)
+        try:
+            if upstream is not None:
+                # The application behind the proxy starts first, so that the
+                # proxy can resolve and reach it when it starts.
+                docker("run", "--detach", "--name", behind, "--network", network,
+                       "--network-alias", upstream.host, *_hardened_run_args(),
+                       upstream_image, timeout=120)
+                started = time.monotonic()
+                wait_until_ready(network, ref_image, behind, upstream.host,
+                                 upstream.role.port, upstream.role.startup_timeout)
+                log(f"server role: upstream ready after {time.monotonic() - started:.1f}s")
+            docker("run", "--detach", "--name", app, "--network", network,
+                   "--network-alias", host, *_hardened_run_args(), *app_args, *env_args,
+                   app_image, timeout=120)
             started = time.monotonic()
-            wait_until_ready(network, ref_image, behind, upstream.host, upstream.role.port,
-                             upstream.role.startup_timeout)
-            log(f"server role: upstream ready after {time.monotonic() - started:.1f}s")
-        docker("run", "--detach", "--name", app, "--network", network,
-               "--network-alias", host, *_hardened_run_args(), *app_args, app_image,
-               timeout=120)
-        started = time.monotonic()
-        wait_until_ready(network, ref_image, app, host, role.port, role.startup_timeout)
-        log(f"server role: application ready after {time.monotonic() - started:.1f}s")
-        checks = probe_tls_server(network, host, role.port, role, ref_image, legacy_image,
-                                  strict, profiles=profiles, mtls=mtls_tmp is not None)
-        if upstream is not None:
-            forwarding = run_forwarding_probe(network, ref_image, host, role.port,
-                                              upstream.path)
-        app_logs = docker("logs", "--tail", "50", app, check=False)
-        log_text = (app_logs.stdout + app_logs.stderr).strip()
-        if upstream is not None:
-            checks.append(check_proxy_forwarding(*forwarding, upstream,
-                                                 upstream_log_lines(log_text)))
-            behind_logs = docker("logs", "--tail", "30", behind, check=False)
-            log_text = "\n".join(filter(None, [
-                log_text, "--- upstream ---",
-                (behind_logs.stdout + behind_logs.stderr).strip()]))
-    finally:
-        docker("rm", "--force", app, *([behind] if upstream is not None else []),
-               check=False)
-        docker("network", "rm", network, check=False)
-        MTLS_CLIENT_DIR = None
-        if mtls_tmp is not None:
-            mtls_tmp.cleanup()
-        if env_tmp is not None:
-            env_tmp.cleanup()
+            wait_until_ready(network, ref_image, app, host, role.port, role.startup_timeout)
+            log(f"server role: application ready after {time.monotonic() - started:.1f}s")
+            checks = probe_tls_server(network, host, role.port, role, ref_image, legacy_image,
+                                      strict, profiles=profiles, mtls=mtls_tmp is not None)
+            if upstream is not None:
+                forwarding = run_forwarding_probe(network, ref_image, host, role.port,
+                                                  upstream.path)
+            app_logs = docker("logs", "--tail", "50", app, check=False)
+            log_text = (app_logs.stdout + app_logs.stderr).strip()
+            if upstream is not None:
+                checks.append(check_proxy_forwarding(*forwarding, upstream,
+                                                     upstream_log_lines(log_text)))
+                behind_logs = docker("logs", "--tail", "30", behind, check=False)
+                log_text = "\n".join(filter(None, [
+                    log_text, "--- upstream ---",
+                    (behind_logs.stdout + behind_logs.stderr).strip()]))
+        finally:
+            docker("rm", "--force", app, *([behind] if upstream is not None else []),
+                   check=False)
+            docker("network", "rm", network, check=False)
+            MTLS_CLIENT_DIR = None
+            if mtls_tmp is not None:
+                mtls_tmp.cleanup()
     if upstream is not None:
         trace = run_proxy_upstream_probe(role, upstream, ref_image, app_image)
         checks.append(check_proxy_upstream_group(trace, upstream, strict))
@@ -3965,9 +4004,12 @@ def run_proxy_upstream_probe(role: RoleConfig, upstream: UpstreamConfig, ref_ima
                    "s_server", "-accept", str(upstream.role.port), "-www", "-trace",
                    "-cert", "/pqassay/cert.pem", "-key", "/pqassay/key.pem", timeout=60)
             wait_for_listening_server(reference)
-            docker("run", "--detach", "--name", proxy, "--network", network,
-                   "--network-alias", "app-under-test", *_hardened_run_args(), proxy_image,
-                   timeout=120)
+            # The proxy gets its pqassay.yml env again (the docker CLI reads
+            # the file when the container is created).
+            with server_env_args(role) as env_args:
+                docker("run", "--detach", "--name", proxy, "--network", network,
+                       "--network-alias", "app-under-test", *_hardened_run_args(),
+                       *env_args, proxy_image, timeout=120)
             wait_until_ready(network, ref_image, proxy, "app-under-test", role.port,
                              role.startup_timeout)
             run_forwarding_probe(network, ref_image, "app-under-test", role.port,

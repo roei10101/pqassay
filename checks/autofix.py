@@ -990,7 +990,12 @@ def _source_files(root: Path, extra: Callable[[Path], bool] = lambda path: False
         try:
             if path.stat().st_size > 512 * 1024:
                 continue
+            text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
+            continue
+        # pqassay's own configuration: changing it is not a fix of the
+        # application, and a diff would quote its server: env values.
+        if pqassay.is_pqassay_config(path, text):
             continue
         yield path
 

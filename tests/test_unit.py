@@ -1291,6 +1291,84 @@ class ServerEnvTest(unittest.TestCase):
             hints = pqassay.find_config_hints(root, root)
         self.assertEqual(hints, ["nginx.conf:1: ssl_ecdh_curve X25519:P-256;"])
 
+    def test_any_pqassay_configuration_is_skipped_whatever_its_name(self):
+        # The action's config input can name any file; hints and fix
+        # proposals must not quote its env values either.
+        import tempfile
+        import autofix
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "ci").mkdir()
+            (root / "ci" / "tls-check.yml").write_text(
+                "version: 0\nserver:\n  image: app:1\n  port: 443\n"
+                "  env: TLS_GROUPS=X25519:P-256\n")
+            (root / "app.yml").write_text("tls:\n  supported_groups: X25519:P-256\n")
+            hints = pqassay.find_config_hints(root, root)
+            files = [p.relative_to(root).as_posix() for p in autofix._source_files(root)]
+        self.assertEqual(hints, ["app.yml:2: supported_groups: X25519:P-256"])
+        self.assertEqual(files, ["app.yml"])
+
+    def test_values_are_not_in_the_role_repr(self):
+        role = self.load("  env: A=hunter2\n").server
+        self.assertNotIn("hunter2", repr(role))
+        self.assertNotIn("hunter2", repr(pqassay.Config(server=role, client=None)))
+
+    def test_the_env_file_is_removed_when_the_network_cannot_be_created(self):
+        from unittest import mock
+        role = self.load("  env: A=hunter2\n").server
+        made = []
+        real_mkdtemp = pqassay.tempfile.mkdtemp
+
+        def mkdtemp(**kwargs):
+            made.append(real_mkdtemp(**kwargs))
+            return made[-1]
+
+        def docker(*args, **kwargs):
+            if args[:2] == ("network", "create"):
+                raise pqassay.InfraError("no network")
+            return mock.Mock(stdout="", stderr="")
+
+        with mock.patch.object(pqassay, "docker", docker), \
+                mock.patch.object(pqassay.tempfile, "mkdtemp", mkdtemp), \
+                self.assertRaises(pqassay.InfraError):
+            pqassay.run_server_role(role, "ref", "legacy", "app", False)
+        self.assertEqual(len(made), 1)
+        self.assertFalse(Path(made[0]).exists())
+
+    def test_the_run_deadline_removes_the_env_file(self):
+        # The deadline ends the process with os._exit, which skips finally
+        # blocks; remove_live_resources must delete the file itself.
+        from unittest import mock
+        role = self.load("  env: A=hunter2\n").server
+        with mock.patch.object(pqassay.subprocess, "run"):
+            with pqassay.server_env_args(role) as args:
+                path = Path(args[1])
+                self.assertTrue(path.exists())
+                pqassay.remove_live_resources()
+                self.assertFalse(path.parent.exists())
+        self.assertEqual(pqassay._LIVE_DIRS, set())
+
+    def test_the_proxy_upstream_rerun_gets_the_env_again(self):
+        from unittest import mock
+        role = self.load("  env: A=hunter2\n").server
+        seen = {}
+
+        def docker(*args, **kwargs):
+            if args[0] == "run" and "app-under-test" in args:
+                path = Path(args[args.index("--env-file") + 1])
+                seen["file"], seen["path"] = path.read_text(), path
+                raise pqassay.InfraError("stop here")
+            return mock.Mock(stdout="", stderr="")
+
+        upstream = mock.Mock(host="app", role=mock.Mock(port=8443))
+        with mock.patch.object(pqassay, "docker", docker), \
+                mock.patch.object(pqassay, "make_server_certificate"), \
+                mock.patch.object(pqassay, "wait_for_listening_server"), \
+                self.assertRaises(pqassay.InfraError):
+            pqassay.run_proxy_upstream_probe(role, upstream, "ref", "proxy")
+        self.assertEqual(seen["file"], "A=hunter2\n")
+        self.assertFalse(seen["path"].exists())
+
     def test_report_and_evidence_name_variables_only(self):
         import cbom
         import evidence

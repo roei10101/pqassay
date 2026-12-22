@@ -35,7 +35,9 @@ pull request. They do not control the base branch.
   environment variables, files or build arguments. The only variables it
   gets besides pqassay's own `PQASSAY_*` ones are those a `server:`
   section sets with `env`: literal values written in `pqassay.yml`,
-  never read from the runner's environment, and left out of the report.
+  never read from the runner's environment. Reports name the variables,
+  not their values; the application's own output that a report quotes
+  (start-up errors, its log tail) can still contain them.
 - It runs on an **internal Docker network** (`--internal`) whose only other
   members are the reference peers, so it has no route to the internet, the
   runner or cloud metadata endpoints. The KAT harness runs with no network
