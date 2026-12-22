@@ -124,6 +124,23 @@ class SshChecksTest(unittest.TestCase):
         weak = probe("ssh-9.6-classic-ok.txt", peer="openssh-9.6")
         self.assertEqual(ssh_kex.check_ssh_ntru_clients(weak).status, "warn")
         self.assertEqual(ssh_kex.check_ssh_ntru_clients(weak, strict=True).status, "fail")
+        self.assertIn("Add sntrup761x25519-sha512 after mlkem768x25519-sha256 in "
+                      "KexAlgorithms", ssh_kex.check_ssh_ntru_clients(weak).details)
+
+    def test_ntru_advice_for_a_go_server(self):
+        # Found on real software: soft-serve (Go x/crypto/ssh, banner
+        # "SSH-2.0-Go") was told to add sntrup761x25519-sha512 to
+        # KexAlgorithms, which Go does not implement.
+        weak = probe("ssh-9.6-classic-ok.txt", peer="openssh-9.6")
+        weak.server_software = "Go"
+        details = ssh_kex.check_ssh_ntru_clients(weak).details
+        self.assertNotIn("KexAlgorithms", details)
+        self.assertIn("golang.org/x/crypto/ssh, which does not implement "
+                      "sntrup761x25519-sha512", details)
+        self.assertIn("upgrading to OpenSSH 9.9 or later", details)
+        for other in ("OpenSSH_9.6p1 Ubuntu-3ubuntu13", "Gogs", None):
+            weak.server_software = other
+            self.assertIn("in KexAlgorithms", ssh_kex.check_ssh_ntru_clients(weak).details, other)
 
     def test_peer_description(self):
         p = ssh_kex.SshProbe(peer="openssh-8.9", peer_args=ssh_kex.LEGACY_CLASSICAL_ONLY)
