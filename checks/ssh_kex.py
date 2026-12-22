@@ -181,6 +181,45 @@ def _failed_kex_details(p: SshProbe, what: str) -> str:
     return f"{what} The client did not get as far as the server's algorithm list."
 
 
+# The first OpenSSH release with mlkem768x25519-sha256 (OpenSSH 9.9 release
+# notes, 2024-09; the default from 10.0). Ubuntu 24.04's 9.6 has none.
+FIRST_MLKEM_OPENSSH = (9, 9)
+OPENSSH_VERSION_RE = re.compile(r"^OpenSSH_(\d+)\.(\d+)")
+# OpenSSH 9.9 also added the plain name of sntrup761x25519-sha512@openssh.com
+# (kex.h of V_9_9_P1 defines both). A server whose list has it is 9.9 or
+# later whatever its version string says (servers can alter that string).
+OPENSSH_9_9_KEX_NAME = "sntrup761x25519-sha512"
+
+
+def _missing_mlkem_advice(software: str | None, server_kex: list[str] | None = None) -> str:
+    """What to do when the server's list lacks the hybrid: a setting when
+    the software has it, an upgrade when its version predates it."""
+    shown = core._clean_line(software or "")[:80]
+    m = OPENSSH_VERSION_RE.match(shown)
+    old = bool(m) and (int(m.group(1)), int(m.group(2))) < FIRST_MLKEM_OPENSSH
+    newer_list = OPENSSH_9_9_KEX_NAME in (server_kex or [])
+    if old and not newer_list:
+        return (f"{MLKEM_KEX} is not in the server's list, and the server reports {shown}: "
+                f"OpenSSH added {MLKEM_KEX} in 9.9, so no setting adds it to this version. "
+                "Upgrade OpenSSH (Ubuntu 26.04 and Debian 13 ship versions that offer it "
+                "by default).")
+    advice = (f"{MLKEM_KEX} is not in the server's list. Add it first in the server's "
+              "KexAlgorithms (or the equivalent setting of your SSH library); where the "
+              "system crypto policy sets that list (RHEL 9.8, for example), "
+              "'update-crypto-policies --set DEFAULT:PQ' adds it. Older names such as "
+              "sntrup761x25519-sha512 are different algorithms and do not interoperate "
+              "with it.")
+    if old:
+        advice += (f" The server reports {shown}, but its list has {OPENSSH_9_9_KEX_NAME}, "
+                   "a name OpenSSH added in 9.9 together with "
+                   f"{MLKEM_KEX}: the version string was probably changed, and the method "
+                   "was left out by configuration.")
+    elif shown and not m:
+        advice += (f" The server reports {shown}: if it has no such setting, or its version "
+                   f"predates {MLKEM_KEX}, upgrade it to one that implements it.")
+    return advice
+
+
 def check_ssh_interop(p: SshProbe) -> core.CheckResult:
     title = f"SSH server: interoperability with OpenSSH 10 ({MLKEM_KEX} only)"
     if not p.handshake_ok:
@@ -190,10 +229,7 @@ def check_ssh_interop(p: SshProbe) -> core.CheckResult:
             p, f"An OpenSSH 10.2 client that offers only {MLKEM_KEX} (RFC 10042) could not "
                "complete a key exchange with the application.")
         if p.server_kex and MLKEM_KEX not in p.server_kex:
-            details += (f" {MLKEM_KEX} is not in the server's list. Add it first in the "
-                        "server's KexAlgorithms (or the equivalent setting of your SSH "
-                        "library). Older names such as sntrup761x25519-sha512 are different "
-                        "algorithms and do not interoperate with it.")
+            details += " " + _missing_mlkem_advice(p.server_software, p.server_kex)
     else:
         status, summary, details = "pass", f"Key exchange completed with {MLKEM_KEX}.", ""
     return core.CheckResult("ssh-server.interop", title, status, summary, details, asdict(p))

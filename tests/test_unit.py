@@ -2995,6 +2995,51 @@ class StartTlsTest(unittest.TestCase):
         self.assertIn("ssl = on", why)
         self.assertNotIn("s_client:", why)
 
+    def test_port_that_does_not_speak_tls(self):
+        # Real s_client 3.5 output: NATS 2 with a tls block, which sends its
+        # plaintext INFO line before any TLS (recorded 2026-12-22). Every
+        # check used to fail, with advice about the server's group list.
+        nats = probe_from_fixture("s_client-3.5-not-tls-nats.txt")
+        self.assertFalse(nats.handshake_ok)
+        why = pqassay.not_tls_reply(4443, [nats, nats])
+        self.assertIn("server on port 4443 answered the TLS ClientHello with data that is "
+                      "not TLS", why)
+        self.assertIn("'starttls:'", why)
+        self.assertIn("'handshake_first: true'", why)
+        # One probe that failed for another reason, or got a handshake: the
+        # port speaks TLS, so the checks report on it as usual.
+        for other in ("s_client-3.0-handshake-failure.txt", "s_client-3.5-hybrid-ok.txt"):
+            self.assertIsNone(pqassay.not_tls_reply(4443, [nats, probe_from_fixture(other)]),
+                              other)
+        self.assertIsNone(pqassay.not_tls_reply(4443, []))
+        # With what NATS sends unprompted, the report quotes it.
+        why = pqassay.not_tls_reply(4443, [nats], pqassay.quote_greeting(
+            'INFO {"server_id":"N1","tls_required":true}\r\n'))
+        self.assertIn('it sent "INFO ??server_id?:?N1?,?tls_required?:true?"', why)
+        self.assertIn("'starttls:'", why)
+
+    def test_ssh_server_on_a_tls_port(self):
+        # Found on real software: `pqassay init` set up soft-serve's SSH
+        # port (23231) as a TLS server, and the error then pointed at
+        # STARTTLS and NATS instead of the 'ssh-server:' section. OpenSSL
+        # fails on the SSH banner just as on NATS's INFO line.
+        probe = probe_from_fixture("s_client-3.5-not-tls-nats.txt")
+        why = pqassay.not_tls_reply(23231, [probe, probe],
+                                    pqassay.quote_greeting("SSH-2.0-Go\r\n"))
+        self.assertIn("the server on port 23231 is an SSH server, not a TLS server: it "
+                      "greeted with \"SSH-2.0-Go\"", why)
+        self.assertIn("'ssh-server:' section", why)
+        self.assertNotIn("starttls", why)
+
+    def test_quoted_greeting_is_one_safe_short_line(self):
+        self.assertEqual(pqassay.quote_greeting(""), "")
+        self.assertEqual(pqassay.quote_greeting("\n\n"), "")
+        self.assertEqual(pqassay.quote_greeting("220 mail ESMTP\r\nsecond line\r\n"),
+                         "220 mail ESMTP")
+        self.assertEqual(pqassay.quote_greeting("SSH-2.0-x `rm` <b>\x1b[31m\n"),
+                         "SSH-2.0-x ?rm? ?b???31m")
+        self.assertEqual(len(pqassay.quote_greeting("A" * 500)), pqassay.GREETING_MAX_CHARS)
+
     def test_refused_ldap_starttls(self):
         # Real s_client 3.5 output: OpenLDAP 2.6 without a certificate.
         refused = probe_from_fixture("s_client-3.5-starttls-ldap-no-certificate.txt")

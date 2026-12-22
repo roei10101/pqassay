@@ -47,13 +47,25 @@ class InRepo(unittest.TestCase):
 
 
 class ExampleChangesTest(InRepo):
+    def test_no_crypto_policy_change_when_the_application_sets_its_groups(self):
+        # The run found the policy is not what decides (tls_library.
+        # interop_cause): the crypto-policy change could not fix it.
+        key = "openssl-server-broken-rhel9-own-groups"
+        checks = EXAMPLES[key]["checks"]
+        self.assertEqual([c["template"] for c in changes_for(key, checks)],
+                         ["dockerfile-crypto-policy-pq"])
+        self.assertEqual(changes_for(key, checks, {"server.interop": "application-groups"}), [])
+        self.assertEqual(changes_for(key, checks, {"server.interop": "crypto-policy"}),
+                         changes_for(key, checks))
+
     def test_every_failing_example_gets_exactly_the_expected_change(self):
         for key, want in EXAMPLES.items():
             if want["exit"] != 1:
                 continue
             with self.subTest(example=key):
                 self.assertEqual(
-                    changes_for(key, want["checks"]), EXPECTED["changes"].get(key, []),
+                    changes_for(key, want["checks"], want.get("root_causes")),
+                    EXPECTED["changes"].get(key, []),
                     "tests/autofix_expected.json does not match the fix pqassay proposes "
                     "for this example; run python3 tests/update_autofix_expected.py "
                     "and review the diff")
