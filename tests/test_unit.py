@@ -1814,10 +1814,15 @@ class ClientHybridShareTest(unittest.TestCase):
         c = self.retry(self.middlebox(reset=["middlebox_reset"], close=["middlebox_closed"]))
         self.assertEqual(c.status, "pass")
         self.assertIn("nor after a middlebox reset or closed the connection", c.summary)
-        # The middlebox never saw a hybrid ClientHello: nothing to judge.
-        self.assertEqual(self.retry(self.middlebox(reset=["no_hybrid_share"],
-                                                   reset_response="no_hybrid_share")).status,
-                         "pass")
+        # The middlebox never saw a hybrid ClientHello: the reset part was not
+        # tested, so the check cannot claim it passed.
+        c = self.retry(self.middlebox(reset=["no_hybrid_share"],
+                                      reset_response="no_hybrid_share"))
+        self.assertEqual(c.status, "warn")
+        self.assertIn("Inconclusive", c.summary)
+        self.assertIn("middlebox-reset: no_hybrid_share", c.summary)
+        self.assertEqual(self.retry(self.middlebox(reset_response="no_client_hello"),
+                                    strict=True).status, "fail")
 
 
 def session_trace(resumed=False, share="AA" * 1088 + "11" * 32, ticket=False,
