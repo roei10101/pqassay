@@ -280,6 +280,26 @@ def check_ssh_downgrade(p: SshProbe) -> core.CheckResult:
     return core.CheckResult("ssh-server.downgrade", title, status, summary, details, asdict(p))
 
 
+# SSH servers built on Go's golang.org/x/crypto/ssh, by their banner: "Go"
+# is the library's default (soft-serve, for one), "SFTPGo_<version>" is
+# SFTPGo (stock x/crypto/ssh, checked in 2.8.0). The library has no
+# sntrup761x25519-sha512 (checked up to v0.62.0, 2026-12-15), so no
+# server setting can offer it.
+GO_SSH_SOFTWARE_RE = re.compile(r"^(?:Go\b|SFTPGo_)")
+
+
+def _ntru_advice(software: str | None) -> str:
+    """How to keep OpenSSH 9.0 to 9.8 clients post-quantum, for the server's
+    SSH implementation (its version banner)."""
+    if software and GO_SSH_SOFTWARE_RE.match(software):
+        return (f"The server ({software}) is built on Go's golang.org/x/crypto/ssh, which does "
+                "not implement sntrup761x25519-sha512, so no server setting fixes this: these "
+                "clients get post-quantum protection by upgrading to OpenSSH 9.9 or later "
+                "(Ubuntu 26.04 LTS and Debian 13 ship it).")
+    return (f"Add sntrup761x25519-sha512 after {MLKEM_KEX} in KexAlgorithms to keep them "
+            "protected.")
+
+
 def check_ssh_ntru_clients(p: SshProbe, strict: bool = False) -> core.CheckResult:
     title = "SSH server: OpenSSH 9.x clients (sntrup761, no ML-KEM) stay post-quantum"
     if not p.handshake_ok:
@@ -305,8 +325,7 @@ def check_ssh_ntru_clients(p: SshProbe, strict: bool = False) -> core.CheckResul
         details = ("OpenSSH 9.0 to 9.8 support only the sntrup761x25519 hybrid. The server "
                    "does not offer it, so these clients, which include the default client of "
                    "Ubuntu 24.04 LTS, connect without post-quantum protection and are not "
-                   "warned. Add sntrup761x25519-sha512 after "
-                   f"{MLKEM_KEX} in KexAlgorithms to keep them protected. " + severity)
+                   "warned. " + _ntru_advice(p.server_software) + " " + severity)
     return core.CheckResult("ssh-server.ntru-clients", title, status, summary, details,
                             asdict(p))
 
