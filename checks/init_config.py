@@ -135,7 +135,7 @@ class Instruction:
     comments: list[str]         # the comment lines right above it
 
 
-def instructions(text: str) -> list[Instruction]:
+def instructions(text: str, read_heredocs: bool = True) -> list[Instruction]:
     """The Dockerfile's instructions, with continuation lines joined and
     each one's comment block (comment lines directly above it, no blank
     line between). Heredoc bodies (RUN <<EOF ... EOF) are skipped; parser
@@ -171,14 +171,23 @@ def instructions(text: str) -> list[Instruction]:
         keyword, _, args = line.partition(" ")
         out.append(Instruction(keyword.upper(), args.strip(), comments))
         comments = []
-        heredocs = HEREDOC_RE.findall(args)
+        if read_heredocs and keyword.upper() in HEREDOC_KEYWORDS:
+            heredocs = HEREDOC_RE.findall(args)
     if pending:
         keyword, _, args = " ".join(pending).partition(" ")
         out.append(Instruction(keyword.upper(), args.strip(), comments))
+    if heredocs:
+        # A heredoc that never ends was not one (a "<<" Docker does not
+        # read as a heredoc): read the file again without skipping, rather
+        # than lose every instruction after it.
+        return instructions(text, read_heredocs=False)
     return out
 
 
-HEREDOC_RE = re.compile(r"<<-?[\"']?([A-Za-z_][A-Za-z0-9_]*)[\"']?")
+# Only RUN, COPY and ADD take heredocs, and only as a word of their own:
+# not a shell here-string (<<<word) or "<<" inside a word.
+HEREDOC_KEYWORDS = {"RUN", "COPY", "ADD"}
+HEREDOC_RE = re.compile(r"(?:^|(?<=\s))<<-?[\"']?([A-Za-z_][A-Za-z0-9_]*)[\"']?")
 VARIABLE_RE = re.compile(r"\$(?:\{(?P<braced>[A-Za-z_][A-Za-z0-9_]*)"
                          r"(?:(?P<op>:?[-+])(?P<word>[^}]*))?\}|(?P<bare>[A-Za-z_][A-Za-z0-9_]*))")
 
@@ -268,7 +277,12 @@ def exposed(text: str) -> Exposed:
                     if value is None:
                         continue
                 else:
-                    value, _ = substitute(value, values)
+                    value, unset = substitute(value, values)
+                    if unset:
+                        # Built from a variable with no value here: unknown.
+                        (env if ins.keyword == "ENV" else args).pop(name, None)
+                        values = {**args, **env}
+                        continue
                 (env if ins.keyword == "ENV" else args)[name] = value
                 values = {**args, **env}
         elif ins.keyword == "EXPOSE":
@@ -361,10 +375,11 @@ def inspect(dockerfile: Path, root: Path) -> Candidate | None:
                 "guessed from EXPOSE and the comment above it"
         elif known:
             cand.port = known[0]
-        elif program and not ports:
+        elif program:
             cand.port = program[1]
-            cand.port_comment = f"guessed: {program[0]}'s default SSH port (no EXPOSE line)"
-            cand.notes.append(f"no EXPOSE line: {program[0]}'s default SSH port "
+            where = "no EXPOSE line" if not ports else "EXPOSE does not name it"
+            cand.port_comment = f"guessed: {program[0]}'s default SSH port ({where})"
+            cand.notes.append(f"{where}: {program[0]}'s default SSH port "
                               f"{program[1]} is assumed")
         if cand.port is None:
             _no_port(cand, ex, "SSH", 22)

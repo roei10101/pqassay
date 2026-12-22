@@ -218,6 +218,29 @@ class InitTest(unittest.TestCase):
                                  "EXPOSE 8443\n")
         self.assertEqual(ex.ports, [8443])
 
+    def test_what_is_not_a_heredoc_hides_nothing(self):
+        # A here-string, "<<" inside a word or a quoted string, a "<<" in an
+        # instruction that takes no heredoc, and one that never ends: the
+        # EXPOSE line after them still counts.
+        for line in ("RUN grep x <<<hello", 'RUN echo "a<<b"', "ENV X=<<Y",
+                     "RUN cat <<NEVER_ENDS"):
+            with self.subTest(line=line):
+                ex = init_config.exposed(f"FROM debian:13\n{line}\nEXPOSE 8443\n")
+                self.assertEqual(ex.ports, [8443])
+
+    def test_a_value_built_from_an_unknown_variable_is_unknown(self):
+        ex = init_config.exposed("FROM debian:13\nENV PORT=${BASE}43\nEXPOSE $PORT\n")
+        self.assertEqual((ex.ports, ex.unresolved), ([], ["$PORT"]))
+
+    def test_ssh_program_default_port_when_expose_names_other_ports(self):
+        # SFTPGo exposing only its web admin port: its SSH port is the
+        # default, not 22.
+        [cand] = init_config.scan(self.repo({"Dockerfile": "FROM drakkan/sftpgo:v2.8\n"
+                                                           "EXPOSE 8080\n"}))
+        self.assertEqual((cand.role, cand.port), ("ssh-server", 2022))
+        self.assertEqual(cand.notes, ["EXPOSE does not name it: SFTPGo's default SSH port "
+                                      "2022 is assumed"])
+
     def test_only_the_stages_of_the_built_image_count(self):
         ex = init_config.exposed("FROM golang:1.27 AS build\nEXPOSE 6060\n"
                                  "FROM debian:13\nEXPOSE 8443\n")
