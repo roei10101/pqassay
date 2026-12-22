@@ -284,6 +284,12 @@ it. A server that follows the client's order fails; nginx needs
 that starts with `TLS_AES_256_GCM_SHA384` (example:
 `nginx-cnsa2-broken-cipher-order`).
 
+In the client role, the check `client.cipher-suite` points the application
+at an OpenSSL 3.5 server that accepts only `TLS_AES_256_GCM_SHA384`, and
+passes only if the application completes a handshake with it. A client
+that leaves AES-256 out of its TLS 1.3 cipher suites fails (example:
+`client-cnsa2-broken-cipher`; `client-cnsa2-good` passes).
+
 Each TLS role also requires `mldsa87` signatures (section 8 of the same
 draft), as if it set `require-signature: mldsa87`, and gets the policy
 signature check above: a server needs an ML-DSA-87 certificate next to its
