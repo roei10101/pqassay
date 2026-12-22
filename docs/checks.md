@@ -674,6 +674,12 @@ those listeners take one.
   Traefik's TLS options page and Istio's `MeshConfig` API (checked
   2026-12-21). Unset lists are not reported, because their defaults depend
   on the controller version: test the running ingress with `endpoint:`.
+  A setting that allows nothing newer than TLS 1.2 fails whatever the list
+  says, because post-quantum key exchange needs TLS 1.3: ingress-nginx's
+  `ssl-protocols` without `TLSv1.3`, a Traefik `maxVersion` of
+  `VersionTLS12` or lower, an Envoy Gateway `ClientTrafficPolicy`
+  `tls.maxVersion` of `1.2` or lower, and an Istio Gateway server's
+  `maxProtocolVersion` of `TLSV1_2` or lower;
 
 - **Pass**: every AWS listener names a `-PQ-` policy, no Google Cloud SSL
   policy defers post-quantum key exchange, and every Azure Front Door custom
