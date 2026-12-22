@@ -388,6 +388,9 @@ class RoleConfig:
     # (see _hardened_run_args), for images that cannot be changed:
     # pqassay.yml "writable-root: true" and "cap-add: CHOWN SETUID ...".
     writable_root: bool = False
+    # pqassay.yml "exec-tmp: true": /tmp may hold programs and shared
+    # libraries (Java, Netty and JNA unpack native libraries there).
+    exec_tmp: bool = False
     cap_add: tuple[str, ...] = ()
 
 
@@ -605,7 +608,8 @@ def _load_role(base: Path, root: Path, name: str, section: object,
                       startup_timeout=startup_timeout,
                       max_handshake_bytes=max_bytes, max_handshake_ms=max_ms,
                       starttls=starttls, image=image,
-                      writable_root=writable_root_raw == "true", cap_add=cap_add)
+                      writable_root=writable_root_raw == "true", cap_add=cap_add,
+                      exec_tmp=_bool_key(section, name, "exec-tmp"))
 
 
 # Capabilities a server role may get back with "cap-add": the ones Docker
@@ -638,11 +642,20 @@ def _cap_add(name: str, raw: object) -> tuple[str, ...]:
     return tuple(sorted(caps))
 
 
+def _bool_key(section: dict, name: str, key: str) -> bool:
+    raw = str(section.get(key, "false")).lower()
+    if raw not in ("true", "false"):
+        raise ConfigError(f"'{name}.{key}' must be true or false")
+    return raw == "true"
+
+
 def sandbox_exceptions(role: "RoleConfig") -> str:
     """The restrictions a role's pqassay.yml lifts, in words; "" for none."""
     parts = []
     if role.writable_root:
         parts.append("writable container file system (writable-root)")
+    if role.exec_tmp:
+        parts.append("programs may run from /tmp (exec-tmp)")
     if role.cap_add:
         parts.append(f"capabilities {', '.join(role.cap_add)} (cap-add)")
     return "; ".join(parts)
@@ -773,7 +786,7 @@ def _load_profile(data: dict) -> str | None:
 ROLE_KEYS = {"server": {"dockerfile", "context", "image", "port", "require-group",
                         "require-signature", "startup-timeout", "client-certificate",
                         "quic-port", "max-handshake-bytes", "max-handshake-ms", "starttls",
-                        "writable-root", "cap-add"},
+                        "writable-root", "cap-add", "exec-tmp"},
              "client": {"dockerfile", "context", "image", "require-group", "require-signature",
                         "client-certificate", "quic", "grpc"},
              "ssh-server": {"dockerfile", "context", "image", "port", "startup-timeout"},
@@ -3772,6 +3785,10 @@ def find_config_hints(root: Path, source_root: Path, limit: int = 15) -> list[st
 READ_ONLY_RE = re.compile(r"Read-only file system", re.I)
 NOT_PERMITTED_RE = re.compile(r"Operation not permitted|setgid|setuid|chown\(", re.I)
 PERMISSION_DENIED_RE = re.compile(r"Permission denied", re.I)
+# A shared library or program loaded from the noexec /tmp: glibc's dlopen
+# error, and Java's when it unpacks native libraries to java.io.tmpdir.
+NOEXEC_TMP_RE = re.compile(r"failed to map segment from shared object"
+                           r"|UnsatisfiedLinkError[^\n]*/tmp/", re.I)
 # What a typical distribution image that starts as root and switches its
 # workers to another user needs (verified with Ubuntu 26.04's nginx).
 ROOT_IMAGE_NOTE = ("Images that start as root and switch to another user usually need "
@@ -3791,6 +3808,12 @@ def startup_hints(output: str, exit_code: str, oom_killed: bool) -> list[str]:
         hints.append("the container was killed, most likely for running out of memory: "
                      f"pqassay limits the application to {APP_MEMORY_LIMIT_MB} MB, and files "
                      "written to /tmp (a memory-backed tmpfs) count against that limit.")
+    if NOEXEC_TMP_RE.search(output):
+        hints.append("a native library or program in /tmp could not be loaded: /tmp, the "
+                     "only writable place, is mounted noexec. Load it from the image instead "
+                     "(extract it at build time and point the loader at it), or, for a "
+                     "server image you cannot change, set 'exec-tmp: true' in the server: "
+                     "section (the report then says so).")
     if READ_ONLY_RE.search(output):
         hints.append("the root file system is read-only; only /tmp is writable. Point "
                      "pid, cache and temporary files to /tmp (for nginx: pid, "
@@ -3859,15 +3882,16 @@ APP_MEMORY_LIMIT_MB = 512
 
 def _hardened_run_args(role: "RoleConfig | None" = None) -> list[str]:
     """docker run flags applied to every application container. A server
-    role may lift two of them explicitly (writable-root, cap-add); the
-    internal network, no-new-privileges and the limits always apply."""
+    role may lift three of them explicitly (writable-root, cap-add,
+    exec-tmp); the internal network, no-new-privileges and the limits
+    always apply. /tmp is a tmpfs, noexec unless exec-tmp is set."""
     args = ["--cap-drop", "ALL", "--security-opt", "no-new-privileges",
             "--pids-limit", "256", "--memory", f"{APP_MEMORY_LIMIT_MB}m"]
     for cap in role.cap_add if role is not None else ():
         args += ["--cap-add", cap]
     if role is None or not role.writable_root:
         args.append("--read-only")
-    return args + ["--tmpfs", "/tmp"]
+    return args + ["--tmpfs", "/tmp:exec" if role is not None and role.exec_tmp else "/tmp"]
 
 
 def accepted_pq_groups(network: str, ref_image: str, host: str, port: int,
