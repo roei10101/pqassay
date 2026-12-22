@@ -106,6 +106,7 @@ class ParseServerTraceTest(unittest.TestCase):
         self.assertEqual(self.parse("s_server-3.5-hybrid-after-hrr.txt"),
                          [{"group": "X25519MLKEM768", "tls13": True, "completed": True,
                            "offered": ["X25519", "X25519MLKEM768"], "client_tls13": True,
+                           "psk_modes": ["psk_dhe_ke"],
                            # From the server's CertificateVerify.
                            "signature": "ecdsa_secp256r1_sha256",
                            "hello_retry_request": True}])
@@ -126,7 +127,7 @@ class ParseServerTraceTest(unittest.TestCase):
                            # OpenSSL 3.0 prints X25519MLKEM768 as "UNKNOWN (4588)".
                            "offered": ["X25519MLKEM768", "X25519", "secp256r1", "X448",
                                        "secp384r1", "secp521r1", "ffdhe2048", "ffdhe3072"],
-                           "client_tls13": True,
+                           "client_tls13": True, "psk_modes": ["psk_dhe_ke"],
                            "signature": "ecdsa_secp256r1_sha256"}])
 
     def test_p384_on_3_0_is_a_known_classical_group(self):
@@ -152,10 +153,32 @@ class ParseServerTraceTest(unittest.TestCase):
         self.assertEqual(check.status, "warn")
         self.assertEqual(check.summary, "Connected, but with TLSv1.2 (secp256r1).")
 
+    def test_client_offering_psk_ke(self):
+        # The psk_key_exchange_modes lines of an OpenSSL 3.5 client with
+        # AllowNoDHEKEX, as s_server -trace prints them.
+        trace = (FIXTURES / "s_server-3.0-no-shared-group.txt").read_text().replace(
+            "          psk_dhe_ke (1)\n", "          psk_dhe_ke (1)\n          psk_ke (0)\n", 1)
+        self.assertIn("psk_ke (0)", trace)
+        p = pqassay.Probe(peer="reference", peer_args=[], role="client")
+        pqassay.fill_client_probe(p, trace, 1, "")
+        self.assertEqual(p.psk_modes, ["psk_dhe_ke", "psk_ke"])
+        check = pqassay.check_client_psk_modes(p)
+        self.assertEqual((check.id, check.status), ("client.psk-modes", "warn"))
+        self.assertIn("psk_dhe_ke, psk_ke", check.summary)
+        self.assertIn("AllowNoDHEKEX", check.details)
+        self.assertEqual(check.probe["errors"], ["the first ClientHello offered psk_ke"])
+        self.assertEqual(pqassay.check_client_psk_modes(p, strict=True).status, "fail")
+        # Only psk_dhe_ke, or no extension at all: nothing to report.
+        p.psk_modes = ["psk_dhe_ke"]
+        self.assertIsNone(pqassay.check_client_psk_modes(p))
+        p.psk_modes = None
+        self.assertIsNone(pqassay.check_client_psk_modes(p))
+
     def test_no_shared_group(self):
         self.assertEqual(self.parse("s_server-3.0-no-shared-group.txt"),
                          [{"group": None, "tls13": False, "completed": False,
-                           "offered": ["X25519MLKEM768"], "client_tls13": True}])
+                           "offered": ["X25519MLKEM768"], "client_tls13": True,
+                           "psk_modes": ["psk_dhe_ke"]}])
 
     def test_client_offering_a_nist_curve_hybrid_is_explained(self):
         # A real OpenSSL 3.5 client with -groups SecP256r1MLKEM768:X25519:P-256

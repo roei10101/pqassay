@@ -1,0 +1,16 @@
+# OpenSSL configuration loaded through OPENSSL_CONF (see the Dockerfile).
+# A system-wide TLS policy like this is common in hardened base images.
+openssl_conf = openssl_init
+
+[openssl_init]
+ssl_conf = ssl_module
+
+[ssl_module]
+system_default = tls_defaults
+
+[tls_defaults]
+MinProtocol = TLSv1.2
+# WEAK: "faster resumption". Every TLS context in the image offers psk_ke,
+# so a server may resume a session with no key exchange at all: no
+# X25519MLKEM768 and no forward secrecy for the resumed connection.
+Options = AllowNoDHEKEX
