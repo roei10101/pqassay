@@ -49,6 +49,15 @@ STARTTLS_BY_WORD = (("postgres", re.compile(r"\bpostgres(?:ql)?\b", re.I)),
 SCHEMA_URL = ("https://raw.githubusercontent.com/roei10101/pqassay/main/"
               "schema/pqassay.schema.json")
 SSHD_RE = re.compile(r"\bsshd\b|\bopenssh-server\b|\bdropbear\b", re.I)
+# A comment such as "# SSH" or "# SFTP" right above an EXPOSE line marks
+# its ports as SSH (Soft Serve: "# SSH" above EXPOSE 23231/tcp).
+SSH_LABEL_RE = re.compile(r"\b(?:ssh|sftp)\b", re.I)
+# SSH servers that are not sshd, found by the image or the program the
+# Dockerfile starts, with the port they listen on by default.
+SSH_SERVER_PROGRAMS = (
+    ("SFTPGo", re.compile(r"\bsftpgo\b", re.I), 2022),          # sftpgo.json sftpd.bindings
+    ("Soft Serve", re.compile(r"\bsoft-serve\b|\bsoft\b\W+\bserve\b", re.I), 23231),
+)
 FROM_RE = re.compile(r"^\s*FROM\s+(?:--\S+\s+)*(\S+)", re.I | re.M)
 COPY_RE = re.compile(r"^\s*(?:COPY|ADD)\s+(?P<args>.+)$", re.I | re.M)
 
@@ -298,6 +307,17 @@ def _context_for(dockerfile: Path, text: str, root: Path) -> Path:
     return here
 
 
+def ssh_server_program(text: str) -> tuple[str, int] | None:
+    """The SSH server (name, default port) that the Dockerfile's images or
+    start command name, from SSH_SERVER_PROGRAMS."""
+    started = " ".join(i.args for i in instructions(text)
+                       if i.keyword in ("FROM", "CMD", "ENTRYPOINT"))
+    for name, word, port in SSH_SERVER_PROGRAMS:
+        if word.search(started):
+            return name, port
+    return None
+
+
 def _no_port(cand: Candidate, ex: Exposed, what: str, assumed: int) -> None:
     cand.notes.append(_no_port_note(ex, what, assumed))
     cand.port_comment = ("guessed: EXPOSE uses a variable with no value here"
@@ -327,10 +347,25 @@ def inspect(dockerfile: Path, root: Path) -> Candidate | None:
     rel = dockerfile.relative_to(root)
     context = _context_for(dockerfile, text, root).relative_to(root)
     ssh_only_ports = bool(ports) and all(p in SSH_PORTS for p in ports)
-    if ssh_only_ports or (SSHD_RE.search(text) and (not ports or any(p in SSH_PORTS
-                                                                      for p in ports))):
-        ssh_ports = [p for p in ports if p in SSH_PORTS]
-        cand = Candidate(rel, context, "ssh-server", ssh_ports[0] if ssh_ports else None)
+    # A comment over several ports ("HTTPS and SSH") cannot say which is
+    # which: a usual SSH port goes first.
+    labelled = sorted((p for p in ports if SSH_LABEL_RE.search(ex.labels.get(p, ""))),
+                      key=lambda p: p not in SSH_PORTS)
+    program = ssh_server_program(text)
+    if ssh_only_ports or labelled or program or (
+            SSHD_RE.search(text) and (not ports or any(p in SSH_PORTS for p in ports))):
+        cand = Candidate(rel, context, "ssh-server", None)
+        known = [p for p in ports if p in SSH_PORTS or (program and p == program[1])]
+        if labelled:
+            cand.port, cand.port_comment = labelled[0], \
+                "guessed from EXPOSE and the comment above it"
+        elif known:
+            cand.port = known[0]
+        elif program and not ports:
+            cand.port = program[1]
+            cand.port_comment = f"guessed: {program[0]}'s default SSH port (no EXPOSE line)"
+            cand.notes.append(f"no EXPOSE line: {program[0]}'s default SSH port "
+                              f"{program[1]} is assumed")
         if cand.port is None:
             _no_port(cand, ex, "SSH", 22)
         return cand

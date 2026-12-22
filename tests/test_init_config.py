@@ -231,6 +231,41 @@ class InitTest(unittest.TestCase):
         self.assertIn("port: 8443  # guessed: EXPOSE uses a variable with no value here",
                       (root / "pqassay.yml").read_text())
 
+    def test_ssh_servers_that_are_not_sshd(self):
+        # Soft Serve (charmbracelet/soft-serve): "# SSH" above EXPOSE 23231;
+        # the other ports are HTTP, stats and git.
+        soft = self.repo({"Dockerfile": "FROM alpine:latest\n"
+                                        "# Expose ports\n# SSH\nEXPOSE 23231/tcp\n"
+                                        "# HTTP\nEXPOSE 23232/tcp\n# Git\nEXPOSE 9418/tcp\n"
+                                        'ENTRYPOINT [ "/usr/local/bin/soft", "serve" ]\n'})
+        [cand] = init_config.scan(soft)
+        self.assertEqual((cand.role, cand.port, cand.notes), ("ssh-server", 23231, []))
+        self.assertEqual(cand.port_comment, "guessed from EXPOSE and the comment above it")
+        # SFTPGo (drakkan/sftpgo): no EXPOSE line; listens on 2022.
+        sftpgo = self.repo({"Dockerfile": "FROM golang:1.27-trixie AS builder\n"
+                                          "FROM debian:trixie-slim\n"
+                                          'CMD ["sftpgo", "serve"]\n'})
+        [cand] = init_config.scan(sftpgo)
+        self.assertEqual((cand.role, cand.port), ("ssh-server", 2022))
+        self.assertEqual(cand.notes, ["no EXPOSE line: SFTPGo's default SSH port 2022 is assumed"])
+        code, _, _ = run_init([str(sftpgo)])
+        self.assertEqual(code, 0)
+        self.assertEqual(pqassay.load_config(sftpgo / "pqassay.yml").ssh_server.port, 2022)
+        # Built FROM the published image, with the port it exposes.
+        [cand] = init_config.scan(self.repo({"Dockerfile": "FROM drakkan/sftpgo:v2.8\n"
+                                                           "EXPOSE 8080 2022\n"}))
+        self.assertEqual((cand.role, cand.port), ("ssh-server", 2022))
+
+    def test_ssh_label_over_several_ports(self):
+        [cand] = init_config.scan(self.repo({"Dockerfile": "FROM debian:13\n"
+                                                           "# HTTPS and SSH\nEXPOSE 443 22\n"}))
+        self.assertEqual((cand.role, cand.port), ("ssh-server", 22))
+        # A label needs the word: "sshkeys" or an SSH client install is not one.
+        [cand] = init_config.scan(self.repo({"Dockerfile": "FROM debian:13\n"
+                                                           "RUN apt-get install openssh-client\n"
+                                                           "# sshkeys volume\nEXPOSE 8443\n"}))
+        self.assertEqual((cand.role, cand.port), ("server", 8443))
+
     def test_unprivileged_ldap_ports(self):
         # Bitnami's OpenLDAP image exposes 1389 and 1636, osixia's 3890 and
         # 6360: LDAPS (TLS from the first byte) is preferred.
