@@ -6,7 +6,7 @@ nginx server in five minutes.
 Add `pqassay.yml` to your repository. `pqassay init` *(unreleased)*
 writes a first one from your Dockerfiles: it picks the server's
 Dockerfile and its TLS (or SSH) port from `EXPOSE`, notices PostgreSQL,
-MySQL and LDAP servers that upgrade to TLS inside their protocol, adds a
+MySQL, LDAP, SMTP and IMAP servers that upgrade to TLS inside their protocol, adds a
 `load-balancers:` section for the directory that holds AWS or Google Cloud
 load balancer TLS settings (Terraform, CloudFormation, Kubernetes), and
 marks every guess with a comment. It builds and runs nothing, and does not overwrite an existing
@@ -34,7 +34,7 @@ server:
   # startup-timeout: 120   # optional; seconds to wait for the port (default 30)
   # max-handshake-bytes: 14000   # optional performance budget (docs/checks.md)
   # max-handshake-ms: 50         # optional performance budget (docs/checks.md)
-  # starttls: postgres     # optional; postgres, mysql or ldap: the server upgrades to TLS inside its protocol
+  # starttls: postgres     # optional; postgres, mysql, ldap, smtp or imap: the server upgrades to TLS inside its protocol
 client:                    # optional; the client role
   dockerfile: Dockerfile.client
   context: .
@@ -299,6 +299,8 @@ on the command line). It knows these key exchange settings:
 - C: OpenSSL group lists (`#define ...GROUPS`, `SSL_CTX_set1_groups_list`), a
   TLS 1.2 maximum (`SSL_CTX_set_max_proto_version`)
 - OpenSSH: `KexAlgorithms`, `-o KexAlgorithms=`
+- AlmaLinux 9 and Rocky Linux 9 images: the system crypto policy, with
+  `RUN update-crypto-policies --set DEFAULT:PQ` after the final `FROM` *(unreleased)*
 
 A change is offered only after it was verified: pqassay applies it to a copy
 of the code, rebuilds the application and runs every check again. It counts
@@ -705,6 +707,10 @@ Releases from the next one on also publish the image as
 
 The same image runs pqassay in GitLab CI, with a Docker-in-Docker service:
 see [GitLab CI](gitlab.md) *(unreleased)*.
+
+On GitHub Enterprise Server the action skips the steps the server cannot
+run and says how to replace them: see
+[GitHub Enterprise Server](ghes.md) *(unreleased)*.
 
 ## How it runs your code
 

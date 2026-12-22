@@ -1,0 +1,6 @@
+# pqassay configuration (format version 0).
+# Good: the cluster's Traefik TLSOption and Envoy Gateway ClientTrafficPolicy
+# both list X25519MLKEM768 before the classical groups.
+version: 0
+load-balancers:
+  path: k8s

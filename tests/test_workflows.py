@@ -141,3 +141,38 @@ class ReusableWorkflowPermissionsTest(unittest.TestCase):
                 with self.subTest(caller=f"{path.name}:{job}", callee=called.group(1)):
                     self.assertEqual(asks - grants, set())
         self.assertGreater(checked, 0)
+
+
+GHES_GUARD = "!endsWith(github.api_url, '/api/v3')"
+
+
+class EnterpriseServerTest(unittest.TestCase):
+    """GitHub Enterprise Server supports neither actions/upload-artifact v4+
+    nor artifact attestations, so action.yml must skip those steps there."""
+
+    def steps(self):
+        text = (ROOT / "action.yml").read_text()
+        return {m.group(1): m.group(0) for m in
+                re.finditer(r"(?ms)^    - name: ([^\n]+)\n.*?(?=^    - name: |\Z)", text)}
+
+    def test_unsupported_steps_are_skipped_on_ghes(self):
+        steps = self.steps()
+        uploads = [name for name, body in steps.items() if "uses: actions/upload-artifact@" in body]
+        self.assertGreaterEqual(len(uploads), 2)
+        guarded = [name for name, body in steps.items() if GHES_GUARD in body]
+        for name in uploads:
+            body = steps[name]
+            with self.subTest(step=name):
+                # Guarded itself, or run only after a guarded step produced its input.
+                producer = re.search(r"steps\.([\w-]+)\.outputs", body.split("uses:")[0])
+                self.assertTrue(GHES_GUARD in body or (producer and any(
+                    f"id: {producer.group(1)}\n" in steps[g] for g in guarded)), body)
+        attest = next(body for body in steps.values() if "uses: actions/attest@" in body)
+        self.assertIn("steps.sign-prep.outputs.predicate != ''", attest)
+        self.assertTrue(any("id: sign-prep\n" in steps[g] for g in guarded))
+
+    def test_ghes_users_are_told_what_was_skipped(self):
+        note = self.steps()["Note what GitHub Enterprise Server skips"]
+        self.assertIn("endsWith(github.api_url, '/api/v3')", note)
+        for word in ("comment: artifact", "evidence pack was not uploaded", "not signed"):
+            self.assertIn(word, note)

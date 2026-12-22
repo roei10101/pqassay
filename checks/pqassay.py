@@ -356,9 +356,10 @@ class RoleConfig:
     # TLS server role only: the server requires client certificates (mTLS),
     # pqassay.yml "client-certificate: required".
     client_certificate: bool = False
-    # TLS server role and endpoints only: a TLS 1.3 cipher suite the server
-    # must select whenever the client offers it, set by a profile (cnsa2:
-    # TLS_AES_256_GCM_SHA384); see check_cipher_suite.
+    # TLS roles: a TLS 1.3 cipher suite set by a profile (cnsa2:
+    # TLS_AES_256_GCM_SHA384). A server must select it whenever the client
+    # offers it (check_cipher_suite); a client must connect to a server that
+    # accepts only it (check_client_cipher_suite).
     require_cipher_suite: str | None = None
     # TLS server role and endpoints only: profile: cnsa2-exclusive, the
     # server must refuse every client that is not CNSA 2.0
@@ -440,8 +441,9 @@ class Config:
     profile: str | None = None
     # The application behind the server role when that is a reverse proxy.
     upstream: UpstreamConfig | None = None
-    # Directory with infrastructure code whose AWS, Google Cloud and Azure Front Door
-    # TLS key exchange policies are checked (pqassay.yml "load-balancers", iac_lb.py).
+    # Directory with infrastructure code whose AWS, Google Cloud, Azure Front Door and
+    # Kubernetes ingress/gateway TLS key exchange settings are checked
+    # (pqassay.yml "load-balancers", iac_lb.py).
     load_balancers: Path | None = None
 
 
@@ -734,7 +736,7 @@ ROLE_KEYS = {"server": {"dockerfile", "context", "image", "port", "require-group
 # Application protocols whose upgrade to TLS pqassay performs before the
 # handshake (openssl s_client -starttls). Only protocols tested end to end
 # with a real server are listed.
-STARTTLS_PROTOCOLS = ("postgres", "mysql", "ldap")
+STARTTLS_PROTOCOLS = ("postgres", "mysql", "ldap", "smtp", "imap")
 
 # A DNS name or an IPv4 address; nothing a shell or docker could read as an
 # option or a second argument.
@@ -2115,6 +2117,29 @@ def check_cipher_suite(required: str, p: Probe) -> CheckResult:
         f"SSL_CTX_set_ciphersuites(\"{required}:...\").", asdict(p))
 
 
+def check_client_cipher_suite(required: str, p: Probe) -> CheckResult:
+    """Client role: the application connects to a server that accepts only
+    the required cipher suite (CNSA 2.0 TLS profile, section 7.1)."""
+    title = f"Client: Connects with {required}"
+    common = _client_outcome(p)
+    if common:
+        status, summary, details = common
+    elif not p.handshake_ok:
+        status = "fail"
+        summary = f"Could not connect to a server that accepts only {required}."
+        details = (f"The profile requires {required} (NSA's CNSA 2.0 TLS profile, "
+                   "draft-becker-cnsa2-tls-profile, section 7.1). An OpenSSL 3.5 server that "
+                   f"accepts only that TLS 1.3 cipher suite, with its default groups, could "
+                   f"not complete a handshake with the application. Offer {required} "
+                   f"(OpenSSL: SSL_CTX_set_ciphersuites with {required} in the list; it is in "
+                   "OpenSSL's default list).")
+    else:
+        status = "pass"
+        summary = f"Connected to a server that accepts only {required}."
+        details = ""
+    return CheckResult("client.cipher-suite", title, status, summary, details, asdict(p))
+
+
 def check_policy_group(required: str, only: Probe, preferred: Probe,
                        source: str = "require-group") -> CheckResult:
     """The server must accept the group the policy requires, and must not talk
@@ -3130,6 +3155,11 @@ def starttls_args(protocol: str | None) -> list[str]:
 # upgrade request (PostgreSQL's SSLRequest is 8 bytes; the MySQL exchange is
 # not counted), but never reaches TLS_CLIENT_HELLO_MIN_BYTES unless a
 # ClientHello was sent: below it, the upgrade to TLS never happened.
+# What s_client prints when an SMTP server's EHLO response or an IMAP
+# server's capabilities do not offer STARTTLS. It then sends a ClientHello
+# anyway, which the server reads as a protocol command, so the byte count
+# alone does not show that the upgrade never happened.
+STARTTLS_NOT_OFFERED = r"Didn't find STARTTLS in server response, trying anyway\.\.\."
 HANDSHAKE_WRITTEN_RE = re.compile(r"^SSL handshake has read \d+ bytes and written (\d+) bytes",
                                   re.M)
 TLS_CLIENT_HELLO_MIN_BYTES = 100
@@ -3140,7 +3170,8 @@ TLS_CLIENT_HELLO_MIN_BYTES = 100
 STARTTLS_MESSAGE_RE = re.compile(
     r"^(?:Only MySQL protocol version 10 is supported\.|MySQL packet too short\.|"
     r"MySQL server handshake packet is broken\.|MySQL server does not support SSL\.|"
-    r"Cannot confirm server version\..*|STARTTLS failed, LDAP Result Code: \d+)$", re.M)
+    r"Cannot confirm server version\..*|STARTTLS failed, LDAP Result Code: \d+|"
+    + STARTTLS_NOT_OFFERED + r")$", re.M)
 STARTTLS_REFUSAL_HINTS = {
     "postgres": ("PostgreSQL answers the SSLRequest with \"N\" when ssl is off: check that "
                  "the server has ssl = on and a certificate and key"),
@@ -3152,6 +3183,12 @@ STARTTLS_REFUSAL_HINTS = {
              "when it has no certificate and key: check TLSCertificateFile and "
              "TLSCertificateKeyFile (olcTLSCertificateFile and olcTLSCertificateKeyFile "
              "in cn=config)"),
+    "smtp": ("the server's EHLO response did not offer STARTTLS, which servers leave out "
+             "when TLS is off or has no certificate: for Dovecot's submission service, "
+             "check ssl = yes, ssl_server_cert_file and ssl_server_key_file"),
+    "imap": ("the server's capabilities did not include STARTTLS, which servers leave out "
+             "when TLS is off or has no certificate: for Dovecot, check ssl = yes, "
+             "ssl_server_cert_file and ssl_server_key_file"),
 }
 
 
@@ -3161,8 +3198,12 @@ def starttls_refusal(protocol: str | None, probes: list["Probe"]) -> str | None:
     if not protocol or not probes:
         return None
     for p in probes:
+        if p.handshake_ok:
+            return None
+        if re.search("^" + STARTTLS_NOT_OFFERED + "$", p.raw_tail, re.M):
+            continue
         m = HANDSHAKE_WRITTEN_RE.search(p.raw_tail)
-        if p.handshake_ok or not m or int(m.group(1)) >= TLS_CLIENT_HELLO_MIN_BYTES:
+        if not m or int(m.group(1)) >= TLS_CLIENT_HELLO_MIN_BYTES:
             return None
     said = sorted({m.group(0) for p in probes for m in STARTTLS_MESSAGE_RE.finditer(p.raw_tail)})
     reason = f" (s_client: {' '.join(said)})" if said else ""
@@ -4541,7 +4582,8 @@ def run_client_role(ref_image: str, legacy_image: str, app_image: str,
                     require_group_source: str = "require-group",
                     require_signature: str | None = None,
                     client_certificate: bool = False,
-                    require_signature_source: str = "require-signature"
+                    require_signature_source: str = "require-signature",
+                    require_cipher_suite: str | None = None
                     ) -> list[CheckResult]:
     with tempfile.TemporaryDirectory(prefix="pqassay-") as tmp:
         server_dir, ca_dir = Path(tmp) / "server", Path(tmp) / "ca"
@@ -4617,6 +4659,15 @@ def run_client_role(ref_image: str, legacy_image: str, app_image: str,
                                                ml_server, ml_ca)
             signature_probe.peer_desc = (f"OpenSSL 3.5 `s_server` with a {require_signature} "
                                          f"certificate issued by a {require_signature} CA")
+        cipher_probe = None
+        if require_cipher_suite:
+            # A server that accepts only the required cipher suite, with
+            # OpenSSL's default groups, so that only the cipher suite decides.
+            cipher_probe = run_client_probe(ref_image, "reference",
+                                            ["-ciphersuites", require_cipher_suite, *verify],
+                                            app_image, server_dir, ca_dir)
+            cipher_probe.peer_desc = ("OpenSSL 3.5 `s_server` that accepts only the TLS 1.3 "
+                                      f"cipher suite {require_cipher_suite}")
     share_probe = Probe(peer="go-hybrid-share", role="client",
                         peer_args=["-hybrid-share", "|".join(CLIENT_SHARE_MODES)])
     share_probe.peer_desc = ("hand-built TLS 1.3 ServerHello selecting "
@@ -4639,6 +4690,8 @@ def run_client_role(ref_image: str, legacy_image: str, app_image: str,
     if signature_probe is not None:
         checks.append(check_client_policy_signature(require_signature, signature_probe,
                                                     source=require_signature_source))
+    if cipher_probe is not None:
+        checks.append(check_client_cipher_suite(require_cipher_suite, cipher_probe))
     checks += [check_peer(prof, probe, require_group)
                for prof, probe in zip(CLIENT_PEER_PROFILES, peer_probes)]
     if mldsa_auth is not None and downgrade.client_auth == "no certificate":
@@ -4834,8 +4887,9 @@ def explain_old_openssl(cfg: Config, app_images: dict[str, str],
 
 def check_load_balancers(root: Path, source_root: Path, strict: bool) -> CheckResult:
     """load-balancer.tls-policy: the AWS ALB/NLB listeners, Google Cloud SSL
-    policies and Azure Front Door custom domains configured under root (iac_lb.py) must allow post-quantum
-    key exchange. Read from the files only: nothing is deployed or
+    policies, Azure Front Door custom domains and Kubernetes ingress or
+    gateway key exchange lists configured under root (iac_lb.py) must allow
+    post-quantum key exchange. Read from the files only: nothing is deployed or
     contacted."""
     import iac_lb  # imported here, like the other optional check modules
     listeners = iac_lb.scan(root)
@@ -4857,8 +4911,9 @@ def check_load_balancers(root: Path, source_root: Path, strict: bool) -> CheckRe
                            "pqassay.yml has a 'load-balancers:' section, but no Terraform "
                            "aws_lb_listener or google_compute_ssl_policy, CloudFormation "
                            "AWS::ElasticLoadBalancingV2::Listener, AWS Load Balancer "
-                           "Controller annotation with TLS, or Azure Front Door custom "
-                           f"domain (ARM, Bicep, Terraform) was found under {where}. Check "
+                           "Controller annotation with TLS, Azure Front Door custom "
+                           "domain (ARM, Bicep, Terraform), or Kubernetes ingress or gateway "
+                           f"key exchange list was found under {where}. Check "
                            "the 'path' setting.", probe)
     lines = [f"- {(Path(where) / l.path).as_posix()}:{l.line} {l.kind}: {l.describe()}"
              for l in listeners]
@@ -4960,7 +5015,8 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                                   cfg.client.require_group_source,
                                   cfg.client.require_signature,
                                   cfg.client.client_certificate,
-                                  cfg.client.require_signature_source)
+                                  cfg.client.require_signature_source,
+                                  cfg.client.require_cipher_suite)
         roles.append("client")
     scope = []
     if cfg.endpoint is not None:
@@ -5008,8 +5064,8 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                      + " and ".join(ssh_roles))
     if cfg.load_balancers is not None:
         checks.append(check_load_balancers(cfg.load_balancers, cfg.source_root, cfg.strict))
-        scope.append("AWS, Google Cloud and Azure Front Door load balancer TLS policies "
-                     "in infrastructure code (not deployed)")
+        scope.append("AWS, Google Cloud, Azure Front Door and Kubernetes ingress load "
+                     "balancer TLS policies in infrastructure code (not deployed)")
     if cfg.kat is not None:
         import kat  # imported here: it imports this module
         kat_checks = kat.run_kat(app_images["kat"])
