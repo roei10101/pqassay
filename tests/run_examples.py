@@ -316,6 +316,13 @@ def main(argv=None):
             schema_errors += [f"JUnit {e}" for e in junit_errors(junit_out.read_text(), result)]
             schema_errors += [f"check id {check_id} appears more than once"
                               for check_id in duplicate_check_ids(result)]
+            # Optional "root_causes": {check id: probe.root_cause} rows pin
+            # the cause suggest-fixes relies on (tests/update_autofix_expected.py).
+            got_causes = {c["id"]: c["probe"].get("root_cause") for c in result["checks"]
+                          if c["id"] in want.get("root_causes", {})}
+            schema_errors += [f"{cid} root_cause {got_causes.get(cid)!r}, expected {cause!r}"
+                              for cid, cause in want.get("root_causes", {}).items()
+                              if got_causes.get(cid) != cause]
             ok = proc.returncode == want["exit"] and got == want["checks"] and not schema_errors
             fix_note = ""
             if name in fix_expected:
