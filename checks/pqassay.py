@@ -3982,7 +3982,8 @@ def run_proxy_upstream_probe(role: RoleConfig, upstream: UpstreamConfig, ref_ima
                    "-cert", "/pqassay/cert.pem", "-key", "/pqassay/key.pem", timeout=60)
             wait_for_listening_server(reference)
             docker("run", "--detach", "--name", proxy, "--network", network,
-                   "--network-alias", "app-under-test", *_hardened_run_args(), proxy_image,
+                   "--network-alias", "app-under-test", *_hardened_run_args(role),
+                   proxy_image,
                    timeout=120)
             wait_until_ready(network, ref_image, proxy, "app-under-test", role.port,
                              role.startup_timeout)
@@ -5567,6 +5568,10 @@ def render_markdown(result: dict) -> str:
 
     if overall == "error":
         out += [*code_block(result.get("error", "unknown error")), ""]
+        sandbox = result.get("environment", {}).get("server_sandbox")
+        if sandbox:
+            out += [f"Container restrictions lifted for the server by pqassay.yml: {sandbox}.",
+                    ""]
         out += _reproduce_section(result)
         return "\n".join(out) + "\n"
 
@@ -5945,6 +5950,10 @@ def main(argv: list[str] | None = None) -> int:
             cfg = Config(server=None, client=None, endpoint=parse_endpoint(args.endpoint))
         else:
             cfg = load_config(args.config, args.source)
+            # Kept on args so that an error report, also one written by the
+            # deadline timer, still names what the server was allowed.
+            if cfg.server is not None:
+                args.server_sandbox = sandbox_exceptions(cfg.server)
             if args.compare_base and any(
                     r is not None and r.image is not None
                     for r in (cfg.server, cfg.client, cfg.ssh_server, cfg.ssh_client, cfg.kat)):
@@ -6038,6 +6047,10 @@ _OUTPUT_LOCK = threading.Lock()
 
 
 def write_outputs(args: argparse.Namespace, result: dict) -> None:
+    sandbox = getattr(args, "server_sandbox", "")
+    if sandbox and result["overall"] == "error":
+        # The server may have run with these before the error.
+        result.setdefault("environment", {})["server_sandbox"] = sandbox
     result["reproduce"] = reproduce_command(args.config, getattr(args, "endpoint", None))
     markdown = render_markdown(result)
     if args.json_out:

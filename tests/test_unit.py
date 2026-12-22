@@ -1288,6 +1288,71 @@ class SandboxExceptionTest(unittest.TestCase):
         self.assertIn("Restrictions lifted for the server by pqassay.yml: capabilities CHOWN",
                       text)
 
+    def test_an_error_report_still_names_them(self):
+        # The server can fail, or the run can stop, after it started with
+        # the exceptions; the report must not hide them then.
+        import contextlib
+        import io
+        import tempfile
+        from unittest import mock
+
+        def server_fails(*args, **kwargs):
+            raise pqassay.InfraError("the server stopped during start-up")
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(pqassay, "check_docker"), \
+                mock.patch.object(pqassay, "run_checks", server_fails), \
+                contextlib.redirect_stdout(io.StringIO()) as stdout:
+            config = Path(tmp) / "pqassay.yml"
+            config.write_text("version: 0\nserver:\n  image: nginx:1.29\n  port: 443\n"
+                              "  writable-root: true\n  cap-add: SETUID\n")
+            out = Path(tmp) / "result.json"
+            code = pqassay.main(["--config", str(config), "--json-out", str(out)])
+            result = json.loads(out.read_text())
+        self.assertEqual((code, result["overall"]), (2, "error"))
+        lifted = ("writable container file system (writable-root); capabilities SETUID "
+                  "(cap-add)")
+        self.assertEqual(result["environment"], {"server_sandbox": lifted})
+        self.assertIn(f"Container restrictions lifted for the server by pqassay.yml: {lifted}.",
+                      stdout.getvalue())
+
+    def test_an_error_without_exceptions_has_no_environment(self):
+        import argparse
+        import contextlib
+        import io
+        result = {"overall": "error", "error": "x", "checks": [], "scope": ""}
+        args = argparse.Namespace(config=Path("pqassay.yml"), json_out=None, markdown_out=None,
+                                  cbom_out=None, evidence_out=None, sarif_out=None,
+                                  junit_out=None, server_sandbox="")
+        with contextlib.redirect_stdout(io.StringIO()) as stdout:
+            pqassay.write_outputs(args, result)
+        self.assertNotIn("environment", result)
+        self.assertNotIn("restrictions lifted", stdout.getvalue())
+
+    def test_the_proxy_upstream_rerun_keeps_them(self):
+        # The proxy is started a second time for server.proxy-upstream-group;
+        # a stock proxy image that needs the exceptions must get them again.
+        from unittest import mock
+        role = self.load("  writable-root: true\n  cap-add: SETUID\n").server
+        runs = []
+
+        def docker(*args, **kwargs):
+            if args[0] == "run":
+                runs.append(args)
+            if args[0] == "run" and "app-under-test" in args:
+                raise pqassay.InfraError("stop here")
+            return ""
+
+        upstream = mock.Mock(host="app", role=mock.Mock(port=8443))
+        with mock.patch.object(pqassay, "docker", docker), \
+                mock.patch.object(pqassay, "make_server_certificate"), \
+                mock.patch.object(pqassay, "wait_for_listening_server"):
+            with self.assertRaises(pqassay.InfraError):
+                pqassay.run_proxy_upstream_probe(role, upstream, "ref", "proxy")
+        proxy_run = runs[-1]
+        self.assertIn("SETUID", proxy_run)
+        self.assertNotIn("--read-only", proxy_run)
+
 
 class PrebuiltImageTest(unittest.TestCase):
     """pqassay.yml "image": test a prebuilt image instead of building one."""
