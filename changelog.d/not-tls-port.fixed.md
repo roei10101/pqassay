@@ -1,0 +1,1 @@
+A server port that answers the TLS ClientHello with data that is not TLS (for example NATS, which sends a plaintext `INFO` line first) now stops the run with an error that says so and how to fix the setup, instead of failing every check with advice about the server's group list.
