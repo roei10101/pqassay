@@ -39,7 +39,7 @@ pull request. They do not control the base branch.
   at all.
 - It runs with `--cap-drop ALL`, `no-new-privileges`, a read-only root file
   system with a small `/tmp`, and limits on processes and memory.
-  A `server:` section can lift three of these explicitly, for stock images
+  A `server:` or `ssh-server:` section can lift three of these explicitly, for stock images
   that cannot be changed: `writable-root: true` (the container's own file
   system becomes writable), `cap-add` (named capabilities from Docker's
   default set only, never `NET_RAW` or `MKNOD`) and `exec-tmp: true`

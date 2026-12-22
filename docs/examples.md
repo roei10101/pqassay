@@ -206,6 +206,7 @@ SSH server role (OpenSSH servers unless noted):
 | --- | --- | --- |
 | `ssh-baseline` | OpenSSH 9.6 defaults (Ubuntu 24.04, `sntrup761x25519` but no ML-KEM) | interop fails |
 | `ssh-good-migration` | OpenSSH 10.2 defaults | all pass |
+| `openssh-stock-root-good` | Ubuntu 26.04's OpenSSH 10.2 as the distribution ships it (starts as root on port 22; for every connection it chroots to /run/sshd and switches users), with `cap-add: SYS_CHROOT SETGID SETUID` in `ssh-server:`; `pqassay.strict-sandbox.yml` has no exceptions | passes, naming the exceptions; without them sshd drops every client before the key exchange, and the run ends in an error whose hint names the capabilities |
 | `ssh-broken-no-fallback` | `mlkem768x25519-sha256` only | fallback fails, OpenSSH 9.x locked out |
 | `ssh-broken-interop` | `sntrup761x25519-sha512@openssh.com` and classical, no ML-KEM | interop fails |
 | `ssh-broken-downgrade` | OpenSSH 10.2 with a pre-PQC hardening `KexAlgorithms` line | interop and downgrade fail |

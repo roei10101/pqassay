@@ -743,7 +743,7 @@ run and says how to replace them: see
   or secrets are passed to it.
 - A server image that cannot be changed (a vendor's or a distribution's
   stock image that starts as root) can get three exceptions in its
-  `server:` section *(unreleased)*, and only there:
+  `server:` or `ssh-server:` section *(unreleased)*, and only there:
   `writable-root: true` lets it write to its own container file system
   (still discarded after the run), and `cap-add: CHOWN DAC_OVERRIDE SETGID
   SETUID` gives back named capabilities from Docker's default set
@@ -757,7 +757,10 @@ run and says how to replace them: see
   under "How this was tested". When a server stops at start-up because of
   a restriction, the error says which one and which exception would allow
   it (`examples/nginx-stock-root-good`,
-  `examples/python-pyinstaller-exec-tmp-good`). Prefer changing the image to run
+  `examples/python-pyinstaller-exec-tmp-good`). So does an SSH server that
+  starts but drops every client before the key exchange because of one
+  (OpenSSH started as root needs `cap-add: SYS_CHROOT SETGID SETUID` for its
+  privilege separation, `examples/openssh-stock-root-good`). Prefer changing the image to run
   unprivileged where you can.
 - The GitHub token is only available to the step that writes the PR comment,
   never to the step that builds and runs your application.

@@ -1,0 +1,1 @@
+`ssh-server:` takes the same container exceptions as `server:` (`writable-root`, `cap-add` and `exec-tmp`), with the same allowed capabilities, and the report names them. Stock SSH server images that start as root or write outside `/tmp`, such as the distribution's OpenSSH or SFTPGo, can now be checked.
