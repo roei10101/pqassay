@@ -29,6 +29,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -834,6 +835,27 @@ def parse_endpoint(text: str) -> EndpointConfig:
     if not port.isdigit() or not 1 <= int(port) <= 65535:
         raise ConfigError(f"--endpoint port must be between 1 and 65535, got {port!r}")
     return EndpointConfig(host=_check_host(host, "--endpoint"), port=int(port))
+
+
+def image_config(image: str, port: int | None, starttls: str | None) -> Config:
+    """--image REF --port N [--starttls PROTOCOL]: the TLS server checks
+    against a prebuilt image, without a pqassay.yml; the same as a
+    configuration with only a 'server:' section that has 'image:'."""
+    if not IMAGE_RE.fullmatch(image):
+        raise ConfigError(f"--image is not a Docker image reference: {image!r}")
+    if port is None:
+        raise ConfigError("--image needs --port, the TCP port the image's TLS server "
+                          "listens on inside the container")
+    if not 1 <= port <= 65535:
+        raise ConfigError(f"--port must be between 1 and 65535, got {port}")
+    section: dict = {"image": image, "port": port}
+    if starttls is not None:
+        if starttls not in STARTTLS_PROTOCOLS:
+            raise ConfigError(f"--starttls must be one of {', '.join(STARTTLS_PROTOCOLS)}, "
+                              f"got {starttls!r}")
+        section["starttls"] = starttls
+    cwd = Path.cwd().resolve()
+    return Config(server=_load_role(cwd, cwd, "server", section, True), client=None)
 
 
 def load_config(path: Path, source_root: Path | None = None) -> Config:
@@ -5386,7 +5408,8 @@ def tool_version() -> str:
     return f"{repo}@{ref}" if repo else "local checkout"
 
 
-def reproduce_command(config: Path, endpoint: str | None = None) -> str:
+def reproduce_command(config: Path, endpoint: str | None = None,
+                      image_args: list[str] | None = None) -> str:
     """Shell commands that run the same checks on a developer machine."""
     # Empty when the action is used from the same repository (uses: ./) or
     # outside of an action: then point at the newest release.
@@ -5408,6 +5431,9 @@ def reproduce_command(config: Path, endpoint: str | None = None) -> str:
             target = None
         if target:
             return f"{clone}\npython3 /tmp/pqassay/checks/pqassay.py --endpoint {target}"
+    if image_args:
+        return (f"{clone}\npython3 /tmp/pqassay/checks/pqassay.py "
+                + " ".join(shlex.quote(a) for a in image_args))
     return f"{clone}\npython3 /tmp/pqassay/checks/pqassay.py --config {config_arg}"
 
 
@@ -5776,6 +5802,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--endpoint", default=None, metavar="HOST[:PORT]",
                     help="monitor mode: check a live TLS server (port 443 by default) "
                          "instead of building an application; --config is not read")
+    ap.add_argument("--image", default=None, metavar="IMAGE",
+                    help="check the TLS server in a prebuilt image (local, or pulled from "
+                         "its registry) instead of building one; needs --port; "
+                         "--config is not read")
+    ap.add_argument("--port", type=int, default=None,
+                    help="with --image: the port its TLS server listens on in the container")
+    ap.add_argument("--starttls", default=None, metavar="PROTOCOL",
+                    help="with --image: the protocol that upgrades to TLS, e.g. postgres "
+                         "(see the 'starttls' key in docs/usage.md)")
     ap.add_argument("--source", type=Path, default=None,
                     help="secure mode: directory with a checkout of the code under test; "
                          "the config file is read from the current (trusted) checkout")
@@ -5873,10 +5908,19 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if getattr(args, "compliance_error", None):
             raise ConfigError(args.compliance_error)
+        if (args.port is not None or args.starttls is not None) and not args.image:
+            raise ConfigError("--port and --starttls go with --image")
+        if args.endpoint and args.image:
+            raise ConfigError("use either --endpoint (a live server) or --image (a "
+                              "prebuilt image), not both")
         if args.endpoint:
             if args.source or args.compare_base:
                 raise ConfigError("--endpoint cannot be combined with --source or --compare-base")
             cfg = Config(server=None, client=None, endpoint=parse_endpoint(args.endpoint))
+        elif args.image:
+            if args.source or args.compare_base:
+                raise ConfigError("--image cannot be combined with --source or --compare-base")
+            cfg = image_config(args.image, args.port, args.starttls)
         else:
             cfg = load_config(args.config, args.source)
             if args.compare_base and any(
@@ -5971,8 +6015,21 @@ def main(argv: list[str] | None = None) -> int:
 _OUTPUT_LOCK = threading.Lock()
 
 
+def image_arguments(args: argparse.Namespace) -> list[str]:
+    """The --image, --port and --starttls arguments of this run, if any."""
+    if not getattr(args, "image", None):
+        return []
+    out = ["--image", args.image]
+    if args.port is not None:
+        out += ["--port", str(args.port)]
+    if args.starttls is not None:
+        out += ["--starttls", args.starttls]
+    return out
+
+
 def write_outputs(args: argparse.Namespace, result: dict) -> None:
-    result["reproduce"] = reproduce_command(args.config, getattr(args, "endpoint", None))
+    result["reproduce"] = reproduce_command(args.config, getattr(args, "endpoint", None),
+                                            image_arguments(args))
     markdown = render_markdown(result)
     if args.json_out:
         args.json_out.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
@@ -5981,8 +6038,8 @@ def write_outputs(args: argparse.Namespace, result: dict) -> None:
     cbom_doc = None
     if args.cbom_out or args.evidence_out:
         import cbom  # checks/ is on sys.path when run as a script
-        application = os.environ.get("GITHUB_REPOSITORY") or \
-            args.config.resolve().parent.name
+        application = (os.environ.get("GITHUB_REPOSITORY") or getattr(args, "image", None)
+                       or args.config.resolve().parent.name)
         cbom_doc = cbom.build_cbom(result, application)
     if args.cbom_out:
         args.cbom_out.write_text(json.dumps(cbom_doc, indent=2) + "\n", encoding="utf-8")

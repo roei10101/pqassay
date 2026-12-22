@@ -1227,6 +1227,67 @@ class ConfigSchemaTest(unittest.TestCase):
             self.assertNotEqual(self.validate(data, self.schema), [], data)
 
 
+class ImageCommandLineTest(unittest.TestCase):
+    """--image REF --port N: the server checks against an image, no pqassay.yml."""
+
+    def run_main(self, argv):
+        import contextlib
+        import io
+        import tempfile
+        from unittest import mock
+        seen = {}
+
+        def fake_run_checks(cfg, *args, **kwargs):
+            seen["cfg"] = cfg
+            return {"overall": "pass", "scope": "test", "checks": [], "environment": {},
+                    "strict": False}
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(pqassay, "check_docker", lambda: None), \
+                mock.patch.object(pqassay, "run_checks", fake_run_checks), \
+                mock.patch.dict(os.environ, {"GITHUB_ACTION_REPOSITORY": "",
+                                             "GITHUB_ACTION_REF": "",
+                                             "GITHUB_ACTION_PATH": ""}), \
+                contextlib.redirect_stderr(io.StringIO()), \
+                contextlib.redirect_stdout(io.StringIO()):
+            out = Path(tmp) / "result.json"
+            cwd = os.getcwd()
+            os.chdir(tmp)  # no pqassay.yml here: --image must not read one
+            try:
+                code = pqassay.main([*argv, "--json-out", str(out)])
+            finally:
+                os.chdir(cwd)
+            return code, json.loads(out.read_text()), seen.get("cfg")
+
+    def test_image_and_port_make_a_server_role(self):
+        code, result, cfg = self.run_main(["--image", "ghcr.io/acme/db:1", "--port", "5432",
+                                           "--starttls", "postgres"])
+        self.assertEqual(code, 0)
+        self.assertEqual((cfg.server.image, cfg.server.port, cfg.server.starttls),
+                         ("ghcr.io/acme/db:1", 5432, "postgres"))
+        self.assertIsNone(cfg.server.dockerfile)
+        self.assertIsNone(cfg.client)
+        self.assertTrue(result["reproduce"].endswith(
+            "checks/pqassay.py --image ghcr.io/acme/db:1 --port 5432 --starttls postgres"),
+            result["reproduce"])
+
+    def test_wrong_combinations_are_configuration_errors(self):
+        for argv, message in (
+                (["--image", "app:1"], "--image needs --port"),
+                (["--image", "app:1", "--port", "0"], "between 1 and 65535"),
+                (["--image", "app:1", "--port", "443", "--starttls", "gopher"],
+                 "--starttls must be one of"),
+                (["--image", "app 1", "--port", "443"], "not a Docker image reference"),
+                (["--port", "443"], "go with --image"),
+                (["--image", "app:1", "--port", "443", "--endpoint", "example.com"],
+                 "not both"),
+                (["--image", "app:1", "--port", "443", "--source", "src"],
+                 "cannot be combined")):
+            code, result, cfg = self.run_main(argv)
+            self.assertEqual(code, 2, argv)
+            self.assertIsNone(cfg, argv)
+            self.assertIn(message, result["error"], argv)
+
+
 class PrebuiltImageTest(unittest.TestCase):
     """pqassay.yml "image": test a prebuilt image instead of building one."""
 
