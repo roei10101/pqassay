@@ -312,6 +312,10 @@ CONFIG_HINT_PATTERNS = [
     # OpenSSL, and Go's GODEBUG switch for its hybrid group.
     r"ssl_protocols\b", r"\bSSLProtocol\b", r"\bMaxVersion\b", r"\bmaximum_version\b",
     r"set_max_proto_version", r"\bMaxProtocol\b", r"\btlsmlkem\b",
+    # PostgreSQL turning ssl on (postgresql.conf "ssl = on", or "-c ssl=on" on
+    # its command line): without ssl_groups next to it, its default list
+    # leaves the hybrid out.
+    r"\bssl\s*=\s*['\"]?(?:on|true|yes|1)\b",
     # Redis / Valkey redis.conf.
     r"^\s*tls-protocols\s",
     # Caddyfile "curves" subdirective and HAProxy "curves" bind option.

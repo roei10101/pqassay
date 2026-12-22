@@ -1251,7 +1251,7 @@ class HintsCoverFixesTest(unittest.TestCase):
     # image, a toolchain or a dependency, or change a structure that a
     # one-line pattern cannot recognise.
     NOT_A_SETTING_LINE = {"dockerfile-crypto-policy-pq", "envoy-upstream-tls13",
-                          "go-mod-tlsmlkem", "postgres-ssl-groups-default", "pip-cryptography",
+                          "go-mod-tlsmlkem", "pip-cryptography",
                           "cargo-lock-aws-lc-rs", "cargo-rustls-aws-lc-rs",
                           "rust-rustls-aws-lc-rs-provider"}
 
