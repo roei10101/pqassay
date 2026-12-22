@@ -1,0 +1,1 @@
+A peer matrix client that refuses the server's certificate (Java, for an empty issuer name) no longer reports a post-quantum or group-list problem: its row names the certificate. The certificate chain check fails a certificate with an empty issuer name, and an empty subject or issuer no longer reads as the next line of the certificate. Example `nginx-cert-broken-empty-issuer`.

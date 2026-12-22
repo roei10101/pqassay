@@ -31,12 +31,16 @@ MAX_DOCKERFILE_BYTES = 256 * 1024
 
 # Ports that usually carry TLS, best first. A Dockerfile that exposes 80
 # and 443 is checked on 443.
-TLS_PORTS = (443, 8443, 4443, 9443, 5671, 6380, 6379, 5432, 3306, 636, 389, 3389, 27017,
+# 1636/1389 and 6360/3890 are the unprivileged LDAPS/LDAP ports of the
+# Bitnami and osixia OpenLDAP images.
+TLS_PORTS = (443, 8443, 4443, 9443, 5671, 6380, 6379, 5432, 3306, 636, 1636, 6360, 389, 1389,
+             3890, 3389, 27017,
              993, 995, 8883, 9093, 5223, 6443, 2376, 7000, 587, 143, 25, 1587, 1143)
 SSH_PORTS = (22, 2222, 2022)
 # Protocols that upgrade to TLS inside their own protocol, by port or by
 # the image or program the Dockerfile uses.
-STARTTLS_BY_PORT = {5432: "postgres", 3306: "mysql", 389: "ldap", 3389: "ldap",
+STARTTLS_BY_PORT = {5432: "postgres", 3306: "mysql", 389: "ldap", 1389: "ldap", 3890: "ldap",
+                    3389: "ldap",
                     25: "smtp", 587: "smtp", 1587: "smtp", 143: "imap", 1143: "imap"}
 STARTTLS_BY_WORD = (("postgres", re.compile(r"\bpostgres(?:ql)?\b", re.I)),
                     ("mysql", re.compile(r"\b(?:mysql|mariadb)\b", re.I)),
@@ -67,6 +71,15 @@ class Candidate:
         return 100 - ports.index(self.port) if self.port in ports else 10
 
 
+def is_dockerfile_name(name: str) -> bool:
+    """Dockerfile, dockerfile, Dockerfile.<variant>, <variant>.dockerfile, and
+    Podman's Containerfile, in any case: real repositories use all of them
+    (pqassay.yml names the file, so the name need not be the default)."""
+    lower = name.lower()
+    return any(lower == base or lower.startswith(base + ".") or lower.endswith("." + base)
+               for base in ("dockerfile", "containerfile"))
+
+
 def find_dockerfiles(root: Path) -> list[Path]:
     """Dockerfiles under root, at most MAX_DEPTH directories deep, without
     following symbolic links or entering dependency directories."""
@@ -83,9 +96,7 @@ def find_dockerfiles(root: Path) -> list[Path]:
             if entry.is_dir():
                 if depth < MAX_DEPTH and entry.name not in SKIP_DIRS:
                     walk(entry, depth + 1)
-            elif entry.is_file() and (entry.name == "Dockerfile"
-                                      or entry.name.startswith("Dockerfile.")
-                                      or entry.name.endswith(".Dockerfile")):
+            elif entry.is_file() and is_dockerfile_name(entry.name):
                 found.append(entry)
 
     walk(root, 0)
@@ -149,7 +160,7 @@ def inspect(dockerfile: Path, root: Path) -> Candidate | None:
         cand.notes.append(f"EXPOSE lists {', '.join(map(str, ports))}; "
                           f"{cand.port} was picked as the TLS port")
     starttls = STARTTLS_BY_PORT.get(cand.port or 0)
-    if starttls is None and cand.port not in (636, 443, 8443):
+    if starttls is None and cand.port not in (636, 1636, 6360, 443, 8443):
         image = " ".join(FROM_RE.findall(text))
         for protocol, word in STARTTLS_BY_WORD:
             if word.search(image) or (protocol == "ldap" and word.search(text)):

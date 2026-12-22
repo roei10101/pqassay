@@ -164,6 +164,30 @@ class InitTest(unittest.TestCase):
         self.assertEqual([c.dockerfile.as_posix() for c in init_config.scan(root)],
                          ["app/Dockerfile"])
 
+    def test_dockerfile_names_real_repositories_use(self):
+        names = ["Dockerfile", "dockerfile", "Dockerfile.alpine", "dockerfile.dev",
+                 "debian-base.dockerfile", "app.Dockerfile", "Containerfile",
+                 "Containerfile.fedora", "web.containerfile"]
+        for name in names:
+            self.assertTrue(init_config.is_dockerfile_name(name), name)
+        for name in ("Dockerfile-old", "dockerfiles", "README.dockerfile.md", ".dockerignore",
+                     "docker-compose.yml", "Containerfile~"):
+            self.assertFalse(init_config.is_dockerfile_name(name), name)
+        root = self.repo({"docker/dockerfile": "FROM node:24\nCOPY server /app\nEXPOSE 3001\n",
+                          "server/main.js": ""})
+        [cand] = init_config.scan(root)
+        self.assertEqual((cand.dockerfile.as_posix(), cand.context.as_posix(), cand.port),
+                         ("docker/dockerfile", ".", 3001))
+
+    def test_unprivileged_ldap_ports(self):
+        # Bitnami's OpenLDAP image exposes 1389 and 1636, osixia's 3890 and
+        # 6360: LDAPS (TLS from the first byte) is preferred.
+        for ports, port, starttls in (("1389 1636", 1636, None), ("3890 6360", 6360, None),
+                                      ("1389", 1389, "ldap"), ("3890", 3890, "ldap")):
+            root = self.repo({"Dockerfile": f"FROM debian:13\nEXPOSE {ports}\n"})
+            [cand] = init_config.scan(root)
+            self.assertEqual((cand.port, cand.starttls), (port, starttls), ports)
+
     def test_more_servers_are_listed_as_comments(self):
         root = self.repo({"a/Dockerfile": "FROM nginx\nEXPOSE 443\n",
                           "b/Dockerfile": "FROM caddy\nEXPOSE 8443\n"})
