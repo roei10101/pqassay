@@ -4,7 +4,9 @@ New here? [The quick start](quickstart.md) walks through checking an
 nginx server in five minutes.
 
 Add `pqassay.yml` to your repository. `pqassay init` *(unreleased)*
-writes a first one from your Dockerfiles: it picks the server's
+writes a first one from your Dockerfiles (`Dockerfile`, `Dockerfile.*`,
+`*.dockerfile` and Podman's `Containerfile`, in any case, up to three
+directories deep): it picks the server's
 Dockerfile and its TLS (or SSH) port from `EXPOSE`, notices PostgreSQL,
 MySQL, LDAP, SMTP and IMAP servers that upgrade to TLS inside their protocol, adds a
 `load-balancers:` section for the directory that holds AWS or Google Cloud
