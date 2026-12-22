@@ -5049,9 +5049,13 @@ def explain_old_openssl(cfg: Config, app_images: dict[str, str],
         negotiated = (downgrade.probe.get("group") if role_name == "server" and downgrade
                       and downgrade.probe.get("handshake_ok") else None)
         hint = tls_library.interop_hint(found, negotiated)
+        cause = tls_library.interop_cause(found, negotiated)
         for i, check in enumerate(checks):
-            if hint and check.id == f"{role_name}.interop" and check.status == "fail":
-                checks[i] = replace(check, details=f"{check.details}\n\n{hint}".strip())
+            if check.id == f"{role_name}.interop" and check.status == "fail":
+                # root_cause tells suggest-fixes which changes can help.
+                probe = {**check.probe, "root_cause": cause} if cause else check.probe
+                details = f"{check.details}\n\n{hint}".strip() if hint else check.details
+                checks[i] = replace(check, details=details, probe=probe)
 
 
 def check_load_balancers(root: Path, source_root: Path, strict: bool) -> CheckResult:
