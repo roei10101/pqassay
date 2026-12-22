@@ -44,6 +44,24 @@ Sources (checked 2026-12-21):
   models.tsp (AfdServerTlsGroupPolicy, AfdServerTlsGroup) and the 2026-07-01
   AFDCustomDomains_Create example
 
+Kubernetes ingress controllers and gateways terminate TLS inside the
+cluster. Their key exchange lists are read from YAML (manifests, Helm
+values, mesh config) when they are set explicitly, since a list replaces
+the defaults: ingress-nginx's ConfigMap key ssl-ecdh-curve (an OpenSSL
+group list; "auto" keeps the default), Envoy Gateway's ClientTrafficPolicy
+spec.tls.ecdhCurves, Traefik's curvePreferences (TLSOption or its own
+configuration) and Istio's meshConfig.tlsDefaults.ecdhCurves. A list with
+an ML-KEM group passes, a list without one fails. Unset lists are not
+reported: their defaults depend on the controller version.
+
+Sources (checked 2026-12-21):
+- ingress-nginx docs/user-guide/nginx-configuration/configmap.md
+  (ssl-ecdh-curve, default "auto")
+- envoyproxy/gateway api/v1alpha1/tls_types.go (ECDHCurves)
+- traefik docs reference/routing-configuration/http/tls/tls-options.md
+  (curvePreferences replaces Go's defaults, which include the hybrids)
+- istio/api mesh/v1alpha1/config.proto (tls_defaults, ecdh_curves)
+
 This module reads files only: nothing is deployed or contacted, so the
 check says what the code configures, not what a live load balancer does
 (use `--endpoint` for that).
@@ -94,6 +112,16 @@ ADVICE = {
               "X25519MLKEM768 to serverTlsGroups with the Custom policy: Standard offers "
               "X25519MLKEM768 and SecP256r1MLKEM768 to TLS 1.3 clients and keeps classical "
               "groups for the others."),
+    "ingress-nginx": ("ingress-nginx: put X25519MLKEM768 first in ssl-ecdh-curve, for example "
+                      "\"X25519MLKEM768:X25519:prime256v1\", or set it back to \"auto\" "
+                      "(OpenSSL's defaults, which include it from OpenSSL 3.5 on)."),
+    "envoy-gateway": ("Envoy Gateway: add X25519MLKEM768 first to the ClientTrafficPolicy's "
+                      "tls.ecdhCurves and keep X25519 and P-256 for older clients."),
+    "traefik": ("Traefik: add X25519MLKEM768 to curvePreferences and keep X25519 and "
+                "CurveP256 for older clients, or remove the setting: Go's defaults include "
+                "the hybrid groups."),
+    "istio": ("Istio: add X25519MLKEM768 first to meshConfig.tlsDefaults.ecdhCurves and keep "
+              "X25519 and P-256 for older clients."),
 }
 
 SKIP_DIRS = {".git", "node_modules", "vendor", ".terraform", "dist", "build", "target",
@@ -101,6 +129,12 @@ SKIP_DIRS = {".git", "node_modules", "vendor", ".terraform", "dist", "build", "t
 MAX_FILE_BYTES = 512 * 1024
 MAX_FILES = 5000
 YAML_SUFFIXES = {".yml", ".yaml"}
+
+# Kubernetes ingress controllers and gateways: provider -> the setting.
+K8S_SETTINGS = {"ingress-nginx": "ssl-ecdh-curve",
+                "envoy-gateway": "ClientTrafficPolicy tls.ecdhCurves",
+                "traefik": "curvePreferences",
+                "istio": "meshConfig.tlsDefaults.ecdhCurves"}
 
 ALB_POLICY_ANNOTATION = "alb.ingress.kubernetes.io/ssl-policy"
 ALB_CERT_ANNOTATION = "alb.ingress.kubernetes.io/certificate-arn"
@@ -117,12 +151,17 @@ class Listener:
     policy: str | None  # the policy name; None when it is not a literal
     explicit: bool      # False: no policy set, so the default applies
     raw: str = ""       # the value as written, when it is not a literal
-    provider: str = "aws"   # aws (ELB security policy), gcp (SSL policy) or azure
-    groups: tuple[str, ...] | None = None  # azure Custom: serverTlsGroups, if literal
+    provider: str = "aws"   # aws, gcp, azure, or a Kubernetes controller (K8S_SETTINGS)
+    # azure Custom: serverTlsGroups; Kubernetes: the key exchange list, if literal
+    groups: tuple[str, ...] | None = None
 
     @property
     def status(self) -> str:
         """pq, classical or unknown (a variable or expression)."""
+        if self.provider in K8S_SETTINGS:
+            if self.groups is None:
+                return "unknown"
+            return "pq" if any("mlkem" in g.lower() for g in self.groups) else "classical"
         if self.provider == "azure":
             if self.policy in AZURE_PQ_POLICIES:
                 return "pq"
@@ -144,6 +183,11 @@ class Listener:
         if status == "unknown":
             return (f"`{self.raw or self.policy}` is not a value pqassay can read "
                     "(a variable or expression), not checked")
+        if self.provider in K8S_SETTINGS:
+            groups = ", ".join(self.groups or ())
+            if status == "pq":
+                return f"{K8S_SETTINGS[self.provider]} {groups} (post-quantum)"
+            return f"{K8S_SETTINGS[self.provider]} {groups}: no post-quantum key exchange"
         if self.provider == "azure":
             return self._describe_azure(status)
         if self.provider == "gcp":
@@ -734,9 +778,105 @@ def _bicep(text: str, rel: str) -> list[Listener]:
     return found
 
 
+# --------------------------------------------------------------------------
+# Kubernetes ingress controllers and gateways (YAML)
+# --------------------------------------------------------------------------
+
+K8S_KEY_RE = re.compile(r"^(?P<indent>\s*)(?:-\s+)?(?P<key>ssl-ecdh-curve|ecdhCurves|curvePreferences)"
+                        r"[\"']?\s*:\s*(?P<value>.*?)\s*$")
+YAML_LIST_ITEM_RE = re.compile(r"^(?P<indent>\s*)-\s+(?P<value>.*?)\s*$")
+
+
+def _yaml_scalar(value: str) -> str | None:
+    """A plain or quoted YAML scalar, or None for a template or an empty value."""
+    value = re.sub(r"\s+#.*$", "", value).strip()
+    if not value or "{{" in value or value.startswith(("$", "&", "*", "!", "|", ">")):
+        return None
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+        value = value[1:-1]
+    return value if re.fullmatch(r"[A-Za-z0-9_:.,@ -]+", value) else None
+
+
+def _yaml_list(lines: list[str], i: int, indent: int, value: str) -> tuple[str, ...] | None:
+    """The items of the list at line i: flow style ([a, b]) or block style
+    on the following lines; None when any item is not a literal."""
+    value = re.sub(r"\s+#.*$", "", value).strip()
+    if value.startswith("["):
+        if not value.endswith("]"):
+            return None
+        items = [_yaml_scalar(v) for v in value[1:-1].split(",") if v.strip()]
+        return None if None in items else tuple(items)
+    if value:
+        return None
+    items = []
+    for line in lines[i + 1:]:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        m = YAML_LIST_ITEM_RE.match(line)
+        if not m or len(m.group("indent")) < indent:
+            break
+        item = _yaml_scalar(m.group("value"))
+        if item is None:
+            return None
+        items.append(item)
+    return tuple(items)
+
+
+def _k8s_owner(lines: list[str], i: int, indent: int) -> str:
+    """The key that holds line i (the closest earlier key with less indent)."""
+    for line in reversed(lines[:i]):
+        m = YAML_KEY_RE.match(line)
+        if m and line.strip() and len(m.group("indent")) < indent:
+            return m.group("key").strip("\"'")
+    return ""
+
+
+def _k8s_gateways(text: str, rel: str) -> list[Listener]:
+    if not re.search(r"ssl-ecdh-curve|ecdhCurves|curvePreferences", text):
+        return []
+    found = []
+    offset = 0
+    for doc in re.split(r"(?m)^---\s*$", text):
+        lines = doc.splitlines()
+        kind_m = re.search(r"(?m)^kind:\s*['\"]?(\w+)", doc)
+        kind = kind_m.group(1) if kind_m else ""
+        name_m = re.search(r"(?m)^\s{2}name:\s*['\"]?([\w.-]+)", doc)
+        name = safe(name_m.group(1)) if name_m else ""
+        for i, line in enumerate(lines):
+            m = K8S_KEY_RE.match(line)
+            if not m:
+                continue
+            key, indent, value = m.group("key"), len(m.group("indent")), m.group("value")
+            if key == "ssl-ecdh-curve":
+                provider = "ingress-nginx"
+                scalar = _yaml_scalar(value)
+                if scalar is not None and scalar.lower() == "auto":
+                    continue  # the default: not a decision in this code
+                groups = tuple(scalar.split(":")) if scalar else None
+            else:
+                if key == "curvePreferences":
+                    provider = "traefik"
+                elif kind == "ClientTrafficPolicy":
+                    provider = "envoy-gateway"
+                elif _k8s_owner(lines, i, indent) == "tlsDefaults":
+                    provider = "istio"
+                else:
+                    continue  # ecdhCurves of something this check does not know
+                groups = _yaml_list(lines, i, indent, value)
+            where = f"{kind} {name}".strip() if kind else "values"
+            found.append(Listener(rel, offset + i + 1, f"Kubernetes {where} ({key})",
+                                  None if groups is None else ":".join(groups)[:200],
+                                  True, "" if groups is not None else
+                                  (safe(value) or "a list item that is not a literal"), provider,
+                                  groups))
+        offset += doc.count("\n")
+    return found
+
+
 def scan(root: Path) -> list[Listener]:
-    """Every AWS ALB/NLB TLS listener, Google Cloud SSL policy and Azure
-    Front Door custom domain configured under root."""
+    """Every AWS ALB/NLB TLS listener, Google Cloud SSL policy, Azure Front
+    Door custom domain and explicit Kubernetes ingress or gateway key
+    exchange list configured under root."""
     found: list[Listener] = []
     k8s: list[_K8sObject] = []  # resolved together: an Ingress's class may be in another file
     for path in _files(root):
@@ -753,7 +893,7 @@ def scan(root: Path) -> list[Listener]:
         elif suffix == ".bicep":
             found += _bicep(text, rel)
         else:
-            found += _cfn_yaml(text, rel)
+            found += _cfn_yaml(text, rel) + _k8s_gateways(text, rel)
             k8s += _k8s_objects(text, rel)
     found += _kubernetes(k8s)
     return sorted(found, key=lambda l: (l.path, l.line))

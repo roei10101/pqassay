@@ -232,5 +232,8 @@
   "lb-gcp-good": {"exit": 0, "checks": {"load-balancer.tls-policy": "pass"}},
   "lb-gcp-broken-deferred": {"exit": 1, "checks": {"load-balancer.tls-policy": "fail"}},
   "lb-azure-good": {"exit": 0, "checks": {"load-balancer.tls-policy": "pass"}},
-  "lb-azure-broken-custom-groups": {"exit": 1, "checks": {"load-balancer.tls-policy": "fail"}}
+  "lb-azure-broken-custom-groups": {"exit": 1, "checks": {"load-balancer.tls-policy": "fail"}},
+  "lb-kubernetes-good": {"exit": 0, "checks": {"load-balancer.tls-policy": "pass"}},
+  "lb-kubernetes-broken-ingress-nginx": {"exit": 1, "checks": {"load-balancer.tls-policy": "fail"}},
+  "lb-kubernetes-broken-envoy-gateway": {"exit": 1, "checks": {"load-balancer.tls-policy": "fail"}}
 }
