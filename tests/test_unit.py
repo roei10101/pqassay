@@ -2667,6 +2667,25 @@ class StartupHintsTest(unittest.TestCase):
         self.assertIn("DAC_OVERRIDE", hint)
         self.assertIn("'cap-add: CHOWN DAC_OVERRIDE SETGID SETUID'", hint)
 
+    def test_program_with_file_capabilities(self):
+        # Found on real software: smallstep/step-ca 0.31.0 runs as user step,
+        # but its binary carries cap_net_bind_service (setcap in the
+        # Dockerfile), so it cannot be executed with every capability
+        # dropped. The hint used to say to run as an unprivileged user.
+        for output, program in (
+                ("/entrypoint.sh: line 111: /usr/local/bin/step-ca: Operation not permitted",
+                 "/usr/local/bin/step-ca"),
+                ("exec /usr/local/bin/step-ca: operation not permitted",
+                 "/usr/local/bin/step-ca")):
+            with self.subTest(output=output):
+                [hint] = pqassay.startup_hints(output, "126", False)
+                self.assertIn(f"{program} could not be started at all", hint)
+                self.assertIn("file capabilities", hint)
+                self.assertIn("'cap-add: NET_BIND_SERVICE'", hint)
+                self.assertNotIn("USER in the Dockerfile", hint)
+                [hint] = pqassay.startup_hints(output, "126", False, "ssh-server")
+                self.assertNotIn("cap-add", hint)
+
     def test_out_of_memory(self):
         self.assertIn("512 MB", pqassay.startup_hints("", "137", True)[0])
         self.assertIn("512 MB", pqassay.startup_hints("", "137", False)[0])

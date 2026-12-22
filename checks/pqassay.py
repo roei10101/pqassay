@@ -3900,6 +3900,10 @@ def find_config_hints(root: Path, source_root: Path, limit: int = 15) -> list[st
 READ_ONLY_RE = re.compile(r"Read-only file system", re.I)
 NOT_PERMITTED_RE = re.compile(r"Operation not permitted|set(?:re|res)?[ug]id|chown\(", re.I)
 PERMISSION_DENIED_RE = re.compile(r"Permission denied", re.I)
+# A program that could not be started at all: runc's message for the
+# entrypoint, and bash's for a program a script runs.
+EXEC_NOT_PERMITTED_RE = re.compile(r"\bexec (/\S{1,200}): operation not permitted"
+                                   r"|\bline \d+: (/\S{1,200}): Operation not permitted", re.I)
 # A shared library or program loaded from the noexec /tmp: glibc's dlopen
 # error, and Java's when it unpacks native libraries to java.io.tmpdir.
 NOEXEC_TMP_RE = re.compile(r"failed to map segment from shared object"
@@ -3958,7 +3962,21 @@ def startup_hints(output: str, exit_code: str, oom_killed: bool,
                      + _lift(section, "'writable-root: true' allows writes to the "
                                       "container's own file system; set it")
                      + root_note)
-    if NOT_PERMITTED_RE.search(output):
+    exec_failed = EXEC_NOT_PERMITTED_RE.search(output)
+    if exec_failed:
+        # Verified with smallstep/step-ca 0.31.0, whose Dockerfile runs
+        # `setcap CAP_NET_BIND_SERVICE=+eip` on the binary: it starts with
+        # NET_BIND_SERVICE granted, and not without it.
+        program = exec_failed.group(1) or exec_failed.group(2)
+        hints.append(f"{program} could not be started at all (operation not permitted). This "
+                     "usually means it carries file capabilities (setcap in the Dockerfile, "
+                     "typically cap_net_bind_service to bind ports below 1024), and such a "
+                     "program cannot start once every capability is dropped, even when it "
+                     "runs as an unprivileged user. If the server listens on a port above "
+                     "1024, drop the setcap. "
+                     + _lift(section, "grant the capability it carries, usually 'cap-add: "
+                                      "NET_BIND_SERVICE',"))
+    elif NOT_PERMITTED_RE.search(output):
         caps = [cap for cap, pattern in CAPABILITY_HINTS if pattern.search(output)]
         hints.append("the container runs with every Linux capability dropped, so it "
                      "cannot switch users, change file owners or bind with special "
