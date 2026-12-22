@@ -419,10 +419,25 @@ def _load_relay_report(stdout: str, stderr: str, probe: SshProbe) -> dict | None
 # can only come from the user authentication phase or later.
 # plink's equivalents: the password prompt, or the list of methods the
 # server offers when it takes no password.
+# A server that lets anyone log in (soft-serve, for one) gets that far too:
+# plink then says "Access granted".
 DBCLIENT_AFTER_KEX_RE = re.compile(
     r"exited: (No auth methods could be used|Disconnect received|Exited normally)|"
-    r"'s password:|No supported authentication methods available|Server refused our key")
+    r"'s password:|No supported authentication methods available|Server refused our key|"
+    r"^Access granted$", re.M)
 DBCLIENT_EXIT_RE = re.compile(r"(?:exited|FATAL ERROR): (.+)$", re.M)
+
+
+def dbclient_ran_command(data: dict) -> bool:
+    """Whether dbclient ended because the server ran its command, which only
+    happens after the key exchange and a login (a server that lets anyone
+    in). dbclient then exits with the command's status and prints nothing of
+    its own, while every way it can fail ends with its "exited: <reason>"
+    line. Without this, a failing remote command ("true" does not exist on
+    every server) was taken for a failed key exchange."""
+    return (str(data.get("client_version", "")).startswith("SSH-2.0-dropbear")
+            and not data.get("error")
+            and not DBCLIENT_EXIT_RE.search(data.get("command_output") or ""))
 
 
 def fill_relay_client_probe(probe: SshProbe, stdout: str, stderr: str = "") -> None:
@@ -438,7 +453,8 @@ def fill_relay_client_probe(probe: SshProbe, stdout: str, stderr: str = "") -> N
     probe.raw_tail = output
     probe.group = negotiate_kex(client_kex, probe.server_kex)
     if (data.get("client_newkeys") and data.get("server_newkeys")
-            and (data.get("command_exit") == 0 or DBCLIENT_AFTER_KEX_RE.search(output))):
+            and (data.get("command_exit") == 0 or DBCLIENT_AFTER_KEX_RE.search(output)
+                 or dbclient_ran_command(data))):
         probe.handshake_ok = True
         probe.protocol = "SSH-2.0"
     else:

@@ -8,6 +8,7 @@ Dropbear server.
 Run with: python3 -m unittest discover -s tests
 """
 
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -162,6 +163,30 @@ class PuttyClientTest(unittest.TestCase):
         check = ssh_kex.check_ssh_peer(SERVER_PEERS["putty-0.83"], p)
         self.assertEqual(check.status, "fail")
         self.assertIn("different shared secret", check.details)
+
+    def test_server_that_lets_anyone_in(self):
+        # Real reports from soft-serve e87b6c0 (2026-12-22), which logs in
+        # any user and has no "true" command: dbclient 2020 (it tries an
+        # empty password) and plink both got a session, and the command
+        # failed with exit 1. Both used to count as failed key exchanges.
+        for name, peer, group in (
+                ("relay-dbclient-2020-open-login", "dropbear-2020", "curve25519-sha256"),
+                ("relay-plink-0.83-open-login", "putty-0.83", "mlkem768x25519-sha256")):
+            with self.subTest(peer=peer):
+                p = client_probe(name, peer)
+                self.assertTrue(p.handshake_ok, p.errors)
+                self.assertEqual(p.group, group)
+                self.assertEqual(ssh_kex.check_ssh_peer(SERVER_PEERS[peer], p).status, "pass")
+
+    def test_dbclient_exit_message_still_means_failure(self):
+        # The same report with dbclient's own exit line is a failure.
+        report = json.loads((FIXTURES / "relay-dbclient-2020-open-login.json").read_text())
+        report["command_output"] += ("\ndbclient: Connection to pqassay@127.0.0.1:1 exited: "
+                                     "Remote closed the connection")
+        p = ssh_kex.SshProbe(peer="dropbear-2020", peer_args=[])
+        ssh_kex.fill_relay_client_probe(p, json.dumps(report))
+        self.assertFalse(p.handshake_ok)
+        self.assertEqual(p.errors, ["Remote closed the connection"])
 
     def test_publickey_only_server_counts_as_completed(self):
         report = ('{"client_version": "SSH-2.0-PuTTY_Release_0.83", '
