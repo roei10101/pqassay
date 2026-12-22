@@ -1317,12 +1317,32 @@ class SandboxExceptionTest(unittest.TestCase):
             with self.assertRaisesRegex(pqassay.ConfigError, message, msg=extra):
                 self.load(extra)
 
-    def test_only_the_server_role_accepts_them(self):
+    def test_only_the_server_roles_accept_them(self):
         import tempfile
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "pqassay.yml"
             path.write_text("version: 0\nclient:\n  image: app:1\n  writable-root: true\n")
             with self.assertRaisesRegex(pqassay.ConfigError, "unknown keys in 'client'"):
+                pqassay.load_config(path)
+            for section in ("ssh-client", "kat"):
+                path.write_text(f"version: 0\n{section}:\n  image: app:1\n  cap-add: CHOWN\n")
+                with self.assertRaisesRegex(pqassay.ConfigError, f"unknown keys in '{section}'"):
+                    pqassay.load_config(path)
+            # The SSH server takes the same keys, with the same checks.
+            path.write_text("version: 0\nssh-server:\n  image: sftpgo:2\n  port: 2022\n"
+                            "  writable-root: true\n  cap-add: chown, setuid\n")
+            cfg = pqassay.load_config(path)
+            self.assertEqual((cfg.ssh_server.writable_root, cfg.ssh_server.cap_add),
+                             (True, ("CHOWN", "SETUID")))
+            self.assertEqual(pqassay.role_sandboxes(cfg), {"ssh_server_sandbox": (
+                "writable container file system (writable-root); capabilities CHOWN, SETUID "
+                "(cap-add)")})
+            args = pqassay._hardened_run_args(cfg.ssh_server)
+            self.assertNotIn("--read-only", args)
+            self.assertEqual(args[args.index("--cap-add") + 1], "CHOWN")
+            path.write_text("version: 0\nssh-server:\n  image: sftpgo:2\n  port: 2022\n"
+                            "  cap-add: NET_RAW\n")
+            with self.assertRaisesRegex(pqassay.ConfigError, "'ssh-server.cap-add'"):
                 pqassay.load_config(path)
 
     def test_report_and_evidence_name_them(self):
@@ -1335,6 +1355,12 @@ class SandboxExceptionTest(unittest.TestCase):
         text = evidence.render_evidence(result, cbom.build_cbom(result, "x"), {}, {})
         self.assertIn("Restrictions lifted for the server by pqassay.yml: capabilities CHOWN",
                       text)
+        result["environment"] = {"ssh_server_sandbox": "writable container file system "
+                                                       "(writable-root)"}
+        self.assertIn("- Container restrictions lifted for the SSH server by pqassay.yml: "
+                      "writable container file system", pqassay.render_markdown(result))
+        text = evidence.render_evidence(result, cbom.build_cbom(result, "x"), {}, {})
+        self.assertIn("Restrictions lifted for the SSH server by pqassay.yml: writable", text)
 
     def test_an_error_report_still_names_them(self):
         # The server can fail, or the run can stop, after it started with
@@ -2683,7 +2709,7 @@ class StartupHintsTest(unittest.TestCase):
                 self.assertIn("file capabilities", hint)
                 self.assertIn("'cap-add: NET_BIND_SERVICE'", hint)
                 self.assertNotIn("USER in the Dockerfile", hint)
-                [hint] = pqassay.startup_hints(output, "126", False, "ssh-server")
+                [hint] = pqassay.startup_hints(output, "126", False, "upstream")
                 self.assertNotIn("cap-add", hint)
 
     def test_program_name_is_only_quoted_when_plain(self):
@@ -2733,10 +2759,19 @@ class StartupHintsTest(unittest.TestCase):
         [hint] = pqassay.startup_hints(self.NGINX_READ_ONLY, "1", False)
         self.assertNotIn("plain `docker run`", hint)
 
+    def test_ssh_server_hints_name_its_own_section(self):
+        # SFTPGo 2.8 under the read-only root (drakkan/sftpgo 46c8379).
+        [hint] = pqassay.startup_hints("unable to open database file: no such file or "
+                                       "directory", "1", False, "ssh-server")
+        self.assertIn("'writable-root: true' first", hint)
+        self.assertIn("in the ssh-server: section", hint)
+        [hint] = pqassay.startup_hints(self.NGINX_READ_ONLY, "1", False, "ssh-server")
+        self.assertIn("in the ssh-server: section", hint)
+
     def test_sections_without_exceptions_are_not_told_to_use_them(self):
-        # ssh-server: and upstream: have no writable-root, cap-add or
-        # exec-tmp: pqassay.yml refuses them there.
-        for section in ("ssh-server", "upstream"):
+        # upstream: has no writable-root, cap-add or exec-tmp: pqassay.yml
+        # refuses them there.
+        for section in ("upstream",):
             for output in (self.NGINX_READ_ONLY, self.NGINX_NO_CAPS, "Permission denied",
                            "failed to map segment from shared object", "panic"):
                 with self.subTest(section=section, output=output):
