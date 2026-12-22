@@ -238,6 +238,7 @@ the migration goes wrong in that stack (summary per stack in
 | `cpp-asio-broken-groups` | the same service with `SSL_CTX_set1_groups_list(ctx.native_handle(), "X25519:P-256:P-384")` | interop and downgrade fail |
 | `go-client-good` | Go 1.27 TLS client (`crypto/tls`, as used by `net/http`), default `tls.Config` | all pass |
 | `go-client-broken-curve-preferences` | the same client with `CurvePreferences: []tls.CurveID{tls.X25519, tls.CurveP256}` | interop and downgrade fail |
+| `go-client-broken-seeded-rand` | the `go-client-good` client with a seeded `tls.Config.Rand` (math/rand ChaCha8) and `godebug cryptocustomrand=1` in go.mod | key-shares fails: every run sends the same X25519 and P-384 keys (its ML-KEM keys stay fresh); every other check passes |
 | `python-ssl-good` | Python 3.15 `ssl` server, default groups | all pass |
 | `python-ssl-broken-ecdh-curve` | Python, `ctx.set_ecdh_curve("prime256v1")` | interop and downgrade fail |
 | `python-ssl-broken-max-tls12` | Python 3.15 `ssl` server with default groups but `maximum_version = TLSVersion.TLSv1_2` | interop and downgrade fail (post-quantum key exchange needs TLS 1.3) |
