@@ -208,6 +208,34 @@ class TemplateTest(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual(self.changes(name, line + "\n"), [])
 
+    def test_postgres_ssl_groups_on_the_command_line(self):
+        hybrid = "ssl_groups=X25519MLKEM768/X25519:prime256v1"
+        for name, text, want in (
+                # Shell form, in a Dockerfile, a script and a compose file.
+                ("Dockerfile", "FROM postgres:18\nCMD postgres -c ssl=on -c port=5433\n",
+                 f"CMD postgres -c ssl=on -c {hybrid} -c port=5433"),
+                ("start.sh", 'exec postgres -c ssl=on -c "ssl_groups=X25519:P-256"\n',
+                 'exec postgres -c ssl=on -c "ssl_groups=X25519MLKEM768/X25519:P-256"'),
+                ("compose.yml", "    command: postgres -c ssl=on\n",
+                 f"    command: postgres -c ssl=on -c {hybrid}"),
+                # Exec form, also with --NAME=VALUE.
+                ("Dockerfile", 'FROM postgres:18\nCMD ["postgres", "--ssl=on"]\n',
+                 f'CMD ["postgres", "--ssl=on", "-c", "{hybrid}"]')):
+            with self.subTest(name=name, text=text):
+                [c] = self.changes(name, text)
+                self.assertEqual((c.template, c.new), ("postgres-command-ssl-groups", [want]))
+        for name, text in (
+                ("Dockerfile", 'FROM ubuntu:26.04\nCMD ["-c", "ssl=on"]\n'),  # not postgres
+                ("Dockerfile", 'FROM postgres:17\nCMD ["-c", "ssl=on", "-c", '
+                               '"ssl_ecdh_curve=prime256v1"]\n'),  # PostgreSQL 17
+                ("Dockerfile", 'FROM postgres:18\nCMD ["-c", "ssl=off"]\n'),
+                ("Dockerfile", f'FROM postgres:18\nCMD ["-c", "ssl=on", "-c", "{hybrid}"]\n'),
+                ("start.sh", "exec postgres -c ssl=on \\\n  -c port=5433\n"),  # continued
+                ("app.py", 'run("postgres -c ssl=on")\n')):
+            with self.subTest(name=name, text=text):
+                self.assertEqual([c.template for c in self.changes(name, text)
+                                  if c.template == "postgres-command-ssl-groups"], [])
+
     def test_c_preprocessor_is_not_a_comment(self):
         [c] = self.changes("server.c", '#define TLS_GROUPS "X25519:P-256"\n')
         self.assertEqual(c.new, ['#define TLS_GROUPS "X25519MLKEM768 / X25519:P-256"'])

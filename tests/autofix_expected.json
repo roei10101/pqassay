@@ -4,6 +4,7 @@
     "nginx-broken-old-curves": "verified",
     "postgres-broken-groups": "verified",
     "postgres-broken-default-groups": "verified",
+    "postgres-broken-default-groups-cmd": "verified",
     "ldap-broken-ecname": "verified",
     "nginx-broken-conf-command": "verified",
     "perl-io-socket-ssl-broken-ecdh-curve": "verified",
@@ -1058,6 +1059,16 @@
         "new": [
           "ssl = on",
           "ssl_groups = 'X25519MLKEM768 / X25519:prime256v1'"
+        ]
+      }
+    ],
+    "postgres-broken-default-groups-cmd": [
+      {
+        "path": "examples/postgres-broken-default-groups-cmd/Dockerfile",
+        "line": 21,
+        "template": "postgres-command-ssl-groups",
+        "new": [
+          "CMD [\"-c\", \"ssl=on\", \"-c\", \"ssl_groups=X25519MLKEM768/X25519:prime256v1\", \"-c\", \"ssl_cert_file=/etc/pqassay/cert.pem\", \"-c\", \"ssl_key_file=/etc/pqassay/key.pem\"]"
         ]
       }
     ],
