@@ -431,6 +431,17 @@
         ]
       }
     ],
+    "openssl-server-command/pqassay.broken.yml": [
+      {
+        "path": "examples/openssl-server-command/Dockerfile",
+        "line": 11,
+        "template": "dockerfile-crypto-policy-pq",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/almalinux:9@sha256:02df05719ef287ebd0df0a1eedb9172a00bd70703aed7b25660e426b8e0d6047",
+          "RUN update-crypto-policies --set DEFAULT:PQ"
+        ]
+      }
+    ],
     "openresty-broken-ecdh-curve": [
       {
         "path": "examples/openresty-broken-ecdh-curve/nginx.conf",

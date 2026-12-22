@@ -1227,6 +1227,81 @@ class ConfigSchemaTest(unittest.TestCase):
             self.assertNotEqual(self.validate(data, self.schema), [], data)
 
 
+class ServerCommandTest(unittest.TestCase):
+    """server.command: run an image with its own entrypoint and other arguments."""
+
+    def load(self, extra):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "pqassay.yml"
+            path.write_text("version: 0\nserver:\n  image: redis:8\n  port: 6380\n" + extra)
+            return pqassay.load_config(path)
+
+    def test_words_are_split_without_a_shell(self):
+        role = self.load("  command: redis-server --port 0 --tls-port 6380 "
+                         "--tls-ciphersuites 'TLS_AES_256_GCM_SHA384' --dir $HOME\n").server
+        self.assertEqual(role.command, ("redis-server", "--port", "0", "--tls-port", "6380",
+                                        "--tls-ciphersuites", "TLS_AES_256_GCM_SHA384",
+                                        "--dir", "$HOME"))  # nothing is expanded
+        self.assertEqual(pqassay.command_summary(role),
+                         "redis-server and 8 more arguments (not shown)")
+        self.assertEqual(self.load("").server.command, ())
+        self.assertEqual(pqassay.command_summary(self.load("").server), "")
+
+    def test_summary_never_shows_arguments(self):
+        for line, want in (
+                ("  command: /usr/local/bin/redis-server\n", "redis-server"),
+                ("  command: -c ssl=on -c password=hunter2\n",
+                 "4 arguments for the image's entrypoint (not shown)"),
+                ("  command: 'hunter2 x' y\n",
+                 "2 arguments for the image's entrypoint (not shown)")):
+            with self.subTest(line=line):
+                summary = pqassay.command_summary(self.load(line).server)
+                self.assertEqual(summary, want)
+                self.assertNotIn("hunter2", summary)
+
+    def test_errors_never_show_the_text(self):
+        for line, message in (("  command: 'hunter2\n", "cannot be split"),
+                              ("  command: ''\n", "is empty"),
+                              ("  command: " + "a " * 201 + "\n", "more than 200 arguments")):
+            with self.subTest(line=line[:30]):
+                with self.assertRaises(pqassay.ConfigError) as ctx:
+                    self.load(line)
+                self.assertIn(message, str(ctx.exception))
+                self.assertNotIn("hunter2", str(ctx.exception))
+        with self.assertRaisesRegex(pqassay.ConfigError, "unknown keys in 'client'"):
+            import tempfile
+            with tempfile.TemporaryDirectory() as d:
+                path = Path(d) / "pqassay.yml"
+                path.write_text("version: 0\nclient:\n  image: app:1\n  command: x\n")
+                pqassay.load_config(path)
+
+    def test_arguments_follow_the_image_and_stay_out_of_reprs_and_reports(self):
+        import subprocess
+        from unittest import mock
+        role = self.load("  command: redis-server --requirepass hunter2\n").server
+        self.assertNotIn("hunter2", repr(role))
+        seen = {}
+
+        def fake_docker(*args, **kwargs):
+            if args[:1] == ("run",):
+                seen["args"] = args
+                raise pqassay.InfraError("stop here")
+            return subprocess.CompletedProcess(args, 0, "", "")
+        with mock.patch.object(pqassay, "docker", fake_docker), \
+                self.assertRaises(pqassay.InfraError):
+            pqassay.run_server_role(role, "ref", "legacy", "app", False)
+        args = list(seen["args"])
+        self.assertEqual(args[args.index("app"):], ["app", "redis-server", "--requirepass",
+                                                     "hunter2"])
+        result = {"overall": "pass", "checks": [], "scope": "test", "strict": False,
+                  "environment": {"server_command": pqassay.command_summary(role)}}
+        markdown = pqassay.render_markdown(result)
+        self.assertIn("- Server command set by pqassay.yml: redis-server and 2 more "
+                      "arguments (not shown)", markdown)
+        self.assertNotIn("hunter2", markdown)
+
+
 class ServerEnvTest(unittest.TestCase):
     """server.env: variables for images configured through the environment."""
 
@@ -1545,7 +1620,7 @@ class ConfigErrorMessageTest(unittest.TestCase):
     def test_suggests_the_closest_section_key(self):
         msg = self.load("version: 0\nserver:\n  prot: 4433\n")
         self.assertIn("unknown keys in 'server': 'prot' (did you mean 'port'?)", msg)
-        self.assertIn("Allowed: client-certificate, context, dockerfile, env, image, "
+        self.assertIn("Allowed: client-certificate, command, context, dockerfile, env, image, "
                       "max-handshake-bytes", msg)
 
     def test_client_has_no_port(self):

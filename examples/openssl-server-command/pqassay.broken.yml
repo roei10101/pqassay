@@ -1,0 +1,8 @@
+# pqassay configuration (format version 0).
+# Broken: the same server with classical groups only.
+version: 0
+server:
+  dockerfile: Dockerfile
+  context: .
+  port: 8443
+  command: -accept 8443 -cert /srv/tls/cert.pem -key /srv/tls/key.pem -groups X25519:P-256 -www

@@ -736,6 +736,19 @@ run and says how to replace them: see
   own output that a report quotes (start-up errors, its log tail) can
   show a value, if the application prints it. Names starting with
   `PQASSAY_` are reserved (`examples/openssl-server-env-groups`).
+- An image started with other arguments (an official image whose `CMD`
+  does not turn TLS on, or a server program as `ENTRYPOINT`) gets them
+  from `command` in the `server:` section *(unreleased)*, as
+  `docker run IMAGE ARGS...` or a compose file's `command:` would:
+  `command: redis-server --port 0 --tls-port 6380 --tls-cert-file /tls/cert.pem --tls-key-file /tls/key.pem`.
+  It replaces the image's `CMD` and keeps its `ENTRYPOINT`. The words are
+  split like shell words, but no shell runs them and nothing (`$VAR`,
+  `*`) is expanded. The report and the evidence pack show only the
+  program and the number of arguments (or only the number, when the
+  command starts with an option), since a command line can hold
+  passwords; still, never put a real secret there: the arguments reach
+  `docker run` on the runner's command line
+  (`examples/openssl-server-command`).
 - The GitHub token is only available to the step that writes the PR comment,
   never to the step that builds and runs your application.
 - `docker build` itself has network access (to install packages), as in any
