@@ -1101,6 +1101,16 @@
           "FROM ${PQASSAY_BASE_REGISTRY}/ubuntu:26.04@sha256:<new digest>"
         ]
       }
+    ],
+    "imap-broken-noble": [
+      {
+        "path": "examples/imap-broken-noble/Dockerfile",
+        "line": 7,
+        "template": "image-ubuntu-26.04",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/ubuntu:26.04@sha256:<new digest>"
+        ]
+      }
     ]
   }
 }

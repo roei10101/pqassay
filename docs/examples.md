@@ -151,6 +151,18 @@ OpenLDAP 2.6 slapd, reached with LDAP StartTLS (`starttls: ldap`):
 | `ldap-broken-ecname` | the same with `TLSECName prime256v1` | interop and downgrade fail |
 | `ldap-broken-noble` | Ubuntu 24.04 (OpenSSL 3.0), no `TLSECName` | interop and downgrade fail |
 
+Dovecot mail servers, reached with the IMAP STARTTLS command (`starttls:
+imap`) and, for its SMTP submission service, with SMTP STARTTLS (`starttls:
+smtp`). Dovecot runs without root, as pqassay's container requires:
+
+| Example | Server | Expected |
+| --- | --- | --- |
+| `imap-good` | Dovecot 2.4 IMAP, Ubuntu 26.04 (OpenSSL 3.5), no `ssl_curve_list` | all pass |
+| `imap-broken-curve-list` | the same with `ssl_curve_list = X25519:prime256v1` | interop and downgrade fail |
+| `imap-broken-noble` | Dovecot 2.3 IMAP, Ubuntu 24.04 (OpenSSL 3.0) | interop and downgrade fail |
+| `smtp-good` | Dovecot 2.4 submission (SMTP, RFC 6409), Ubuntu 26.04, `ssl_curve_list = X25519MLKEM768 / X25519:P-256` | all pass |
+| `smtp-broken-curve-list` | the same with `ssl_curve_list = X25519:prime256v1` | interop and downgrade fail |
+
 Client role:
 
 | Example | Client groups (OpenSSL syntax) | Expected |

@@ -735,7 +735,7 @@ ROLE_KEYS = {"server": {"dockerfile", "context", "image", "port", "require-group
 # Application protocols whose upgrade to TLS pqassay performs before the
 # handshake (openssl s_client -starttls). Only protocols tested end to end
 # with a real server are listed.
-STARTTLS_PROTOCOLS = ("postgres", "mysql", "ldap")
+STARTTLS_PROTOCOLS = ("postgres", "mysql", "ldap", "smtp", "imap")
 
 # A DNS name or an IPv4 address; nothing a shell or docker could read as an
 # option or a second argument.
@@ -3111,6 +3111,11 @@ def starttls_args(protocol: str | None) -> list[str]:
 # upgrade request (PostgreSQL's SSLRequest is 8 bytes; the MySQL exchange is
 # not counted), but never reaches TLS_CLIENT_HELLO_MIN_BYTES unless a
 # ClientHello was sent: below it, the upgrade to TLS never happened.
+# What s_client prints when an SMTP server's EHLO response or an IMAP
+# server's capabilities do not offer STARTTLS. It then sends a ClientHello
+# anyway, which the server reads as a protocol command, so the byte count
+# alone does not show that the upgrade never happened.
+STARTTLS_NOT_OFFERED = r"Didn't find STARTTLS in server response, trying anyway\.\.\."
 HANDSHAKE_WRITTEN_RE = re.compile(r"^SSL handshake has read \d+ bytes and written (\d+) bytes",
                                   re.M)
 TLS_CLIENT_HELLO_MIN_BYTES = 100
@@ -3121,7 +3126,8 @@ TLS_CLIENT_HELLO_MIN_BYTES = 100
 STARTTLS_MESSAGE_RE = re.compile(
     r"^(?:Only MySQL protocol version 10 is supported\.|MySQL packet too short\.|"
     r"MySQL server handshake packet is broken\.|MySQL server does not support SSL\.|"
-    r"Cannot confirm server version\..*|STARTTLS failed, LDAP Result Code: \d+)$", re.M)
+    r"Cannot confirm server version\..*|STARTTLS failed, LDAP Result Code: \d+|"
+    + STARTTLS_NOT_OFFERED + r")$", re.M)
 STARTTLS_REFUSAL_HINTS = {
     "postgres": ("PostgreSQL answers the SSLRequest with \"N\" when ssl is off: check that "
                  "the server has ssl = on and a certificate and key"),
@@ -3133,6 +3139,12 @@ STARTTLS_REFUSAL_HINTS = {
              "when it has no certificate and key: check TLSCertificateFile and "
              "TLSCertificateKeyFile (olcTLSCertificateFile and olcTLSCertificateKeyFile "
              "in cn=config)"),
+    "smtp": ("the server's EHLO response did not offer STARTTLS, which servers leave out "
+             "when TLS is off or has no certificate: for Dovecot's submission service, "
+             "check ssl = yes, ssl_server_cert_file and ssl_server_key_file"),
+    "imap": ("the server's capabilities did not include STARTTLS, which servers leave out "
+             "when TLS is off or has no certificate: for Dovecot, check ssl = yes, "
+             "ssl_server_cert_file and ssl_server_key_file"),
 }
 
 
@@ -3142,8 +3154,12 @@ def starttls_refusal(protocol: str | None, probes: list["Probe"]) -> str | None:
     if not protocol or not probes:
         return None
     for p in probes:
+        if p.handshake_ok:
+            return None
+        if re.search("^" + STARTTLS_NOT_OFFERED + "$", p.raw_tail, re.M):
+            continue
         m = HANDSHAKE_WRITTEN_RE.search(p.raw_tail)
-        if p.handshake_ok or not m or int(m.group(1)) >= TLS_CLIENT_HELLO_MIN_BYTES:
+        if not m or int(m.group(1)) >= TLS_CLIENT_HELLO_MIN_BYTES:
             return None
     said = sorted({m.group(0) for p in probes for m in STARTTLS_MESSAGE_RE.finditer(p.raw_tail)})
     reason = f" (s_client: {' '.join(said)})" if said else ""

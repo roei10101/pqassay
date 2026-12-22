@@ -1,0 +1,9 @@
+# pqassay configuration (format version 0).
+# IMAP negotiates TLS with the STARTTLS command, so the checks upgrade each
+# connection first. Port 1143, since 143 needs privileges the container
+# does not have.
+version: 0
+server:
+  dockerfile: Dockerfile
+  port: 1143
+  starttls: imap
