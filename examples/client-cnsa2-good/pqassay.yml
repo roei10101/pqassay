@@ -1,0 +1,12 @@
+# pqassay configuration (format version 0).
+# Paths are relative to the directory of this file.
+# The client image must connect once to $PQASSAY_HOST:$PQASSAY_PORT, trust
+# the CA in $PQASSAY_CA_FILE, and exit 0 only if the TLS handshake succeeded.
+# profile: cnsa2 requires ML-KEM-1024, ML-DSA-87 and TLS_AES_256_GCM_SHA384:
+# the checks client.policy-group, client.policy-signature and
+# client.cipher-suite.
+version: 0
+profile: cnsa2
+client:
+  dockerfile: Dockerfile
+  context: .

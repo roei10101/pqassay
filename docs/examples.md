@@ -49,12 +49,18 @@ nginx (Ubuntu 26.04 package, system OpenSSL 3.5), configured with
 | `nginx-cnsa2-good` | `"MLKEM1024:X25519MLKEM768 / X25519:P-256"`, `TLS_AES_256_GCM_SHA384` first with `ssl_prefer_server_ciphers on`, an ML-DSA-87 certificate next to the P-256 one, `profile: cnsa2` | all pass, including the policy group check for `MLKEM1024`, the cipher suite check and the policy signature check for `mldsa87` |
 | `nginx-cnsa2-broken-cipher-order` | same, but nginx follows the client's order of cipher suites | only the cipher suite check fails: a client that prefers `TLS_AES_128_GCM_SHA256` gets it |
 | `nginx-cnsa2-broken-mldsa65` | same as the good one, but the ML-DSA certificate is ML-DSA-65 | only the policy signature check fails: a client that offers ML-DSA-87 gets a P-256 signature |
+| `nginx-cnsa2-exclusive-good` | TLS 1.3 only, `ssl_ecdh_curve MLKEM1024;`, only `TLS_AES_256_GCM_SHA384`, only an ML-DSA-87 certificate, `profile: cnsa2-exclusive` | all pass: the CNSA 2.0 client connects and every other client is refused |
+| `nginx-cnsa2-exclusive-broken-tls12` | same, but it keeps CNSA 1.0 for old clients: TLS 1.2, ECDH P-384 and a P-384 certificate | the key exchange, signature and TLS 1.2 refusal checks fail |
+| `nginx-cnsa2-exclusive-broken-psk-ke` | as `nginx-cnsa2-exclusive-good`, plus `ssl_conf_command Options AllowNoDHEKEX,PreferNoDHEKEX` | only the resumption check fails: a client that allows `psk_ke` resumes without a key exchange |
+| `nginx-cnsa2-good/pqassay.exclusive.yml` | the CNSA 2.0 transition server checked with `profile: cnsa2-exclusive` | the key exchange, cipher suite and signature refusal checks fail; TLS 1.2 is refused |
 | `nginx-good-migration/pqassay.cnsa2.yml` | `"X25519MLKEM768 / X25519:P-256"`, `profile: cnsa2` | the policy group check fails (no ML-KEM-1024), and so do the cipher suite and policy signature checks |
 | `nginx-cert-chain-good` | `"X25519MLKEM768 / X25519:P-256"`, P-256 leaf from a P-384 issuing CA | all pass, including the certificate chain check |
 | `nginx-cert-chain-weak-p256-ca` | same, but the issuing CA has a P-256 key | passes with a certificate chain warning (Chrome distrusts P-256 CA keys from 2027-03-15); `pqassay.strict.yml` fails |
 | `nginx-cert-chain-broken-expired` | same as the good one, but the issuing CA certificate expired on 2025-01-01 | the certificate chain check fails |
 | `nginx-broken-conf-command` | no `ssl_ecdh_curve`, but `ssl_conf_command Groups X25519:prime256v1` | interop and downgrade fail |
 | `openssl-cnf-broken-groups` | no `ssl_ecdh_curve`; an `openssl.cnf` (via `OPENSSL_CONF`) whose `system_default` section sets `Groups = X25519:prime256v1:secp384r1` | interop and downgrade fail |
+| `openssl-server-broken-rhel9-crypto-policy` | OpenSSL 3.5 `s_server` with default groups on AlmaLinux 9: the system crypto policy `DEFAULT` leaves ML-KEM out of OpenSSL's groups; the report names the policy as the root cause | interop and downgrade fail |
+| `openssl-server-good-rhel9-pq-subpolicy` | the same server after `update-crypto-policies --set DEFAULT:PQ` | pass |
 
 Other TLS-terminating proxies and web servers, each with its defaults and
 the setting that most often undoes the migration:
@@ -107,7 +113,8 @@ reached over STARTTLS (`starttls: postgres`):
 | Example | `ssl_groups` | Expected |
 | --- | --- | --- |
 | `postgres-good` | `'X25519MLKEM768 / X25519:P-256'` | all pass |
-| `postgres-broken-groups` | `'X25519:prime256v1'` (from before the migration) | interop and downgrade fail; verified fix `'X25519MLKEM768 / X25519:prime256v1'` |
+| `postgres-broken-groups` | `'X25519:prime256v1'` (PostgreSQL 18's default, written out) | interop and downgrade fail; verified fix `'X25519MLKEM768 / X25519:prime256v1'` |
+| `postgres-broken-default-groups` | no `ssl_groups`: PostgreSQL 18's default (`X25519:prime256v1`) replaces OpenSSL's | interop and downgrade fail; verified fix adds `ssl_groups = 'X25519MLKEM768 / X25519:prime256v1'` |
 | `postgres-broken-17` | PostgreSQL 17 on the same OpenSSL 3.5: no `ssl_groups`, and `ssl_ecdh_curve` takes one curve (default `prime256v1`) | interop and downgrade fail |
 
 MySQL and MariaDB from their official images, reached over STARTTLS
@@ -119,14 +126,15 @@ MySQL and MariaDB from their official images, reached over STARTTLS
 | `mysql-broken-97` | MySQL 9.7 LTS on the same OpenSSL 3.5: accepts only P-256, P-384 and P-521 | interop and downgrade fail |
 | `mariadb-broken-official` | MariaDB 11.8 LTS (official image, Ubuntu 24.04, OpenSSL 3.0) | interop and downgrade fail |
 
-Redis with TLS (official `redis` images; Redis has no key exchange group
-setting, so the system OpenSSL decides):
+Redis and Valkey with TLS (official `redis` and `valkey/valkey` images;
+neither has a key exchange group setting, so the system OpenSSL decides):
 
 | Example | Server | Expected |
 | --- | --- | --- |
 | `redis-good` | Redis 8 (Debian trixie, OpenSSL 3.5), `tls-protocols "TLSv1.2 TLSv1.3"` | all pass |
 | `redis-broken-7.4` | Redis 7.4 (Debian bookworm, OpenSSL 3.0) | interop and downgrade fail |
 | `redis-broken-tls12` | Redis 8 with `tls-protocols "TLSv1.2"` | interop and downgrade fail, classical clients connect with TLS 1.2 (warnings) |
+| `valkey-broken-bookworm` | Valkey 8, the official image's bookworm variant (OpenSSL 3.0); the default `valkey:8` tag is trixie (OpenSSL 3.5) | interop and downgrade fail |
 
 MongoDB with `net.tls.mode: requireTLS` (official `mongo` image; mongod uses
 the system OpenSSL):
@@ -171,16 +179,21 @@ Client role:
 | `client-mldsa-broken-sigalgs` | `X25519MLKEM768:X25519:P-256`, signature schemes limited to ECDSA and RSA-PSS (`SSL_CTX_set1_sigalgs_list`), `require-signature: mldsa65` | only the signature policy check fails |
 | `client-mtls-good` | `X25519MLKEM768:X25519:P-256`, loads `$PQASSAY_CLIENT_CERT_FILE` (`client-certificate: required`) | all pass, including both client certificate checks |
 | `client-good-migration/pqassay.mtls.yml` | the same client as `client-good-migration`, which ignores the client certificate | fails: no client certificate, so every OpenSSL handshake fails |
+| `client-cnsa2-exclusive-good` | C client on OpenSSL 3.5: TLS 1.3 only, `MLKEM1024`, `TLS_AES_256_GCM_SHA384` and `mldsa87` only, `profile: cnsa2-exclusive` | all pass: it connects to a CNSA 2.0-only server and offers nothing else |
+| `client-cnsa2-exclusive-broken-sigalgs` | same, but OpenSSL's default signature algorithms | only the signature check fails: it also offers ML-DSA-65, ML-DSA-44 and classical signatures |
 | `client-mtls-weak-no-mldsa` | as `client-mtls-good`, signature schemes limited to ECDSA and RSA-PSS | passes with a warning: cannot authenticate with an ML-DSA certificate (fails with `pqassay.strict.yml`) |
 | `quic-go-client-good` | HTTP/3 client on quic-go 0.66 (Go 1.27.5), default `tls.Config` (`quic: true`) | all pass |
 | `quic-go-client-broken-curve-preferences` | the same client with `CurvePreferences: X25519, P-256` | QUIC interop and QUIC downgrade fail |
 | `python-grpc-client-good` | gRPC client on grpcio 1.86.1, default `grpc.ssl_channel_credentials` (`grpc: true`) | all pass |
 | `python-grpc-client-broken-1.82` | the same client on grpcio 1.82.0 | gRPC interop and gRPC downgrade fail: it offers only P-256 |
 | `client-policy-cnsa-good` | `SecP384r1MLKEM1024:X25519MLKEM768:X25519:P-256`, `require-group: SecP384r1MLKEM1024` | all pass; the Go server agrees on `SecP384r1MLKEM1024` (the policy group, so no warning) |
+| `client-cnsa2-good` | `MLKEM1024:X25519MLKEM768:X25519:P-256`, default cipher suites, `profile: cnsa2` | all pass, including the policy group, policy signature (ML-DSA-87) and cipher suite checks |
+| `client-cnsa2-broken-cipher` | the same client with TLS 1.3 cipher suites limited to AES-128 and ChaCha20 (`SSL_CTX_set_ciphersuites`) | only the cipher suite check fails: it cannot connect to a server that accepts only `TLS_AES_256_GCM_SHA384` |
 | `client-policy-broken-not-preferred` | `X25519MLKEM768:SecP384r1MLKEM1024:X25519:P-256`, `require-group: SecP384r1MLKEM1024` | only the policy check fails: the client takes `X25519MLKEM768` when the server lets it choose |
 | `client-hostile-output` | `X25519MLKEM768`, prints text that tries to break out of the report and issue workflow commands | fallback fails; the text shows up only inside a code block |
 | `client-broken-classical-keyshare` | `X25519MLKEM768:*X25519:P-256` (hybrid listed first, but the only key share is X25519) | hybrid preference fails and the Java 27 server falls back to `X25519`; interop and the Go, rustls, BoringSSL and OpenSSL 4.1 servers reach `X25519MLKEM768` only after a HelloRetryRequest, which the results name |
 | `client-broken-classical-retry` | `X25519MLKEM768:X25519:P-256`, but retries a failed handshake with `X25519:P-256` | every other check passes; no-classical-retry warns, and fails with `strict: true` (`pqassay.strict.yml`) |
+| `client-broken-middlebox-retry` | `X25519MLKEM768:X25519:P-256`, but retries with `X25519:P-256` when the connection is reset or closed mid-handshake ("a middlebox chokes on the large ClientHello") | every other check passes, including the invalid-share personas; no-classical-retry warns after the middlebox reset and close, and fails with `strict: true` (`pqassay.strict.yml`) |
 | `client-broken-no-share-validation` | a hand-written Go client that offers only `X25519MLKEM768` and never checks the server's key share | invalid-share check warns; it never completes a handshake, so interop, fallback and the peer matrix fail too |
 
 SSH server role (OpenSSH servers unless noted):
@@ -297,6 +310,26 @@ so the Erlang/OTP version decides, not the image's OpenSSL):
 | --- | --- | --- |
 | `rabbitmq-good` | RabbitMQ 4.4 (official image, Erlang/OTP 29) | passes; key share preference warns like every Erlang server: a client that sends an X25519 share first gets X25519 |
 | `rabbitmq-broken-4.1` | RabbitMQ 4.1 (official image, Erlang/OTP 27, although its OpenSSL is 3.5) | interop and downgrade fail |
+
+AWS and Google Cloud load balancer TLS policies in infrastructure code
+(`load-balancers:`; nothing is built or run):
+
+| Example | Infrastructure code | Expected |
+| --- | --- | --- |
+| `lb-aws-good` | Terraform ALB listener with `ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09`, a CloudFormation (YAML) NLB listener with the FIPS PQ policy, and an Ingress with the PQ `ssl-policy` | pass |
+| `lb-aws-broken-default` | Terraform HTTPS listener with no `ssl_policy`, so `ELBSecurityPolicy-2016-08` | fails |
+| `lb-aws-broken-cloudformation` | CloudFormation (JSON) listener with `ELBSecurityPolicy-TLS13-1-2-2021-06`, TLS 1.3 but no post-quantum group | fails |
+| `lb-aws-broken-ingress` | Ingress with a certificate and no `ssl-policy`, and an NLB Service with `ELBSecurityPolicy-TLS13-1-2-2021-06` (no post-quantum group) | fails |
+| `lb-aws-broken-alb-module` | `terraform-aws-modules/alb` HTTPS listener with no `ssl_policy` (the module's default `ELBSecurityPolicy-TLS13-1-3-2021-06`), next to an NLB listener resource with a PQ policy | fails |
+| `lb-aws-broken-ingress-class-params` | Ingress with the PQ `ssl-policy` annotation, overridden by its IngressClassParams `spec.sslPolicy: ELBSecurityPolicy-TLS13-1-2-2021-06` | fails |
+| `lb-aws-warn-variable` | Terraform `ssl_policy = var.ssl_policy`: the value is not known from the code | warns |
+| `lb-gcp-good` | Google Cloud SSL policy with `post_quantum_key_exchange = "ENABLED"` on an HTTPS target proxy | pass |
+| `lb-gcp-broken-deferred` | regional Google Cloud SSL policy with `post_quantum_key_exchange = "DEFERRED"`: no hybrid until October 2027 | fails |
+| `lb-azure-good` | Azure Front Door custom domain (Bicep) with the `Standard` TLS key exchange policy (`X25519MLKEM768`, `SecP256r1MLKEM768`) | pass |
+| `lb-azure-broken-custom-groups` | Azure Front Door custom domain (ARM template) with a `Custom` policy listing only `X25519` and `prime256v1` | fails |
+| `lb-kubernetes-good` | Traefik `TLSOption` and Envoy Gateway `ClientTrafficPolicy` that list `X25519MLKEM768` first | pass |
+| `lb-kubernetes-broken-ingress-nginx` | ingress-nginx ConfigMap with `ssl-ecdh-curve: "X25519:prime256v1:secp384r1"` | fails |
+| `lb-kubernetes-broken-envoy-gateway` | Envoy Gateway `ClientTrafficPolicy` with `tls.ecdhCurves` X25519 and P-256 only | fails |
 
 Known-answer test harnesses (Go standard library, with one deliberate bug
 each):

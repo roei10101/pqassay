@@ -356,10 +356,15 @@ class RoleConfig:
     # TLS server role only: the server requires client certificates (mTLS),
     # pqassay.yml "client-certificate: required".
     client_certificate: bool = False
-    # TLS server role and endpoints only: a TLS 1.3 cipher suite the server
-    # must select whenever the client offers it, set by a profile (cnsa2:
-    # TLS_AES_256_GCM_SHA384); see check_cipher_suite.
+    # TLS roles: a TLS 1.3 cipher suite set by a profile (cnsa2:
+    # TLS_AES_256_GCM_SHA384). A server must select it whenever the client
+    # offers it (check_cipher_suite); a client must connect to a server that
+    # accepts only it (check_client_cipher_suite).
     require_cipher_suite: str | None = None
+    # TLS server role and endpoints only: profile: cnsa2-exclusive, the
+    # server must refuse every client that is not CNSA 2.0
+    # (checks/cnsa_exclusive.py) instead of serving them.
+    exclusive: bool = False
     # TLS server role only: UDP port of the application's QUIC (HTTP/3)
     # listener, pqassay.yml "quic-port"; often the same number as port.
     quic_port: int | None = None
@@ -405,6 +410,7 @@ class EndpointConfig:
     require_signature: str | None = None
     require_signature_source: str = "require-signature"
     require_cipher_suite: str | None = None
+    exclusive: bool = False
     quic_port: int | None = None
     max_handshake_bytes: int | None = None
     max_handshake_ms: float | None = None
@@ -435,6 +441,10 @@ class Config:
     profile: str | None = None
     # The application behind the server role when that is a reverse proxy.
     upstream: UpstreamConfig | None = None
+    # Directory with infrastructure code whose AWS, Google Cloud, Azure Front Door and
+    # Kubernetes ingress/gateway TLS key exchange settings are checked
+    # (pqassay.yml "load-balancers", iac_lb.py).
+    load_balancers: Path | None = None
 
 
 def _parse_scalar(raw: str) -> str:
@@ -626,7 +636,7 @@ def _budget(section: dict, role: str, key: str, kind: type, low: float, high: fl
 
 
 TOP_LEVEL_KEYS = {"version", "server", "client", "ssh-server", "ssh-client", "kat", "strict",
-                  "endpoint", "upstream", "profile"}
+                  "endpoint", "upstream", "profile", "load-balancers"}
 
 # Profiles (pqassay.yml "profile"): one word that sets the requirements of a
 # standard. cnsa2 = NSA CNSA 2.0: ML-KEM-1024 key establishment. The default
@@ -639,7 +649,16 @@ PROFILES = {"cnsa2": {"groups": ("MLKEM1024", "SecP384r1MLKEM1024"),
                       "cipher_suite": "TLS_AES_256_GCM_SHA384",
                       # Section 8, and the CNSA 2.0 algorithm table.
                       "signature": "mldsa87",
-                      "label": "CNSA 2.0 (ML-KEM-1024)"}}
+                      "label": "CNSA 2.0 (ML-KEM-1024)"},
+            # Exclusive use (CNSA 2.0 FAQ: web servers by 2033; TLS profile
+            # section 7.2.1: a server accepts ML-KEM-1024 only). The server
+            # must refuse every other client; see checks/cnsa_exclusive.py.
+            "cnsa2-exclusive": {"groups": ("MLKEM1024",),
+                                "default_group": "MLKEM1024",
+                                "cipher_suite": "TLS_AES_256_GCM_SHA384",
+                                "signature": "mldsa87",
+                                "exclusive": True,
+                                "label": "CNSA 2.0, exclusive (ML-KEM-1024 only)"}}
 
 
 def _apply_profile(profile: str | None, name: str,
@@ -649,6 +668,9 @@ def _apply_profile(profile: str | None, name: str,
     if profile is None or role is None:
         return
     spec = PROFILES[profile]
+    if spec.get("exclusive"):
+        _check_exclusive(profile, name, role)
+        role.exclusive = True
     role.require_cipher_suite = spec.get("cipher_suite")
     if role.require_group is None:
         role.require_group = spec["default_group"]
@@ -665,6 +687,26 @@ def _apply_profile(profile: str | None, name: str,
         raise ConfigError(f"'profile: {profile}' requires {spec['signature']}, but "
                           f"'{name}.require-signature' is {role.require_signature}; set "
                           f"{spec['signature']} or remove require-signature")
+
+
+# What the TLS checks of a role are about, for the report's scope line.
+EXCLUSIVE_SCOPE = ("exclusive CNSA 2.0 (ML-KEM-1024, TLS_AES_256_GCM_SHA384 and ML-DSA-87 "
+                   "only; nothing else may be accepted or offered, no peer matrix)")
+
+
+def _tls_scope(role: RoleConfig | EndpointConfig | None) -> str:
+    return EXCLUSIVE_SCOPE if role is not None and role.exclusive else HYBRID_GROUP
+
+
+def _check_exclusive(profile: str, name: str, role: RoleConfig | EndpointConfig) -> None:
+    """Exclusive mode covers TLS over TCP, without client certificates."""
+    for key, attr in (("client-certificate", "client_certificate"),
+                      ("quic-port", "quic_port"), ("quic", "quic"), ("grpc", "grpc"),
+                      ("max-handshake-bytes", "max_handshake_bytes"),
+                      ("max-handshake-ms", "max_handshake_ms")):
+        if getattr(role, attr, None):
+            raise ConfigError(f"'profile: {profile}' cannot be combined with "
+                              f"'{name}.{key}' yet")
 
 
 def _load_profile(data: dict) -> str | None:
@@ -687,6 +729,7 @@ ROLE_KEYS = {"server": {"dockerfile", "context", "image", "port", "require-group
              "ssh-client": {"dockerfile", "context", "image"},
              "kat": {"dockerfile", "context", "image"},
              "upstream": {"dockerfile", "context", "port", "startup-timeout", "host", "path"},
+             "load-balancers": {"path"},
              "endpoint": {"host", "port", "require-group", "require-signature", "quic-port",
                           "max-handshake-bytes", "max-handshake-ms"}}
 
@@ -818,7 +861,8 @@ def load_config(path: Path, source_root: Path | None = None) -> Config:
         raise ConfigError("'strict' must be true or false")
     profile = _load_profile(data)
     if "endpoint" in data:
-        others = {"server", "client", "ssh-server", "ssh-client", "kat", "upstream"} & set(data)
+        others = {"server", "client", "ssh-server", "ssh-client", "kat", "upstream",
+                  "load-balancers"} & set(data)
         if others:
             raise ConfigError("'endpoint:' checks a live server and cannot be combined with "
                               f"{', '.join(sorted(others))}; use a separate configuration "
@@ -827,9 +871,10 @@ def load_config(path: Path, source_root: Path | None = None) -> Config:
         _apply_profile(profile, "endpoint", endpoint)
         return Config(server=None, client=None, strict=strict_raw == "true",
                       endpoint=endpoint, profile=profile)
-    if not {"server", "client", "ssh-server", "ssh-client", "kat"} & set(data):
+    if not {"server", "client", "ssh-server", "ssh-client", "kat", "load-balancers"} & set(data):
         raise ConfigError("at least one of the 'server:', 'client:', 'ssh-server:', "
-                          "'ssh-client:', 'kat:' or 'endpoint:' sections is required")
+                          "'ssh-client:', 'kat:', 'load-balancers:' or 'endpoint:' sections "
+                          "is required")
     if source_root is None:
         base = path.resolve().parent
         root = Path.cwd().resolve()
@@ -864,9 +909,31 @@ def load_config(path: Path, source_root: Path | None = None) -> Config:
             raise ConfigError("'upstream:' is the application behind a reverse proxy and "
                               "needs a 'server:' section for the proxy")
         upstream = _load_upstream(base, root, data["upstream"])
+        if server.exclusive:
+            raise ConfigError(f"'profile: {profile}' cannot be combined with 'upstream:' yet")
+    load_balancers = (_load_load_balancers(base, root, data["load-balancers"])
+                      if "load-balancers" in data else None)
     return Config(server=server, client=client, strict=strict_raw == "true",
                   source_root=root, ssh_server=ssh_server, ssh_client=ssh_client, kat=kat,
-                  upstream=upstream, profile=profile)
+                  upstream=upstream, profile=profile, load_balancers=load_balancers)
+
+
+def _load_load_balancers(base: Path, root: Path, section: object) -> Path:
+    """load-balancers: path (default: the configuration file's directory),
+    a directory with Terraform, CloudFormation or Kubernetes files."""
+    if not isinstance(section, dict):
+        raise ConfigError("'load-balancers:' must be a section, e.g. 'load-balancers:' "
+                          "followed by an indented 'path: infra'")
+    unknown = set(section) - ROLE_KEYS["load-balancers"]
+    if unknown:
+        raise ConfigError(_unknown_keys_message("in 'load-balancers'", unknown,
+                                                ROLE_KEYS["load-balancers"]))
+    path = (base / str(section.get("path", "."))).resolve()
+    if not _inside(path, root):
+        raise ConfigError(f"'load-balancers' path must be inside {root}")
+    if not path.is_dir():
+        raise ConfigError(f"'load-balancers' path is not a directory: {path}")
+    return path
 
 
 # --------------------------------------------------------------------------
@@ -966,6 +1033,71 @@ def check_docker() -> None:
         detail = (proc.stderr.strip().splitlines() or ["no output"])[-1]
         raise InfraError("cannot reach the Docker daemon; start Docker (or check "
                          f"DOCKER_HOST and your permissions) and run again: {detail}")
+    if os.environ.get("PQASSAY_RUNNER_IMAGE"):
+        check_runner_mounts()
+
+
+RUNNER_COMMAND = ("docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "
+                  "-v /tmp/pqassay:/tmp/pqassay -v \"$PWD:/work\" IMAGE --config pqassay.yml")
+
+
+# Kernel file systems a container gets from its runtime: a path on one of
+# them never comes from the host's disk.
+PSEUDO_FILESYSTEMS = {"proc", "sysfs", "devpts", "devtmpfs", "mqueue", "cgroup", "cgroup2",
+                      "securityfs", "debugfs", "tracefs", "pstore", "bpf", "hugetlbfs",
+                      "binfmt_misc", "configfs", "fusectl", "nsfs"}
+# Directories the runtime fills itself (/dev and /dev/shm are tmpfs).
+RUNTIME_DIRECTORIES = {"/proc", "/sys", "/dev"}
+
+
+def _mount_points(mountinfo: str) -> set[str]:
+    """Mount points listed in /proc/self/mountinfo (field 5; octal escapes
+    such as \\040 for a space are decoded), other than the container's root
+    file system and kernel file systems (type after the " - " separator)."""
+    points = set()
+    for line in mountinfo.splitlines():
+        fields = line.split()
+        if len(fields) <= 4:
+            continue
+        # Fields 0-5 are fixed, optional fields follow, then "-" and the type.
+        fstype = fields[fields.index("-", 6) + 1] if "-" in fields[6:-1] else ""
+        point = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), fields[4])
+        if (point != "/" and fstype not in PSEUDO_FILESYSTEMS
+                and not _is_mounted(point, RUNTIME_DIRECTORIES)):
+            points.add(point)
+    return points
+
+
+def _is_mounted(path: str, points: set[str]) -> bool:
+    """Whether path is a mount point or inside one. GitLab's Docker executor,
+    for example, mounts one /builds volume and runs the job in
+    /builds/<group>/<project>."""
+    return any(path == point or path.startswith(point.rstrip("/") + "/") for point in points)
+
+
+def check_runner_mounts(mountinfo_path: str = "/proc/self/mountinfo") -> None:
+    """In the pqassay container image (Dockerfile at the repository root),
+    the host's Docker daemon runs the test containers and resolves every
+    --volume path on the host. pqassay mounts temporary directories, so
+    TMPDIR must be a directory mounted from the host at the same path, and
+    the checked-out code must be mounted at the working directory. Without
+    this the first mounted container sees an empty directory and fails
+    with an error that points at the wrong place."""
+    # TMPDIR as set, not tempfile.gettempdir(): that falls back to /tmp
+    # when TMPDIR does not exist, which is the mistake being reported.
+    tmp = os.path.realpath(os.environ.get("TMPDIR") or tempfile.gettempdir())
+    try:
+        points = _mount_points(Path(mountinfo_path).read_text(encoding="utf-8"))
+    except OSError:
+        return  # not Linux /proc: nothing to check
+    missing = [what for what, path in (("TMPDIR " + tmp, tmp), ("the working directory "
+                                       + os.getcwd(), os.path.realpath(os.getcwd())))
+               if not _is_mounted(path, points)]
+    if missing:
+        raise InfraError("pqassay runs in its container image, but "
+                         + " and ".join(f"{what} is not mounted from the host"
+                                        for what in missing)
+                         + ". Run it as: " + RUNNER_COMMAND)
 
 
 def _partial_output_tail(exc: subprocess.TimeoutExpired) -> str:
@@ -1114,8 +1246,51 @@ def use_prebuilt_image(tag: str, image: str, allow_pull: bool) -> None:
             raise InfraError(f"the image {image} is not on this Docker daemon and could not "
                              f"be pulled: {(pulled.stderr or pulled.stdout).strip()[-500:]}")
     docker("tag", image, tag, timeout=60)
-    image_id = docker("image", "inspect", "--format", "{{.Id}}", image, timeout=60).stdout
-    log(f"using the prebuilt image {image} ({image_id.strip()[:19]})")
+    proc = docker("image", "inspect", "--format", "{{.Id}} {{json .RepoDigests}}", image,
+                  timeout=60)
+    image_id, _, digests = proc.stdout.strip().partition(" ")
+    log(f"using the prebuilt image {image} ({image_id[:19]})")
+    APP_IMAGE_SOURCES[image] = prebuilt_image_source(image, image_id, digests)
+
+
+# What each prebuilt application image of this run was, by its reference in
+# pqassay.yml: see prebuilt_image_source. Reported under "How this was tested".
+APP_IMAGE_SOURCES: dict[str, str] = {}
+
+
+def _repository(image: str) -> str:
+    """The repository of an image reference, without tag or digest, and
+    without the Docker Hub prefixes Docker leaves out of RepoDigests:
+    "registry:5000/team/app:1.2@sha256:..." -> "registry:5000/team/app",
+    "docker.io/library/nginx:1.29" -> "nginx"."""
+    name = image.split("@", 1)[0]
+    slash = name.rfind("/")
+    colon = name.rfind(":")
+    if colon > slash:
+        name = name[:colon]
+    for prefix in ("docker.io/", "index.docker.io/"):
+        if name.startswith(prefix):
+            name = name[len(prefix):]
+    if name.startswith("library/") and name.count("/") == 1:
+        name = name[len("library/"):]
+    return name
+
+
+def prebuilt_image_source(image: str, image_id: str, repo_digests: str) -> str:
+    """How the report names a prebuilt application image: the digest Docker
+    records for the same repository (repository@sha256:...), which for a
+    pulled image is the reference to pull exactly what was tested, otherwise
+    the reference with the local image ID (the classic image store records
+    no digest for an image built on the runner; the containerd store does)."""
+    try:
+        digests = json.loads(repo_digests) or []
+    except json.JSONDecodeError:
+        digests = []
+    repository = _repository(image)
+    for digest in digests:
+        if isinstance(digest, str) and _repository(digest) == repository:
+            return digest
+    return f"{image} (image ID {image_id})" if image_id else image
 
 
 # A build at least this slow logs its slowest steps, so that a slow CI run
@@ -1940,6 +2115,29 @@ def check_cipher_suite(required: str, p: Probe) -> CheckResult:
         f"`ssl_conf_command Ciphersuites {required}:TLS_CHACHA20_POLY1305_SHA256:"
         "TLS_AES_128_GCM_SHA256;`. OpenSSL API: SSL_OP_CIPHER_SERVER_PREFERENCE with "
         f"SSL_CTX_set_ciphersuites(\"{required}:...\").", asdict(p))
+
+
+def check_client_cipher_suite(required: str, p: Probe) -> CheckResult:
+    """Client role: the application connects to a server that accepts only
+    the required cipher suite (CNSA 2.0 TLS profile, section 7.1)."""
+    title = f"Client: Connects with {required}"
+    common = _client_outcome(p)
+    if common:
+        status, summary, details = common
+    elif not p.handshake_ok:
+        status = "fail"
+        summary = f"Could not connect to a server that accepts only {required}."
+        details = (f"The profile requires {required} (NSA's CNSA 2.0 TLS profile, "
+                   "draft-becker-cnsa2-tls-profile, section 7.1). An OpenSSL 3.5 server that "
+                   f"accepts only that TLS 1.3 cipher suite, with its default groups, could "
+                   f"not complete a handshake with the application. Offer {required} "
+                   f"(OpenSSL: SSL_CTX_set_ciphersuites with {required} in the list; it is in "
+                   "OpenSSL's default list).")
+    else:
+        status = "pass"
+        summary = f"Connected to a server that accepts only {required}."
+        details = ""
+    return CheckResult("client.cipher-suite", title, status, summary, details, asdict(p))
 
 
 def check_policy_group(required: str, only: Probe, preferred: Probe,
@@ -3014,18 +3212,23 @@ def starttls_refusal(protocol: str | None, probes: list["Probe"]) -> str | None:
 
 
 def run_session_probe(network: str, ref_image: str, host: str, port: int,
-                      starttls: str | None = None) -> tuple[Probe, list[dict]]:
+                      starttls: str | None = None,
+                      client_args: tuple[str, ...] = ()) -> tuple[Probe, list[dict]]:
+    """Two connections, the second resuming the first's session and also
+    offering psk_ke. client_args go to both s_client calls (for example the
+    groups, cipher suite and signatures of the exclusive CNSA 2.0 profile)."""
     # In mTLS mode both connections present the classical client certificate.
     volume, cert_args = _mtls_identity_args("classical")
     proc = docker_run_probe("--network", network, "--cap-drop", "ALL",
                             "--security-opt", "no-new-privileges", "--read-only",
                             "--tmpfs", "/tmp", *volume, "--entrypoint", "bash", ref_image,
                             "-c", SESSION_SCRIPT, "session-probe", host, str(port),
-                            *starttls_args(starttls), *cert_args,
+                            *starttls_args(starttls), *cert_args, *client_args,
                             timeout=PROBE_TIMEOUT_S)
     out = proc.stdout + "\n" + proc.stderr
     first, _, second = out.partition(SESSION_MARKER)
-    probe = Probe(peer="reference", peer_args=["-sess_out", "then", "-sess_in", "-allow_no_dhe_kex"])
+    probe = Probe(peer="reference", peer_args=["-sess_out", "then", "-sess_in", "-allow_no_dhe_kex",
+                                               *client_args])
     probe.peer_desc = ("OpenSSL 3.5 `s_client`, two connections: the second resumes the "
                        "first's session and also allows resumption without a key exchange")
     parse_s_client(second, probe)
@@ -3121,6 +3324,16 @@ CLIENT_SHARE_MODE_TEXT = {
 # mean the client went on with the handshake, and those that mean it stopped.
 SHARE_ACCEPTED = ("waiting", "closed_late")
 SHARE_REJECTED = ("alert", "closed")
+# Middlebox personas of the same server: instead of answering a ClientHello
+# that carries the hybrid key share, it resets the TCP connection or closes
+# it, as some firewalls and TLS inspection boxes did when browsers turned on
+# X25519MLKEM768. Only what the application does next matters.
+CLIENT_MIDDLEBOX_MODES = ("middlebox-reset", "middlebox-close")
+CLIENT_MIDDLEBOX_MODE_TEXT = {
+    "middlebox-reset": "a middlebox reset the connection (TCP RST)",
+    "middlebox-close": "a middlebox closed the connection without answering",
+}
+MIDDLEBOX_CUT = ("middlebox_reset", "middlebox_closed")
 
 
 def _client_share_answer(data: dict) -> str:
@@ -3191,26 +3404,36 @@ def check_client_classical_retry(probe: Probe, answers: dict,
     title = "Client: No classical retry after a failed hybrid handshake"
     if answers.get("valid", {}).get("response") in (None, "no_hybrid_share", "no_client_hello"):
         return None
+
+    def downgraded(mode: str) -> bool:
+        return "no_hybrid_share" in answers.get(mode, {}).get("retries", [])
     retried = [m for m in CLIENT_SHARE_MODES[1:]
-               if answers.get(m, {}).get("response") in SHARE_REJECTED
-               and "no_hybrid_share" in answers.get(m, {}).get("retries", [])]
-    if retried:
+               if answers.get(m, {}).get("response") in SHARE_REJECTED and downgraded(m)]
+    cut = [m for m in CLIENT_MIDDLEBOX_MODES
+           if answers.get(m, {}).get("response") in MIDDLEBOX_CUT and downgraded(m)]
+    if retried or cut:
         status = "fail" if strict else "warn"
-        summary = (f"After rejecting an invalid {HYBRID_GROUP} share, the application "
-                   f"connected again without offering {HYBRID_GROUP} ({', '.join(retried)}).")
+        triggers = ([f"rejecting an invalid {HYBRID_GROUP} share ({', '.join(retried)})"]
+                    if retried else [])
+        triggers += [CLIENT_MIDDLEBOX_MODE_TEXT[m] for m in cut]
+        summary = (f"The application connected again without offering {HYBRID_GROUP} after "
+                   + "; and after ".join(triggers) + ".")
         details = ("A client that falls back to classical groups when a hybrid handshake "
                    "fails can be downgraded by anyone on the network path: breaking the "
-                   "first handshake (here with an invalid key share, but a reset connection "
-                   "works too) is enough to get a classical key exchange, which a future "
-                   "quantum computer can break. Report the failure instead of retrying, or "
+                   "first handshake, with an invalid key share or simply by injecting a TCP "
+                   "reset, is enough to get a classical key exchange, which a future "
+                   "quantum computer can break. Retrying without the hybrid group \"in case "
+                   "a middlebox chokes on the large ClientHello\" has exactly this effect. "
+                   "Report the failure instead of retrying, or "
                    f"retry with {HYBRID_GROUP} still offered. "
                    + ("This repository sets 'strict: true', so it is a failure." if strict else
                       "It is a warning; set 'strict: true' in pqassay.yml to fail on it."))
-        probe.errors.append("retried without the hybrid group after: " + ", ".join(retried))
+        probe.errors.append("retried without the hybrid group after: "
+                            + ", ".join(retried + cut))
     else:
         status = "pass"
         summary = ("The application did not retry without the hybrid group after a failed "
-                   "hybrid handshake.")
+                   "hybrid handshake, nor after a middlebox reset or closed the connection.")
         details = ""
     probe.handshake_ok = False
     return CheckResult("client.no-classical-retry", title, status, summary, details,
@@ -3892,6 +4115,9 @@ def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
     (s_client -starttls). The Go, rustls, Java and BoringSSL peers and the
     hand-built ClientHellos speak TLS from the first byte, so they are left
     out and the report's scope says so."""
+    if role.exclusive:
+        import cnsa_exclusive  # imported here: it imports this module
+        return cnsa_exclusive.probe(network, host, port, role, ref_image)
     profiles = server_peer_profiles(role) if profiles is None else profiles
     starttls = role.starttls
     tls = starttls_args(starttls)
@@ -4376,7 +4602,8 @@ def run_client_role(ref_image: str, legacy_image: str, app_image: str,
                     require_group_source: str = "require-group",
                     require_signature: str | None = None,
                     client_certificate: bool = False,
-                    require_signature_source: str = "require-signature"
+                    require_signature_source: str = "require-signature",
+                    require_cipher_suite: str | None = None
                     ) -> list[CheckResult]:
     with tempfile.TemporaryDirectory(prefix="pqassay-") as tmp:
         server_dir, ca_dir = Path(tmp) / "server", Path(tmp) / "ca"
@@ -4436,10 +4663,12 @@ def run_client_role(ref_image: str, legacy_image: str, app_image: str,
                 CLIENT_PEER_PROFILES))
         log(f"client role: peer matrix finished in {time.monotonic() - started:.1f}s")
         started = time.monotonic()
-        with ThreadPoolExecutor(max_workers=len(CLIENT_SHARE_MODES)) as pool:
+        share_modes = CLIENT_SHARE_MODES + CLIENT_MIDDLEBOX_MODES
+        with ThreadPoolExecutor(max_workers=len(share_modes)) as pool:
             share_runs = list(pool.map(lambda m: run_client_share_probe(m, app_image, ca_dir),
-                                       CLIENT_SHARE_MODES))
-        log(f"client role: hybrid share probes finished in {time.monotonic() - started:.1f}s")
+                                       share_modes))
+        log("client role: hybrid share and middlebox probes finished in "
+            f"{time.monotonic() - started:.1f}s")
         signature_probe = None
         if require_signature:
             # Its own CA, of the required ML-DSA parameter set: the
@@ -4452,10 +4681,22 @@ def run_client_role(ref_image: str, legacy_image: str, app_image: str,
                                                ml_server, ml_ca)
             signature_probe.peer_desc = (f"OpenSSL 3.5 `s_server` with a {require_signature} "
                                          f"certificate issued by a {require_signature} CA")
+        cipher_probe = None
+        if require_cipher_suite:
+            # A server that accepts only the required cipher suite, with
+            # OpenSSL's default groups, so that only the cipher suite decides.
+            cipher_probe = run_client_probe(ref_image, "reference",
+                                            ["-ciphersuites", require_cipher_suite, *verify],
+                                            app_image, server_dir, ca_dir)
+            cipher_probe.peer_desc = ("OpenSSL 3.5 `s_server` that accepts only the TLS 1.3 "
+                                      f"cipher suite {require_cipher_suite}")
     share_probe = Probe(peer="go-hybrid-share", role="client",
-                        peer_args=["-hybrid-share", "|".join(CLIENT_SHARE_MODES)])
+                        peer_args=["-hybrid-share",
+                                   "|".join(CLIENT_SHARE_MODES + CLIENT_MIDDLEBOX_MODES)])
     share_probe.peer_desc = ("hand-built TLS 1.3 ServerHello selecting "
-                             f"{HYBRID_GROUP} (Go, reference/go-tls/servershare.go)")
+                             f"{HYBRID_GROUP}, and a middlebox persona that resets or closes "
+                             "the connection on a hybrid ClientHello (Go, "
+                             "reference/go-tls/servershare.go)")
     share_probe.raw_tail = "\n".join(out for *_, out in share_runs)[-4000:]
     share_answers = {mode: data for mode, data, _, _ in share_runs}
     share_probe.peer_version = share_answers.get("valid", {}).get("peer", "")
@@ -4474,6 +4715,8 @@ def run_client_role(ref_image: str, legacy_image: str, app_image: str,
     if signature_probe is not None:
         checks.append(check_client_policy_signature(require_signature, signature_probe,
                                                     source=require_signature_source))
+    if cipher_probe is not None:
+        checks.append(check_client_cipher_suite(require_cipher_suite, cipher_probe))
     checks += [check_peer(prof, probe, require_group)
                for prof, probe in zip(CLIENT_PEER_PROFILES, peer_probes)]
     if mldsa_auth is not None and downgrade.client_auth == "no certificate":
@@ -4667,6 +4910,63 @@ def explain_old_openssl(cfg: Config, app_images: dict[str, str],
                 checks[i] = replace(check, details=f"{check.details}\n\n{hint}".strip())
 
 
+def check_load_balancers(root: Path, source_root: Path, strict: bool) -> CheckResult:
+    """load-balancer.tls-policy: the AWS ALB/NLB listeners, Google Cloud SSL
+    policies, Azure Front Door custom domains and Kubernetes ingress or
+    gateway key exchange lists configured under root (iac_lb.py) must allow
+    post-quantum key exchange. Read from the files only: nothing is deployed or
+    contacted."""
+    import iac_lb  # imported here, like the other optional check modules
+    listeners = iac_lb.scan(root)
+    try:
+        where = root.relative_to(source_root).as_posix() or "."
+    except ValueError:
+        where = str(root)
+    title = "Load balancers: TLS policy (from infrastructure code)"
+    probe = {"peer": "none (read from infrastructure code)", "role": "load-balancer",
+             "handshake_ok": False,
+             "listeners": [{"path": (Path(where) / l.path).as_posix(), "line": l.line,
+                            "kind": l.kind, "provider": l.provider, "policy": l.policy,
+                            "explicit": l.explicit, "status": l.status,
+                            **({"groups": list(l.groups)} if l.groups is not None else {})}
+                           for l in listeners]}
+    if not listeners:
+        return CheckResult("load-balancer.tls-policy", title, "fail" if strict else "warn",
+                           f"No load balancer TLS setting found under {where}.",
+                           "pqassay.yml has a 'load-balancers:' section, but no Terraform "
+                           "aws_lb_listener or google_compute_ssl_policy, CloudFormation "
+                           "AWS::ElasticLoadBalancingV2::Listener, AWS Load Balancer "
+                           "Controller annotation with TLS, Azure Front Door custom "
+                           "domain (ARM, Bicep, Terraform), or Kubernetes ingress or gateway "
+                           f"key exchange list was found under {where}. Check "
+                           "the 'path' setting.", probe)
+    lines = [f"- {(Path(where) / l.path).as_posix()}:{l.line} {l.kind}: {l.describe()}"
+             for l in listeners]
+    classical = [l for l in listeners if l.status == "classical"]
+    unknown = [l for l in listeners if l.status == "unknown"]
+    advice = "\n".join(iac_lb.ADVICE[p] for p in sorted({l.provider for l in classical + unknown}))
+    if classical:
+        status = "fail"
+        summary = (f"{len(classical)} of {len(listeners)} load balancer TLS setting(s) "
+                   "have no post-quantum key exchange.")
+        details = ("Clients connect to the load balancer, so its policy decides the key "
+                   "exchange whatever the application behind it supports.\n"
+                   + "\n".join(lines) + "\n" + advice)
+    elif unknown:
+        status = "fail" if strict else "warn"
+        summary = (f"{len(unknown)} of {len(listeners)} load balancer TLS setting(s) "
+                   "come from a variable or expression that pqassay cannot read.")
+        details = ("\n".join(lines) + "\nMake sure the value allows post-quantum key "
+                   "exchange.\n" + advice)
+    else:
+        status = "pass"
+        summary = (f"All {len(listeners)} load balancer TLS setting(s) allow post-quantum "
+                   "key exchange.")
+        details = "\n".join(lines) + ("\nRead from the infrastructure code: a deployed load "
+                                      "balancer can differ; check it with --endpoint.")
+    return CheckResult("load-balancer.tls-policy", title, status, summary, details, probe)
+
+
 def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                app_images: dict[str, str], build: bool, allow_pull: bool = True,
                ssh_images: dict[str, str] | None = None, ensure_peers: bool = True,
@@ -4730,18 +5030,24 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
         checks += run_go_server_client_role("quic" if cfg.client.quic else "grpc",
                                             app_images["client"], ref_image)
         roles.append("client")
+    elif cfg.client is not None and cfg.client.exclusive:
+        import cnsa_exclusive  # imported here: it imports this module
+        checks += cnsa_exclusive.run_client(ref_image, app_images["client"])
+        roles.append("client")
     elif cfg.client is not None:
         checks += run_client_role(ref_image, legacy_image, app_images["client"],
                                   cfg.client.require_group, cfg.strict,
                                   cfg.client.require_group_source,
                                   cfg.client.require_signature,
                                   cfg.client.client_certificate,
-                                  cfg.client.require_signature_source)
+                                  cfg.client.require_signature_source,
+                                  cfg.client.require_cipher_suite)
         roles.append("client")
     scope = []
     if cfg.endpoint is not None:
         checks += run_endpoint(cfg.endpoint, ref_image, legacy_image, cfg.strict)
-        scope.append(f"TLS 1.3, X25519MLKEM768, live endpoint {cfg.endpoint.address}")
+        scope.append(f"TLS 1.3, {_tls_scope(cfg.endpoint)}, live endpoint "
+                     f"{cfg.endpoint.address}")
     environment: dict = {}
     if tls:
         environment["reference"] = openssl_version(ref_image)
@@ -4754,7 +5060,8 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
     if peers:
         environment["peers"] = peers
     if roles:
-        scope.append(f"TLS 1.3, X25519MLKEM768, application as {' and '.join(roles)}")
+        scope.append(f"TLS 1.3, {_tls_scope(cfg.server or cfg.client)}, application as "
+                     f"{' and '.join(roles)}")
         if cfg.server is not None and cfg.server.starttls:
             scope.append(f"server reached over STARTTLS ({cfg.server.starttls}): OpenSSL "
                          "clients only, no peer matrix or invalid key share probes")
@@ -4780,6 +5087,10 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
             environment["ssh_peers"] = ssh_peers
         scope.append(f"SSH key exchange, {ssh_kex.MLKEM_KEX}, application as "
                      + " and ".join(ssh_roles))
+    if cfg.load_balancers is not None:
+        checks.append(check_load_balancers(cfg.load_balancers, cfg.source_root, cfg.strict))
+        scope.append("AWS, Google Cloud, Azure Front Door and Kubernetes ingress load "
+                     "balancer TLS policies in infrastructure code (not deployed)")
     if cfg.kat is not None:
         import kat  # imported here: it imports this module
         kat_checks = kat.run_kat(app_images["kat"])
@@ -4788,6 +5099,13 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
         scope.append("known-answer tests of ML-KEM-768 and X25519")
     if used_images:
         environment["reference_images"] = used_images
+    app_sources = {name: APP_IMAGE_SOURCES[role.image]
+                   for name, role in (("server", cfg.server), ("client", cfg.client),
+                                      ("ssh-server", cfg.ssh_server),
+                                      ("ssh-client", cfg.ssh_client), ("kat", cfg.kat))
+                   if role is not None and role.image in APP_IMAGE_SOURCES}
+    if app_sources:
+        environment["app_images"] = app_sources
     environment["pqassay"] = tool_version()
     explain_old_openssl(cfg, app_images, checks, environment)
 
@@ -5200,6 +5518,9 @@ def render_markdown(result: dict) -> str:
         if p["role"] == "kat":
             out += _render_kat_problem(c)
             continue
+        if p["role"] == "load-balancer":
+            out += [f"### {ICONS[c['status']]}: {c['title']}", "", c["details"], ""]
+            continue
         app_is_client = p["role"] in ("client", "ssh-client")
         peer_kind = "Server" if app_is_client else "Client"
         ssh = p["role"].startswith("ssh-")
@@ -5258,6 +5579,9 @@ def render_markdown(result: dict) -> str:
             out.append(f"- SSH peer matrix: {', '.join(sorted(set(value.values())))}")
         elif key == "reference_images":
             out.append("- Reference images: " + ", ".join(
+                f"{name} `{source}`" for name, source in sorted(value.items())))
+        elif key == "app_images":
+            out.append("- Prebuilt application image: " + ", ".join(
                 f"{name} `{source}`" for name, source in sorted(value.items())))
         else:
             out.append(f"- {labels.get(key, key)}: {value}")
@@ -5424,7 +5748,14 @@ def suggest_fixes(args: argparse.Namespace, cfg: Config, result: dict, run_tag: 
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["init"]:
+        import init_config  # imported here: it imports this module
+        return init_config.main(argv[1:])
+    ap = argparse.ArgumentParser(
+        description=__doc__.splitlines()[0],
+        epilog="'pqassay.py init' writes a first pqassay.yml from the repository's "
+               "Dockerfiles (see 'pqassay.py init --help').")
     ap.add_argument("--config", default="pqassay.yml", type=Path,
                     help="path to pqassay.yml (default: ./pqassay.yml)")
     ap.add_argument("--endpoint", default=None, metavar="HOST[:PORT]",
@@ -5443,6 +5774,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--sarif-out", type=Path,
                     help="write a SARIF 2.1.0 log of failed and warned checks here, "
                          "for GitHub code scanning")
+    ap.add_argument("--junit-out", type=Path,
+                    help="write a JUnit XML test report here (one test case per check), "
+                         "for GitLab, Jenkins and other CI systems")
     ap.add_argument("--evidence-out", type=Path,
                     help="write an evidence pack for auditors into this directory "
                          "(evidence.md, result, report, CBOM, run metadata, SHA256SUMS)")
@@ -5567,7 +5901,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.no_build and cfg.upstream and not args.upstream_app_image:
             raise ConfigError("--no-build with an upstream: section requires "
                               "--upstream-app-image")
-        check_docker()
+        if any((cfg.server, cfg.client, cfg.ssh_server, cfg.ssh_client, cfg.kat, cfg.endpoint)):
+            check_docker()  # a load-balancers: section alone reads files only
         result = run_checks(cfg, args.ref_image, args.legacy_image,
                             {"server": server_image, "client": client_image,
                              "ssh-server": ssh_image, "ssh-client": ssh_client_image,
@@ -5640,6 +5975,9 @@ def write_outputs(args: argparse.Namespace, result: dict) -> None:
         import sarif
         args.sarif_out.write_text(json.dumps(sarif.build_sarif(
             result, args.config.as_posix(), TOOL_VERSION), indent=2) + "\n", encoding="utf-8")
+    if args.junit_out:
+        import junit
+        args.junit_out.write_text(junit.build_junit(result), encoding="utf-8")
     if args.evidence_out:
         import evidence
         env = dict(os.environ)

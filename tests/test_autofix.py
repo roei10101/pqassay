@@ -244,6 +244,36 @@ class TemplateTest(unittest.TestCase):
         self.assertEqual(self.changes("main.go", 'package main\nvar s = "tlsmlkem=0"\n'
                                                  "// tlsmlkem=0\n"), [])
 
+    def test_dockerfile_crypto_policy_pq(self):
+        for line in ("FROM almalinux:9", "FROM rockylinux:9.6-minimal",
+                     "FROM docker.io/rockylinux/rockylinux:9 AS final",
+                     "FROM --platform=linux/amd64 ${REGISTRY}/almalinux:9@sha256:abc",
+                     "from almalinux:9.9"):
+            with self.subTest(line=line):
+                [c] = self.changes("Dockerfile", f"{line}\nCOPY app /app\n")
+                self.assertEqual((c.template, c.start_line, c.new),
+                                 ("dockerfile-crypto-policy-pq", 1,
+                                  [line, "RUN update-crypto-policies --set DEFAULT:PQ"]))
+        # Only the final stage: an earlier build stage is not the image that runs.
+        [c] = self.changes("Dockerfile", "FROM almalinux:9 AS build\nRUN make\n"
+                                         "FROM almalinux:9\nCOPY --from=build /a /a\n")
+        self.assertEqual(c.start_line, 3)
+        self.assertEqual(self.changes("Dockerfile", "FROM almalinux:9 AS build\n"
+                                                    "FROM debian:13\n"), [])
+        # Other images (no command, or the hybrids already in DEFAULT), a
+        # crypto policy already set, or not a Dockerfile: left alone.
+        for name, text in (("Dockerfile", "FROM almalinux:10\n"),
+                           ("Dockerfile", "FROM amazonlinux:2023\n"),
+                           ("Dockerfile", "FROM oraclelinux:9\n"),
+                           ("Dockerfile", "FROM fedora:43\n"),
+                           ("Dockerfile", "FROM almalinux:8\n"),
+                           ("Dockerfile", "FROM almalinux:90\n"),
+                           ("Dockerfile", "FROM almalinux:9\n"
+                                          "RUN update-crypto-policies --set FUTURE\n"),
+                           ("notes.yml", "FROM almalinux:9\n")):
+            with self.subTest(name=name, text=text):
+                self.assertEqual(self.changes(name, text), [])
+
     def test_dockerfile_godebug(self):
         for old, new in (("ENV GODEBUG=tlsmlkem=0", "ENV GODEBUG=tlsmlkem=1"),
                          ("ENV GODEBUG=x509sha1=1,tlsmlkem=0,http2client=0",
@@ -378,6 +408,26 @@ class TemplateTest(unittest.TestCase):
                            ("nginx.conf", "TLSECName prime256v1\n"),
                            ("app.py", "TLSECName prime256v1\n")):
             self.assertEqual(self.changes(name, line), [], (name, line))
+
+    def test_postgres_ssl_groups_default(self):
+        conf = "listen_addresses = '*'\nssl = on\nssl_cert_file = 'c.pem'\n"
+        [c] = self.changes("postgresql.conf", conf)
+        self.assertEqual((c.template, c.start_line, c.new),
+                         ("postgres-ssl-groups-default", 2,
+                          ["ssl = on", "ssl_groups = 'X25519MLKEM768 / X25519:prime256v1'"]))
+        self.assertEqual(c.alternative, ["ssl = on", "ssl_groups = 'X25519MLKEM768:X25519:prime256v1'"])
+        # Any file name, if it has a setting only postgresql.conf has.
+        [c] = self.changes("pg.conf", "ssl = 'true'\nssl_key_file = 'k.pem'\n")
+        self.assertEqual(c.template, "postgres-ssl-groups-default")
+        for name, text in (
+                ("postgresql.conf", conf + "ssl_groups = 'X25519MLKEM768'\n"),  # set already
+                ("postgresql.conf", conf + "ssl_ecdh_curve = 'prime256v1'\n"),  # PostgreSQL 17
+                ("postgresql.conf", "ssl = off\n"),
+                ("dovecot.conf", "ssl = yes\nssl_cert = </etc/c.pem\n"),
+                ("postgresql.yml", "ssl = on\n")):
+            with self.subTest(name=name, text=text):
+                self.assertEqual([c.template for c in self.changes(name, text)
+                                  if c.template == "postgres-ssl-groups-default"], [])
 
     def test_dovecot_ssl_curve_list(self):
         [c] = self.changes("dovecot.conf", "ssl_curve_list = X25519:prime256v1\n")
@@ -567,6 +617,23 @@ class ProposeTest(InRepo):
         self.assertIn("got worse: `server.fallback`", report)
         self.assertIn("not verified as a fix; do not apply blindly", report)
 
+    def test_not_verified_when_the_change_stops_the_application(self):
+        def does_not_start(cfg, suffix):
+            raise pqassay.InfraError(
+                "the application container exited during start-up (exit code 1):\n"
+                "FATAL:  unrecognized configuration parameter \"ssl_groups\"\n"
+                "``` not a fence")
+        fixes = autofix.propose(self.cfg, self.result, does_not_start)
+        self.assertEqual(fixes["status"], "not-verified")
+        self.assertEqual(fixes["message"], "the changed application could not be checked: the "
+                         "application container exited during start-up (exit code 1)")
+        self.assertEqual(fixes["error_output"][0],
+                         'FATAL:  unrecognized configuration parameter "ssl_groups"')
+        report = "\n".join(autofix.render(fixes))
+        self.assertIn("(exit code 1).\n\nOutput with the change:\n\n````\nFATAL:", report)
+        self.assertNotIn("TLS library", report)
+        self.assertIn("not verified as a fix; do not apply blindly", report)
+
     def test_flat_list_is_the_second_attempt(self):
         seen = []
 
@@ -744,6 +811,18 @@ class ImageBumpTest(unittest.TestCase):
         # generic Debian one.
         [(_, template, new, _, _)] = image_bump.find_upgrades(["FROM redis:7.4-bookworm"])
         self.assertEqual((template, new), ("image-redis-8", "FROM redis:8-trixie"))
+
+    def test_ubuntu_resolute(self):
+        f = image_bump.ubuntu_resolute
+        self.assertEqual(f("ubuntu", "24.04"), "26.04")
+        self.assertEqual(f("ubuntu", "22.04"), "26.04")
+        self.assertEqual(f("ubuntu", "20.04"), "26.04")
+        self.assertEqual(f("ubuntu", "noble"), "resolute")
+        self.assertEqual(f("ubuntu", "jammy-20251013"), "resolute")
+        self.assertIsNone(f("ubuntu", "26.04"))
+        self.assertIsNone(f("ubuntu", "25.10"))  # not an LTS release
+        self.assertIsNone(f("ubuntu", "latest"))
+        self.assertIsNone(f("swift", "6.4.4-noble"))
 
     def test_image_digest_is_the_hash_of_the_manifest_bytes(self):
         raw = b'{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json"}'

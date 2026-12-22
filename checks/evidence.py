@@ -168,6 +168,13 @@ def render_evidence(result: dict, cbom_doc: dict | None, run: dict,
             out += ["", "Reference images (verify a pulled one with `gh attestation verify "
                     "oci://<image>@sha256:<digest> --owner <owner>`):", ""]
             out += [f"- {name}: `{_cell(source)}`" for name, source in sorted(images.items())]
+        apps = env.get("app_images", {})
+        if apps:
+            out += ["", "Prebuilt application images that were tested (a "
+                    "repository@sha256 digest identifies the image content and, for an "
+                    "image pulled from a registry, is the reference to pull it by; an image "
+                    "ID identifies it only on the runner that had it):", ""]
+            out += [f"- {role}: `{_cell(source)}`" for role, source in sorted(apps.items())]
         out.append("")
 
     if cbom_doc is not None:

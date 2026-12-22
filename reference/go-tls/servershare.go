@@ -21,6 +21,18 @@ package main
 // The client must answer an invalid share with an alert (RFC 8446, sections
 // 4.2.8 and 7.4.2). The probe never completes a handshake.
 //
+// Two more MODEs play a middlebox that chokes on the large hybrid
+// ClientHello instead of answering it, as some firewalls and inspection
+// boxes did when browsers turned on X25519MLKEM768:
+//
+//   - middlebox-reset: resets the TCP connection (RST) as soon as a
+//     ClientHello with an X25519MLKEM768 key share has arrived;
+//   - middlebox-close: closes it (FIN) without answering.
+//
+// These test what the client does next: an application that "works around"
+// such middleboxes by connecting again without the hybrid group can be
+// downgraded by anyone who can inject a reset. Both send no ServerHello.
+//
 // Output, one JSON line per connection:
 //
 //	{"peer": "...", "share": "short", "response": "alert",
@@ -34,6 +46,8 @@ package main
 //   - closed_late: the client closed it later, after waiting for the
 //     server's next messages (its own timeout);
 //   - waiting: the client was still waiting when the probe gave up;
+//   - middlebox_reset, middlebox_closed: the middlebox modes reset or
+//     closed the connection after a ClientHello with the hybrid share;
 //   - no_hybrid_share: the ClientHello had no X25519MLKEM768 key share, so
 //     no ServerHello was sent;
 //   - no_client_hello: no ClientHello arrived.
@@ -50,6 +64,7 @@ import (
 	"net"
 	"os"
 	"runtime"
+	"strings"
 	"time"
 )
 
@@ -263,6 +278,9 @@ func readClientReaction(conn net.Conn, sent time.Time, res *serverShareResult) {
 
 func handleServerShare(conn net.Conn, mode string, timeout time.Duration) serverShareResult {
 	res := serverShareResult{Peer: runtime.Version() + " (hand-built ServerHello)", Share: mode}
+	if strings.HasPrefix(mode, "middlebox-") {
+		res.Peer = runtime.Version() + " (middlebox persona)"
+	}
 	_ = conn.SetDeadline(time.Now().Add(timeout))
 	msg, err := readHandshakeMessage(conn)
 	if err != nil {
@@ -276,6 +294,20 @@ func handleServerShare(conn net.Conn, mode string, timeout time.Duration) server
 	}
 	if info.share == nil {
 		res.Response = "no_hybrid_share"
+		return res
+	}
+	switch mode {
+	case "middlebox-reset":
+		// SO_LINGER 0 makes Close send a RST instead of a FIN.
+		if tcp, ok := conn.(*net.TCPConn); ok {
+			if err := tcp.SetLinger(0); err != nil {
+				res.Error = err.Error()
+			}
+		}
+		res.Response = "middlebox_reset"
+		return res
+	case "middlebox-close":
+		res.Response = "middlebox_closed"
 		return res
 	}
 	share, err := serverShare(mode, info.share)
@@ -296,7 +328,7 @@ func handleServerShare(conn net.Conn, mode string, timeout time.Duration) server
 // answers each with a ServerHello for MODE.
 func serveServerShare(port int, mode string, timeout time.Duration) error {
 	switch mode {
-	case "valid", "short", "zero-x25519":
+	case "valid", "short", "zero-x25519", "middlebox-reset", "middlebox-close":
 	default:
 		return fmt.Errorf("unknown -hybrid-share mode %q for server mode", mode)
 	}

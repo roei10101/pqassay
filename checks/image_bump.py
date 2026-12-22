@@ -215,6 +215,8 @@ def rabbitmq_4_4(name: str, tag: str, final: bool = True) -> str | None:
     if not m or int(m.group("minor")) >= RABBITMQ_HYBRID_MINOR:
         return None
     return f"4.{RABBITMQ_HYBRID_MINOR}" + (m.group("rest") or "")
+
+
 # First Redis major release whose default (Debian) images ship OpenSSL 3.5:
 # Redis 8 is built on trixie, Redis 7 on bookworm (OpenSSL 3.0). Redis has
 # no setting for the key exchange groups, so the system OpenSSL decides.
@@ -236,6 +238,26 @@ def redis_8(name: str, tag: str, final: bool = True) -> str | None:
     if any(p.startswith("alpine") for p in rest):
         return None
     return str(REDIS_HYBRID_MAJOR) + "-".join("trixie" if p == "bookworm" else p for p in rest)
+
+
+# Ubuntu LTS releases before 26.04 ship OpenSSL 3.0 (22.04, 24.04) or 1.1.1
+# (20.04) and OpenSSH before 10.0; Ubuntu 26.04 "resolute" ships OpenSSL 3.5
+# and OpenSSH 10.2 (checked: 3.5.5 and 10.2p1 in the 26.04 archive).
+UBUNTU_OLD_LTS = {"20.04": "focal", "22.04": "jammy", "24.04": "noble"}
+
+
+def ubuntu_resolute(name: str, tag: str, final: bool = True) -> str | None:
+    """ubuntu LTS tags before 26.04 ("24.04", "jammy", "noble-20251013")
+    -> 26.04 in the same spelling ("26.04", "resolute"). Only the ubuntu
+    image itself: images built on Ubuntu have their own tags."""
+    if name != "ubuntu":
+        return None
+    release, _, _ = tag.partition("-")
+    if release in UBUNTU_OLD_LTS:
+        return "26.04"
+    if release in UBUNTU_OLD_LTS.values():
+        return "resolute"
+    return None
 
 @dataclass(frozen=True)
 class Upgrade:
@@ -290,6 +312,14 @@ UPGRADES: dict[str, Upgrade] = {
         "groups. The Redis 8 Debian images are trixie with OpenSSL 3.5, which offers "
         "X25519MLKEM768 by default. This moves the image to Redis 8 of the same variant; "
         "check the Redis 8 release notes for other changes."),
+    "image-ubuntu-26.04": Upgrade(
+        ubuntu_resolute,
+        "Ubuntu 22.04 and 24.04 ship OpenSSL 3.0 and OpenSSH 8.9 or 9.6 (20.04: OpenSSL "
+        "1.1.1, OpenSSH 8.2): no post-quantum TLS groups and no ML-KEM SSH key exchange. "
+        "Ubuntu 26.04 LTS ships OpenSSL 3.5 and OpenSSH 10.2, which offer X25519MLKEM768 "
+        "and mlkem768x25519-sha256 by default. This moves the image to Ubuntu 26.04; "
+        "package versions change with the release, so check that the packages the "
+        "Dockerfile installs still behave the same."),
     # Generic, so last: a more specific template above wins for its images
     # (Node, for example, does not use the system OpenSSL at all).
     "image-debian-trixie": Upgrade(

@@ -97,6 +97,7 @@ inputs:
       failed and what pqassay does not cover. Comma-separated: cnsa2 (NSA
       CNSA 2.0), omb (OMB M-26-15), nist (FIPS 203, SP 800-227, NIST IR 8547),
       ietf (RFC 10024, RFC 10042), eu (EU PQC roadmap), uk (NCSC timelines),
+      vendors (ASD/CISA/NSA post-quantum questions to ask your vendors),
       or all. Empty (the default): no compliance report. Written as
       compliance.md, compliance.html, compliance.json and, where Chrome is
       installed (GitHub's Ubuntu runners), compliance.pdf.
@@ -284,9 +285,31 @@ runs:
         REPORT: ${{ steps.run.outputs.report }}
       run: python3 "${GITHUB_ACTION_PATH}/checks/monitor_issue.py" "$RESULT_JSON" "$REPORT"
 
+    # GitHub Enterprise Server (its API URL ends in /api/v3) supports neither
+    # actions/upload-artifact v4 or later nor artifact attestations: those
+    # steps are skipped there and the files stay in RUNNER_TEMP, named by
+    # the outputs, for the workflow to upload itself (docs/ghes.md).
+    - name: Note what GitHub Enterprise Server skips
+      if: ${{ always() && endsWith(github.api_url, '/api/v3') && (inputs.comment == 'artifact' || inputs.evidence == 'true' || inputs.sign == 'true') }}
+      shell: bash
+      env:
+        COMMENT: ${{ inputs.comment }}
+        EVIDENCE: ${{ inputs.evidence }}
+        SIGN: ${{ inputs.sign }}
+      run: |
+        if [ "$COMMENT" = "artifact" ]; then
+          echo "::warning::comment: artifact needs actions/upload-artifact v4 or later, which GitHub Enterprise Server does not support, so no result was uploaded for the fork comment workflow. Use secure mode with comment: \"true\" instead (docs/ghes.md)."
+        fi
+        if [ "$EVIDENCE" = "true" ]; then
+          echo "::warning::The evidence pack was not uploaded: GitHub Enterprise Server does not support actions/upload-artifact v4 or later. It is complete at the evidence-path output; upload it with actions/upload-artifact v3 (docs/ghes.md)."
+        fi
+        if [ "$SIGN" = "true" ]; then
+          echo "::warning::The evidence pack was not signed: GitHub Enterprise Server does not support artifact attestations. SHA256SUMS still covers every file."
+        fi
+
     - name: Prepare the result for the fork comment workflow
       id: artifact
-      if: ${{ inputs.comment == 'artifact' && github.event.pull_request.number != '' }}
+      if: ${{ inputs.comment == 'artifact' && github.event.pull_request.number != '' && !endsWith(github.api_url, '/api/v3') }}
       shell: bash
       env:
         PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -309,7 +332,7 @@ runs:
 
     - name: Prepare the evidence attestation
       id: sign-prep
-      if: ${{ always() && inputs.sign == 'true' && steps.run.outputs.evidence != '' }}
+      if: ${{ always() && inputs.sign == 'true' && steps.run.outputs.evidence != '' && !endsWith(github.api_url, '/api/v3') }}
       shell: bash
       env:
         EVIDENCE: ${{ steps.run.outputs.evidence }}
@@ -352,7 +375,7 @@ runs:
         fi
 
     - name: Upload the evidence pack
-      if: ${{ always() && inputs.evidence == 'true' && steps.run.outputs.evidence != '' }}
+      if: ${{ always() && inputs.evidence == 'true' && steps.run.outputs.evidence != '' && !endsWith(github.api_url, '/api/v3') }}
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: ${{ inputs.evidence-artifact-name }}

@@ -266,6 +266,39 @@ def _postgres_ssl_groups(lines: list[str], i: int, path: Path,
     return _POSTGRES_SSL_GROUPS(lines, i, path, prefer, flat)
 
 
+# PostgreSQL 18's built-in ssl_groups (postgres --describe-config, 18.7). It
+# replaces OpenSSL's defaults, so a server that never sets ssl_groups offers
+# no hybrid group even on OpenSSL 3.5.
+POSTGRES_DEFAULT_GROUPS = "X25519:prime256v1"
+POSTGRES_SSL_ON_RE = re.compile(r"^\s*ssl\s*=?\s*'?(?:on|true|yes|1)'?\s*(?:#.*)?$", re.I)
+# Settings only postgresql.conf has: a file with "ssl = on" (Dovecot has
+# one too) is taken for postgresql.conf only by its name or one of these.
+POSTGRES_CONF_RE = re.compile(
+    r"^\s*(?:ssl_cert_file|ssl_key_file|ssl_min_protocol_version|listen_addresses|"
+    r"shared_buffers|max_connections)\s*=", re.M)
+POSTGRES_GROUPS_SET_RE = re.compile(r"^\s*(?:ssl_groups|ssl_ecdh_curve)\b", re.M)
+
+
+def _postgres_ssl_groups_default(lines: list[str], i: int, path: Path,
+                                 prefer: str = HYBRID, flat: bool = False) -> Match | None:
+    """postgresql.conf with "ssl = on" and no ssl_groups -> add ssl_groups
+    after the ssl line: PostgreSQL 18's default leaves the hybrid out. A
+    file with ssl_ecdh_curve is PostgreSQL 17 or older, which has no
+    ssl_groups, and is left alone."""
+    if path.suffix.lower() != ".conf" or not POSTGRES_SSL_ON_RE.match(lines[i]):
+        return None
+    text = "\n".join(lines)
+    if not (path.name.startswith("postgresql") or POSTGRES_CONF_RE.search(text)):
+        return None
+    if POSTGRES_GROUPS_SET_RE.search(text):
+        return None
+    fixed = fix_openssl_groups(POSTGRES_DEFAULT_GROUPS, spaced=True, prefer=prefer, flat=flat)
+    if fixed is None:
+        return None
+    return i, i, [lines[i], f"ssl_groups = '{fixed}'"], (
+        "PostgreSQL 18: ssl_groups is not set, and its default (X25519:prime256v1) replaces "
+        "OpenSSL's own defaults, so the hybrid group is left out. Set it: " + EXPLAIN_OPENSSL)
+
 # OpenLDAP: TLSECName (slapd.conf) and olcTLSECName (cn=config LDIF) hand
 # their value to OpenSSL as the group list. slapd.conf splits arguments on
 # spaces, so a value with spaces needs double quotes; an LDIF value runs to
@@ -739,6 +772,38 @@ def _dockerfile_godebug(lines: list[str], i: int, path: Path,
         "middlebox that drops large ClientHellos, fix or test that path first.")
 
 
+# RHEL 9 rebuilds ship OpenSSL 3.5, but the system crypto policy DEFAULT
+# leaves ML-KEM out of OpenSSL's default groups; the PQ subpolicy adds the
+# hybrids (tls_library.py). Only images whose update-crypto-policies is
+# installed and was run with DEFAULT:PQ are matched (checked 2026-12-21:
+# almalinux:9 and rockylinux:9; amazonlinux:2023 and oraclelinux:9 lack the
+# command, and AlmaLinux 10 and Fedora 43 already include the hybrids).
+RHEL9_IMAGE_RE = re.compile(
+    r"^\s*FROM\s+(?:--\S+\s+)*(?:\S*/)?(?:almalinux|rockylinux):9(?:[.-][\w.-]*)?(?:@\S+)?"
+    r"(?:\s+AS\s+\S+)?\s*$", re.IGNORECASE)
+DOCKERFILE_FROM_RE = re.compile(r"^\s*FROM\s", re.IGNORECASE)
+CRYPTO_POLICY_PQ_LINE = "RUN update-crypto-policies --set DEFAULT:PQ"
+
+
+def _dockerfile_crypto_policy_pq(lines: list[str], i: int, path: Path,
+                                 prefer: str = HYBRID) -> Match | None:
+    """The final FROM of a Dockerfile on AlmaLinux 9 or Rocky Linux 9 ->
+    switch the system crypto policy to DEFAULT:PQ right after it, unless
+    the Dockerfile already sets a crypto policy."""
+    if path.name != "Dockerfile" and not path.name.endswith(".Dockerfile"):
+        return None
+    if not RHEL9_IMAGE_RE.match(lines[i]):
+        return None
+    if any(DOCKERFILE_FROM_RE.match(line) for line in lines[i + 1:]):
+        return None  # an earlier build stage: the final image is another one
+    if any("update-crypto-policies" in line for line in lines):
+        return None
+    return i, i, [lines[i], CRYPTO_POLICY_PQ_LINE], (
+        "RHEL 9 family: the image's OpenSSL 3.5 supports X25519MLKEM768, but the system-wide "
+        "crypto policy DEFAULT leaves ML-KEM out of OpenSSL's default groups. The PQ "
+        "subpolicy adds the hybrid groups and keeps the classical ones for older clients.")
+
+
 def _in_godebug(lines: list[str], i: int) -> bool:
     """Whether go.mod line i is a godebug directive or inside a godebug block."""
     if re.match(r"^\s*godebug\s+\S", lines[i]):
@@ -901,11 +966,13 @@ TLS_TEMPLATES: dict[str, Template] = {
     "go-curve-preferences": _go_curve_preferences,
     "go-mod-tlsmlkem": _go_mod_tlsmlkem,
     "dockerfile-godebug-tlsmlkem": _dockerfile_godebug,
+    "dockerfile-crypto-policy-pq": _dockerfile_crypto_policy_pq,
     "go-max-version": _go_max_version,
     "traefik-curve-preferences": _traefik,
     "java-named-groups": _java_named_groups,
     "erlang-supported-groups": _erlang_supported_groups,
     "postgres-ssl-groups": _postgres_ssl_groups,
+    "postgres-ssl-groups-default": _postgres_ssl_groups_default,
     "openldap-tls-ecname": _openldap_tls_ecname,
     "dovecot-ssl-curve-list": _dovecot_curve_list,
 }
@@ -916,7 +983,8 @@ OPENSSL_LIST_TEMPLATES = {"nginx-ssl-ecdh-curve", "nginx-ssl-conf-command",
                           "nginx-proxy-ssl-conf-command",
                           "apache-sslopensslconfcmd", "haproxy-curves", "openssl-cnf-groups",
                           "openssl-source-group-list", "python-set-ecdh-curve",
-                          "postgres-ssl-groups", "perl-ssl-ecdh-curve",
+                          "postgres-ssl-groups", "postgres-ssl-groups-default",
+                          "perl-ssl-ecdh-curve",
                           "openldap-tls-ecname", "dovecot-ssl-curve-list"}
 
 
@@ -981,13 +1049,18 @@ def find_changes_in_file(path: Path, rel: str, templates: dict[str, Template],
 
 
 # Failing checks that no key exchange setting can fix: the certificate and
-# its chain, the signature schemes, handshake size or time, session
-# resumption, and client certificates (mutual TLS).
+# its chain, the signature schemes, the cipher suite, handshake size or time,
+# session resumption, and client certificates (mutual TLS).
 # The templates only change key exchange settings, so these checks alone
-# must not produce suggestions.
-NOT_KEY_EXCHANGE = {"cert-fallback", "certificate-chain", "policy-signature", "performance",
-                    "session-keys", "client-certificate", "client-certificate-required",
-                    "mldsa-client-auth"}
+# must not produce suggestions. The exclusive CNSA 2.0 checks
+# (profile: cnsa2-exclusive) are here too: every template adds the hybrid
+# group and a classical fallback, which an exclusive server must not have.
+NOT_KEY_EXCHANGE = {"cert-fallback", "certificate-chain", "policy-signature", "cipher-suite",
+                    "performance", "session-keys", "client-certificate",
+                    "client-certificate-required",
+                    "mldsa-client-auth", "exclusive-interop", "exclusive-key-exchange",
+                    "exclusive-cipher-suite", "exclusive-signature", "exclusive-tls13",
+                    "exclusive-resumption"}
 
 
 def failing_kinds(result: dict) -> set[str]:
@@ -1370,6 +1443,10 @@ FLAT_NOTE = (" Written as one plain list: the version with group tuples did not 
              "checks, and some TLS libraries, such as BoringSSL, do not accept tuples.")
 
 
+# Lines of output kept from a changed application that could not be checked.
+ERROR_OUTPUT_LINES = 15
+
+
 def _try(cfg: "pqassay.Config", result: dict, changes: list[Change], run_checks: RunChecks,
          time_left: Callable[[], float | None], estimated_run_s: float) -> dict:
     """Verify one set of changes."""
@@ -1393,11 +1470,19 @@ def _try(cfg: "pqassay.Config", result: dict, changes: list[Change], run_checks:
         try:
             after = run_checks(_relocate(cfg, root), "fix")
         except (pqassay.ConfigError, pqassay.InfraError) as exc:
-            first = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
-            return {**entry, "status": "not-verified",
-                    "message": f"the changed application could not be checked: {first[:300]}",
-                    "verification": {"overall": "error", "checks": [],
-                                     "seconds": round(time.monotonic() - started)}}
+            text = str(exc).strip()
+            first, _, rest = text.partition("\n")
+            first = first.rstrip(":").strip() or type(exc).__name__
+            failed = {**entry, "status": "not-verified",
+                      "message": f"the changed application could not be checked: {first[:300]}",
+                      "verification": {"overall": "error", "checks": [],
+                                       "seconds": round(time.monotonic() - started)}}
+            # The rest is usually the application's own start-up output (a
+            # setting it rejects, for example): it says why the change failed.
+            details = [line for line in rest.splitlines() if line.strip()]
+            if details:
+                failed["error_output"] = details[-ERROR_OUTPUT_LINES:]
+            return failed
     verified, outcome = judge(result, after)
     return {**entry, "status": "verified" if verified else "not-verified",
             "verification": {"overall": after.get("overall"), "checks": outcome,
@@ -1451,14 +1536,24 @@ def render(fixes: dict | None) -> list[str]:
         worse = [c["id"] for c in fixes.get("verification", {}).get("checks", [])
                  if c["before"] == "pass" and c["after"] not in ("pass", None)]
         why = fixes.get("message") or "with it, the checks still did not pass"
-        details = []
-        if still:
-            details.append("still failing: " + ", ".join(f"`{_id_md(i)}`" for i in still[:8]))
-        if worse:
-            details.append("got worse: " + ", ".join(f"`{_id_md(i)}`" for i in worse[:8]))
-        out.append(f"pqassay tried a configuration change, but {why}" + (f" ({'; '.join(details)})" if details else "") + ". The "
-                   "cause is probably outside the configuration, for example a TLS library "
-                   "without post-quantum support.")
+        if fixes.get("verification", {}).get("overall") == "error":
+            # The change itself broke the application, so the output it
+            # left says more than a guess about the TLS library.
+            out.append(f"pqassay tried a configuration change, but {why}.")
+            if fixes.get("error_output"):
+                out += ["", "Output with the change:", "",
+                        *pqassay.code_block(fixes["error_output"])]
+        else:
+            details = []
+            if still:
+                details.append("still failing: "
+                               + ", ".join(f"`{_id_md(i)}`" for i in still[:8]))
+            if worse:
+                details.append("got worse: " + ", ".join(f"`{_id_md(i)}`" for i in worse[:8]))
+            out.append(f"pqassay tried a configuration change, but {why}"
+                       + (f" ({'; '.join(details)})" if details else "") + ". The cause is "
+                       "probably outside the configuration, for example a TLS library "
+                       "without post-quantum support.")
     if status in ("skipped", "not-verified") and fixes.get("patch"):
         out += ["", "<details><summary>The change pqassay tried (not verified as a fix; do "
                 "not apply blindly)</summary>", ""]

@@ -75,7 +75,8 @@ def config_key(config):
 # CI runs one job per group so they run in parallel; an example belongs to
 # every group whose role its configuration has.
 GROUPS = {"tls-server": "server", "tls-client": "client",
-          "ssh-server": "ssh-server", "ssh-client": "ssh-client", "kat": "kat"}
+          "ssh-server": "ssh-server", "ssh-client": "ssh-client", "kat": "kat",
+          "load-balancers": "load-balancers"}
 
 
 def upstream_tag(config):
@@ -144,6 +145,24 @@ def mismatch_details(result, want):
                      f"{want.get(check['id'], 'absent')}:")
         lines += [f"       {line}" for line in text.splitlines()]
     return lines
+
+
+def junit_errors(text: str, result: dict) -> list[str]:
+    """The JUnit report must parse and hold one test case per check (plus
+    pqassay.run with an error for a run that could not run), with a
+    failure exactly for the failed checks."""
+    import xml.etree.ElementTree as ET
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError as exc:
+        return [f"does not parse: {exc}"]
+    got = {case.get("name"): ("fail" if case.find("failure") is not None else
+                              "error" if case.find("error") is not None else "ok")
+           for case in root.iter("testcase")}
+    want = {c["id"]: "fail" if c["status"] == "fail" else "ok" for c in result["checks"]}
+    if result["overall"] == "error":
+        want["pqassay.run"] = "error"
+    return [] if got == want else [f"test cases {got} != {want}"]
 
 
 def duplicate_check_ids(result):
@@ -228,8 +247,11 @@ def main(argv=None):
                 needed.append(name)
     errors = [e for e in parallel(reference, needed) if e]
     say(f"reference images ready in {time.monotonic() - started:.0f}s")
+    # Examples that only read files (load-balancers:) have no image.
+    with_image = sorted({c.parent.name for c in configs
+                         if (config_sections(c) & set(GROUPS.values())) - {"load-balancers"}})
     errors += [e for e in parallel(lambda name: build(f"pqassay-example/{name}",
-                                                      ROOT / "examples" / name), examples) if e]
+                                                      ROOT / "examples" / name), with_image) if e]
     # The application behind a reverse proxy (upstream:), one image per config.
     upstreams = {config: pqassay.load_config(config).upstream for config in configs}
     upstreams = {c: u for c, u in upstreams.items() if u is not None}
@@ -256,6 +278,7 @@ def main(argv=None):
             out = Path(tmp) / f"{name.replace('/', '_')}.json"
             cbom_out = out.with_suffix(".cbom.json")
             sarif_out = out.with_suffix(".sarif")
+            junit_out = out.with_suffix(".junit.xml")
             run_started = time.monotonic()
             fix_args = []
             if name in fix_expected:
@@ -270,7 +293,7 @@ def main(argv=None):
                  "--ssh-image-prefix", SSH_PREFIX,
                  "--app-image", f"pqassay-example/{config.parent.name}",
                  "--json-out", str(out), "--cbom-out", str(cbom_out),
-                 "--sarif-out", str(sarif_out), *fix_args,
+                 "--sarif-out", str(sarif_out), "--junit-out", str(junit_out), *fix_args,
                  *(["--upstream-app-image", upstream_tag(config)]
                    if config in upstreams else [])],
                 capture_output=True, text=True)
@@ -290,6 +313,7 @@ def main(argv=None):
                 json.loads(cbom_out.read_text()))]
             schema_errors += [f"SARIF {e}" for e in sarif_check.validate(
                 json.loads(sarif_out.read_text()))]
+            schema_errors += [f"JUnit {e}" for e in junit_errors(junit_out.read_text(), result)]
             schema_errors += [f"check id {check_id} appears more than once"
                               for check_id in duplicate_check_ids(result)]
             ok = proc.returncode == want["exit"] and got == want["checks"] and not schema_errors

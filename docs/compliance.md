@@ -41,6 +41,22 @@ or as part of a run: `python3 checks/pqassay.py --evidence-out evidence/ --compl
 | `ietf` (`rfc`, `rfc10024`, `rfc10042`) | RFC 10024 (TLS 1.3 hybrids, August 2026); RFC 10042 (SSH hybrids, August 2026) | Anyone implementing these key exchanges |
 | `eu` (`eu-roadmap`, `nis`) | NIS Cooperation Group, Coordinated Implementation Roadmap for the Transition to PQC, v1.1 (June 2025) | EU Member States and operators of high- and medium-risk use cases |
 | `uk` (`ncsc`, `uk-ncsc`) | NCSC, Timelines for migration to post-quantum cryptography (March 2025) | UK organisations, in particular critical national infrastructure |
+| `vendors` (`vendor-questions`, `pq-vendor-questions`) *(unreleased)* | ASD's ACSC with CISA and NSA, Post-quantum questions to ask your vendors (November 2026 update) | Vendors answering customers' procurement and assurance questions |
+
+### Answering the vendor questions
+
+*(unreleased)* `vendors` maps the 31 questions of *Post-quantum questions to
+ask your vendors* (ASD's ACSC with CISA and NSA, updated November 2026) to
+what a run shows. The questions are for buyers to ask in procurement,
+contract renewals and vendor assurance, so a vendor can attach the report to
+its answers. A run gives evidence for the technical questions (the CBOM,
+which flows are still classical, the algorithms negotiated, interoperability
+with independent implementations, known-answer tests, handshake size) and
+says which questions need other evidence: hardware and firmware, risk
+assessments, governance, licensing and communication. The web version does
+not number the questions, so the report cites the phase and the position of
+the question within it, for example "Implement post-quantum cryptographic
+algorithms, question 3".
 
 ## Statuses
 
@@ -87,9 +103,13 @@ Two that matter:
   the CNSA 2.0 FAQ does not require hybrids and the CNSA TLS profile names
   only ML-KEM-1024. The report lists the run's profile with the other facts
   about the run.
-- **Exclusive CNSA 2.0 (2033) is not covered.** The classic fallback checks
+- **Exclusive CNSA 2.0 (2033) needs its own profile.** The classic fallback checks
   require that clients without post-quantum support still connect, which an
-  exclusive CNSA 2.0 server must refuse.
+  exclusive CNSA 2.0 server must refuse. `profile: cnsa2-exclusive` replaces
+  them with checks that a CNSA 2.0 client connects and every other client is
+  refused (server role and endpoints), or that the application connects to
+  a CNSA 2.0-only server and offers nothing else (client role), and
+  evidences `cnsa2.web-exclusive-2033`.
 
 `sntrup761x25519` is post-quantum but not a NIST algorithm, so SSH runs
 that negotiate it do not evidence the OMB and NIST requirements.
@@ -101,13 +121,13 @@ Coverage is the strongest evidence a run can give: `direct`, `partial`,
 
 | Requirement | Source | Coverage | Evidence |
 | --- | --- | --- | --- |
-| `cnsa2.kem-mlkem1024` | CNSA 2.0 FAQ, CNSA 2.0 algorithm table (p. 3) | direct | `client.policy-group`, `kat.mlkem1024-decaps`, `kat.mlkem1024-encaps`, `kat.mlkem1024-keygen`, `server.policy-group` |
+| `cnsa2.kem-mlkem1024` | CNSA 2.0 FAQ, CNSA 2.0 algorithm table (p. 3) | direct | `client.policy-group`, `kat.mlkem1024-decaps`, `kat.mlkem1024-encaps`, `kat.mlkem1024-keygen`, `server.exclusive-interop`, `server.policy-group` |
 | `cnsa2.web-prefer-2025` | CNSA 2.0 FAQ, Timeframe for web browsers/servers and cloud services (p. 10) | direct | `client.policy-group`, `server.policy-group` |
-| `cnsa2.web-exclusive-2033` | CNSA 2.0 FAQ, Timeframe for web browsers/servers and cloud services (p. 10); CNSA TLS profile section 7.2.1 | not covered | pqassay tests transition deployments: its classic fallback checks require that clients without post-quantum support still connect, which an exclusive CNSA 2.0 endpoint must refuse. An exclusive-mode profile is not implemented yet. |
-| `cnsa2.tls13` | CNSA 2.0 TLS profile (draft-06), Section 6 | partial | `client.policy-group`, `server.policy-group` |
-| `cnsa2.tls-aes256` | CNSA 2.0 TLS profile (draft-06), Section 7.1 | direct | `server.cipher-suite`, `server.policy-group` |
-| `cnsa2.mldsa87` | CNSA 2.0 FAQ, CNSA 2.0 algorithm table (p. 3); CNSA TLS profile section 8 | direct | `client.policy-signature`, `server.certificate-chain` (context), `server.downgrade`, `server.policy-signature` |
-| `cnsa2.no-psk-ke` | CNSA 2.0 TLS profile (draft-06), Sections 9 and 10 | partial | `server.session-keys` |
+| `cnsa2.web-exclusive-2033` | CNSA 2.0 FAQ, Timeframe for web browsers/servers and cloud services (p. 10); CNSA TLS profile section 7.2.1 | direct | `client.exclusive-cipher-suite`, `client.exclusive-interop`, `client.exclusive-key-exchange`, `client.exclusive-signature`, `client.exclusive-tls13`, `server.exclusive-cipher-suite`, `server.exclusive-interop`, `server.exclusive-key-exchange`, `server.exclusive-signature`, `server.exclusive-tls13` |
+| `cnsa2.tls13` | CNSA 2.0 TLS profile (draft-06), Section 6 | direct | `client.exclusive-tls13`, `client.policy-group`, `server.exclusive-tls13`, `server.policy-group` |
+| `cnsa2.tls-aes256` | CNSA 2.0 TLS profile (draft-06), Section 7.1 | direct | `client.cipher-suite`, `server.cipher-suite`, `server.exclusive-cipher-suite`, `server.exclusive-interop`, `server.policy-group` |
+| `cnsa2.mldsa87` | CNSA 2.0 FAQ, CNSA 2.0 algorithm table (p. 3); CNSA TLS profile section 8 | direct | `client.policy-signature`, `server.certificate-chain` (context), `server.downgrade`, `server.exclusive-interop`, `server.exclusive-signature`, `server.policy-signature` |
+| `cnsa2.no-psk-ke` | CNSA 2.0 TLS profile (draft-06), Sections 9 and 10 | partial | `client.exclusive-resumption`, `server.exclusive-resumption`, `server.session-keys` |
 | `cnsa2.niap-validation` | CNSA 2.0 FAQ, Validation questions (pp. 4, 15-16) | not covered | Product certification (NIAP, CMVP/FIPS 140-3) is done by accredited labs. pqassay produces engineering evidence, not certification. |
 | `omb.tls13` | OMB M-26-15, Appendix A, section 4 | direct | `client.downgrade`, `client.fallback`, `client.interop`, `server.downgrade`, `server.fallback`, `server.interop` |
 | `omb.pqc-key-establishment` | OMB M-26-15, Section 3.D (Phase 3, 2028-2030); Appendix A, sections 4 and 7 | direct | `client.downgrade`, `client.interop`, `server.downgrade`, `server.interop`, `ssh-client.downgrade`, `ssh-client.interop`, `ssh-server.downgrade`, `ssh-server.interop` |
@@ -137,14 +157,45 @@ Coverage is the strongest evidence a run can give: `direct`, `partial`,
 | `uk.no-fallback-in-use` | NCSC PQC timelines, Planning your PQC migration: Executing your migration plan | direct | `client.downgrade`, `client.peer.*-default`, `server.downgrade`, `server.keyshare-preference`, `server.peer.*-default`, `ssh-client.downgrade`, `ssh-server.downgrade`, `ssh-server.ntru-clients` |
 | `uk.interop-testing` | NCSC PQC timelines, Planning your PQC migration: Executing your migration plan | partial | `client.fallback`, `client.peer.*`, `server.fallback`, `server.peer.*`, `ssh-client.fallback`, `ssh-client.peer.*`, `ssh-server.fallback`, `ssh-server.peer.*` |
 | `uk.migration-2035` | NCSC PQC timelines, Executive summary: key milestones; Timelines for PQC migration | context | `client.interop`, `server.interop`, `ssh-client.interop`, `ssh-server.interop` |
+| `vendors.inventory` | PQ vendor questions, Locate and inventory cryptographic dependencies, question 1 | partial | `cbom.json` |
+| `vendors.crypto-locations` | PQ vendor questions, Locate and inventory cryptographic dependencies, question 2 | context | `client.interop`, `server.interop`, `ssh-client.interop`, `ssh-server.interop` |
+| `vendors.hardcoded-crypto` | PQ vendor questions, Locate and inventory cryptographic dependencies, question 3 | not covered | Whether algorithms are hardcoded is a property of the source code and hardware; a run shows the behaviour of one build, not whether it could be changed. |
+| `vendors.third-party-crypto` | PQ vendor questions, Locate and inventory cryptographic dependencies, question 4 | not covered | pqassay names the system OpenSSL of a TLS application image when it predates post-quantum key exchange, but does not list the cryptographic libraries a product bundles; a software bill of materials is the evidence for this question. |
+| `vendors.crypto-updates` | PQ vendor questions, Locate and inventory cryptographic dependencies, question 5 | not covered | How updates reach customers is a release process. Running pqassay on every pull request shows that each change keeps post-quantum key exchange working, not how customers receive it. |
+| `vendors.hardware-roots-of-trust` | PQ vendor questions, Locate and inventory cryptographic dependencies, question 6 | not covered | Hardware and firmware are outside pqassay, which tests the network protocols of software running in containers. |
+| `vendors.firmware-authenticity` | PQ vendor questions, Locate and inventory cryptographic dependencies, question 7 | not covered | Hardware and firmware are outside pqassay, which tests the network protocols of software running in containers. |
+| `vendors.firmware-pqc-signatures` | PQ vendor questions, Locate and inventory cryptographic dependencies, question 8 | not covered | Hardware and firmware are outside pqassay, which tests the network protocols of software running in containers. |
+| `vendors.classical-data-flows` | PQ vendor questions, Assess risk to individual systems, question 1 | partial | `client.downgrade`, `client.interop`, `server.downgrade`, `server.interop`, `server.proxy-upstream-group`, `ssh-client.downgrade`, `ssh-client.interop`, `ssh-server.downgrade`, `ssh-server.interop` |
+| `vendors.data-lifespan` | PQ vendor questions, Assess risk to individual systems, question 2 | not covered | An organisational matter for the vendor; one application's test run cannot evidence it. |
+| `vendors.crqc-risk-assessment` | PQ vendor questions, Assess risk to individual systems, question 3 | not covered | An organisational matter for the vendor; one application's test run cannot evidence it. |
+| `vendors.separate-risks` | PQ vendor questions, Assess risk to individual systems, question 4 | context | `client.interop`, `client.policy-signature`, `server.certificate-chain`, `server.interop`, `server.policy-signature` |
+| `vendors.stronger-settings` | PQ vendor questions, Assess risk to individual systems, question 5 | partial | `client.policy-group`, `server.policy-group` |
+| `vendors.authentication-mechanisms` | PQ vendor questions, Assess risk to individual systems, question 6 | partial | `client.policy-signature`, `server.certificate-chain` (context), `server.downgrade`, `server.policy-signature` |
+| `vendors.ready-by-2030` | PQ vendor questions, Triage and prioritise systems for PQC transition, question 1 | context | `client.interop`, `server.interop`, `ssh-client.interop`, `ssh-server.interop` |
+| `vendors.hardware-replacement` | PQ vendor questions, Triage and prioritise systems for PQC transition, question 2 | not covered | Hardware and firmware are outside pqassay, which tests the network protocols of software running in containers. |
+| `vendors.hybrid-to-pqc-only` | PQ vendor questions, Triage and prioritise systems for PQC transition, question 3 | partial | `client.downgrade`, `client.interop`, `client.policy-group`, `server.downgrade`, `server.interop`, `server.policy-group` |
+| `vendors.risk-based-priorities` | PQ vendor questions, Triage and prioritise systems for PQC transition, question 4 | not covered | An organisational matter for the vendor; one application's test run cannot evidence it. |
+| `vendors.governance` | PQ vendor questions, Triage and prioritise systems for PQC transition, question 5 | not covered | An organisational matter for the vendor; one application's test run cannot evidence it. |
+| `vendors.algorithms` | PQ vendor questions, Implement post-quantum cryptographic algorithms, question 1 | direct | `client.downgrade`, `client.interop`, `client.policy-group`, `server.downgrade`, `server.interop`, `server.policy-group`, `ssh-client.downgrade`, `ssh-client.interop`, `ssh-server.downgrade`, `ssh-server.interop`, `cbom.json` |
+| `vendors.production-ready` | PQ vendor questions, Implement post-quantum cryptographic algorithms, question 2 | partial | `client.fallback`, `client.peer.*`, `server.fallback`, `server.peer.*`, `ssh-client.fallback`, `ssh-client.peer.*`, `ssh-server.fallback`, `ssh-server.peer.*` |
+| `vendors.library-validation` | PQ vendor questions, Implement post-quantum cryptographic algorithms, question 3 | partial | `client.hybrid-share-validation`, `kat.*`, `server.hybrid-share-validation` |
+| `vendors.key-and-certificate-sizes` | PQ vendor questions, Implement post-quantum cryptographic algorithms, question 4 | partial | `server.certificate-chain` (context), `server.performance` |
+| `vendors.customer-enablement` | PQ vendor questions, Implement post-quantum cryptographic algorithms, question 5 | partial | `client.fallback`, `client.peer.*`, `server.fallback`, `server.peer.*`, `ssh-client.fallback`, `ssh-client.peer.*`, `ssh-server.fallback`, `ssh-server.peer.*` |
+| `vendors.base-licensing` | PQ vendor questions, Implement post-quantum cryptographic algorithms, question 6 | not covered | A commercial matter for the vendor. |
+| `vendors.change-notification` | PQ vendor questions, Communicate with vendors and educate relevant stakeholders, question 1 | not covered | Customer communication is a vendor process. A pqassay report on each pull request can be cited in release notes, but is not itself a notification. |
+| `vendors.transition-guides` | PQ vendor questions, Communicate with vendors and educate relevant stakeholders, question 2 | not covered | An organisational matter for the vendor; one application's test run cannot evidence it. |
+| `vendors.classical-deprecation` | PQ vendor questions, Communicate with vendors and educate relevant stakeholders, question 3 | context | `client.fallback`, `server.fallback`, `ssh-client.fallback`, `ssh-server.fallback` |
+| `vendors.staff-training` | PQ vendor questions, Communicate with vendors and educate relevant stakeholders, question 4 | not covered | An organisational matter for the vendor; one application's test run cannot evidence it. |
+| `vendors.roadmap-2030` | PQ vendor questions, Communicate with vendors and educate relevant stakeholders, question 5 | not covered | A roadmap is a statement of intent; vendors.ready-by-2030 shows the current state of the tested build. |
+| `vendors.standards-participation` | PQ vendor questions, Communicate with vendors and educate relevant stakeholders, question 6 | not covered | An organisational matter for the vendor; one application's test run cannot evidence it. |
 
 ## Sample
 
 [`sample-compliance/compliance.md`](sample-compliance/compliance.md) and
 [`.html`](sample-compliance/compliance.html) are copied unchanged from a real
 CI run: the self-test job `action-compliance` on `main` at commit
-[`987d650`](https://github.com/roei10101/pqassay/commit/987d650700fd0f81176e47631957c13918b84081)
-([run 50140905620](https://github.com/roei10101/pqassay/actions/runs/50140905620)),
+[`16db1bb`](https://github.com/roei10101/pqassay/commit/16db1bbce4278271b9d5848f8be89bead85a174b)
+([run 50836874591](https://github.com/roei10101/pqassay/actions/runs/50836874591)),
 which runs `examples/policy-cnsa-good` (`require-group: SecP384r1MLKEM1024`)
 with `compliance: all`. That job produces the same report, including the PDF,
 on every pull request (artifact `pqassay-compliance-sample`) and checks the
@@ -157,7 +208,9 @@ instead, so they run without Docker.
 Every citation was checked against the primary document on the date in
 `verified`. When a framework is revised, update the document entry and the
 affected requirements, set `verified` to the date of the new check, and
-raise `mapping_version` if a requirement id changes meaning. The unit tests
+raise `mapping_version` if a requirement id changes meaning. A document added or checked
+later than the rest carries its own `verified` date, which the report shows
+with the source. The unit tests
 fail when a requirement points to a check id that no longer exists, when a
 requirement without evidence does not say why, and when this page misses a
 requirement.

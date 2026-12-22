@@ -12,8 +12,8 @@
       "description": "Format version. Only 0 exists."
     },
     "profile": {
-      "enum": ["cnsa2"],
-      "description": "A named set of requirements. cnsa2 (NSA CNSA 2.0): every TLS section requires ML-KEM-1024, by default the pure MLKEM1024 group of NSA's TLS profile; set require-group: SecP384r1MLKEM1024 to require the hybrid instead. Needs a server, client or endpoint section."
+      "enum": ["cnsa2", "cnsa2-exclusive"],
+      "description": "A named set of requirements. cnsa2 (NSA CNSA 2.0, transition): every TLS section requires ML-KEM-1024, by default the pure MLKEM1024 group of NSA's TLS profile (set require-group: SecP384r1MLKEM1024 to require the hybrid instead), ML-DSA-87 signatures, and in the server role TLS_AES_256_GCM_SHA384; other clients keep working. cnsa2-exclusive: the server or endpoint talks only to CNSA 2.0 clients (TLS 1.3, ML-KEM-1024, TLS_AES_256_GCM_SHA384, ML-DSA-87) and must refuse every other client; it replaces the fallback checks and the peer matrix, and has no client role. Needs a server, client or endpoint section."
     },
     "strict": {
       "type": "boolean",
@@ -46,10 +46,25 @@
     "upstream": {
       "$ref": "#/$defs/upstream",
       "description": "The application behind a reverse proxy. The server section then builds the proxy; pqassay starts this container first, on the same internal network under the name in host, and adds the check server.proxy-forwarding (an HTTP request through the proxy must not get a gateway error)."
+    },
+    "load-balancers": {
+      "$ref": "#/$defs/loadBalancers",
+      "description": "Check the TLS security policy of the AWS Application and Network Load Balancer listeners in infrastructure code (Terraform, CloudFormation, AWS Load Balancer Controller annotations): check load-balancer.tls-policy. Files are only read; nothing is deployed or contacted."
     }
   },
   "dependentRequired": {"upstream": ["server"]},
   "$defs": {
+    "loadBalancers": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Directory with the infrastructure code, relative to this file. Default: the directory of this file.",
+          "default": "."
+        }
+      }
+    },
     "dockerfile": {
       "type": "string",
       "description": "Path of the Dockerfile. Default: Dockerfile next to this file."

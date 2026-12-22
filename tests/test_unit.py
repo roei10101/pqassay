@@ -963,6 +963,13 @@ class ReferenceSourcesTest(unittest.TestCase):
                       "reference `built locally from reference/openssl-3.5`", report)
 
 
+    def test_report_names_the_tested_prebuilt_image(self):
+        result = {"overall": "pass", "checks": [], "scope": "test", "strict": False,
+                  "environment": {"app_images": {"server": f"ghcr.io/o/app@{self.DIGEST}"}}}
+        self.assertIn(f"- Prebuilt application image: server `ghcr.io/o/app@{self.DIGEST}`",
+                      pqassay.render_markdown(result))
+
+
 class ReportEscapingTest(unittest.TestCase):
     HOSTILE = ("normal line\n```\n## Injected heading\n</details><img src=x onerror=alert(1)>\n"
                "\x1b[31m::error::fake\x1b[0m @someone\n" + "A" * 5000)
@@ -1289,6 +1296,46 @@ class PrebuiltImageTest(unittest.TestCase):
             pqassay.use_prebuilt_image("t", "ghcr.io/o/app:1", True)
         self.assertIn(("pull", "--quiet", "ghcr.io/o/app:1"), calls)
 
+    def test_the_registry_digest_of_the_tested_image_is_recorded(self):
+        from unittest import mock
+        docker, _ = self.fake_docker(local=True)
+
+        def with_digests(*args, **kwargs):
+            proc = docker(*args, **kwargs)
+            if args[:2] == ("image", "inspect") and "{{.Id}} {{json .RepoDigests}}" in args:
+                proc.stdout += ' ["ghcr.io/other/app@sha256:' + "c" * 64 + '",' \
+                    ' "ghcr.io/o/app@sha256:' + "d" * 64 + '"]'
+            return proc
+        with mock.patch.object(pqassay, "docker", with_digests), \
+                mock.patch.dict(pqassay.APP_IMAGE_SOURCES, clear=True):
+            pqassay.use_prebuilt_image("t", "ghcr.io/o/app:1", True)
+            self.assertEqual(pqassay.APP_IMAGE_SOURCES,
+                             {"ghcr.io/o/app:1": "ghcr.io/o/app@sha256:" + "d" * 64})
+
+    def test_an_image_without_a_registry_digest_is_named_by_its_id(self):
+        from unittest import mock
+        docker, _ = self.fake_docker(local=True)
+        with mock.patch.object(pqassay, "docker", docker), \
+                mock.patch.dict(pqassay.APP_IMAGE_SOURCES, clear=True):
+            pqassay.use_prebuilt_image("t", "app:pr", True)
+            self.assertEqual(pqassay.APP_IMAGE_SOURCES,
+                             {"app:pr": "app:pr (image ID sha256:" + "b" * 64 + ")"})
+
+    def test_prebuilt_image_source_matches_docker_hub_names(self):
+        digest = "nginx@sha256:" + "e" * 64
+        for image in ("nginx:1.29", "docker.io/library/nginx:1.29", "library/nginx",
+                      "nginx@sha256:" + "e" * 64):
+            self.assertEqual(pqassay.prebuilt_image_source(image, "sha256:1", f'["{digest}"]'),
+                             digest, image)
+        self.assertEqual(pqassay.prebuilt_image_source(
+            "localhost:5000/app", "sha256:1", '["localhost:5000/app@sha256:' + "f" * 64 + '"]'),
+            "localhost:5000/app@sha256:" + "f" * 64)
+        self.assertEqual(pqassay.prebuilt_image_source("my/nginx:1", "sha256:1",
+                                                       f'["{digest}"]'),
+                         "my/nginx:1 (image ID sha256:1)")
+        self.assertEqual(pqassay.prebuilt_image_source("app:1", "sha256:1", "null"),
+                         "app:1 (image ID sha256:1)")
+
     def test_a_missing_image_that_cannot_be_pulled_is_an_error(self):
         from unittest import mock
         docker, _ = self.fake_docker(local=False, pull_ok=False)
@@ -1549,6 +1596,28 @@ class PolicyGroupTest(unittest.TestCase):
         self.assertIn("section 7.1", check.details)
         self.assertEqual(pqassay.check_cipher_suite(required, failed_probe()).status, "fail")
 
+    def test_client_cipher_suite(self):
+        required = "TLS_AES_256_GCM_SHA384"
+        check = pqassay.check_client_cipher_suite(
+            required, ok_probe("MLKEM1024", role="client", app_exit=0))
+        self.assertEqual((check.id, check.status), ("client.cipher-suite", "pass"))
+        # The client reached the server but no handshake completed: it does
+        # not offer the required suite.
+        refused = failed_probe(role="client", app_exit=1)
+        refused.client_hellos = 1
+        check = pqassay.check_client_cipher_suite(required, refused)
+        self.assertEqual(check.status, "fail")
+        self.assertIn("accepts only TLS_AES_256_GCM_SHA384", check.summary)
+        self.assertIn("section 7.1", check.details)
+        # Exit code 0 without a completed handshake is never trusted, and a
+        # client that never connects fails with the shared explanation.
+        self.assertEqual(pqassay.check_client_cipher_suite(
+            required, failed_probe(role="client", app_exit=0)).status, "fail")
+        never = failed_probe(role="client", app_exit=1)
+        never.client_hellos = 0
+        silent = pqassay.check_client_cipher_suite(required, never)
+        self.assertIn("did not start a TLS handshake", silent.summary)
+
     def test_policy_offer(self):
         self.assertEqual(pqassay.policy_offer(self.REQ),
                          "SecP384r1MLKEM1024:X25519MLKEM768:X25519")
@@ -1723,6 +1792,32 @@ class ClientHybridShareTest(unittest.TestCase):
         # A retry after the share was accepted is not a fallback from a rejection.
         self.assertEqual(self.retry(self.answers(short="waiting", zero="waiting",
                                                  retries=["no_hybrid_share"])).status, "pass")
+
+    def middlebox(self, reset=(), close=(), reset_response="middlebox_reset"):
+        answers = self.answers()
+        answers["middlebox-reset"] = {"response": reset_response, "retries": list(reset)}
+        answers["middlebox-close"] = {"response": "middlebox_closed", "retries": list(close)}
+        return answers
+
+    def test_classical_retry_after_a_middlebox_reset(self):
+        # The share modes are rejected without a retry; only the reset
+        # leads to a classical retry, as in client-broken-middlebox-retry.
+        c = self.retry(self.middlebox(reset=["no_hybrid_share"]))
+        self.assertEqual(c.status, "warn")
+        self.assertIn("after a middlebox reset the connection (TCP RST)", c.summary)
+        self.assertNotIn("invalid", c.summary)
+        self.assertIn("injecting a TCP reset", c.details)
+        self.assertIn("middlebox-reset", c.probe["errors"][0])
+        self.assertEqual(self.retry(self.middlebox(close=["no_hybrid_share"]),
+                                    strict=True).status, "fail")
+        # Retrying with the hybrid group still offered is fine.
+        c = self.retry(self.middlebox(reset=["middlebox_reset"], close=["middlebox_closed"]))
+        self.assertEqual(c.status, "pass")
+        self.assertIn("nor after a middlebox reset or closed the connection", c.summary)
+        # The middlebox never saw a hybrid ClientHello: nothing to judge.
+        self.assertEqual(self.retry(self.middlebox(reset=["no_hybrid_share"],
+                                                   reset_response="no_hybrid_share")).status,
+                         "pass")
 
 
 def session_trace(resumed=False, share="AA" * 1088 + "11" * 32, ticket=False,
@@ -2322,6 +2417,83 @@ class DockerPreflightTest(unittest.TestCase):
         import subprocess
         with self.assertRaisesRegex(pqassay.InfraError, "did not answer"):
             self.run_with(subprocess.TimeoutExpired("docker", 30))
+
+
+class RunnerMountsTest(unittest.TestCase):
+    """The pqassay container image: TMPDIR and the working directory must
+    be mounted from the host (see the Dockerfile at the repository root)."""
+    MOUNTINFO = ("22 1 0:21 / / rw - overlay overlay rw\n"
+                 "30 22 8:1 /home/me/repo /work rw - ext4 /dev/sda1 rw\n"
+                 "31 22 8:1 /tmp/pqassay /tmp/pqassay rw - ext4 /dev/sda1 rw\n"
+                 "32 22 8:1 /home/me/my\\040repo /my\\040dir rw - ext4 /dev/sda1 rw\n")
+
+    def check(self, mountinfo, cwd="/work", tmp="/tmp/pqassay"):
+        import tempfile
+        from unittest import mock
+        with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as f:
+            f.write(mountinfo)
+        self.addCleanup(os.unlink, f.name)
+        with mock.patch.dict(os.environ, {"TMPDIR": tmp}), \
+                mock.patch.object(pqassay.os, "getcwd", return_value=cwd), \
+                mock.patch.object(pqassay.os.path, "realpath", side_effect=lambda p: p):
+            pqassay.check_runner_mounts(f.name)
+
+    def test_mount_points_decode_octal_escapes(self):
+        self.assertIn("/my dir", pqassay._mount_points(self.MOUNTINFO))
+
+    def test_both_mounted(self):
+        self.check(self.MOUNTINFO)
+
+    def test_tmpdir_not_mounted(self):
+        with self.assertRaisesRegex(pqassay.InfraError,
+                                    r"TMPDIR /tmp/pqassay is not mounted from the host\. "
+                                    r"Run it as: docker run .*-v /tmp/pqassay:/tmp/pqassay"):
+            self.check(self.MOUNTINFO.replace("/tmp/pqassay /tmp/pqassay", "/x /x"))
+
+    def test_working_directory_not_mounted(self):
+        with self.assertRaisesRegex(pqassay.InfraError,
+                                    r"the working directory /elsewhere is not mounted"):
+            self.check(self.MOUNTINFO, cwd="/elsewhere")
+
+    # GitLab's Docker executor: one volume at /builds, shared with the
+    # docker:dind service; the job runs in /builds/<group>/<project>.
+    GITLAB = ("22 1 0:21 / / rw,relatime - overlay overlay rw\n"
+              "23 22 0:23 / /proc rw,nosuid shared:2 - proc proc rw\n"
+              "24 22 0:24 / /dev rw,nosuid - tmpfs tmpfs rw,size=65536k\n"
+              "25 24 0:25 / /dev/shm rw - tmpfs shm rw\n"
+              "26 22 0:26 / /sys ro - sysfs sysfs ro\n"
+              "30 22 8:1 /var/lib/docker/volumes/runner-x/_data /builds rw - ext4 /dev/sda1 rw\n")
+
+    def test_subdirectories_of_a_mount(self):
+        self.check(self.GITLAB, cwd="/builds/group/project",
+                   tmp="/builds/group/project/.pqassay-tmp")
+
+    def test_mount_types_after_optional_fields(self):
+        points = pqassay._mount_points(self.GITLAB)
+        self.assertEqual(points, {"/builds"})
+
+    def test_root_and_runtime_directories_are_not_host_mounts(self):
+        with self.assertRaisesRegex(pqassay.InfraError, "TMPDIR /dev/shm/x is not mounted"):
+            self.check(self.GITLAB, cwd="/builds/group/project", tmp="/dev/shm/x")
+        with self.assertRaisesRegex(pqassay.InfraError, "working directory /work is not mounted"):
+            self.check(self.GITLAB, cwd="/work", tmp="/builds/t")
+
+    def test_a_sibling_with_a_common_prefix_is_not_inside(self):
+        with self.assertRaisesRegex(pqassay.InfraError, "working directory /builds2 is not"):
+            self.check(self.GITLAB, cwd="/builds2", tmp="/builds/t")
+
+    def test_only_inside_the_image(self):
+        from unittest import mock
+        import subprocess
+        done = subprocess.CompletedProcess([], 0, "29.0.1\n", "")
+        with mock.patch.object(pqassay.subprocess, "run", return_value=done), \
+                mock.patch.object(pqassay, "check_runner_mounts") as mounts:
+            with mock.patch.dict(os.environ, {"PQASSAY_RUNNER_IMAGE": ""}):
+                pqassay.check_docker()
+            mounts.assert_not_called()
+            with mock.patch.dict(os.environ, {"PQASSAY_RUNNER_IMAGE": "1"}):
+                pqassay.check_docker()
+            mounts.assert_called_once()
 
 
 class ToolVersionTest(unittest.TestCase):

@@ -3,12 +3,26 @@
 New here? [The quick start](quickstart.md) walks through checking an
 nginx server in five minutes.
 
-Add `pqassay.yml` to your repository:
+Add `pqassay.yml` to your repository. `pqassay init` *(unreleased)*
+writes a first one from your Dockerfiles: it picks the server's
+Dockerfile and its TLS (or SSH) port from `EXPOSE`, notices PostgreSQL,
+MySQL, LDAP, SMTP and IMAP servers that upgrade to TLS inside their protocol, adds a
+`load-balancers:` section for the directory that holds AWS or Google Cloud
+load balancer TLS settings (Terraform, CloudFormation, Kubernetes), and
+marks every guess with a comment. It builds and runs nothing, and does not overwrite an existing
+file without `--force` (`--stdout` prints the file instead):
+
+```sh
+python3 <your pqassay checkout>/checks/pqassay.py init
+```
+
+The full set of settings:
 
 ```yaml
 version: 0
 strict: false              # optional; true turns warnings into failures
-# profile: cnsa2           # optional; requires ML-KEM-1024 and ML-DSA-87 (docs/checks.md)
+# profile: cnsa2           # optional; requires ML-KEM-1024 and ML-DSA-87 (docs/checks.md);
+#                          # cnsa2-exclusive: the server must refuse non-CNSA 2.0 clients
 server:
   dockerfile: Dockerfile   # builds an image that starts your TLS server
   context: .
@@ -42,10 +56,12 @@ upstream:                  # optional; the application behind a reverse proxy
   port: 9443
   # host: app              # name the proxy uses to reach it (default: app)
   # path: /                # HTTP path requested through the proxy
+load-balancers:            # optional; cloud load balancer TLS policies in infrastructure code
+  path: infra              # directory to read (default: the directory of pqassay.yml)
 ```
 
-At least one of `server`, `client`, `ssh-server`, `ssh-client` and `kat` is
-required. `dockerfile` and `context` default to `Dockerfile` and the directory
+At least one of `server`, `client`, `ssh-server`, `ssh-client`, `kat` and
+`load-balancers` is required. `dockerfile` and `context` default to `Dockerfile` and the directory
 of `pqassay.yml`; paths are relative to that directory and must stay inside
 the repository.
 `startup-timeout` (server roles only, 1 to 600 seconds, default 30) is how
@@ -68,6 +84,12 @@ probes speak TLS (and, for mutual TLS, HTTP) from the first byte or over QUIC.
 `max-handshake-bytes` and `max-handshake-ms` (TLS server role only) set a
 performance budget and turn on the check `server.performance`; see
 [Performance budget](checks.md#performance-budget-optional).
+`load-balancers` *(unreleased)* reads the AWS load balancer listeners
+declared in Terraform, CloudFormation and Kubernetes manifests, and the
+Google Cloud SSL policies declared in Terraform, under `path`, and checks
+that each one allows post-quantum key exchange; it builds and runs
+nothing, so it can be the only section. See
+[Load balancers in infrastructure code](checks.md#load-balancers-in-infrastructure-code-optional).
 Instead of `dockerfile` and `context`, any role can name a prebuilt image
 with `image:`; see [Testing a prebuilt image](#testing-a-prebuilt-image).
 Unknown or repeated keys are errors, with a suggestion for likely typos, so a
@@ -167,6 +189,22 @@ Rules for this mode, because `pull_request_target` runs with a write token:
 - Changes to `pqassay.yml` itself only take effect once merged into the base
   branch.
 
+### Public repositories: allow `pull_request_target` first
+
+Since 2 December 2026, GitHub blocks the `pull_request_target` event by
+default in public repositories
+([GitHub changelog](https://blog.github.com/changelog/2026-11-02-pull_request_target-blocked-by-default-december-2/)).
+Without an Actions policy that allows it, the workflow above does not start:
+the run ends with `startup_failure`, no job runs and pqassay posts no
+comment. Private and internal repositories are not affected.
+
+To allow it for this workflow only, open the repository's **Settings >
+Actions > Policies**, choose **New policy**, allow the `pull_request_target`
+event and target the workflow file `.github/workflows/pqassay.yml`. An
+organization owner can set the same policy for all repositories at once. If
+you cannot change the policy, use the [simple mode](#simple-pull_request)
+instead; it does not need it.
+
 pqassay rejects a build context or Dockerfile that resolves (after following
 symlinks) outside the pull request checkout, and the source-line hints ignore
 symlinks.
@@ -204,6 +242,14 @@ for the base revision, so it is refused with `image`. File and line hints
 for failing checks, and [verified fixes](#verified-fixes), come from a build
 context, so a role with `image` gets neither; the other roles of the same
 configuration still do.
+
+The report names the image that was tested under "How this was tested", and
+the JSON result and the [evidence pack](#evidence-pack) have it under
+`environment.app_images`: the digest Docker records for the image's
+repository (`ghcr.io/acme/app@sha256:...`), which for an image pulled from a
+registry is the reference to pull exactly the image that was tested, or,
+when Docker records none (an image built on the runner with the classic
+image store), the reference with its local image ID.
 
 In secure mode, the step that builds the pull request's image runs the pull
 request's code: give it no secrets and no write token, exactly as pqassay
@@ -249,11 +295,13 @@ on the command line). It knows these key exchange settings:
 - OpenLDAP: `TLSECName`, `olcTLSECName`
 - Dovecot (IMAP, SMTP submission): `ssl_curve_list`
 - Erlang/Elixir: `supported_groups`
-- PostgreSQL 18+: `ssl_groups`
+- PostgreSQL 18+: `ssl_groups`, added after `ssl = on` when it is missing (the default leaves the hybrid out)
 - Redis and Valkey: `tls-protocols` without TLSv1.3
 - C: OpenSSL group lists (`#define ...GROUPS`, `SSL_CTX_set1_groups_list`), a
   TLS 1.2 maximum (`SSL_CTX_set_max_proto_version`)
 - OpenSSH: `KexAlgorithms`, `-o KexAlgorithms=`
+- AlmaLinux 9 and Rocky Linux 9 images: the system crypto policy, with
+  `RUN update-crypto-policies --set DEFAULT:PQ` after the final `FROM` *(unreleased)*
 
 A change is offered only after it was verified: pqassay applies it to a copy
 of the code, rebuilds the application and runs every check again. It counts
@@ -267,7 +315,9 @@ reviewer can apply it with one click. pqassay never commits anything.
 - If no setting matches, or the change does not make the checks pass (for
   example because the TLS library itself is too old), the report says that
   no verified fix was found, and shows what was tried, marked as not
-  verified.
+  verified. When the change stops the application from starting (a
+  setting its version does not know, for example), the report shows the
+  application's last output lines instead.
 - Rewrites keep the classical groups you had, put `X25519MLKEM768` first in
   its own group tuple (OpenSSL) or first in the list, and add `X25519` and
   `P-256` (or `curve25519-sha256` and `sntrup761x25519` for SSH) when they
@@ -288,7 +338,9 @@ reviewer can apply it with one click. pqassay never commits anything.
   2.4.2 becomes the current Deno image of the same flavour; Node.js before
   22 (bundled OpenSSL 3.0) becomes Node 24 LTS; Debian `redis` images
   before 8 (bookworm, OpenSSL 3.0) become Redis 8 (trixie, OpenSSL 3.5);
-  RabbitMQ 4.1 to 4.3 (Erlang/OTP 27) becomes the 4.4 line (OTP 29).
+  RabbitMQ 4.1 to 4.3 (Erlang/OTP 27) becomes the 4.4 line (OTP 29);
+  `ubuntu` 20.04, 22.04 and 24.04 (OpenSSL 3.0 or older, OpenSSH without
+  ML-KEM) become 26.04 (OpenSSL 3.5, OpenSSH 10.2).
   RabbitMQ 3.x is left alone, as moving to 4.x needs feature flags enabled
   first.
 - Library pins in pip requirements files are upgraded the same way:
@@ -607,6 +659,59 @@ line the report lists under "Where to look" (lines that look like key
 exchange configuration, at most 10), so they are marked in the pull
 request's "Files changed" view. The annotation text is pqassay's own; file
 names from the pull request are escaped.
+
+### JUnit XML for other CI systems *(unreleased)*
+
+`--junit-out report.xml` writes a JUnit XML test report, the format GitLab
+(the merge request test report), Jenkins, Azure Pipelines, CircleCI and
+Buildkite read:
+
+- each check is a test case named by its stable id (`server.fallback`,
+  `client.downgrade`, ...), with the role (`server`, `client`, `ssh-server`,
+  `load-balancer`, ...) as its class name;
+- a failed check is a failure whose message is the check's summary and whose
+  text holds its details;
+- a warning is a passing test case whose output starts with `Warning:`,
+  because JUnit has no warning state (with `strict: true` warnings are
+  already failures);
+- a run that ended in an error (the application did not build or start) is
+  one test case, `pqassay.run`, with an error, so the CI does not show an
+  empty, green report.
+
+The exit code does not change: 0 pass, 1 fail, 2 error.
+
+## Run with Docker only *(unreleased)*
+
+Without Python or a clone of pqassay, the checks run from its container
+image. It drives your Docker daemon through its socket: your application,
+the reference peers and the test clients run as ordinary containers next
+to it, exactly as in the GitHub Action. From the root of your repository:
+
+```sh
+docker build -t pqassay https://github.com/roei10101/pqassay.git#main
+docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+  -v /tmp/pqassay:/tmp/pqassay -v "$PWD:/work" pqassay --config pqassay.yml
+```
+
+Releases from the next one on also publish the image as
+`ghcr.io/roei10101/pqassay:<version>`, so the first command is not needed.
+
+- The socket mount gives the container full control of your Docker
+  daemon, as the `docker` command itself has. Run only images you trust
+  this way.
+- `/tmp/pqassay` must be mounted at the same path: pqassay mounts
+  temporary directories into the test containers, and your daemon looks
+  those paths up on your machine. pqassay stops with a message that says
+  so when it, or the working directory, is not mounted.
+- Every other option works the same. Files the run writes into the
+  mounted directory are owned by root.
+
+The same image runs pqassay in GitLab CI, with a Docker-in-Docker service:
+see [GitLab CI](gitlab.md) *(unreleased)*.
+
+On GitHub Enterprise Server the action skips the steps the server cannot
+run and says how to replace them: see
+[GitHub Enterprise Server](ghes.md) *(unreleased)*.
 
 ## How it runs your code
 

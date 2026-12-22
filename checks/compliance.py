@@ -302,8 +302,27 @@ def _run_facts(report: dict, run: dict) -> list[tuple[str, str]]:
              ("pqassay version", " @ ".join(filter(None, [run.get("tool_repository"),
                                                          run.get("tool_ref")]))),
              ("Mapping", f"version {report['mapping_version']}, sources verified "
-                         f"{report['mapping_verified']}")]
+                         f"{', '.join(_verified_dates(report))}")]
     return [(k, v) for k, v in facts if v]
+
+
+def _checked(doc: dict) -> str:
+    """A document checked on another date than the mapping says so."""
+    return f" Citations checked on {doc['verified']}." if doc.get("verified") else ""
+
+
+def _verified_dates(report: dict) -> list[str]:
+    """The dates the cited documents of this report were checked."""
+    return sorted({doc.get("verified", report["mapping_verified"])
+                   for doc in report["documents"].values()} or {report["mapping_verified"]})
+
+
+def _verified_line(report: dict) -> str:
+    dates = _verified_dates(report)
+    if len(dates) == 1:
+        return f"Citations verified against these documents on {dates[0]}."
+    return (f"Citations verified against these documents on {report['mapping_verified']}, "
+            f"or on the date given with the source.")
 
 
 def _evidence_text(e: dict) -> str:
@@ -354,9 +373,8 @@ def render_markdown(report: dict, run: dict) -> str:
     out += ["", "## Sources", ""]
     for doc in report["documents"].values():
         out.append(f"- {doc['title']} ({doc['publisher']}, {doc['date']}). "
-                   f"{doc['status']} <{doc['url']}>")
-    out += ["", f"Citations verified against these documents on "
-                f"{report['mapping_verified']}.", ""]
+                   f"{doc['status']}{_checked(doc)} <{doc['url']}>")
+    out += ["", _verified_line(report), ""]
     return "\n".join(out)
 
 
@@ -448,9 +466,8 @@ def render_html(report: dict, run: dict) -> str:
     p += ["</ul>", "<h2>Sources</h2>", "<ul>"]
     for doc in report["documents"].values():
         p.append(f"<li>{_e(doc['title'])} ({_e(doc['publisher'])}, {_e(doc['date'])}). "
-                 f"{_e(doc['status'])} {_link(doc['url'])}</li>")
-    p += ["</ul>", f'<p class="muted">Citations verified against these documents on '
-                   f'{_e(report["mapping_verified"])}.</p>', "</body></html>", ""]
+                 f"{_e(doc['status'] + _checked(doc))} {_link(doc['url'])}</li>")
+    p += ["</ul>", f'<p class="muted">{_e(_verified_line(report))}</p>', "</body></html>", ""]
     return "\n".join(p)
 
 

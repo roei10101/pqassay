@@ -1,0 +1,7 @@
+# pqassay configuration (format version 0).
+# BROKEN: the HTTPS listener sets no ssl_policy, so the Terraform (and API)
+# default ELBSecurityPolicy-2016-08 applies: no post-quantum key exchange,
+# whatever the application behind the load balancer supports.
+version: 0
+load-balancers:
+  path: infra

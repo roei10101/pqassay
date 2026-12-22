@@ -1,9 +1,12 @@
 """Tests for checks/tls_library.py (system OpenSSL of the application image)."""
 
+import sqlite3
+import struct
 import sys
 import tempfile
 import unittest
 import unittest.mock
+from dataclasses import replace
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -92,6 +95,175 @@ class ParseTest(unittest.TestCase):
         new = tls_library.SystemOpenSSL("libssl3", "3.0.22-1~deb12u2", "dpkg")
         self.assertEqual(tls_library.newest([old, new]), new)
         self.assertIsNone(tls_library.newest([]))
+
+
+def rpm_header(**tags) -> bytes:
+    """An RPM header blob as rpmdb.sqlite stores it (see rpm_header_fields)."""
+    numbers = {"name": 1000, "version": 1001, "release": 1002, "epoch": 1003}
+    index, data = b"", b""
+    for key, value in tags.items():
+        if isinstance(value, int):
+            data += b"\0" * (-len(data) % 4)
+            index += struct.pack(">IIiI", numbers[key], 4, len(data), 1)
+            data += struct.pack(">I", value)
+        else:
+            index += struct.pack(">IIiI", numbers[key], 6, len(data), 1)
+            data += value.encode() + b"\0"
+    return struct.pack(">II", len(tags), len(data)) + index + data
+
+
+def write_rpmdb(path: Path, blobs: list[bytes]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(path)
+    db.execute("CREATE TABLE Packages (hnum INTEGER PRIMARY KEY AUTOINCREMENT, blob BLOB NOT NULL)")
+    db.executemany("INSERT INTO Packages (blob) VALUES (?)", [(b,) for b in blobs])
+    db.commit()
+    db.close()
+
+
+class RpmTest(unittest.TestCase):
+    def test_header_fields(self):
+        blob = rpm_header(name="openssl-libs", version="3.5.9", release="1.el9_9", epoch=1)
+        self.assertEqual(tls_library.rpm_header_fields(blob),
+                         {1000: "openssl-libs", 1001: "3.5.9", 1002: "1.el9_9", 1003: "1"})
+
+    def test_malformed_headers_are_ignored(self):
+        good = rpm_header(name="openssl-libs", version="3.5.9")
+        for blob in (b"", b"\0\0\0\1", struct.pack(">II", 2**31, 0),
+                     good[:-3],  # data shorter than announced
+                     struct.pack(">II", 1, 4) + struct.pack(">IIiI", 1000, 6, 99, 1) + b"abc\0",
+                     struct.pack(">II", 1, 4) + struct.pack(">IIiI", 1000, 6, -5, 1) + b"abc\0"):
+            with self.subTest(blob=blob[:24]):
+                self.assertEqual(tls_library.rpm_header_fields(blob), {})
+
+    def test_rpmdb(self):
+        with tempfile.TemporaryDirectory() as d:
+            db = Path(d) / "var/lib/rpm/rpmdb.sqlite"
+            write_rpmdb(db, [rpm_header(name="bash", version="5.1.8", release="9.el9"),
+                             rpm_header(name="openssl-libs", version="3.5.9",
+                                        release="1.el9_9", epoch=1),
+                             rpm_header(name="openssl", version="3.5.9", release="1.el9_9")])
+            found = tls_library.parse_databases(Path(d))
+        self.assertEqual(found, [tls_library.SystemOpenSSL("openssl-libs", "1:3.5.9-1.el9_9",
+                                                           "rpm")])
+        self.assertEqual(found[0].upstream, (3, 5, 9))
+        self.assertEqual(found[0].describe(),
+                         "OpenSSL 3.5.9 (rpm package openssl-libs 1:3.5.9-1.el9_9)")
+
+    def test_old_rpm_openssl_gets_the_hint(self):
+        old = tls_library.SystemOpenSSL("openssl-libs", "1:3.2.2-6.amzn2023.0.2", "rpm")
+        self.assertIn("ships OpenSSL 3.2.2 (rpm package", tls_library.interop_hint(old))
+
+    def test_not_a_package_database(self):
+        with tempfile.TemporaryDirectory() as d:
+            db = Path(d) / "usr/lib/sysimage/rpm/rpmdb.sqlite"
+            db.parent.mkdir(parents=True)
+            db.write_bytes(b"not sqlite at all")
+            other = Path(d) / "var/lib/rpm/rpmdb.sqlite"
+            other.parent.mkdir(parents=True)
+            sqlite3.connect(other).execute("CREATE TABLE Other (x)").connection.close()
+            self.assertEqual(tls_library.parse_databases(Path(d)), [])
+
+    def test_linked_directory_is_read_once(self):
+        # Fedora: /var/lib/rpm -> ../../usr/lib/sysimage/rpm
+        with tempfile.TemporaryDirectory() as d:
+            write_rpmdb(Path(d) / "usr/lib/sysimage/rpm/rpmdb.sqlite",
+                        [rpm_header(name="openssl-libs", version="3.5.9", release="1.fc43")])
+            (Path(d) / "var/lib").mkdir(parents=True)
+            (Path(d) / "var/lib/rpm").symlink_to("../../usr/lib/sysimage/rpm")
+            found = tls_library.parse_databases(Path(d))
+        self.assertEqual([f.version for f in found], ["3.5.9-1.fc43"])
+
+    def test_symbolic_links_are_not_followed(self):
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as outside:
+            secret = Path(outside) / "status"
+            secret.write_text(DPKG_BOOKWORM)
+            (Path(d) / "var/lib/dpkg").mkdir(parents=True)
+            (Path(d) / "var/lib/dpkg/status").symlink_to(secret)
+            (Path(d) / "lib/apk/db").mkdir(parents=True)
+            (Path(d) / "lib/apk/db/installed").symlink_to(secret)
+            self.assertEqual(tls_library.parse_databases(Path(d)), [])
+
+
+# /etc/crypto-policies/back-ends/opensslcnf.config of almalinux:9 (9.9),
+# DEFAULT policy, and the Groups line after update-crypto-policies --set
+# DEFAULT:PQ.
+RHEL9_DEFAULT_OPENSSLCNF = """CipherString = @SECLEVEL=2:kEECDH:kRSA:kEDH:kPSK:kDHEPSK:kECDHEPSK:kRSAPSK:-aDSS:-3DES:!DES:!RC4:!RC2:!IDEA:-SEED:!eNULL:!aNULL:!MD5:-SHA384:-CAMELLIA:-ARIA:-AESCCM8
+Ciphersuites = TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256:TLS_AES_128_CCM_SHA256
+TLS.MinProtocol = TLSv1.2
+TLS.MaxProtocol = TLSv1.3
+Groups = *X25519:secp256r1:X448:secp521r1:secp384r1:ffdhe2048:ffdhe3072:ffdhe4096:ffdhe6144:ffdhe8192
+"""
+RHEL9_PQ_GROUPS = ("*?X25519MLKEM768:?x25519_mlkem768:?SecP256r1MLKEM768:?p256_mlkem768:"
+                   "?SecP384r1MLKEM1024:?p384_mlkem1024/*X25519:secp256r1:X448:secp521r1:"
+                   "secp384r1:ffdhe2048:ffdhe3072:ffdhe4096:ffdhe6144:ffdhe8192")
+RHEL9_OPENSSL = tls_library.SystemOpenSSL("openssl-libs", "1:3.5.9-1.el9_9", "rpm")
+
+
+class CryptoPolicyTest(unittest.TestCase):
+    def policy(self, config: str | None, backend: str | None):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / "etc/crypto-policies"
+            (root / "back-ends").mkdir(parents=True)
+            if config is not None:
+                (root / "config").write_text(config)
+            if backend is not None:
+                (root / "back-ends/opensslcnf.config").write_text(backend)
+            (Path(d) / "usr/bin").mkdir(parents=True)
+            (Path(d) / "usr/bin/update-crypto-policies").write_text("#!/usr/bin/python3\n")
+            return tls_library.parse_crypto_policy(Path(d))
+
+    def test_default_without_mlkem(self):
+        policy = self.policy("# comment\nDEFAULT\n", RHEL9_DEFAULT_OPENSSLCNF)
+        self.assertEqual(policy.name, "DEFAULT")
+        self.assertTrue(policy.groups.startswith("*X25519:secp256r1"))
+        self.assertIs(policy.has_pq, False)
+        found = replace(RHEL9_OPENSSL, crypto_policy=policy)
+        self.assertTrue(found.policy_blocks_pq)
+        self.assertEqual(found.describe(), "OpenSSL 3.5.9 (rpm package openssl-libs "
+                         "1:3.5.9-1.el9_9), crypto policy DEFAULT without ML-KEM groups")
+        hint = tls_library.interop_hint(found)
+        self.assertIn("crypto policy (DEFAULT) sets OpenSSL's default groups to *X25519:", hint)
+        self.assertIn("RUN update-crypto-policies --set DEFAULT:PQ", hint)
+
+    def test_minimal_image_without_the_command(self):
+        policy = tls_library.CryptoPolicy("DEFAULT", "*X25519:secp256r1", command=False)
+        hint = tls_library.interop_hint(replace(RHEL9_OPENSSL, crypto_policy=policy))
+        self.assertIn("RUN dnf install -y crypto-policies-scripts && update-crypto-policies "
+                      "--set DEFAULT:PQ", hint)
+
+    def test_pq_subpolicy(self):
+        policy = self.policy("DEFAULT:PQ\n", f"Groups = {RHEL9_PQ_GROUPS}\n")
+        found = replace(RHEL9_OPENSSL, crypto_policy=policy)
+        self.assertIs(policy.has_pq, True)
+        self.assertFalse(found.policy_blocks_pq)
+        self.assertEqual(tls_library.interop_hint(found), "")
+        self.assertTrue(found.describe().endswith("crypto policy DEFAULT:PQ with ML-KEM"))
+
+    def test_old_openssl_keeps_the_version_hint(self):
+        policy = self.policy("DEFAULT\n", RHEL9_DEFAULT_OPENSSLCNF)
+        old = tls_library.SystemOpenSSL("openssl-libs", "1:3.0.7-24.el9", "rpm", policy)
+        self.assertFalse(old.policy_blocks_pq)
+        self.assertIn("needs OpenSSL 3.5 or later", tls_library.interop_hint(old))
+
+    def test_missing_or_unreadable_files(self):
+        self.assertIsNone(self.policy(None, RHEL9_DEFAULT_OPENSSLCNF))
+        policy = self.policy("DEFAULT\n", None)
+        self.assertEqual((policy.name, policy.groups, policy.has_pq), ("DEFAULT", None, None))
+        found = replace(RHEL9_OPENSSL, crypto_policy=policy)
+        self.assertFalse(found.policy_blocks_pq)
+        self.assertEqual(found.describe(), "OpenSSL 3.5.9 (rpm package openssl-libs "
+                         "1:3.5.9-1.el9_9), crypto policy DEFAULT")
+        hostile = self.policy("<b>x</b>\n", "Groups = X25519:<img src=x>`[a](javascript:x)`\n")
+        self.assertEqual(hostile.name, "?b?x??b?")
+        self.assertNotRegex(hostile.groups, r"[<>`\[\]() ]")
+
+    def test_linked_config_is_not_followed_on_this_machine(self):
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as outside:
+            (Path(outside) / "config").write_text("DEFAULT\n")
+            (Path(d) / "etc/crypto-policies").mkdir(parents=True)
+            (Path(d) / "etc/crypto-policies/config").symlink_to(Path(outside) / "config")
+            self.assertIsNone(tls_library.parse_crypto_policy(Path(d)))
 
 
 class HintTest(unittest.TestCase):

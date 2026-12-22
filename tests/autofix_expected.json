@@ -3,17 +3,19 @@
   "verify": {
     "nginx-broken-old-curves": "verified",
     "postgres-broken-groups": "verified",
+    "postgres-broken-default-groups": "verified",
     "ldap-broken-ecname": "verified",
-    "imap-broken-curve-list": "verified",
-    "smtp-broken-curve-list": "verified",
     "nginx-broken-conf-command": "verified",
     "perl-io-socket-ssl-broken-ecdh-curve": "verified",
     "openresty-broken-ecdh-curve": "verified",
     "nginx-broken-tls12-only": "verified",
     "redis-broken-tls12": "verified",
+    "ldap-broken-noble": "verified",
+    "ssh-baseline": "verified",
     "rabbitmq-broken-4.1": "verified",
     "redis-broken-7.4": "verified",
     "openssl-cnf-broken-groups": "verified",
+    "openssl-server-broken-rhel9-crypto-policy": "verified",
     "php-apache-broken-curves": "verified",
     "php-apache-broken-tls12": "verified",
     "haproxy-broken-curves": "verified",
@@ -54,7 +56,9 @@
     "node-https-broken-node20": "verified",
     "python-paramiko-client-broken-old-cryptography": "verified",
     "rust-rustls-server-broken-ring": "verified",
-    "rust-rustls-client-broken-ring": "verified"
+    "rust-rustls-client-broken-ring": "verified",
+    "imap-broken-curve-list": "verified",
+    "smtp-broken-curve-list": "verified"
   },
   "changes": {
     "baseline": [
@@ -217,6 +221,16 @@
         ]
       }
     ],
+    "curl-client-broken-ubuntu24": [
+      {
+        "path": "examples/curl-client-broken-ubuntu24/Dockerfile",
+        "line": 6,
+        "template": "image-ubuntu-26.04",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/ubuntu:26.04@sha256:<new digest>"
+        ]
+      }
+    ],
     "client-hostile-output": [
       {
         "path": "examples/client-hostile-output/client.c",
@@ -224,6 +238,16 @@
         "template": "openssl-source-group-list",
         "new": [
           "#define TLS_GROUPS \"X25519MLKEM768 / X25519:P-256\""
+        ]
+      }
+    ],
+    "ssh-baseline": [
+      {
+        "path": "examples/ssh-baseline/Dockerfile",
+        "line": 9,
+        "template": "image-ubuntu-26.04",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/ubuntu:26.04@sha256:<new digest>"
         ]
       }
     ],
@@ -264,6 +288,16 @@
         "template": "openssh-kexalgorithms",
         "new": [
           "KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256"
+        ]
+      }
+    ],
+    "ssh-client-baseline": [
+      {
+        "path": "examples/ssh-client-baseline/Dockerfile",
+        "line": 7,
+        "template": "image-ubuntu-26.04",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/ubuntu:26.04@sha256:<new digest>"
         ]
       }
     ],
@@ -374,6 +408,17 @@
         "template": "openssl-cnf-groups",
         "new": [
           "Groups = X25519MLKEM768 / X25519:prime256v1:secp384r1"
+        ]
+      }
+    ],
+    "openssl-server-broken-rhel9-crypto-policy": [
+      {
+        "path": "examples/openssl-server-broken-rhel9-crypto-policy/Dockerfile",
+        "line": 9,
+        "template": "dockerfile-crypto-policy-pq",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/almalinux:9@sha256:02df05719ef287ebd0df0a1eedb9172a00bd70703aed7b25660e426b8e0d6047",
+          "RUN update-crypto-policies --set DEFAULT:PQ"
         ]
       }
     ],
@@ -734,6 +779,16 @@
         ]
       }
     ],
+    "swift-nio-broken-curves": [
+      {
+        "path": "examples/swift-nio-broken-curves/Dockerfile",
+        "line": 24,
+        "template": "image-ubuntu-26.04",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/ubuntu:26.04@sha256:<new digest>"
+        ]
+      }
+    ],
     "node-tls-client-broken-ecdh-curve": [
       {
         "path": "examples/node-tls-client-broken-ecdh-curve/client.js",
@@ -848,6 +903,24 @@
       {
         "path": "examples/client-broken-classical-retry/client.c",
         "line": 31,
+        "template": "openssl-source-group-list",
+        "new": [
+          "#define RETRY_GROUPS \"X25519MLKEM768 / X25519:P-256\""
+        ]
+      }
+    ],
+    "client-broken-middlebox-retry/pqassay.strict.yml": [
+      {
+        "path": "examples/client-broken-middlebox-retry/client.c",
+        "line": 32,
+        "template": "openssl-source-group-list",
+        "new": [
+          "#define TLS_GROUPS \"X25519MLKEM768 / X25519:P-256\""
+        ]
+      },
+      {
+        "path": "examples/client-broken-middlebox-retry/client.c",
+        "line": 34,
         "template": "openssl-source-group-list",
         "new": [
           "#define RETRY_GROUPS \"X25519MLKEM768 / X25519:P-256\""
@@ -970,9 +1043,31 @@
     "postgres-broken-groups": [
       {
         "path": "examples/postgres-broken-groups/postgresql.conf",
-        "line": 11,
+        "line": 12,
         "template": "postgres-ssl-groups",
         "new": [
+          "ssl_groups = 'X25519MLKEM768 / X25519:prime256v1'"
+        ]
+      }
+    ],
+    "postgres-broken-default-groups": [
+      {
+        "path": "examples/postgres-broken-default-groups/postgresql.conf",
+        "line": 5,
+        "template": "postgres-ssl-groups-default",
+        "new": [
+          "ssl = on",
+          "ssl_groups = 'X25519MLKEM768 / X25519:prime256v1'"
+        ]
+      }
+    ],
+    "postgres-broken-17": [
+      {
+        "path": "examples/postgres-broken-17/postgresql.conf",
+        "line": 5,
+        "template": "postgres-ssl-groups-default",
+        "new": [
+          "ssl = on",
           "ssl_groups = 'X25519MLKEM768 / X25519:prime256v1'"
         ]
       }
@@ -997,6 +1092,16 @@
         ]
       }
     ],
+    "valkey-broken-bookworm": [
+      {
+        "path": "examples/valkey-broken-bookworm/Dockerfile",
+        "line": 18,
+        "template": "image-debian-trixie",
+        "new": [
+          "FROM mirror.gcr.io/valkey/valkey:8-trixie@sha256:<new digest>"
+        ]
+      }
+    ],
     "ldap-broken-ecname": [
       {
         "path": "examples/ldap-broken-ecname/slapd.conf",
@@ -1007,6 +1112,16 @@
         ]
       }
     ],
+    "ldap-broken-noble": [
+      {
+        "path": "examples/ldap-broken-noble/Dockerfile",
+        "line": 7,
+        "template": "image-ubuntu-26.04",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/ubuntu:26.04@sha256:<new digest>"
+        ]
+      }
+    ],
     "imap-broken-curve-list": [
       {
         "path": "examples/imap-broken-curve-list/dovecot.conf",
@@ -1014,6 +1129,16 @@
         "template": "dovecot-ssl-curve-list",
         "new": [
           "ssl_curve_list = X25519MLKEM768/X25519:prime256v1"
+        ]
+      }
+    ],
+    "imap-broken-noble": [
+      {
+        "path": "examples/imap-broken-noble/Dockerfile",
+        "line": 7,
+        "template": "image-ubuntu-26.04",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/ubuntu:26.04@sha256:<new digest>"
         ]
       }
     ],

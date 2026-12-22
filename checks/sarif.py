@@ -72,6 +72,21 @@ def _hint_locations(result: dict) -> list[tuple[str, int]]:
     return out
 
 
+def _listener_locations(check: dict) -> list[tuple[str, int]]:
+    """Listeners of load-balancer.tls-policy without a post-quantum policy."""
+    out: list[tuple[str, int]] = []
+    for listener in check.get("probe", {}).get("listeners") or []:
+        if not isinstance(listener, dict) or listener.get("status") == "pq":
+            continue
+        path = _repo_path(str(listener.get("path", "")))
+        line = listener.get("line")
+        if path and isinstance(line, int) and line >= 1 and (path, line) not in out:
+            out.append((path, line))
+        if len(out) >= MAX_LOCATIONS:
+            break
+    return out
+
+
 def _location(path: str, line: int, message: str | None = None) -> dict:
     loc = {"physicalLocation": {"artifactLocation": {"uri": path, "uriBaseId": "%SRCROOT%"},
                                 "region": {"startLine": line}}}
@@ -132,7 +147,13 @@ def build_sarif(result: dict, config_path: str, tool_version: str | None = None)
         level = LEVELS.get(c.get("status"))
         if level is None:
             continue
-        if hints:
+        listeners = _listener_locations(c)
+        if listeners:
+            # load-balancer.tls-policy: the listeners themselves.
+            locations = [_location(*listeners[0])]
+            related = [dict(_location(p, ln, "Load balancer listener"), id=i)
+                       for i, (p, ln) in enumerate(listeners[1:], start=1)]
+        elif hints:
             locations = [_location(*hints[0])]
             related = [dict(_location(p, ln, "Key exchange configuration"), id=i)
                        for i, (p, ln) in enumerate(hints[1:], start=1)]
