@@ -3,7 +3,7 @@
 It looks at the Dockerfiles in the repository (it builds and runs nothing)
 and guesses which one is the TLS or SSH server, which port it listens on,
 and whether the protocol upgrades to TLS inside itself (PostgreSQL, MySQL,
-LDAP). It also looks for cloud load balancer TLS settings in Terraform,
+LDAP, SMTP, IMAP). It also looks for cloud load balancer TLS settings in Terraform,
 CloudFormation and Kubernetes files (iac_lb.py) and, when it finds any,
 adds a 'load-balancers:' section for the directory that holds them. Every guess is written as a comment next to the setting, so the
 file explains itself; the file is then loaded the same way a real run
@@ -32,11 +32,12 @@ MAX_DOCKERFILE_BYTES = 256 * 1024
 # Ports that usually carry TLS, best first. A Dockerfile that exposes 80
 # and 443 is checked on 443.
 TLS_PORTS = (443, 8443, 4443, 9443, 5671, 6380, 6379, 5432, 3306, 636, 389, 3389, 27017,
-             993, 995, 8883, 9093, 5223, 6443, 2376, 7000)
+             993, 995, 8883, 9093, 5223, 6443, 2376, 7000, 587, 143, 25, 1587, 1143)
 SSH_PORTS = (22, 2222, 2022)
 # Protocols that upgrade to TLS inside their own protocol, by port or by
 # the image or program the Dockerfile uses.
-STARTTLS_BY_PORT = {5432: "postgres", 3306: "mysql", 389: "ldap", 3389: "ldap"}
+STARTTLS_BY_PORT = {5432: "postgres", 3306: "mysql", 389: "ldap", 3389: "ldap",
+                    25: "smtp", 587: "smtp", 1587: "smtp", 143: "imap", 1143: "imap"}
 STARTTLS_BY_WORD = (("postgres", re.compile(r"\bpostgres(?:ql)?\b", re.I)),
                     ("mysql", re.compile(r"\b(?:mysql|mariadb)\b", re.I)),
                     ("ldap", re.compile(r"\bslapd\b", re.I)))

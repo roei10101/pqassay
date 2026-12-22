@@ -1,0 +1,2 @@
+# One test account. Nobody logs in: the login process only needs a passdb.
+test:{PLAIN}test::::::
