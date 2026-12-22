@@ -3281,16 +3281,54 @@ def starttls_refusal(protocol: str | None, probes: list["Probe"]) -> str | None:
 NOT_TLS_RECORD_RE = re.compile(r":wrong version number:")
 
 
-def not_tls_reply(port: int, probes: list["Probe"]) -> str | None:
+# Reads what the server sends on its own after connecting, before the client
+# says anything: a plaintext greeting (SSH, NATS, SMTP) when there is one.
+GREETING_SCRIPT = ('exec 3<>"/dev/tcp/$0/$1" || exit 1; '
+                   'timeout 3 head -c 256 <&3 | head -n 1')
+# Characters of a greeting quoted in the report; anything else (it comes
+# from the application under test) is replaced.
+GREETING_UNSAFE_RE = re.compile(r"[^A-Za-z0-9 ._:/()+=,;@-]")
+GREETING_MAX_CHARS = 80
+
+
+def server_greeting(network: str, ref_image: str, host: str, port: int) -> str:
+    """The first line the server sends without being spoken to, made safe to
+    quote, or "" when it sends nothing (it waits for the client, as TLS and
+    HTTP servers do) or cannot be reached."""
+    try:
+        proc = docker_run_probe("--network", network, "--cap-drop", "ALL",
+                                "--security-opt", "no-new-privileges", "--read-only",
+                                "--entrypoint", "bash", ref_image, "-c", GREETING_SCRIPT,
+                                host, str(port), timeout=PROBE_TIMEOUT_S)
+    except InfraError:
+        return ""
+    return quote_greeting(proc.stdout)
+
+
+def quote_greeting(text: str) -> str:
+    """The first line of what a server sent, safe to quote in the report."""
+    lines = text.strip().splitlines()
+    return GREETING_UNSAFE_RE.sub("?", lines[0].strip())[:GREETING_MAX_CHARS] if lines else ""
+
+
+def not_tls_reply(port: int, probes: list["Probe"], greeting: str = "") -> str | None:
     """Why no check can run when the server answers a ClientHello with data
     that is not TLS (a plaintext protocol on the port), or None when any
     probe got a handshake or failed some other way. Without this, every
-    check fails and the report blames the server's group list."""
+    check fails and the report blames the server's group list. greeting is
+    what the server sent unprompted (server_greeting): an SSH server is
+    named as one, with the section that checks it."""
     if not probes or any(p.handshake_ok or not any(NOT_TLS_RECORD_RE.search(e)
                                                    for e in p.errors) for p in probes):
         return None
+    if greeting.startswith("SSH-"):
+        return (f"the server on port {port} is an SSH server, not a TLS server: it greeted "
+                f"with \"{greeting}\", so no TLS check could run. Check it with an "
+                "'ssh-server:' section (port, dockerfile and context as in 'server:') "
+                "instead of 'server:', or point 'port:' at the port where it speaks TLS.")
+    said = (f" Before the client sent anything, it sent \"{greeting}\"." if greeting else "")
     return (f"the server on port {port} answered the TLS ClientHello with data that is not "
-            "TLS (OpenSSL: \"wrong version number\"), so no check could run. The port is "
+            f"TLS (OpenSSL: \"wrong version number\"), so no check could run.{said} The port is "
             "not a TLS port, or its protocol starts in plaintext. If it upgrades with "
             f"STARTTLS, set 'starttls:' in the server: section ({', '.join(STARTTLS_PROTOCOLS)}). "
             "Otherwise point 'port:' at a port that starts with TLS, or configure the "
@@ -4317,9 +4355,11 @@ def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
     downgrade = run_probe(network, ref_image, "reference", host, port, tls)
     keyshare = run_probe(network, ref_image, "reference", host, port,
                          [*tls, "-groups", f"X25519:{HYBRID_GROUP}"])
-    refusal = (starttls_refusal(starttls, [interop, fallback, downgrade, keyshare])
-               or (None if starttls else
-                   not_tls_reply(port, [interop, fallback, downgrade, keyshare])))
+    first = [interop, fallback, downgrade, keyshare]
+    refusal = starttls_refusal(starttls, first)
+    if refusal is None and not starttls and not_tls_reply(port, first):
+        # Only now, to name the protocol: what the server sends unprompted.
+        refusal = not_tls_reply(port, first, server_greeting(network, ref_image, host, port))
     if refusal:
         raise InfraError(refusal)
     if not interop.handshake_ok:
