@@ -433,6 +433,61 @@ class ScanTest(unittest.TestCase):
             ("values.yaml", 6, "istio", ("X25519MLKEM768", "X25519"), "pq"),
         ])
 
+    def test_kubernetes_tls12_caps_fail_whatever_the_list(self):
+        # Post-quantum key exchange needs TLS 1.3: a hybrid group list next to
+        # a TLS 1.2 maximum gives classical key exchange only.
+        manifests = (
+            "kind: ConfigMap\n"
+            "metadata:\n"
+            "  name: ingress-nginx-controller\n"
+            "data:\n"
+            "  ssl-ecdh-curve: \"X25519MLKEM768:X25519\"\n"   # 5
+            "  ssl-protocols: \"TLSv1.2\"\n"                  # 6
+            "---\n"
+            "kind: TLSOption\n"
+            "metadata:\n"
+            "  name: default\n"
+            "spec:\n"
+            "  maxVersion: VersionTLS12\n"                      # 12
+            "  curvePreferences: [X25519MLKEM768, X25519]\n"    # 13
+            "---\n"
+            "kind: ClientTrafficPolicy\n"
+            "metadata:\n"
+            "  name: client-tls\n"
+            "spec:\n"
+            "  tls:\n"
+            "    maxVersion: \"1.2\"\n"                       # 20
+            "---\n"
+            "kind: Gateway\n"
+            "metadata:\n"
+            "  name: public\n"
+            "spec:\n"
+            "  servers:\n"
+            "  - tls:\n"
+            "      mode: SIMPLE\n"
+            "      maxProtocolVersion: TLSV1_2\n")              # 29
+        allowed = ("data:\n"
+                   "  ssl-protocols: \"TLSv1.2 TLSv1.3\"\n"
+                   "spec:\n"
+                   "  maxVersion: VersionTLS13\n"
+                   "  tls:\n"
+                   "    maxVersion: \"{{ .Values.max }}\"\n"
+                   "  maxProtocolVersion: TLS_AUTO\n"
+                   "other:\n"
+                   "  maxVersion: \"1.2\"\n")  # not a ClientTrafficPolicy: not Envoy Gateway
+        self.assertEqual(self.kubernetes({"caps.yaml": manifests, "ok.yaml": allowed}), [
+            ("caps.yaml", 5, "ingress-nginx", ("X25519MLKEM768", "X25519"), "pq"),
+            ("caps.yaml", 6, "ingress-nginx", None, "classical"),
+            ("caps.yaml", 12, "traefik", None, "classical"),
+            ("caps.yaml", 13, "traefik", ("X25519MLKEM768", "X25519"), "pq"),
+            ("caps.yaml", 20, "envoy-gateway", None, "classical"),
+            ("caps.yaml", 29, "istio", None, "classical"),
+        ])
+        capped = [l for l in iac_lb._k8s_gateways(manifests, "caps.yaml") if l.version_cap]
+        self.assertIn("nothing newer than TLS 1.2", capped[0].describe())
+        self.assertEqual(capped[0].kind, "Kubernetes ConfigMap ingress-nginx-controller "
+                                         "(ssl-protocols TLSv1.2)")
+
     def test_kubernetes_hybrid_names_and_templates(self):
         def status(provider, groups):
             return iac_lb.Listener("a", 1, "k", None, True, "", provider, groups).status
