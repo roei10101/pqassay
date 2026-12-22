@@ -31,19 +31,17 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tests"))
 import run_examples  # noqa: E402
 
-# Every job of the full example run. The TLS server role has by far the
-# most examples, so it is split into shards (tests/run_examples.py --shard).
-FULL_MATRIX = [
-    {"group": "tls-server", "shard": "1/4", "only": ""},
-    {"group": "tls-server", "shard": "2/4", "only": ""},
-    {"group": "tls-server", "shard": "3/4", "only": ""},
-    {"group": "tls-server", "shard": "4/4", "only": ""},
-    {"group": "tls-client", "shard": "1/1", "only": ""},
-    {"group": "ssh-server", "shard": "1/1", "only": ""},
-    {"group": "ssh-client", "shard": "1/1", "only": ""},
-    {"group": "kat", "shard": "1/1", "only": ""},
-    {"group": "load-balancers", "shard": "1/1", "only": ""},
-]
+# Jobs per group in the full example run (tests/run_examples.py --shard).
+# The TLS server and client roles have by far the most examples, so they
+# are split. Sized from the job logs of main 529ed96 with examples running
+# as soon as their images are built: about 470 s for the slowest TLS
+# server shard at 6 (650 s at 4) and 310 s for a TLS client shard at 2
+# (570 s at 1).
+SHARDS = {"tls-server": 6, "tls-client": 2, "ssh-server": 1, "ssh-client": 1, "kat": 1,
+          "load-balancers": 1}
+# Every job of the full example run.
+FULL_MATRIX = [{"group": group, "shard": f"{index}/{count}", "only": ""}
+               for group, count in SHARDS.items() for index in range(1, count + 1)]
 DOCS_RE = re.compile(r"^(docs/.+|changelog\.d/.+\.md|[^/]+\.md|LICENSE)$")
 EXAMPLE_RE = re.compile(r"^examples/([^/]+)/.+$")
 EXPECTED_FILES = ("tests/expected.json", "tests/autofix_expected.json")
