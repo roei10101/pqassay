@@ -2686,6 +2686,17 @@ class StartupHintsTest(unittest.TestCase):
                 [hint] = pqassay.startup_hints(output, "126", False, "ssh-server")
                 self.assertNotIn("cap-add", hint)
 
+    def test_program_name_is_only_quoted_when_plain(self):
+        # The path comes from the image: one with markup or a workflow
+        # command in it gets the general hint, which quotes nothing.
+        for path in ("/bin/`id`", "/bin/<b>x</b>", "/bin/x::error::y", "/bin/a\x1b[31m"):
+            with self.subTest(path=path):
+                [hint] = pqassay.startup_hints(f"exec {path}: operation not permitted",
+                                               "126", False)
+                self.assertNotIn(path, hint)
+                self.assertNotIn("could not be started at all", hint)
+                self.assertIn("every Linux capability dropped", hint)
+
     def test_out_of_memory(self):
         self.assertIn("512 MB", pqassay.startup_hints("", "137", True)[0])
         self.assertIn("512 MB", pqassay.startup_hints("", "137", False)[0])

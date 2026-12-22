@@ -3901,9 +3901,12 @@ READ_ONLY_RE = re.compile(r"Read-only file system", re.I)
 NOT_PERMITTED_RE = re.compile(r"Operation not permitted|set(?:re|res)?[ug]id|chown\(", re.I)
 PERMISSION_DENIED_RE = re.compile(r"Permission denied", re.I)
 # A program that could not be started at all: runc's message for the
-# entrypoint, and bash's for a program a script runs.
-EXEC_NOT_PERMITTED_RE = re.compile(r"\bexec (/\S{1,200}): operation not permitted"
-                                   r"|\bline \d+: (/\S{1,200}): Operation not permitted", re.I)
+# entrypoint, and bash's for a program a script runs. The path is quoted in
+# the hint, and it comes from the image, so only plain path characters match
+# (anything else gets the general capability hint, without the name).
+EXEC_PATH = r"(/[A-Za-z0-9._+@/-]{1,200})"
+EXEC_NOT_PERMITTED_RE = re.compile(rf"\bexec {EXEC_PATH}: operation not permitted"
+                                   rf"|\bline \d+: {EXEC_PATH}: Operation not permitted", re.I)
 # A shared library or program loaded from the noexec /tmp: glibc's dlopen
 # error, and Java's when it unpacks native libraries to java.io.tmpdir.
 NOEXEC_TMP_RE = re.compile(r"failed to map segment from shared object"
