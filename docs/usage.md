@@ -81,6 +81,11 @@ the first byte but upgrade inside their own protocol; see
 [STARTTLS servers](checks.md#starttls-servers-optional). It cannot be
 combined with `max-handshake-ms`, `client-certificate` or `quic-port`, whose
 probes speak TLS (and, for mutual TLS, HTTP) from the first byte or over QUIC.
+*(unreleased)* When the port answers the ClientHello with data that is not
+TLS (for example NATS, which sends a plaintext `INFO` line first), pqassay
+stops with an error (exit code 2) that says so, instead of failing every
+check; set `starttls`, point `port` at a TLS port, or make the server start
+with TLS (NATS: `handshake_first: true`).
 `max-handshake-bytes` and `max-handshake-ms` (TLS server role only) set a
 performance budget and turn on the check `server.performance`; see
 [Performance budget](checks.md#performance-budget-optional).

@@ -2604,6 +2604,24 @@ class StartTlsTest(unittest.TestCase):
         self.assertIn("ssl = on", why)
         self.assertNotIn("s_client:", why)
 
+    def test_port_that_does_not_speak_tls(self):
+        # Real s_client 3.5 output: NATS 2 with a tls block, which sends its
+        # plaintext INFO line before any TLS (recorded 2026-12-22). Every
+        # check used to fail, with advice about the server's group list.
+        nats = probe_from_fixture("s_client-3.5-not-tls-nats.txt")
+        self.assertFalse(nats.handshake_ok)
+        why = pqassay.not_tls_reply(4443, [nats, nats])
+        self.assertIn("server on port 4443 answered the TLS ClientHello with data that is "
+                      "not TLS", why)
+        self.assertIn("'starttls:'", why)
+        self.assertIn("'handshake_first: true'", why)
+        # One probe that failed for another reason, or got a handshake: the
+        # port speaks TLS, so the checks report on it as usual.
+        for other in ("s_client-3.0-handshake-failure.txt", "s_client-3.5-hybrid-ok.txt"):
+            self.assertIsNone(pqassay.not_tls_reply(4443, [nats, probe_from_fixture(other)]),
+                              other)
+        self.assertIsNone(pqassay.not_tls_reply(4443, []))
+
     def test_refused_ldap_starttls(self):
         # Real s_client 3.5 output: OpenLDAP 2.6 without a certificate.
         refused = probe_from_fixture("s_client-3.5-starttls-ldap-no-certificate.txt")

@@ -3211,6 +3211,27 @@ def starttls_refusal(protocol: str | None, probes: list["Probe"]) -> str | None:
             + STARTTLS_REFUSAL_HINTS[protocol])
 
 
+# OpenSSL's error when the first bytes it read back are not a TLS record.
+NOT_TLS_RECORD_RE = re.compile(r":wrong version number:")
+
+
+def not_tls_reply(port: int, probes: list["Probe"]) -> str | None:
+    """Why no check can run when the server answers a ClientHello with data
+    that is not TLS (a plaintext protocol on the port), or None when any
+    probe got a handshake or failed some other way. Without this, every
+    check fails and the report blames the server's group list."""
+    if not probes or any(p.handshake_ok or not any(NOT_TLS_RECORD_RE.search(e)
+                                                   for e in p.errors) for p in probes):
+        return None
+    return (f"the server on port {port} answered the TLS ClientHello with data that is not "
+            "TLS (OpenSSL: \"wrong version number\"), so no check could run. The port is "
+            "not a TLS port, or its protocol starts in plaintext. If it upgrades with "
+            f"STARTTLS, set 'starttls:' in the server: section ({', '.join(STARTTLS_PROTOCOLS)}). "
+            "Otherwise point 'port:' at a port that starts with TLS, or configure the "
+            "server to start with TLS (NATS, which sends INFO first: 'handshake_first: "
+            "true' in its tls block).")
+
+
 def run_session_probe(network: str, ref_image: str, host: str, port: int,
                       starttls: str | None = None,
                       client_args: tuple[str, ...] = ()) -> tuple[Probe, list[dict]]:
@@ -4143,7 +4164,9 @@ def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
     downgrade = run_probe(network, ref_image, "reference", host, port, tls)
     keyshare = run_probe(network, ref_image, "reference", host, port,
                          [*tls, "-groups", f"X25519:{HYBRID_GROUP}"])
-    refusal = starttls_refusal(starttls, [interop, fallback, downgrade, keyshare])
+    refusal = (starttls_refusal(starttls, [interop, fallback, downgrade, keyshare])
+               or (None if starttls else
+                   not_tls_reply(port, [interop, fallback, downgrade, keyshare])))
     if refusal:
         raise InfraError(refusal)
     if not interop.handshake_ok:
