@@ -103,6 +103,39 @@ class OrgReportTest(unittest.TestCase):
         self.assertIn("ALTERED: hash mismatch", md)
         self.assertIn("altered pack", err)
 
+    def test_checksums_must_cover_the_files_read(self):
+        # Dropping result.json's line from SHA256SUMS after editing it must
+        # not leave a "verified" pack.
+        directory = self.pack("web", PASSING, "acme/web")
+        result = directory / "result.json"
+        result.write_text(result.read_text().replace('"pass"', '"fail"', 1))
+        sums = directory / "SHA256SUMS"
+        sums.write_text("".join(line + "\n" for line in sums.read_text().splitlines()
+                                if not line.endswith("  result.json")))
+        code, report, md, err = self.run_report(check=True)
+        self.assertEqual(code, 1)
+        self.assertEqual(report["results"][0]["integrity"], "altered")
+        self.assertIn("altered pack", err)
+        sums.write_text("")
+        self.assertEqual(self.run_report()[1]["results"][0]["integrity"], "altered")
+
+    def test_a_date_in_the_future_does_not_hide_newer_runs(self):
+        self.pack("forged", PASSING, "acme/web", datetime(2099, 1, 1, tzinfo=timezone.utc))
+        self.pack("real", failing(), "acme/web", NOW, run_id="8")
+        code, report, md, err = self.run_report(check=True)
+        self.assertEqual(code, 1)
+        [row] = report["results"]
+        self.assertEqual((row["overall"], row["older_runs"]), ("fail", 1))
+        # Alone, the forged run is shown as undated, so stale.
+        self.tmp.cleanup()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.pack("forged", PASSING, "acme/web", datetime(2099, 1, 1, tzinfo=timezone.utc))
+        code, report, md, err = self.run_report(check=True)
+        self.assertEqual(code, 1)
+        self.assertTrue(report["results"][0]["stale"])
+        self.assertIn("in the future", md)
+
     def test_bare_result_without_run_json(self):
         bare = self.root / "packs" / "svc"
         bare.mkdir(parents=True)
