@@ -4904,7 +4904,10 @@ def explain_old_openssl(cfg: Config, app_images: dict[str, str],
         if found is None:
             continue
         environment[f"{role_name}_app_openssl"] = found.describe()
-        hint = tls_library.interop_hint(found)
+        downgrade = next((c for c in checks if c.id == f"{role_name}.downgrade"), None)
+        negotiated = (downgrade.probe.get("group") if role_name == "server" and downgrade
+                      and downgrade.probe.get("handshake_ok") else None)
+        hint = tls_library.interop_hint(found, negotiated)
         for i, check in enumerate(checks):
             if hint and check.id == f"{role_name}.interop" and check.status == "fail":
                 checks[i] = replace(check, details=f"{check.details}\n\n{hint}".strip())
