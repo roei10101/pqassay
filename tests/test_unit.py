@@ -2526,6 +2526,12 @@ class StartupHintsTest(unittest.TestCase):
         [hint] = pqassay.startup_hints('nginx: [emerg] setgid(101) failed (1: Operation not '
                                        'permitted)\nsetuid(101) failed', "1", False)
         self.assertIn("'cap-add: SETGID SETUID'", hint)
+        # redis:7.4 (Debian 12): its entrypoint switches to the redis user
+        # with setpriv, which names one call; switching needs both.
+        for call in ("setresuid", "setresgid"):
+            [hint] = pqassay.startup_hints(f"setpriv: {call} failed: Operation not permitted",
+                                           "127", False)
+            self.assertIn("'cap-add: SETGID SETUID'", hint, call)
         [hint] = pqassay.startup_hints("bind: Operation not permitted", "1", False)
         self.assertIn("'cap-add: CHOWN SETGID SETUID'", hint)
         # Ubuntu 26.04 nginx as root with CHOWN, SETGID and SETUID granted.
