@@ -1,0 +1,131 @@
+"""Tests may only patch names that checks/pqassay.py defines itself.
+
+mock.patch.object(pqassay, "docker") and `pqassay.docker = fake` replace the
+attribute of the pqassay module, which reaches the code that looks the name
+up in that module. If the name moves to another module and pqassay.py only
+re-exports it (`from dockerops import docker`), the code that calls it looks
+it up in the new module, so the patch replaces nothing it calls: the test
+then talks to Docker or passes without testing anything, and nothing says so.
+
+This test fails as soon as a test patches a name that pqassay.py does not
+define with def, class or an assignment, so that such a move must also move
+the patch to the module that defines the name.
+"""
+
+import ast
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+MODULE = "pqassay"
+SOURCE = ROOT / "checks" / f"{MODULE}.py"
+
+
+def _bound_names(stmts: list[ast.stmt]) -> tuple[set[str], set[str]]:
+    """(names a module defines itself, names it imports with from-import),
+    from its top-level statements, including those inside if/try/with."""
+    defined: set[str] = set()
+    imported: set[str] = set()
+    for node in stmts:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            defined.add(node.name)
+        elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            for target in targets:
+                for name in ast.walk(target):
+                    if isinstance(name, ast.Name):
+                        defined.add(name.id)
+        elif isinstance(node, ast.Import):
+            # `import os` binds a module: patching it is not a re-export.
+            defined.update((a.asname or a.name).split(".")[0] for a in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            imported.update(a.asname or a.name for a in node.names)
+        for block in ("body", "orelse", "finalbody"):
+            if isinstance(node, (ast.If, ast.Try, ast.With)) and getattr(node, block, None):
+                d, i = _bound_names(getattr(node, block))
+                defined |= d
+                imported |= i
+        if isinstance(node, ast.Try):
+            for handler in node.handlers:
+                d, i = _bound_names(handler.body)
+                defined |= d
+                imported |= i
+    return defined, imported - defined
+
+
+def patched_names(tree: ast.AST) -> list[tuple[int, str]]:
+    """(line, name) for every attribute of the pqassay module a test patches:
+    mock.patch.object(pqassay, "name"), mock.patch("pqassay.name") and
+    assignments to pqassay.name."""
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            func = node.func
+            attr = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+            args = node.args
+            if (attr == "object" and len(args) >= 2 and isinstance(args[0], ast.Name)
+                    and args[0].id == MODULE and isinstance(args[1], ast.Constant)
+                    and isinstance(args[1].value, str)):
+                found.append((node.lineno, args[1].value))
+            elif (attr == "patch" and args and isinstance(args[0], ast.Constant)
+                  and isinstance(args[0].value, str)
+                  and args[0].value.startswith(MODULE + ".")
+                  and args[0].value.count(".") == 1):
+                found.append((node.lineno, args[0].value.split(".", 1)[1]))
+        elif isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            for target in targets:
+                # `a, b = ...` assigns each element; `pqassay.time.sleep = f`
+                # patches the time module, not pqassay.
+                elements = target.elts if isinstance(target, (ast.Tuple, ast.List)) else [target]
+                for t in elements:
+                    if (isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name)
+                            and t.value.id == MODULE):
+                        found.append((node.lineno, t.attr))
+    return sorted(found)
+
+
+class PatchTargetTest(unittest.TestCase):
+    def test_tests_patch_only_names_pqassay_defines(self):
+        defined, reexported = _bound_names(ast.parse(SOURCE.read_text(encoding="utf-8")).body)
+        problems = []
+        for path in sorted(Path(__file__).parent.glob("test_*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for line, name in patched_names(tree):
+                if name in reexported:
+                    problems.append(f"{path.name}:{line}: {MODULE}.{name} is imported into "
+                                    f"{MODULE}.py, not defined there: patch it in the module "
+                                    "that defines it")
+                elif name not in defined:
+                    problems.append(f"{path.name}:{line}: {MODULE}.py defines no {name}")
+        self.assertEqual(problems, [])
+
+    def test_finds_every_kind_of_patch(self):
+        tree = ast.parse(
+            "mock.patch.object(pqassay, 'docker')\n"
+            "unittest.mock.patch.object(pqassay, 'run_probe', side_effect=x)\n"
+            "mock.patch('pqassay.log')\n"
+            "mock.patch('pqassay.time.sleep')\n"       # a stdlib module's attribute
+            "mock.patch.object(pqassay.subprocess, 'run')\n"
+            "pqassay.MIRROR_SYNC_WAIT_S = 0\n"
+            "pqassay.docker, pqassay.time.sleep = saved\n"
+            "other.docker = 1\n")
+        self.assertEqual(patched_names(tree), [
+            (1, "docker"), (2, "run_probe"), (3, "log"), (6, "MIRROR_SYNC_WAIT_S"),
+            (7, "docker")])
+
+    def test_tells_definitions_from_reexports(self):
+        defined, reexported = _bound_names(ast.parse(
+            "import os\n"
+            "from dataclasses import dataclass\n"
+            "from dockerops import docker\n"
+            "X = 1\n"
+            "def run_probe(): pass\n"
+            "try:\n    import yaml\nexcept ImportError:\n    yaml = None\n"
+            "if True:\n    from probes import run_probe as rp\n").body)
+        self.assertLessEqual({"os", "X", "run_probe", "yaml"}, defined)
+        self.assertEqual(reexported, {"dataclass", "docker", "rp"})
+
+
+if __name__ == "__main__":
+    unittest.main()
