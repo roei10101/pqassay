@@ -103,6 +103,7 @@ class SshChecksTest(unittest.TestCase):
         self.assertEqual(failed.status, "fail")
         self.assertIn("is not in the server's list", failed.details)
         self.assertIn("Add it first in the server's KexAlgorithms", failed.details)
+        self.assertIn("update-crypto-policies --set DEFAULT:PQ", failed.details)
         self.assertNotIn("upgrade", failed.details.lower())
 
     def test_missing_mlkem_advice_by_server_software(self):
@@ -120,6 +121,15 @@ class SshChecksTest(unittest.TestCase):
         self.assertIn("KexAlgorithms", tiny.details)
         self.assertIn("The server reports tinyssh YykEOlPL: if it has no such setting, or "
                       "its version predates mlkem768x25519-sha256, upgrade it", tiny.details)
+        # A version string that claims 9.6 over a 9.9+ list (the plain
+        # sntrup761x25519-sha512 name arrived with mlkem in 9.9): the method
+        # was configured away, so the setting advice applies.
+        disguised = ssh_kex.check_ssh_interop(replace(
+            failed, server_software="OpenSSH_9.6",
+            server_kex=["sntrup761x25519-sha512", "curve25519-sha256"]))
+        self.assertIn("Add it first in the server's KexAlgorithms", disguised.details)
+        self.assertIn("the version string was probably changed", disguised.details)
+        self.assertNotIn("no setting adds it", disguised.details)
         for software in ("OpenSSH_9.9p2", None):
             with self.subTest(software=software):
                 self.assertNotIn("upgrade", ssh_kex.check_ssh_interop(
