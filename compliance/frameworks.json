@@ -283,9 +283,11 @@
         {"type": "check", "checks": ["server.exclusive-resumption"], "strength": "partial",
          "note": "profile: cnsa2-exclusive: a CNSA 2.0 client that also offered psk_ke resumed its session, and the server still ran a new ML-KEM-1024 key exchange (or did not resume). This is the server's half; what clients request is not checked."},
         {"type": "check", "checks": ["server.session-keys"], "strength": "partial",
-         "note": "A resuming OpenSSL 3.5 client offered both psk_ke and psk_dhe_ke; the check fails or warns if the server resumes without a key exchange. Client behaviour is not checked."}
+         "note": "A resuming OpenSSL 3.5 client offered both psk_ke and psk_dhe_ke; the check fails or warns if the server resumes without a key exchange. Client behaviour is not checked."},
+        {"type": "check", "checks": ["client.psk-modes"], "strength": "partial",
+         "note": "Client role: reported only when the application's ClientHello offers psk_ke, so it can show the requirement failed but never evidence it."}
       ],
-      "how_to_test": "Configure the server role; the check runs when interoperability passes."
+      "how_to_test": "Configure the server role; the check runs when interoperability passes. In the client role, client.psk-modes appears only when the application offers psk_ke."
     },
     {
       "id": "cnsa2.niap-validation",

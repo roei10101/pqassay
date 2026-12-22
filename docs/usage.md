@@ -253,6 +253,18 @@ registry is the reference to pull exactly the image that was tested, or,
 when Docker records none (an image built on the runner with the classic
 image store), the reference with its local image ID.
 
+To check one image's TLS server without writing a `pqassay.yml`, for example
+an image from a vendor, name it on the command line *(unreleased)*:
+
+```sh
+python3 checks/pqassay.py --image ghcr.io/acme/gateway:4.2 --port 8443
+python3 checks/pqassay.py --image postgres-tls:17 --port 5432 --starttls postgres
+```
+
+This is the same as a configuration with only a `server:` section that has
+`image`, `port` and, if given, `starttls`; `--config` is not read. Use a
+`pqassay.yml` for anything more (a client role, a policy, a profile).
+
 In secure mode, the step that builds the pull request's image runs the pull
 request's code: give it no secrets and no write token, exactly as pqassay
 does for its own builds, for example:
@@ -295,6 +307,7 @@ on the command line). It knows these key exchange settings:
 - Perl: `SSL_ecdh_curve`
 - Java: `jdk.tls.namedGroups`
 - OpenLDAP: `TLSECName`, `olcTLSECName`
+- Dovecot (IMAP, SMTP submission): `ssl_curve_list`
 - Erlang/Elixir: `supported_groups`
 - PostgreSQL 18+: `ssl_groups`, added after `ssl = on` when it is missing (the default leaves the hybrid out)
 - Redis and Valkey: `tls-protocols` without TLSv1.3
@@ -693,6 +706,9 @@ docker build -t pqassay https://github.com/roei10101/pqassay.git#main
 docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
   -v /tmp/pqassay:/tmp/pqassay -v "$PWD:/work" pqassay --config pqassay.yml
 ```
+
+`--image` works the same way:
+`docker run ... pqassay --image ghcr.io/acme/gateway:4.2 --port 8443`.
 
 Releases from the next one on also publish the image as
 `ghcr.io/roei10101/pqassay:<version>`, so the first command is not needed.

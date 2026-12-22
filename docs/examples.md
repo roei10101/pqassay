@@ -57,6 +57,7 @@ nginx (Ubuntu 26.04 package, system OpenSSL 3.5), configured with
 | `nginx-cert-chain-good` | `"X25519MLKEM768 / X25519:P-256"`, P-256 leaf from a P-384 issuing CA | all pass, including the certificate chain check |
 | `nginx-cert-chain-weak-p256-ca` | same, but the issuing CA has a P-256 key | passes with a certificate chain warning (Chrome distrusts P-256 CA keys from 2027-03-15); `pqassay.strict.yml` fails |
 | `nginx-cert-chain-broken-expired` | same as the good one, but the issuing CA certificate expired on 2025-01-01 | the certificate chain check fails |
+| `nginx-cert-broken-empty-issuer` | hybrid groups configured correctly, but a self-signed certificate with an empty issuer name (the host name only in a critical subjectAltName) | the certificate chain check fails, and the Java peer rows fail naming the certificate, not the key exchange |
 | `nginx-broken-conf-command` | no `ssl_ecdh_curve`, but `ssl_conf_command Groups X25519:prime256v1` | interop and downgrade fail |
 | `openssl-cnf-broken-groups` | no `ssl_ecdh_curve`; an `openssl.cnf` (via `OPENSSL_CONF`) whose `system_default` section sets `Groups = X25519:prime256v1:secp384r1` | interop and downgrade fail |
 | `openssl-server-broken-rhel9-crypto-policy` | OpenSSL 3.5 `s_server` with default groups on AlmaLinux 9: the system crypto policy `DEFAULT` leaves ML-KEM out of OpenSSL's groups; the report names the policy as the root cause | interop and downgrade fail |
@@ -193,6 +194,7 @@ Client role:
 | `client-hostile-output` | `X25519MLKEM768`, prints text that tries to break out of the report and issue workflow commands | fallback fails; the text shows up only inside a code block |
 | `client-broken-classical-keyshare` | `X25519MLKEM768:*X25519:P-256` (hybrid listed first, but the only key share is X25519) | hybrid preference fails and the Java 27 server falls back to `X25519`; interop and the Go, rustls, BoringSSL and OpenSSL 4.1 servers reach `X25519MLKEM768` only after a HelloRetryRequest, which the results name |
 | `client-broken-classical-retry` | `X25519MLKEM768:X25519:P-256`, but retries a failed handshake with `X25519:P-256` | every other check passes; no-classical-retry warns, and fails with `strict: true` (`pqassay.strict.yml`) |
+| `client-weak-psk-ke` | `client-good-migration` with a system-wide `openssl.cnf` that sets `Options = AllowNoDHEKEX` | every other check passes; psk-modes warns that it offers `psk_ke` (resumption without a key exchange), and fails with `strict: true` (`pqassay.strict.yml`) |
 | `client-broken-middlebox-retry` | `X25519MLKEM768:X25519:P-256`, but retries with `X25519:P-256` when the connection is reset or closed mid-handshake ("a middlebox chokes on the large ClientHello") | every other check passes, including the invalid-share personas; no-classical-retry warns after the middlebox reset and close, and fails with `strict: true` (`pqassay.strict.yml`) |
 | `client-broken-no-share-validation` | a hand-written Go client that offers only `X25519MLKEM768` and never checks the server's key share | invalid-share check warns; it never completes a handshake, so interop, fallback and the peer matrix fail too |
 
