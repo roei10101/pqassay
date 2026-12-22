@@ -1425,6 +1425,10 @@ class Probe:
     # Client role, OpenSSL servers only: how many ClientHellos the server
     # received from the application (None: not counted).
     client_hellos: int | None = None
+    # Client role, OpenSSL servers only: the PSK key exchange modes in the
+    # application's first ClientHello (psk_key_exchange_modes), e.g.
+    # ["psk_dhe_ke"]; None if it sent no such extension.
+    psk_modes: list[str] | None = None
     # OpenSSL peers only: the server's handshake signature, e.g. "mldsa65" or
     # "ecdsa_secp256r1_sha256" (server role: as s_client reports it; client
     # role: the reference server's CertificateVerify).
@@ -1789,18 +1793,21 @@ def parse_server_trace(trace: str) -> list[dict]:
     True once the client's Finished message was received, "offered": the
     client's supported_groups, "client_tls13": whether the client offered
     TLS 1.3 at all (supported_versions)}, plus "hello_retry_request": True
-    when the server sent one. A ClientHello that answers a HelloRetryRequest is
+    when the server sent one, and "psk_modes": the client's
+    psk_key_exchange_modes, e.g. ["psk_dhe_ke"], when it sent that extension
+    in its first ClientHello. A ClientHello that answers a HelloRetryRequest is
     counted as part of the same handshake.
     Works with the trace formats of OpenSSL 3.0 and 3.5.
     """
     handshakes: list[dict] = []
     direction = None
     message = None
-    in_groups = in_versions = False
+    in_groups = in_versions = in_psk = False
     for line in trace.splitlines():
         m = RECORD_RE.match(line)
         if m:
             direction, message, in_groups, in_versions = m.group(1), None, False, False
+            in_psk = False
             continue
         if direction == "Received" and message == "ClientHello" and handshakes:
             if "extension_type=" in line:
@@ -1809,6 +1816,14 @@ def parse_server_trace(trace: str) -> list[dict]:
                 in_groups = ("extension_type=supported_groups(10)" in line
                              and not handshakes[-1]["offered"])
                 in_versions = "extension_type=supported_versions(43)" in line
+                in_psk = ("extension_type=psk_key_exchange_modes(45)" in line
+                          and "psk_modes" not in handshakes[-1])
+                if in_psk:
+                    handshakes[-1]["psk_modes"] = []
+                continue
+            m = re.match(r"^\s+(psk_(?:dhe_)?ke) \(\d+\)\s*$", line)
+            if in_psk and m:
+                handshakes[-1]["psk_modes"].append(m.group(1))
                 continue
             # Without a supported_versions extension a client offers TLS 1.2
             # at most (RFC 8446, section 4.2.1).
@@ -1898,6 +1913,7 @@ def fill_client_probe(probe: Probe, trace: str, app_exit: int, app_output: str) 
     probe.client_hellos = len(handshakes)
     if handshakes:
         probe.offered_groups = handshakes[0]["offered"]
+        probe.psk_modes = handshakes[0].get("psk_modes")
         first = handshakes[0]
         if "client_signature" in first:
             probe.client_auth = first["client_signature"]
@@ -3633,6 +3649,32 @@ def check_client_fallback(p: Probe) -> CheckResult:
     return CheckResult("client.fallback", title, status, summary, details, asdict(p))
 
 
+def check_client_psk_modes(p: Probe, strict: bool = False) -> CheckResult | None:
+    """The client must not offer TLS 1.3 session resumption without a key
+    exchange (psk_ke). Reported only when it does: almost every client
+    offers psk_dhe_ke alone, and one without TLS 1.3 or tickets offers
+    nothing to judge."""
+    if not p.psk_modes or "psk_ke" not in p.psk_modes:
+        return None
+    title = "Client: Resumes sessions only with a fresh key exchange"
+    status = "fail" if strict else "warn"
+    summary = ("The application offers to resume TLS 1.3 sessions without a key exchange "
+               f"(psk_key_exchange_modes: {', '.join(p.psk_modes)}).")
+    details = (
+        "With psk_ke (RFC 8446, section 4.2.9), a server may resume the session with no new "
+        f"key exchange at all: neither {HYBRID_GROUP} nor any classical group. The resumed "
+        "connection's keys then come only from the session that issued the ticket. It is "
+        "only as quantum-resistant as that first handshake, and it has no forward secrecy: "
+        "whoever later learns the resumption secret or the server's ticket key can decrypt "
+        "it. Servers that prefer psk_ke exist (OpenSSL: PreferNoDHEKEX). Offer psk_dhe_ke "
+        "only. In OpenSSL the psk_ke offer comes from SSL_OP_ALLOW_NO_DHE_KEX, set in code "
+        "or by 'Options = AllowNoDHEKEX' in openssl.cnf; remove it. "
+        + ("This repository sets 'strict: true', so it is a failure." if strict else
+           "It is a warning; set 'strict: true' in pqassay.yml to fail on it."))
+    probe = replace(p, errors=["the first ClientHello offered psk_ke"])
+    return CheckResult("client.psk-modes", title, status, summary, details, asdict(probe))
+
+
 def check_client_downgrade(p: Probe) -> CheckResult:
     title = "Client: prefers the hybrid group when the server supports both"
     common = _client_outcome(p)
@@ -4705,6 +4747,9 @@ def run_client_role(ref_image: str, legacy_image: str, app_image: str,
     if mldsa_auth is not None:
         checks += [check_client_certificate(downgrade),
                    check_client_mldsa_auth(mldsa_auth, downgrade, strict)]
+    psk_check = check_client_psk_modes(downgrade, strict)
+    if psk_check is not None:
+        checks.append(psk_check)
     for judge in (check_client_hybrid_share_validation, check_client_classical_retry):
         share_check = judge(replace(share_probe, errors=[]), share_answers, strict)
         if share_check is not None:
