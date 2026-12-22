@@ -211,6 +211,7 @@ classical signature algorithms), and judges each one:
 | A CA certificate in the chain has an ECDSA P-256 key | warn (fail with `strict: true`) |
 | The issuer the server does not send signed with `ecdsa-with-SHA256`, so it probably has a P-256 key | warn (fail with `strict: true`) |
 | A certificate is not valid yet | fail |
+| A certificate has an empty issuer name (RFC 5280 requires one; Java refuses to parse it) | fail |
 | The leaf has less than 14 days or a third of its lifetime left, whichever is shorter (so short-lived certificates that renew on schedule do not warn) | warn (fail with `strict: true`) |
 
 Chrome plans to stop trusting ECDSA P-256 CA keys on 2027-03-15 and to show
@@ -226,7 +227,8 @@ A lone self-signed certificate, which most test setups use, is not judged
 and the check is left out of the report. Monitor mode runs the same check
 against live endpoints, which is where certificates expire. Examples:
 `nginx-cert-chain-good`, `nginx-cert-chain-weak-p256-ca` (with
-`pqassay.strict.yml`), `nginx-cert-chain-broken-expired`.
+`pqassay.strict.yml`), `nginx-cert-chain-broken-expired`,
+`nginx-cert-broken-empty-issuer`.
 
 ### Policy: a required post-quantum group (optional)
 
@@ -386,7 +388,11 @@ each:
 
 A failed handshake, TLS 1.2 or a classical group for a hybrid-capable client
 is a failure. For a client without post-quantum support, a failed handshake
-is a failure and TLS 1.2 or an unrecognised group is a warning. Every peer is
+is a failure and TLS 1.2 or an unrecognised group is a warning. When a
+client refuses to parse or accept the server's certificate (Java does for an
+empty issuer name), its row still fails, because clients built on that TLS
+library cannot connect at all, but the row says that the certificate, not
+the key exchange, stopped the handshake. Every peer is
 a small `tls-probe` program under `reference/` that acts as a client
 (`-connect`) or a server (`-accept`) and prints one line of JSON per handshake
 (`ok`, `version`, `group`, `hello_retry_request`, `error`); it runs in the same
