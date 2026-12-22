@@ -293,6 +293,7 @@ on the command line). It knows these key exchange settings:
 - Perl: `SSL_ecdh_curve`
 - Java: `jdk.tls.namedGroups`
 - OpenLDAP: `TLSECName`, `olcTLSECName`
+- Dovecot (IMAP, SMTP submission): `ssl_curve_list`
 - Erlang/Elixir: `supported_groups`
 - PostgreSQL 18+: `ssl_groups`, added after `ssl = on` when it is missing (the default leaves the hybrid out)
 - Redis and Valkey: `tls-protocols` without TLSv1.3
