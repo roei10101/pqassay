@@ -2790,8 +2790,13 @@ class StartTlsTest(unittest.TestCase):
         def must_not_run(*args, **kwargs):
             raise AssertionError("a TLS-only probe ran over STARTTLS")
 
+        def fake_chain(network, image, host, port, starttls=None):
+            calls.append(["chain", starttls])
+            return probe_from_fixture("s_client-3.5-hybrid-ok.txt")
+
         with mock.patch.object(pqassay, "run_probe", fake_probe), \
                 mock.patch.object(pqassay, "run_session_probe", fake_session), \
+                mock.patch.object(pqassay, "run_chain_probe", fake_chain), \
                 mock.patch.object(pqassay, "check_session_keys",
                                   lambda *a: pqassay.CheckResult("server.session-keys", "", "pass",
                                                                  "", "", {})), \
@@ -2799,11 +2804,12 @@ class StartTlsTest(unittest.TestCase):
                 mock.patch.object(pqassay, "run_hybrid_share_probes", must_not_run):
             checks = pqassay.probe_tls_server("net", "app", 5432, cfg.server, "ref", "legacy",
                                               strict=False)
-        probes = [c for c in calls if c[0] != "session"]
+        probes = [c for c in calls if c[0] not in ("session", "chain")]
         self.assertEqual(len(probes), 6)
         for args in probes:
             self.assertEqual(args[:2], ["-starttls", "postgres"], args)
         self.assertIn(["session", "postgres"], calls)
+        self.assertIn(["chain", "postgres"], calls)
         self.assertFalse([c.id for c in checks
                           if ".peer." in c.id or c.id == "server.hybrid-share-validation"])
 
