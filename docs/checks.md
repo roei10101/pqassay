@@ -695,6 +695,8 @@ server:
 | `postgres` | `SSLRequest` | PostgreSQL 18 and 17 on OpenSSL 3.5: examples `postgres-good`, `postgres-broken-groups`, `postgres-broken-default-groups`, `postgres-broken-17` |
 | `mysql` | the SSL flag in the client's handshake response | MySQL 26.10 and 9.7 on OpenSSL 3.5, MariaDB 11.8 on OpenSSL 3.0: examples `mysql-good`, `mysql-broken-97`, `mariadb-broken-official` |
 | `ldap` | the StartTLS extended operation (RFC 4511) | OpenLDAP 2.6 on OpenSSL 3.5 and 3.0: examples `ldap-good`, `ldap-broken-ecname`, `ldap-broken-noble` |
+| `smtp` | `STARTTLS` after `EHLO` (RFC 3207) | Dovecot 2.4's submission service on OpenSSL 3.5: examples `smtp-good`, `smtp-broken-curve-list` |
+| `imap` | the `STARTTLS` command (RFC 3501) | Dovecot 2.4 on OpenSSL 3.5 and 2.3 on OpenSSL 3.0: examples `imap-good`, `imap-broken-curve-list`, `imap-broken-noble` |
 
 Over STARTTLS the interoperability, fallback, downgrade, key-share
 preference, session, policy and ML-DSA certificate checks run as usual. The
@@ -712,12 +714,23 @@ turns it off (example
 `ldap-broken-ecname`), and so does a distribution with OpenSSL 3.0, such as
 Ubuntu 24.04 (example `ldap-broken-noble`).
 
-Mail servers (`smtp`, `imap`) are not supported yet. Postfix, the usual SMTP
-server, refuses to start in pqassay's container: its start-up changes file
+Dovecot's `ssl_curve_list` is passed to OpenSSL as the group list and takes
+the tuple syntax: `ssl_curve_list = X25519MLKEM768 / X25519:P-256`. Without
+it, OpenSSL 3.5's defaults offer the hybrid group too; a list from before
+the migration (example `imap-broken-curve-list`) or a distribution with
+OpenSSL 3.0 (example `imap-broken-noble`) turns it off. Dovecot runs in
+pqassay's container without root: every process as the `dovecot` user, no
+chroot, and its runtime and state directories in `/tmp` (see the examples'
+`dovecot.conf`). A server that offers no `STARTTLS` (in SMTP's `EHLO`
+response or IMAP's capabilities) ends the run with an error, like any
+refused upgrade.
+
+Postfix does not run in pqassay's container: its start-up changes file
 ownership, which needs capabilities the application does not get
 (`--cap-drop ALL`; Postfix 3.10 reports "chown ... Operation not permitted"
 and "Postfix integrity check failed"). pqassay keeps these restrictions
-rather than loosen them for one server.
+rather than loosen them for one server, so SMTP is tested with Dovecot's
+submission service, and Postfix's `smtpd` TLS settings are not.
 
 When no handshake gets past the upgrade (the client never sends a
 ClientHello), the run ends with an error instead of failed checks, because
