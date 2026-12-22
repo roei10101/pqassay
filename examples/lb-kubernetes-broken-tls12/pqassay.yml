@@ -1,0 +1,7 @@
+# pqassay configuration (format version 0).
+# BROKEN: Traefik's default TLSOption lists X25519MLKEM768 in
+# curvePreferences, but its maxVersion is VersionTLS12. Post-quantum key
+# exchange needs TLS 1.3, so no client gets it, whatever the list says.
+version: 0
+load-balancers:
+  path: k8s
