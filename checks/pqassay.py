@@ -3430,6 +3430,21 @@ def check_client_classical_retry(probe: Probe, answers: dict,
                       "It is a warning; set 'strict: true' in pqassay.yml to fail on it."))
         probe.errors.append("retried without the hybrid group after: "
                             + ", ".join(retried + cut))
+    elif untested := [m for m in CLIENT_MIDDLEBOX_MODES if m in answers
+                      and answers[m].get("response") not in MIDDLEBOX_CUT]:
+        # The control got a hybrid ClientHello, but a middlebox persona did
+        # not: its run says nothing about a retry after a reset or a close.
+        status = "fail" if strict else "warn"
+        summary = ("Inconclusive: the application did not retry without the hybrid group "
+                   "after a failed hybrid handshake, but the middlebox test did not run ("
+                   + "; ".join(f"{m}: {answers[m].get('response') or 'no answer'}"
+                               for m in untested) + ").")
+        details = ("The middlebox persona cuts the connection only when the ClientHello "
+                   f"carries an {HYBRID_GROUP} key share. Here it saw none, although the same "
+                   "application sent one to the other test servers, so whether it falls back "
+                   "to classical groups after a reset or a closed connection is unknown. "
+                   "If this repeats, please report it as a pqassay issue.")
+        probe.errors.append("middlebox persona not exercised: " + ", ".join(untested))
     else:
         status = "pass"
         summary = ("The application did not retry without the hybrid group after a failed "

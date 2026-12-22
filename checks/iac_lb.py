@@ -114,14 +114,17 @@ ADVICE = {
               "groups for the others."),
     "ingress-nginx": ("ingress-nginx: put X25519MLKEM768 first in ssl-ecdh-curve, for example "
                       "\"X25519MLKEM768:X25519:prime256v1\", or set it back to \"auto\" "
-                      "(OpenSSL's defaults, which include it from OpenSSL 3.5 on)."),
+                      "(OpenSSL's defaults, which include it from OpenSSL 3.5 on), and keep "
+                      "TLSv1.3 in ssl-protocols."),
     "envoy-gateway": ("Envoy Gateway: add X25519MLKEM768 first to the ClientTrafficPolicy's "
-                      "tls.ecdhCurves and keep X25519 and P-256 for older clients."),
+                      "tls.ecdhCurves and keep X25519 and P-256 for older clients; leave "
+                      "tls.maxVersion unset or at 1.3."),
     "traefik": ("Traefik: add X25519MLKEM768 to curvePreferences and keep X25519 and "
                 "CurveP256 for older clients, or remove the setting: Go's defaults include "
-                "the hybrid groups."),
+                "the hybrid groups. A TLSOption's maxVersion must allow VersionTLS13."),
     "istio": ("Istio: add X25519MLKEM768 first to meshConfig.tlsDefaults.ecdhCurves and keep "
-              "X25519 and P-256 for older clients."),
+              "X25519 and P-256 for older clients; a Gateway server's maxProtocolVersion must "
+              "allow TLSV1_3."),
 }
 
 SKIP_DIRS = {".git", "node_modules", "vendor", ".terraform", "dist", "build", "target",
@@ -154,11 +157,16 @@ class Listener:
     provider: str = "aws"   # aws, gcp, azure, or a Kubernetes controller (K8S_SETTINGS)
     # azure Custom: serverTlsGroups; Kubernetes: the key exchange list, if literal
     groups: tuple[str, ...] | None = None
+    # Kubernetes: a setting that allows nothing newer than TLS 1.2, as written
+    # (post-quantum key exchange needs TLS 1.3, whatever the group list says)
+    version_cap: str = ""
 
     @property
     def status(self) -> str:
         """pq, classical or unknown (a variable or expression)."""
         if self.provider in K8S_SETTINGS:
+            if self.version_cap:
+                return "classical"
             if self.groups is None:
                 return "unknown"
             return "pq" if any("mlkem" in g.lower() for g in self.groups) else "classical"
@@ -183,6 +191,9 @@ class Listener:
         if status == "unknown":
             return (f"`{self.raw or self.policy}` is not a value pqassay can read "
                     "(a variable or expression), not checked")
+        if self.provider in K8S_SETTINGS and self.version_cap:
+            return ("allows nothing newer than TLS 1.2, so no post-quantum key exchange "
+                    "(it needs TLS 1.3), whatever the group list says")
         if self.provider in K8S_SETTINGS:
             groups = ", ".join(self.groups or ())
             if status == "pq":
@@ -831,8 +842,42 @@ def _k8s_owner(lines: list[str], i: int, indent: int) -> str:
     return ""
 
 
+# Settings that cap TLS at 1.2 or earlier, by controller. Post-quantum key
+# exchange needs TLS 1.3, so they take it away whatever group list is set:
+# ingress-nginx's ConfigMap ssl-protocols (default "TLSv1.2 TLSv1.3"),
+# Traefik's TLSOption maxVersion (VersionTLS10..VersionTLS13), Envoy
+# Gateway's ClientTrafficPolicy tls.maxVersion ("1.0".."1.3", Auto) and the
+# maxProtocolVersion of an Istio Gateway server (TLSV1_0..TLSV1_3, TLS_AUTO).
+K8S_CAP_RE = re.compile(r"^\s*(?:-\s+)?[\"']?"
+                        r"(?P<key>ssl-protocols|maxVersion|maxProtocolVersion)"
+                        r"[\"']?\s*:\s*(?P<value>.*?)\s*$")
+
+
+def _k8s_version_cap(line: str, kind: str) -> tuple[str, str] | None:
+    """(provider, the setting as written) when line caps TLS below 1.3."""
+    m = K8S_CAP_RE.match(line)
+    if not m:
+        return None
+    key, value = m.group("key"), _yaml_scalar(m.group("value"))
+    if value is None:
+        return None  # a template or a variable: its value is not known here
+    if key == "ssl-protocols":
+        versions = value.split()
+        if versions and all(re.fullmatch(r"(?:TLSv1(?:\.[0-3])?|SSLv[23])", v)
+                            for v in versions) and "TLSv1.3" not in versions:
+            return "ingress-nginx", f"ssl-protocols {value}"
+    elif key == "maxVersion" and re.fullmatch(r"VersionTLS1[0-2]", value):
+        return "traefik", f"maxVersion {value}"
+    elif key == "maxVersion" and kind == "ClientTrafficPolicy" and value in ("1.0", "1.1", "1.2"):
+        return "envoy-gateway", f"tls.maxVersion {value}"
+    elif key == "maxProtocolVersion" and re.fullmatch(r"TLSV1_[0-2]", value):
+        return "istio", f"maxProtocolVersion {value}"
+    return None
+
+
 def _k8s_gateways(text: str, rel: str) -> list[Listener]:
-    if not re.search(r"ssl-ecdh-curve|ecdhCurves|curvePreferences", text):
+    if not re.search(r"ssl-ecdh-curve|ecdhCurves|curvePreferences|ssl-protocols|"
+                     r"maxVersion|maxProtocolVersion", text):
         return []
     found = []
     offset = 0
@@ -843,6 +888,13 @@ def _k8s_gateways(text: str, rel: str) -> list[Listener]:
         name_m = re.search(r"(?m)^\s{2}name:\s*['\"]?([\w.-]+)", doc)
         name = safe(name_m.group(1)) if name_m else ""
         for i, line in enumerate(lines):
+            cap = _k8s_version_cap(line, kind)
+            if cap:
+                provider, setting = cap
+                where = f"{kind} {name}".strip() if kind else "values"
+                found.append(Listener(rel, offset + i + 1, f"Kubernetes {where} ({setting})",
+                                      None, True, "", provider, None, setting))
+                continue
             m = K8S_KEY_RE.match(line)
             if not m:
                 continue
