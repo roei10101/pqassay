@@ -243,6 +243,14 @@ for failing checks, and [verified fixes](#verified-fixes), come from a build
 context, so a role with `image` gets neither; the other roles of the same
 configuration still do.
 
+The report names the image that was tested under "How this was tested", and
+the JSON result and the [evidence pack](#evidence-pack) have it under
+`environment.app_images`: the digest Docker records for the image's
+repository (`ghcr.io/acme/app@sha256:...`), which for an image pulled from a
+registry is the reference to pull exactly the image that was tested, or,
+when Docker records none (an image built on the runner with the classic
+image store), the reference with its local image ID.
+
 In secure mode, the step that builds the pull request's image runs the pull
 request's code: give it no secrets and no write token, exactly as pqassay
 does for its own builds, for example:
