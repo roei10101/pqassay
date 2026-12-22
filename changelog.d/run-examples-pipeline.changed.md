@@ -1,0 +1,1 @@
+The end-to-end self-test (`tests/run_examples.py`) runs each example as soon as its images are built, instead of waiting for every build of its job; a failed build now skips only the examples that need it.

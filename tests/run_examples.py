@@ -15,7 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -42,6 +42,45 @@ def parallel(func, items):
     """Run func over items JOBS at a time; results in input order."""
     with ThreadPoolExecutor(max_workers=max(1, JOBS)) as pool:
         return list(pool.map(func, items))
+
+
+def build_then_run(builds, runs, workers=None, on_builds_done=None):
+    """Run every build, and each run as soon as the builds it needs are done.
+
+    builds: {key: fn() -> error message or None}, started in this order.
+    runs: [(keys of the builds it needs, fn() -> result)].
+    Everything shares one pool of `workers` threads (default JOBS), so the
+    machine never does more at once than before; a worker that would sit
+    idle while the slowest builds finish runs the examples that are ready.
+    A run whose build failed is not started. on_builds_done() is called
+    once the last build has finished.
+
+    Returns ({key: error message} of the failed builds, [result of each run,
+    or None when it was not started], in the order of runs)."""
+    errors = {}
+    waiting = [set(needs) for needs, _ in runs]
+    started = {}
+    with ThreadPoolExecutor(max_workers=max(1, workers or JOBS)) as pool:
+        building = {pool.submit(fn): key for key, fn in builds.items()}
+
+        def start_ready():
+            for i, (needs, fn) in enumerate(runs):
+                if i not in started and not waiting[i] and not set(needs) & errors.keys():
+                    started[i] = pool.submit(fn)
+
+        start_ready()
+        for future in as_completed(building):
+            key = building[future]
+            error = future.result()
+            if error:
+                errors[key] = error
+            for needs in waiting:
+                needs.discard(key)
+            start_ready()
+        if on_builds_done:
+            on_builds_done()
+        results = [started[i].result() if i in started else None for i in range(len(runs))]
+    return errors, results
 
 
 # A local Maven repository for the examples with a maven-repo stage
@@ -246,18 +285,20 @@ def main(argv=None):
             if name not in needed:
                 needed.append(name)
     errors = [e for e in parallel(reference, needed) if e]
+    if errors:
+        # Every run needs the reference peers.
+        for err in errors:
+            say(err)
+        return 1
     say(f"reference images ready in {time.monotonic() - started:.0f}s")
     # Examples that only read files (load-balancers:) have no image.
     with_image = sorted({c.parent.name for c in configs
                          if (config_sections(c) & set(GROUPS.values())) - {"load-balancers"}})
-    errors += [e for e in parallel(lambda name: build(f"pqassay-example/{name}",
-                                                      ROOT / "examples" / name), with_image) if e]
     # The application behind a reverse proxy (upstream:), one image per config.
     upstreams = {config: pqassay.load_config(config).upstream for config in configs}
     upstreams = {c: u for c, u in upstreams.items() if u is not None}
 
-    def build_upstream(item):
-        config, upstream = item
+    def build_upstream(config, upstream):
         try:
             pqassay.build_image(upstream_tag(config), upstream.role.context,
                                 upstream.role.dockerfile)
@@ -265,12 +306,17 @@ def main(argv=None):
         except pqassay.InfraError as exc:
             return f"docker build failed for {upstream_tag(config)}:\n{exc}"
 
-    errors += [e for e in parallel(build_upstream, list(upstreams.items())) if e]
-    if errors:
-        for err in errors:
-            say(err)
-        return 1
-    say(f"images built in {time.monotonic() - started:.0f}s")
+    builds = {f"pqassay-example/{name}": (lambda name=name: build(
+        f"pqassay-example/{name}", ROOT / "examples" / name)) for name in with_image}
+    builds.update({upstream_tag(config): (lambda c=config, u=upstream: build_upstream(c, u))
+                   for config, upstream in upstreams.items()})
+
+    def needs(config):
+        """The images a config's run needs: its example's and its upstream's."""
+        keys = {f"pqassay-example/{config.parent.name}"} & builds.keys()
+        if config in upstreams:
+            keys.add(upstream_tag(config))
+        return keys
 
     with tempfile.TemporaryDirectory() as tmp:
         def run(config):
@@ -316,6 +362,13 @@ def main(argv=None):
             schema_errors += [f"JUnit {e}" for e in junit_errors(junit_out.read_text(), result)]
             schema_errors += [f"check id {check_id} appears more than once"
                               for check_id in duplicate_check_ids(result)]
+            # Optional "root_causes": {check id: probe.root_cause} rows pin
+            # the cause suggest-fixes relies on (tests/update_autofix_expected.py).
+            got_causes = {c["id"]: c["probe"].get("root_cause") for c in result["checks"]
+                          if c["id"] in want.get("root_causes", {})}
+            schema_errors += [f"{cid} root_cause {got_causes.get(cid)!r}, expected {cause!r}"
+                              for cid, cause in want.get("root_causes", {}).items()
+                              if got_causes.get(cid) != cause]
             ok = proc.returncode == want["exit"] and got == want["checks"] and not schema_errors
             fix_note = ""
             if name in fix_expected:
@@ -334,9 +387,20 @@ def main(argv=None):
             say("\n".join(lines))
             return ok
 
-        failures = sum(not ok for ok in parallel(run, configs))
+        # Each example runs as soon as its images are built, instead of
+        # after every build of the shard: the slowest builds (Haskell,
+        # Swift, Rust) no longer hold up the examples that are ready.
+        build_errors, results = build_then_run(
+            builds, [(needs(config), lambda config=config: run(config)) for config in configs],
+            on_builds_done=lambda: say(f"images built in {time.monotonic() - started:.0f}s"))
+        for error in build_errors.values():
+            say(error)
+        for config, ok in zip(configs, results):
+            if ok is None:
+                say(f"FAIL {config_key(config)}: not run, an image it needs did not build")
+        failures = sum(ok is not True for ok in results)
     say(f"total {time.monotonic() - started:.0f}s, {failures} mismatch(es)")
-    return 1 if failures else 0
+    return 1 if failures or build_errors else 0
 
 
 if __name__ == "__main__":
