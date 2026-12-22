@@ -15,6 +15,7 @@
     "rabbitmq-broken-4.1": "verified",
     "redis-broken-7.4": "verified",
     "openssl-cnf-broken-groups": "verified",
+    "openssl-server-broken-rhel9-crypto-policy": "verified",
     "php-apache-broken-curves": "verified",
     "php-apache-broken-tls12": "verified",
     "haproxy-broken-curves": "verified",
@@ -405,6 +406,17 @@
         "template": "openssl-cnf-groups",
         "new": [
           "Groups = X25519MLKEM768 / X25519:prime256v1:secp384r1"
+        ]
+      }
+    ],
+    "openssl-server-broken-rhel9-crypto-policy": [
+      {
+        "path": "examples/openssl-server-broken-rhel9-crypto-policy/Dockerfile",
+        "line": 9,
+        "template": "dockerfile-crypto-policy-pq",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/almalinux:9@sha256:02df05719ef287ebd0df0a1eedb9172a00bd70703aed7b25660e426b8e0d6047",
+          "RUN update-crypto-policies --set DEFAULT:PQ"
         ]
       }
     ],
@@ -895,6 +907,24 @@
         ]
       }
     ],
+    "client-broken-middlebox-retry/pqassay.strict.yml": [
+      {
+        "path": "examples/client-broken-middlebox-retry/client.c",
+        "line": 32,
+        "template": "openssl-source-group-list",
+        "new": [
+          "#define TLS_GROUPS \"X25519MLKEM768 / X25519:P-256\""
+        ]
+      },
+      {
+        "path": "examples/client-broken-middlebox-retry/client.c",
+        "line": 34,
+        "template": "openssl-source-group-list",
+        "new": [
+          "#define RETRY_GROUPS \"X25519MLKEM768 / X25519:P-256\""
+        ]
+      }
+    ],
     "dotnet-client-broken-default-tag": [
       {
         "path": "examples/dotnet-client-broken-default-tag/Dockerfile",
@@ -1083,6 +1113,16 @@
     "ldap-broken-noble": [
       {
         "path": "examples/ldap-broken-noble/Dockerfile",
+        "line": 7,
+        "template": "image-ubuntu-26.04",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/ubuntu:26.04@sha256:<new digest>"
+        ]
+      }
+    ],
+    "imap-broken-noble": [
+      {
+        "path": "examples/imap-broken-noble/Dockerfile",
         "line": 7,
         "template": "image-ubuntu-26.04",
         "new": [

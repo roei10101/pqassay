@@ -1,0 +1,7 @@
+# pqassay configuration (format version 0).
+# BROKEN: the ingress-nginx controller ConfigMap sets ssl-ecdh-curve to a
+# classical list, which replaces OpenSSL's defaults, so no client gets
+# X25519MLKEM768 from the ingress whatever the applications behind it do.
+version: 0
+load-balancers:
+  path: k8s

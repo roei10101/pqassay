@@ -963,6 +963,13 @@ class ReferenceSourcesTest(unittest.TestCase):
                       "reference `built locally from reference/openssl-3.5`", report)
 
 
+    def test_report_names_the_tested_prebuilt_image(self):
+        result = {"overall": "pass", "checks": [], "scope": "test", "strict": False,
+                  "environment": {"app_images": {"server": f"ghcr.io/o/app@{self.DIGEST}"}}}
+        self.assertIn(f"- Prebuilt application image: server `ghcr.io/o/app@{self.DIGEST}`",
+                      pqassay.render_markdown(result))
+
+
 class ReportEscapingTest(unittest.TestCase):
     HOSTILE = ("normal line\n```\n## Injected heading\n</details><img src=x onerror=alert(1)>\n"
                "\x1b[31m::error::fake\x1b[0m @someone\n" + "A" * 5000)
@@ -1350,6 +1357,46 @@ class PrebuiltImageTest(unittest.TestCase):
             pqassay.use_prebuilt_image("t", "ghcr.io/o/app:1", True)
         self.assertIn(("pull", "--quiet", "ghcr.io/o/app:1"), calls)
 
+    def test_the_registry_digest_of_the_tested_image_is_recorded(self):
+        from unittest import mock
+        docker, _ = self.fake_docker(local=True)
+
+        def with_digests(*args, **kwargs):
+            proc = docker(*args, **kwargs)
+            if args[:2] == ("image", "inspect") and "{{.Id}} {{json .RepoDigests}}" in args:
+                proc.stdout += ' ["ghcr.io/other/app@sha256:' + "c" * 64 + '",' \
+                    ' "ghcr.io/o/app@sha256:' + "d" * 64 + '"]'
+            return proc
+        with mock.patch.object(pqassay, "docker", with_digests), \
+                mock.patch.dict(pqassay.APP_IMAGE_SOURCES, clear=True):
+            pqassay.use_prebuilt_image("t", "ghcr.io/o/app:1", True)
+            self.assertEqual(pqassay.APP_IMAGE_SOURCES,
+                             {"ghcr.io/o/app:1": "ghcr.io/o/app@sha256:" + "d" * 64})
+
+    def test_an_image_without_a_registry_digest_is_named_by_its_id(self):
+        from unittest import mock
+        docker, _ = self.fake_docker(local=True)
+        with mock.patch.object(pqassay, "docker", docker), \
+                mock.patch.dict(pqassay.APP_IMAGE_SOURCES, clear=True):
+            pqassay.use_prebuilt_image("t", "app:pr", True)
+            self.assertEqual(pqassay.APP_IMAGE_SOURCES,
+                             {"app:pr": "app:pr (image ID sha256:" + "b" * 64 + ")"})
+
+    def test_prebuilt_image_source_matches_docker_hub_names(self):
+        digest = "nginx@sha256:" + "e" * 64
+        for image in ("nginx:1.29", "docker.io/library/nginx:1.29", "library/nginx",
+                      "nginx@sha256:" + "e" * 64):
+            self.assertEqual(pqassay.prebuilt_image_source(image, "sha256:1", f'["{digest}"]'),
+                             digest, image)
+        self.assertEqual(pqassay.prebuilt_image_source(
+            "localhost:5000/app", "sha256:1", '["localhost:5000/app@sha256:' + "f" * 64 + '"]'),
+            "localhost:5000/app@sha256:" + "f" * 64)
+        self.assertEqual(pqassay.prebuilt_image_source("my/nginx:1", "sha256:1",
+                                                       f'["{digest}"]'),
+                         "my/nginx:1 (image ID sha256:1)")
+        self.assertEqual(pqassay.prebuilt_image_source("app:1", "sha256:1", "null"),
+                         "app:1 (image ID sha256:1)")
+
     def test_a_missing_image_that_cannot_be_pulled_is_an_error(self):
         from unittest import mock
         docker, _ = self.fake_docker(local=False, pull_ok=False)
@@ -1610,6 +1657,28 @@ class PolicyGroupTest(unittest.TestCase):
         self.assertIn("section 7.1", check.details)
         self.assertEqual(pqassay.check_cipher_suite(required, failed_probe()).status, "fail")
 
+    def test_client_cipher_suite(self):
+        required = "TLS_AES_256_GCM_SHA384"
+        check = pqassay.check_client_cipher_suite(
+            required, ok_probe("MLKEM1024", role="client", app_exit=0))
+        self.assertEqual((check.id, check.status), ("client.cipher-suite", "pass"))
+        # The client reached the server but no handshake completed: it does
+        # not offer the required suite.
+        refused = failed_probe(role="client", app_exit=1)
+        refused.client_hellos = 1
+        check = pqassay.check_client_cipher_suite(required, refused)
+        self.assertEqual(check.status, "fail")
+        self.assertIn("accepts only TLS_AES_256_GCM_SHA384", check.summary)
+        self.assertIn("section 7.1", check.details)
+        # Exit code 0 without a completed handshake is never trusted, and a
+        # client that never connects fails with the shared explanation.
+        self.assertEqual(pqassay.check_client_cipher_suite(
+            required, failed_probe(role="client", app_exit=0)).status, "fail")
+        never = failed_probe(role="client", app_exit=1)
+        never.client_hellos = 0
+        silent = pqassay.check_client_cipher_suite(required, never)
+        self.assertIn("did not start a TLS handshake", silent.summary)
+
     def test_policy_offer(self):
         self.assertEqual(pqassay.policy_offer(self.REQ),
                          "SecP384r1MLKEM1024:X25519MLKEM768:X25519")
@@ -1784,6 +1853,32 @@ class ClientHybridShareTest(unittest.TestCase):
         # A retry after the share was accepted is not a fallback from a rejection.
         self.assertEqual(self.retry(self.answers(short="waiting", zero="waiting",
                                                  retries=["no_hybrid_share"])).status, "pass")
+
+    def middlebox(self, reset=(), close=(), reset_response="middlebox_reset"):
+        answers = self.answers()
+        answers["middlebox-reset"] = {"response": reset_response, "retries": list(reset)}
+        answers["middlebox-close"] = {"response": "middlebox_closed", "retries": list(close)}
+        return answers
+
+    def test_classical_retry_after_a_middlebox_reset(self):
+        # The share modes are rejected without a retry; only the reset
+        # leads to a classical retry, as in client-broken-middlebox-retry.
+        c = self.retry(self.middlebox(reset=["no_hybrid_share"]))
+        self.assertEqual(c.status, "warn")
+        self.assertIn("after a middlebox reset the connection (TCP RST)", c.summary)
+        self.assertNotIn("invalid", c.summary)
+        self.assertIn("injecting a TCP reset", c.details)
+        self.assertIn("middlebox-reset", c.probe["errors"][0])
+        self.assertEqual(self.retry(self.middlebox(close=["no_hybrid_share"]),
+                                    strict=True).status, "fail")
+        # Retrying with the hybrid group still offered is fine.
+        c = self.retry(self.middlebox(reset=["middlebox_reset"], close=["middlebox_closed"]))
+        self.assertEqual(c.status, "pass")
+        self.assertIn("nor after a middlebox reset or closed the connection", c.summary)
+        # The middlebox never saw a hybrid ClientHello: nothing to judge.
+        self.assertEqual(self.retry(self.middlebox(reset=["no_hybrid_share"],
+                                                   reset_response="no_hybrid_share")).status,
+                         "pass")
 
 
 def session_trace(resumed=False, share="AA" * 1088 + "11" * 32, ticket=False,
@@ -2502,8 +2597,11 @@ class StartTlsTest(unittest.TestCase):
         self.assertEqual(cfg.server.starttls, "mysql")
         cfg = self.config("version: 0\nserver:\n  port: 3389\n  starttls: ldap\n")
         self.assertEqual(cfg.server.starttls, "ldap")
-        self.assertIn("must be one of postgres, mysql, ldap",
-                      self.error("version: 0\nserver:\n  port: 25\n  starttls: smtp\n"))
+        for protocol in ("smtp", "imap"):
+            cfg = self.config(f"version: 0\nserver:\n  port: 1587\n  starttls: {protocol}\n")
+            self.assertEqual(cfg.server.starttls, protocol)
+        self.assertIn("must be one of postgres, mysql, ldap, smtp, imap",
+                      self.error("version: 0\nserver:\n  port: 110\n  starttls: pop3\n"))
         self.assertIn("cannot be combined with 'starttls'",
                       self.error("version: 0\nserver:\n  port: 1\n  starttls: postgres\n"
                                  "  max-handshake-ms: 5\n"))
@@ -2568,6 +2666,20 @@ class StartTlsTest(unittest.TestCase):
         why = pqassay.starttls_refusal("ldap", [refused])
         self.assertIn("(s_client: STARTTLS failed, LDAP Result Code: 2)", why)
         self.assertIn("TLSCertificateFile", why)
+
+    def test_mail_server_without_starttls(self):
+        # Real s_client 3.5 output: Dovecot 2.4 (IMAP and the SMTP submission
+        # service) with ssl = no. s_client sends a ClientHello anyway, so only
+        # its "Didn't find STARTTLS" line shows that the upgrade never happened.
+        for protocol, words in (("smtp", "EHLO response"), ("imap", "capabilities")):
+            with self.subTest(protocol=protocol):
+                probe = probe_from_fixture(f"s_client-3.5-starttls-{protocol}-not-offered.txt")
+                why = pqassay.starttls_refusal(protocol, [probe, probe])
+                self.assertIn(f"over {protocol} STARTTLS (s_client: Didn't find STARTTLS", why)
+                self.assertIn(words, why)
+        ok = probe_from_fixture("s_client-3.5-hybrid-ok.txt")
+        not_offered = probe_from_fixture("s_client-3.5-starttls-imap-not-offered.txt")
+        self.assertIsNone(pqassay.starttls_refusal("imap", [not_offered, ok]))
 
     def test_a_tls_level_failure_is_not_a_refused_upgrade(self):
         # MySQL 9.7 upgrades, then rejects the hybrid-only ClientHello: that

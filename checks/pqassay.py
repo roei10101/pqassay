@@ -357,9 +357,10 @@ class RoleConfig:
     # TLS server role only: the server requires client certificates (mTLS),
     # pqassay.yml "client-certificate: required".
     client_certificate: bool = False
-    # TLS server role and endpoints only: a TLS 1.3 cipher suite the server
-    # must select whenever the client offers it, set by a profile (cnsa2:
-    # TLS_AES_256_GCM_SHA384); see check_cipher_suite.
+    # TLS roles: a TLS 1.3 cipher suite set by a profile (cnsa2:
+    # TLS_AES_256_GCM_SHA384). A server must select it whenever the client
+    # offers it (check_cipher_suite); a client must connect to a server that
+    # accepts only it (check_client_cipher_suite).
     require_cipher_suite: str | None = None
     # TLS server role and endpoints only: profile: cnsa2-exclusive, the
     # server must refuse every client that is not CNSA 2.0
@@ -441,8 +442,9 @@ class Config:
     profile: str | None = None
     # The application behind the server role when that is a reverse proxy.
     upstream: UpstreamConfig | None = None
-    # Directory with infrastructure code whose AWS, Google Cloud and Azure Front Door
-    # TLS key exchange policies are checked (pqassay.yml "load-balancers", iac_lb.py).
+    # Directory with infrastructure code whose AWS, Google Cloud, Azure Front Door and
+    # Kubernetes ingress/gateway TLS key exchange settings are checked
+    # (pqassay.yml "load-balancers", iac_lb.py).
     load_balancers: Path | None = None
 
 
@@ -735,7 +737,7 @@ ROLE_KEYS = {"server": {"dockerfile", "context", "image", "port", "require-group
 # Application protocols whose upgrade to TLS pqassay performs before the
 # handshake (openssl s_client -starttls). Only protocols tested end to end
 # with a real server are listed.
-STARTTLS_PROTOCOLS = ("postgres", "mysql", "ldap")
+STARTTLS_PROTOCOLS = ("postgres", "mysql", "ldap", "smtp", "imap")
 
 # A DNS name or an IPv4 address; nothing a shell or docker could read as an
 # option or a second argument.
@@ -1266,8 +1268,51 @@ def use_prebuilt_image(tag: str, image: str, allow_pull: bool) -> None:
             raise InfraError(f"the image {image} is not on this Docker daemon and could not "
                              f"be pulled: {(pulled.stderr or pulled.stdout).strip()[-500:]}")
     docker("tag", image, tag, timeout=60)
-    image_id = docker("image", "inspect", "--format", "{{.Id}}", image, timeout=60).stdout
-    log(f"using the prebuilt image {image} ({image_id.strip()[:19]})")
+    proc = docker("image", "inspect", "--format", "{{.Id}} {{json .RepoDigests}}", image,
+                  timeout=60)
+    image_id, _, digests = proc.stdout.strip().partition(" ")
+    log(f"using the prebuilt image {image} ({image_id[:19]})")
+    APP_IMAGE_SOURCES[image] = prebuilt_image_source(image, image_id, digests)
+
+
+# What each prebuilt application image of this run was, by its reference in
+# pqassay.yml: see prebuilt_image_source. Reported under "How this was tested".
+APP_IMAGE_SOURCES: dict[str, str] = {}
+
+
+def _repository(image: str) -> str:
+    """The repository of an image reference, without tag or digest, and
+    without the Docker Hub prefixes Docker leaves out of RepoDigests:
+    "registry:5000/team/app:1.2@sha256:..." -> "registry:5000/team/app",
+    "docker.io/library/nginx:1.29" -> "nginx"."""
+    name = image.split("@", 1)[0]
+    slash = name.rfind("/")
+    colon = name.rfind(":")
+    if colon > slash:
+        name = name[:colon]
+    for prefix in ("docker.io/", "index.docker.io/"):
+        if name.startswith(prefix):
+            name = name[len(prefix):]
+    if name.startswith("library/") and name.count("/") == 1:
+        name = name[len("library/"):]
+    return name
+
+
+def prebuilt_image_source(image: str, image_id: str, repo_digests: str) -> str:
+    """How the report names a prebuilt application image: the digest Docker
+    records for the same repository (repository@sha256:...), which for a
+    pulled image is the reference to pull exactly what was tested, otherwise
+    the reference with the local image ID (the classic image store records
+    no digest for an image built on the runner; the containerd store does)."""
+    try:
+        digests = json.loads(repo_digests) or []
+    except json.JSONDecodeError:
+        digests = []
+    repository = _repository(image)
+    for digest in digests:
+        if isinstance(digest, str) and _repository(digest) == repository:
+            return digest
+    return f"{image} (image ID {image_id})" if image_id else image
 
 
 # A build at least this slow logs its slowest steps, so that a slow CI run
@@ -2092,6 +2137,29 @@ def check_cipher_suite(required: str, p: Probe) -> CheckResult:
         f"`ssl_conf_command Ciphersuites {required}:TLS_CHACHA20_POLY1305_SHA256:"
         "TLS_AES_128_GCM_SHA256;`. OpenSSL API: SSL_OP_CIPHER_SERVER_PREFERENCE with "
         f"SSL_CTX_set_ciphersuites(\"{required}:...\").", asdict(p))
+
+
+def check_client_cipher_suite(required: str, p: Probe) -> CheckResult:
+    """Client role: the application connects to a server that accepts only
+    the required cipher suite (CNSA 2.0 TLS profile, section 7.1)."""
+    title = f"Client: Connects with {required}"
+    common = _client_outcome(p)
+    if common:
+        status, summary, details = common
+    elif not p.handshake_ok:
+        status = "fail"
+        summary = f"Could not connect to a server that accepts only {required}."
+        details = (f"The profile requires {required} (NSA's CNSA 2.0 TLS profile, "
+                   "draft-becker-cnsa2-tls-profile, section 7.1). An OpenSSL 3.5 server that "
+                   f"accepts only that TLS 1.3 cipher suite, with its default groups, could "
+                   f"not complete a handshake with the application. Offer {required} "
+                   f"(OpenSSL: SSL_CTX_set_ciphersuites with {required} in the list; it is in "
+                   "OpenSSL's default list).")
+    else:
+        status = "pass"
+        summary = f"Connected to a server that accepts only {required}."
+        details = ""
+    return CheckResult("client.cipher-suite", title, status, summary, details, asdict(p))
 
 
 def check_policy_group(required: str, only: Probe, preferred: Probe,
@@ -3109,6 +3177,11 @@ def starttls_args(protocol: str | None) -> list[str]:
 # upgrade request (PostgreSQL's SSLRequest is 8 bytes; the MySQL exchange is
 # not counted), but never reaches TLS_CLIENT_HELLO_MIN_BYTES unless a
 # ClientHello was sent: below it, the upgrade to TLS never happened.
+# What s_client prints when an SMTP server's EHLO response or an IMAP
+# server's capabilities do not offer STARTTLS. It then sends a ClientHello
+# anyway, which the server reads as a protocol command, so the byte count
+# alone does not show that the upgrade never happened.
+STARTTLS_NOT_OFFERED = r"Didn't find STARTTLS in server response, trying anyway\.\.\."
 HANDSHAKE_WRITTEN_RE = re.compile(r"^SSL handshake has read \d+ bytes and written (\d+) bytes",
                                   re.M)
 TLS_CLIENT_HELLO_MIN_BYTES = 100
@@ -3119,7 +3192,8 @@ TLS_CLIENT_HELLO_MIN_BYTES = 100
 STARTTLS_MESSAGE_RE = re.compile(
     r"^(?:Only MySQL protocol version 10 is supported\.|MySQL packet too short\.|"
     r"MySQL server handshake packet is broken\.|MySQL server does not support SSL\.|"
-    r"Cannot confirm server version\..*|STARTTLS failed, LDAP Result Code: \d+)$", re.M)
+    r"Cannot confirm server version\..*|STARTTLS failed, LDAP Result Code: \d+|"
+    + STARTTLS_NOT_OFFERED + r")$", re.M)
 STARTTLS_REFUSAL_HINTS = {
     "postgres": ("PostgreSQL answers the SSLRequest with \"N\" when ssl is off: check that "
                  "the server has ssl = on and a certificate and key"),
@@ -3131,6 +3205,12 @@ STARTTLS_REFUSAL_HINTS = {
              "when it has no certificate and key: check TLSCertificateFile and "
              "TLSCertificateKeyFile (olcTLSCertificateFile and olcTLSCertificateKeyFile "
              "in cn=config)"),
+    "smtp": ("the server's EHLO response did not offer STARTTLS, which servers leave out "
+             "when TLS is off or has no certificate: for Dovecot's submission service, "
+             "check ssl = yes, ssl_server_cert_file and ssl_server_key_file"),
+    "imap": ("the server's capabilities did not include STARTTLS, which servers leave out "
+             "when TLS is off or has no certificate: for Dovecot, check ssl = yes, "
+             "ssl_server_cert_file and ssl_server_key_file"),
 }
 
 
@@ -3140,8 +3220,12 @@ def starttls_refusal(protocol: str | None, probes: list["Probe"]) -> str | None:
     if not protocol or not probes:
         return None
     for p in probes:
+        if p.handshake_ok:
+            return None
+        if re.search("^" + STARTTLS_NOT_OFFERED + "$", p.raw_tail, re.M):
+            continue
         m = HANDSHAKE_WRITTEN_RE.search(p.raw_tail)
-        if p.handshake_ok or not m or int(m.group(1)) >= TLS_CLIENT_HELLO_MIN_BYTES:
+        if not m or int(m.group(1)) >= TLS_CLIENT_HELLO_MIN_BYTES:
             return None
     said = sorted({m.group(0) for p in probes for m in STARTTLS_MESSAGE_RE.finditer(p.raw_tail)})
     reason = f" (s_client: {' '.join(said)})" if said else ""
@@ -3262,6 +3346,16 @@ CLIENT_SHARE_MODE_TEXT = {
 # mean the client went on with the handshake, and those that mean it stopped.
 SHARE_ACCEPTED = ("waiting", "closed_late")
 SHARE_REJECTED = ("alert", "closed")
+# Middlebox personas of the same server: instead of answering a ClientHello
+# that carries the hybrid key share, it resets the TCP connection or closes
+# it, as some firewalls and TLS inspection boxes did when browsers turned on
+# X25519MLKEM768. Only what the application does next matters.
+CLIENT_MIDDLEBOX_MODES = ("middlebox-reset", "middlebox-close")
+CLIENT_MIDDLEBOX_MODE_TEXT = {
+    "middlebox-reset": "a middlebox reset the connection (TCP RST)",
+    "middlebox-close": "a middlebox closed the connection without answering",
+}
+MIDDLEBOX_CUT = ("middlebox_reset", "middlebox_closed")
 
 
 def _client_share_answer(data: dict) -> str:
@@ -3332,26 +3426,36 @@ def check_client_classical_retry(probe: Probe, answers: dict,
     title = "Client: No classical retry after a failed hybrid handshake"
     if answers.get("valid", {}).get("response") in (None, "no_hybrid_share", "no_client_hello"):
         return None
+
+    def downgraded(mode: str) -> bool:
+        return "no_hybrid_share" in answers.get(mode, {}).get("retries", [])
     retried = [m for m in CLIENT_SHARE_MODES[1:]
-               if answers.get(m, {}).get("response") in SHARE_REJECTED
-               and "no_hybrid_share" in answers.get(m, {}).get("retries", [])]
-    if retried:
+               if answers.get(m, {}).get("response") in SHARE_REJECTED and downgraded(m)]
+    cut = [m for m in CLIENT_MIDDLEBOX_MODES
+           if answers.get(m, {}).get("response") in MIDDLEBOX_CUT and downgraded(m)]
+    if retried or cut:
         status = "fail" if strict else "warn"
-        summary = (f"After rejecting an invalid {HYBRID_GROUP} share, the application "
-                   f"connected again without offering {HYBRID_GROUP} ({', '.join(retried)}).")
+        triggers = ([f"rejecting an invalid {HYBRID_GROUP} share ({', '.join(retried)})"]
+                    if retried else [])
+        triggers += [CLIENT_MIDDLEBOX_MODE_TEXT[m] for m in cut]
+        summary = (f"The application connected again without offering {HYBRID_GROUP} after "
+                   + "; and after ".join(triggers) + ".")
         details = ("A client that falls back to classical groups when a hybrid handshake "
                    "fails can be downgraded by anyone on the network path: breaking the "
-                   "first handshake (here with an invalid key share, but a reset connection "
-                   "works too) is enough to get a classical key exchange, which a future "
-                   "quantum computer can break. Report the failure instead of retrying, or "
+                   "first handshake, with an invalid key share or simply by injecting a TCP "
+                   "reset, is enough to get a classical key exchange, which a future "
+                   "quantum computer can break. Retrying without the hybrid group \"in case "
+                   "a middlebox chokes on the large ClientHello\" has exactly this effect. "
+                   "Report the failure instead of retrying, or "
                    f"retry with {HYBRID_GROUP} still offered. "
                    + ("This repository sets 'strict: true', so it is a failure." if strict else
                       "It is a warning; set 'strict: true' in pqassay.yml to fail on it."))
-        probe.errors.append("retried without the hybrid group after: " + ", ".join(retried))
+        probe.errors.append("retried without the hybrid group after: "
+                            + ", ".join(retried + cut))
     else:
         status = "pass"
         summary = ("The application did not retry without the hybrid group after a failed "
-                   "hybrid handshake.")
+                   "hybrid handshake, nor after a middlebox reset or closed the connection.")
         details = ""
     probe.handshake_ok = False
     return CheckResult("client.no-classical-retry", title, status, summary, details,
@@ -4520,7 +4624,8 @@ def run_client_role(ref_image: str, legacy_image: str, app_image: str,
                     require_group_source: str = "require-group",
                     require_signature: str | None = None,
                     client_certificate: bool = False,
-                    require_signature_source: str = "require-signature"
+                    require_signature_source: str = "require-signature",
+                    require_cipher_suite: str | None = None
                     ) -> list[CheckResult]:
     with tempfile.TemporaryDirectory(prefix="pqassay-") as tmp:
         server_dir, ca_dir = Path(tmp) / "server", Path(tmp) / "ca"
@@ -4580,10 +4685,12 @@ def run_client_role(ref_image: str, legacy_image: str, app_image: str,
                 CLIENT_PEER_PROFILES))
         log(f"client role: peer matrix finished in {time.monotonic() - started:.1f}s")
         started = time.monotonic()
-        with ThreadPoolExecutor(max_workers=len(CLIENT_SHARE_MODES)) as pool:
+        share_modes = CLIENT_SHARE_MODES + CLIENT_MIDDLEBOX_MODES
+        with ThreadPoolExecutor(max_workers=len(share_modes)) as pool:
             share_runs = list(pool.map(lambda m: run_client_share_probe(m, app_image, ca_dir),
-                                       CLIENT_SHARE_MODES))
-        log(f"client role: hybrid share probes finished in {time.monotonic() - started:.1f}s")
+                                       share_modes))
+        log("client role: hybrid share and middlebox probes finished in "
+            f"{time.monotonic() - started:.1f}s")
         signature_probe = None
         if require_signature:
             # Its own CA, of the required ML-DSA parameter set: the
@@ -4596,10 +4703,22 @@ def run_client_role(ref_image: str, legacy_image: str, app_image: str,
                                                ml_server, ml_ca)
             signature_probe.peer_desc = (f"OpenSSL 3.5 `s_server` with a {require_signature} "
                                          f"certificate issued by a {require_signature} CA")
+        cipher_probe = None
+        if require_cipher_suite:
+            # A server that accepts only the required cipher suite, with
+            # OpenSSL's default groups, so that only the cipher suite decides.
+            cipher_probe = run_client_probe(ref_image, "reference",
+                                            ["-ciphersuites", require_cipher_suite, *verify],
+                                            app_image, server_dir, ca_dir)
+            cipher_probe.peer_desc = ("OpenSSL 3.5 `s_server` that accepts only the TLS 1.3 "
+                                      f"cipher suite {require_cipher_suite}")
     share_probe = Probe(peer="go-hybrid-share", role="client",
-                        peer_args=["-hybrid-share", "|".join(CLIENT_SHARE_MODES)])
+                        peer_args=["-hybrid-share",
+                                   "|".join(CLIENT_SHARE_MODES + CLIENT_MIDDLEBOX_MODES)])
     share_probe.peer_desc = ("hand-built TLS 1.3 ServerHello selecting "
-                             f"{HYBRID_GROUP} (Go, reference/go-tls/servershare.go)")
+                             f"{HYBRID_GROUP}, and a middlebox persona that resets or closes "
+                             "the connection on a hybrid ClientHello (Go, "
+                             "reference/go-tls/servershare.go)")
     share_probe.raw_tail = "\n".join(out for *_, out in share_runs)[-4000:]
     share_answers = {mode: data for mode, data, _, _ in share_runs}
     share_probe.peer_version = share_answers.get("valid", {}).get("peer", "")
@@ -4618,6 +4737,8 @@ def run_client_role(ref_image: str, legacy_image: str, app_image: str,
     if signature_probe is not None:
         checks.append(check_client_policy_signature(require_signature, signature_probe,
                                                     source=require_signature_source))
+    if cipher_probe is not None:
+        checks.append(check_client_cipher_suite(require_cipher_suite, cipher_probe))
     checks += [check_peer(prof, probe, require_group)
                for prof, probe in zip(CLIENT_PEER_PROFILES, peer_probes)]
     if mldsa_auth is not None and downgrade.client_auth == "no certificate":
@@ -4813,8 +4934,9 @@ def explain_old_openssl(cfg: Config, app_images: dict[str, str],
 
 def check_load_balancers(root: Path, source_root: Path, strict: bool) -> CheckResult:
     """load-balancer.tls-policy: the AWS ALB/NLB listeners, Google Cloud SSL
-    policies and Azure Front Door custom domains configured under root (iac_lb.py) must allow post-quantum
-    key exchange. Read from the files only: nothing is deployed or
+    policies, Azure Front Door custom domains and Kubernetes ingress or
+    gateway key exchange lists configured under root (iac_lb.py) must allow
+    post-quantum key exchange. Read from the files only: nothing is deployed or
     contacted."""
     import iac_lb  # imported here, like the other optional check modules
     listeners = iac_lb.scan(root)
@@ -4836,8 +4958,9 @@ def check_load_balancers(root: Path, source_root: Path, strict: bool) -> CheckRe
                            "pqassay.yml has a 'load-balancers:' section, but no Terraform "
                            "aws_lb_listener or google_compute_ssl_policy, CloudFormation "
                            "AWS::ElasticLoadBalancingV2::Listener, AWS Load Balancer "
-                           "Controller annotation with TLS, or Azure Front Door custom "
-                           f"domain (ARM, Bicep, Terraform) was found under {where}. Check "
+                           "Controller annotation with TLS, Azure Front Door custom "
+                           "domain (ARM, Bicep, Terraform), or Kubernetes ingress or gateway "
+                           f"key exchange list was found under {where}. Check "
                            "the 'path' setting.", probe)
     lines = [f"- {(Path(where) / l.path).as_posix()}:{l.line} {l.kind}: {l.describe()}"
              for l in listeners]
@@ -4939,7 +5062,8 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                                   cfg.client.require_group_source,
                                   cfg.client.require_signature,
                                   cfg.client.client_certificate,
-                                  cfg.client.require_signature_source)
+                                  cfg.client.require_signature_source,
+                                  cfg.client.require_cipher_suite)
         roles.append("client")
     scope = []
     if cfg.endpoint is not None:
@@ -4987,8 +5111,8 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                      + " and ".join(ssh_roles))
     if cfg.load_balancers is not None:
         checks.append(check_load_balancers(cfg.load_balancers, cfg.source_root, cfg.strict))
-        scope.append("AWS, Google Cloud and Azure Front Door load balancer TLS policies "
-                     "in infrastructure code (not deployed)")
+        scope.append("AWS, Google Cloud, Azure Front Door and Kubernetes ingress load "
+                     "balancer TLS policies in infrastructure code (not deployed)")
     if cfg.kat is not None:
         import kat  # imported here: it imports this module
         kat_checks = kat.run_kat(app_images["kat"])
@@ -4997,6 +5121,13 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
         scope.append("known-answer tests of ML-KEM-768 and X25519")
     if used_images:
         environment["reference_images"] = used_images
+    app_sources = {name: APP_IMAGE_SOURCES[role.image]
+                   for name, role in (("server", cfg.server), ("client", cfg.client),
+                                      ("ssh-server", cfg.ssh_server),
+                                      ("ssh-client", cfg.ssh_client), ("kat", cfg.kat))
+                   if role is not None and role.image in APP_IMAGE_SOURCES}
+    if app_sources:
+        environment["app_images"] = app_sources
     environment["pqassay"] = tool_version()
     explain_old_openssl(cfg, app_images, checks, environment)
 
@@ -5474,6 +5605,9 @@ def render_markdown(result: dict) -> str:
             out.append(f"- SSH peer matrix: {', '.join(sorted(set(value.values())))}")
         elif key == "reference_images":
             out.append("- Reference images: " + ", ".join(
+                f"{name} `{source}`" for name, source in sorted(value.items())))
+        elif key == "app_images":
+            out.append("- Prebuilt application image: " + ", ".join(
                 f"{name} `{source}`" for name, source in sorted(value.items())))
         else:
             out.append(f"- {labels.get(key, key)}: {value}")

@@ -284,6 +284,12 @@ it. A server that follows the client's order fails; nginx needs
 that starts with `TLS_AES_256_GCM_SHA384` (example:
 `nginx-cnsa2-broken-cipher-order`).
 
+In the client role, the check `client.cipher-suite` points the application
+at an OpenSSL 3.5 server that accepts only `TLS_AES_256_GCM_SHA384`, and
+passes only if the application completes a handshake with it. A client
+that leaves AES-256 out of its TLS 1.3 cipher suites fails (example:
+`client-cnsa2-broken-cipher`; `client-cnsa2-good` passes).
+
 Each TLS role also requires `mldsa87` signatures (section 8 of the same
 draft), as if it set `require-signature: mldsa87`, and gets the policy
 signature check above: a server needs an ML-DSA-87 certificate next to its
@@ -417,7 +423,17 @@ Application as a client:
 | Classic fallback | OpenSSL 3.0 server (no PQC) | the client completes a TLS 1.3 handshake with a classical group |
 | Prefers the hybrid group | OpenSSL 3.5 server supporting both, following the client's preference | the negotiated group is `X25519MLKEM768` |
 | Rejects invalid hybrid key shares (warning; failure with `strict: true`) | hand-built ServerHellos selecting `X25519MLKEM768`: a valid share (control), a share one byte short, and an all-zero X25519 key | the client aborts after both invalid shares |
-| No classical retry (warning; failure with `strict: true`) | the same ServerHellos | after rejecting an invalid share, the client does not connect again without offering `X25519MLKEM768` |
+| No classical retry (warning; failure with `strict: true`) | the same ServerHellos, and two middlebox personas that answer a ClientHello carrying the hybrid key share with a TCP reset or a close | after rejecting an invalid share, and after the reset or close, the client does not connect again without offering `X25519MLKEM768` |
+
+The middlebox personas play the firewalls and TLS inspection boxes that
+dropped connections when browsers turned on `X25519MLKEM768`: a hybrid
+ClientHello is about 1.2 KB larger than a classical one. Some applications
+"work around" them by connecting again with classical groups only when a
+handshake is reset or closed. An active attacker can inject such a reset
+just as easily, and then gets a classical key exchange, so the check warns
+(example: `client-broken-middlebox-retry`, which still aborts on an invalid
+key share without retrying, so only the personas catch it). A retry that
+still offers `X25519MLKEM768` passes.
 
 For the client role, the group and the completion of the handshake are read
 from the reference server's protocol trace (`openssl s_server -trace`). The
@@ -612,29 +628,51 @@ load-balancers:
 `.terraform`, `node_modules` and similar directories) and finds the HTTPS and
 TLS listeners in:
 
-- Terraform: `aws_lb_listener` and `aws_alb_listener` resources (`ssl_policy`);
+- Terraform: `aws_lb_listener` and `aws_alb_listener` resources (`ssl_policy`),
+  and the `listeners` map of the `terraform-aws-modules/alb` module, whose
+  listeners default to `ELBSecurityPolicy-TLS13-1-3-2021-06` (no
+  post-quantum group) when they set no `ssl_policy`;
 - CloudFormation, JSON or YAML: `AWS::ElasticLoadBalancingV2::Listener`
   (`SslPolicy`);
 - Kubernetes manifests for the AWS Load Balancer Controller: an Ingress with
-  `alb.ingress.kubernetes.io/certificate-arn` or `ssl-policy`, and a Service
-  with `service.beta.kubernetes.io/aws-load-balancer-ssl-cert` or
+  `alb.ingress.kubernetes.io/certificate-arn`, `ssl-policy`, or HTTPS in
+  `listen-ports` (certificate discovery); the `spec.sslPolicy` of an
+  `IngressClassParams`, which overrides the `ssl-policy` annotation of every
+  Ingress whose `IngressClass` names it, also when they are in different
+  files; and a Service with `service.beta.kubernetes.io/aws-load-balancer-ssl-cert` or
   `aws-load-balancer-ssl-negotiation-policy`;
+
+A listener whose protocol is a variable or a reference counts as HTTPS or TLS
+when it has a certificate (`certificate_arn`, `Certificates`), since only
+those listeners take one.
 - Terraform for Google Cloud: `google_compute_ssl_policy` and
   `google_compute_region_ssl_policy` resources (`post_quantum_key_exchange`);
 - Azure Front Door custom domains (`Microsoft.Cdn/profiles/customDomains`) in
   ARM templates (JSON), Bicep and Terraform `azapi_resource`
   (`serverTlsGroupPolicy`, `serverTlsGroups`). The Terraform `azurerm`
   provider has no setting for it, so an `azurerm_cdn_frontdoor_custom_domain`
-  gets `Standard`.
+  gets `Standard`;
+- Kubernetes ingress controllers and gateways, in manifests, Helm values or
+  mesh configuration, when a key exchange list is set (a list replaces the
+  defaults): ingress-nginx's ConfigMap key `ssl-ecdh-curve` (`auto`, the
+  default, is not reported), Envoy Gateway's `ClientTrafficPolicy`
+  `tls.ecdhCurves`, Traefik's `curvePreferences` (a `TLSOption` or its own
+  configuration) and Istio's `meshConfig.tlsDefaults.ecdhCurves`. Sources:
+  ingress-nginx's ConfigMap reference, Envoy Gateway's `tls_types.go`,
+  Traefik's TLS options page and Istio's `MeshConfig` API (checked
+  2026-12-21). Unset lists are not reported, because their defaults depend
+  on the controller version: test the running ingress with `endpoint:`.
 
 - **Pass**: every AWS listener names a `-PQ-` policy, no Google Cloud SSL
   policy defers post-quantum key exchange, and every Azure Front Door custom
   domain offers a hybrid group. With `Enhanced`, or a `Custom` list without
   `X25519MLKEM768`, the report notes that clients offering no other hybrid
-  group fall back to classical key exchange.
+  group fall back to classical key exchange. A Kubernetes list passes when it
+  names an ML-KEM group.
 - **Fail**: an AWS listener names a classical policy, or names none and so
   gets `ELBSecurityPolicy-2016-08`; or a Google Cloud SSL policy sets
-  `DEFERRED`; or an Azure `Custom` policy lists no hybrid group. The report and code scanning point at the file and line, and
+  `DEFERRED`; or an Azure `Custom` policy lists no hybrid group; or a
+  Kubernetes ingress or gateway list has no ML-KEM group. The report and code scanning point at the file and line, and
   say what to set.
 - **Warning** (failure with `strict: true`): a policy is not a literal (a
   Terraform variable, a CloudFormation `Ref`, a Bicep parameter, an ARM
@@ -644,13 +682,17 @@ TLS listeners in:
 The check reads code; it deploys and contacts nothing. It says what the code
 configures, not what is running: to test a deployed load balancer, use
 [`endpoint:`](usage.md) against its address. Covered: AWS Application and
-Network Load Balancers, Google Cloud SSL policies in Terraform, and Azure
-Front Door custom domains. Not covered: AWS Classic Load Balancers, CDK or
+Network Load Balancers, Google Cloud SSL policies in Terraform, Azure
+Front Door custom domains, and explicit key exchange lists of ingress-nginx,
+Envoy Gateway, Traefik and Istio. Not covered: AWS Classic Load Balancers, CDK or
 Pulumi programs (check their synthesized CloudFormation instead), Terraform
-modules fetched from elsewhere, Google Cloud policies created outside
-Terraform, and Azure Application Gateway (it has no key exchange setting). `load-balancers:` can
+modules fetched from elsewhere other than `terraform-aws-modules/alb`, Google
+Cloud policies created outside Terraform, Azure Application Gateway (it has no
+key exchange setting), and other ingress controllers (HAProxy, Contour, Kong,
+NGINX Inc.). `load-balancers:` can
 be the only section of `pqassay.yml`; then nothing is built and Docker is not
-needed. Examples: the `lb-aws-*`, `lb-gcp-*` and `lb-azure-*` examples.
+needed. Examples: the `lb-aws-*`, `lb-gcp-*`, `lb-azure-*` and `lb-kubernetes-*`
+examples.
 
 ### STARTTLS servers (optional)
 
@@ -669,6 +711,8 @@ server:
 | `postgres` | `SSLRequest` | PostgreSQL 18 and 17 on OpenSSL 3.5: examples `postgres-good`, `postgres-broken-groups`, `postgres-broken-default-groups`, `postgres-broken-17` |
 | `mysql` | the SSL flag in the client's handshake response | MySQL 26.10 and 9.7 on OpenSSL 3.5, MariaDB 11.8 on OpenSSL 3.0: examples `mysql-good`, `mysql-broken-97`, `mariadb-broken-official` |
 | `ldap` | the StartTLS extended operation (RFC 4511) | OpenLDAP 2.6 on OpenSSL 3.5 and 3.0: examples `ldap-good`, `ldap-broken-ecname`, `ldap-broken-noble` |
+| `smtp` | `STARTTLS` after `EHLO` (RFC 3207) | Dovecot 2.4's submission service on OpenSSL 3.5: examples `smtp-good`, `smtp-broken-curve-list` |
+| `imap` | the `STARTTLS` command (RFC 3501) | Dovecot 2.4 on OpenSSL 3.5 and 2.3 on OpenSSL 3.0: examples `imap-good`, `imap-broken-curve-list`, `imap-broken-noble` |
 
 Over STARTTLS the interoperability, fallback, downgrade, key-share
 preference, session, policy and ML-DSA certificate checks run as usual. The
@@ -686,12 +730,23 @@ turns it off (example
 `ldap-broken-ecname`), and so does a distribution with OpenSSL 3.0, such as
 Ubuntu 24.04 (example `ldap-broken-noble`).
 
-Mail servers (`smtp`, `imap`) are not supported yet. Postfix, the usual SMTP
-server, refuses to start in pqassay's container: its start-up changes file
+Dovecot's `ssl_curve_list` is passed to OpenSSL as the group list and takes
+the tuple syntax: `ssl_curve_list = X25519MLKEM768 / X25519:P-256`. Without
+it, OpenSSL 3.5's defaults offer the hybrid group too; a list from before
+the migration (example `imap-broken-curve-list`) or a distribution with
+OpenSSL 3.0 (example `imap-broken-noble`) turns it off. Dovecot runs in
+pqassay's container without root: every process as the `dovecot` user, no
+chroot, and its runtime and state directories in `/tmp` (see the examples'
+`dovecot.conf`). A server that offers no `STARTTLS` (in SMTP's `EHLO`
+response or IMAP's capabilities) ends the run with an error, like any
+refused upgrade.
+
+Postfix does not run in pqassay's container: its start-up changes file
 ownership, which needs capabilities the application does not get
 (`--cap-drop ALL`; Postfix 3.10 reports "chown ... Operation not permitted"
 and "Postfix integrity check failed"). pqassay keeps these restrictions
-rather than loosen them for one server.
+rather than loosen them for one server, so SMTP is tested with Dovecot's
+submission service, and Postfix's `smtpd` TLS settings are not.
 
 When no handshake gets past the upgrade (the client never sends a
 ClientHello), the run ends with an error instead of failed checks, because
@@ -907,8 +962,19 @@ and points to a newer base image. The hint is only a lead: runtimes that
 bundle their own TLS library (Go, Node.js, Java, rustls) do not use the
 system OpenSSL, and images without a package database (scratch, static
 binaries) or with an older rpm database (RHEL 8, Amazon Linux 2, SUSE) get
-no hint. Example: `php-apache-broken-bookworm` (Debian 12,
-OpenSSL 3.0).
+no hint. Example: `php-apache-broken-bookworm` (Debian 12, OpenSSL 3.0).
+
+OpenSSL 3.5 is not always enough. On Fedora- and RHEL-family images the
+system-wide crypto policy (`crypto-policies`) writes the groups OpenSSL uses
+by default, and the `DEFAULT` policy of RHEL 9, its rebuilds (AlmaLinux 9.9,
+Rocky Linux 9) and Amazon Linux 2023 leaves ML-KEM out, although they ship
+OpenSSL 3.5 (checked 2026-12-21; Fedora 43 and AlmaLinux 10 include the
+hybrid groups in `DEFAULT`). pqassay reads the policy name and its OpenSSL
+`Groups` line from the image too; when interop fails and the policy has no
+ML-KEM group, the failure says so and names the fix,
+`RUN update-crypto-policies --set DEFAULT:PQ` (the `PQ` subpolicy) or groups
+set in the application. Examples: `openssl-server-broken-rhel9-crypto-policy`
+and `openssl-server-good-rhel9-pq-subpolicy`.
 
 ## What is tested
 
@@ -991,8 +1057,10 @@ Tests of pqassay itself:
 - Load balancer policies are read from infrastructure code for AWS
   Application and Network Load Balancers (Terraform, CloudFormation, AWS
   Load Balancer Controller annotations), Google Cloud SSL policies
-  (Terraform) and Azure Front Door custom domains (ARM, Bicep, Terraform
-  `azapi`) only, not from deployed resources.
+  (Terraform), Azure Front Door custom domains (ARM, Bicep, Terraform
+  `azapi`) and explicit Kubernetes ingress or gateway key exchange lists
+  (ingress-nginx, Envoy Gateway, Traefik, Istio) only, not from deployed
+  resources.
 - Not covered yet: liboqs as a peer, and ACVP vectors. Known-answer tests
   cover ML-KEM-512, ML-KEM-768, ML-KEM-1024 and X25519, and only for
   repositories that provide a `kat:` harness.

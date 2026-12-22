@@ -111,6 +111,112 @@ class ScanTest(unittest.TestCase):
             ("k8s/app.yaml", 9, iac_lb.DEFAULT_POLICY, False, "classical"),
             ("k8s/app.yaml", 15, PQ, True, "pq")])
 
+    def test_listener_with_a_variable_protocol_and_a_certificate(self):
+        # Only HTTPS and TLS listeners take a certificate, so a listener whose
+        # protocol is a variable but that has one ends TLS: without a policy,
+        # the default applies. Without a certificate it is left out.
+        tf = ('resource "aws_lb_listener" "https" {\n'
+              '  protocol        = var.listener_protocol\n'
+              '  certificate_arn = aws_acm_certificate.site.arn\n'
+              '}\n'
+              'resource "aws_lb_listener" "plain" {\n'
+              '  protocol = var.listener_protocol\n'
+              '}\n')
+        cfn = ("Resources:\n"
+               "  Https:\n"
+               "    Type: AWS::ElasticLoadBalancingV2::Listener\n"
+               "    Properties:\n"
+               "      Protocol: !Ref Protocol\n"
+               "      Certificates:\n"
+               "        - CertificateArn: !Ref Certificate\n")
+        cfn_json = json.dumps({"Resources": {"L": {
+            "Type": "AWS::ElasticLoadBalancingV2::Listener",
+            "Properties": {"Protocol": {"Ref": "Protocol"},
+                           "Certificates": [{"CertificateArn": {"Ref": "C"}}]}}}}, indent=1)
+        self.assertEqual(self.scan({"main.tf": tf, "stack.yaml": cfn, "stack.json": cfn_json}), [
+            ("main.tf", 1, iac_lb.DEFAULT_POLICY, False, "classical"),
+            ("stack.json", 3, iac_lb.DEFAULT_POLICY, False, "classical"),
+            ("stack.yaml", 2, iac_lb.DEFAULT_POLICY, False, "classical")])
+
+    def test_kubernetes_https_by_listen_ports(self):
+        # Certificate discovery: no certificate-arn annotation, an HTTPS
+        # listener from listen-ports, so the default policy applies.
+        text = ("apiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata:\n  name: web\n"
+                "  annotations:\n"
+                "    alb.ingress.kubernetes.io/scheme: internet-facing\n"
+                "    alb.ingress.kubernetes.io/listen-ports: '[{\"HTTP\": 80}, {\"HTTPS\": 443}]'\n"
+                "spec:\n  ingressClassName: alb\n  tls:\n    - hosts:\n        - www.example.com\n"
+                "---\n"
+                "kind: Ingress\nmetadata:\n  name: http-only\n  annotations:\n"
+                "    alb.ingress.kubernetes.io/listen-ports: '[{\"HTTP\": 80}]'\n")
+        self.assertEqual(self.scan({"ingress.yaml": text}), [
+            ("ingress.yaml", 7, iac_lb.DEFAULT_POLICY, False, "classical")])
+
+    def test_kubernetes_ingress_class_params_policy_wins(self):
+        # spec.sslPolicy of IngressClassParams overrides the ssl-policy
+        # annotation of every Ingress of its class, also across files.
+        classes = ("apiVersion: elbv2.k8s.aws/v1beta1\nkind: IngressClassParams\n"
+                   "metadata:\n  name: shared\nspec:\n"
+                   "  sslPolicy: ELBSecurityPolicy-TLS13-1-2-2021-06\n"
+                   "---\n"
+                   "apiVersion: networking.k8s.io/v1\nkind: IngressClass\nmetadata:\n"
+                   "  name: alb-shared\nspec:\n  controller: ingress.k8s.aws/alb\n"
+                   "  parameters:\n    apiGroup: elbv2.k8s.aws\n    kind: IngressClassParams\n"
+                   "    name: shared\n")
+        ingress = ("kind: Ingress\nmetadata:\n  name: web\n  annotations:\n"
+                   f"    alb.ingress.kubernetes.io/ssl-policy: {PQ}\n"
+                   "    alb.ingress.kubernetes.io/certificate-arn: arn:x\n"
+                   "spec:\n  ingressClassName: alb-shared\n"
+                   "---\n"
+                   "kind: Ingress\nmetadata:\n  name: other\n  annotations:\n"
+                   f"    alb.ingress.kubernetes.io/ssl-policy: {PQ}\n"
+                   "spec:\n  ingressClassName: alb\n")
+        self.assertEqual(self.scan({"classes.yaml": classes, "web/ingress.yaml": ingress}), [
+            ("classes.yaml", 6, "ELBSecurityPolicy-TLS13-1-2-2021-06", True, "classical"),
+            ("web/ingress.yaml", 5, "ELBSecurityPolicy-TLS13-1-2-2021-06", True, "classical"),
+            ("web/ingress.yaml", 14, PQ, True, "pq")])
+
+    def test_terraform_alb_module_listeners(self):
+        tf = ('module "alb" {\n'
+              '  source  = "terraform-aws-modules/alb/aws"\n'
+              '  version = "~> 10.0"\n'
+              '  listeners = {\n'
+              '    http-redirect = {\n'
+              '      port     = 80\n'
+              '      protocol = "HTTP"\n'
+              '      redirect = {\n'
+              '        port        = "443"\n'
+              '        protocol    = "HTTPS"  # where it redirects, not a listener\n'
+              '        status_code = "HTTP_301"\n'
+              '      }\n'
+              '    }\n'
+              '    https = {\n'
+              '      port            = 443\n'
+              '      protocol        = "HTTPS"\n'
+              '      certificate_arn = "arn:x"\n'
+              '      forward = {\n'
+              '        target_group_key = "app"\n'
+              '      }\n'
+              '    }\n'
+              '    tls-pq = {\n'
+              '      protocol   = "TLS"\n'
+              f'      ssl_policy = "{PQ}"\n'
+              '    }\n'
+              '  }\n'
+              '}\n'
+              'module "other" {\n'
+              '  source    = "terraform-aws-modules/alb/aws"\n'
+              '  listeners = var.listeners\n'
+              '}\n'
+              'module "unrelated" {\n'
+              '  source    = "./modules/web"\n'
+              '  listeners = { https = { protocol = "HTTPS" } }\n'
+              '}\n')
+        self.assertEqual(self.scan({"alb.tf": tf}), [
+            ("alb.tf", 14, iac_lb.ALB_MODULE_DEFAULT_POLICY, False, "classical"),
+            ("alb.tf", 22, PQ, True, "pq"),
+            ("alb.tf", 28, None, True, "unknown")])
+
     def test_google_cloud_ssl_policies(self):
         tf = (
             'resource "google_compute_ssl_policy" "unset" {\n'
@@ -271,6 +377,75 @@ class ScanTest(unittest.TestCase):
             ("fd.tf", 15, None, None, True, "unknown", "var.p"),
         ])
 
+    def kubernetes(self, files):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name, text in files.items():
+                (root / name).write_text(text, encoding="utf-8")
+            return [(l.path, l.line, l.provider, l.groups, l.status)
+                    for l in iac_lb.scan(root) if l.provider in iac_lb.K8S_SETTINGS]
+
+    def test_kubernetes_ingress_and_gateways(self):
+        manifests = (
+            "apiVersion: v1\n"
+            "kind: ConfigMap\n"
+            "metadata:\n"
+            "  name: ingress-nginx-controller\n"
+            "data:\n"
+            "  ssl-ecdh-curve: \"X25519:prime256v1\"\n"          # 6
+            "---\n"
+            "apiVersion: gateway.envoyproxy.io/v1alpha1\n"
+            "kind: ClientTrafficPolicy\n"
+            "metadata:\n"
+            "  name: client-tls\n"
+            "spec:\n"
+            "  tls:\n"
+            "    ecdhCurves:\n"                                   # 14
+            "      - X25519\n"
+            "      - P-256  # classical\n"
+            "---\n"
+            "apiVersion: traefik.io/v1alpha1\n"
+            "kind: TLSOption\n"
+            "metadata:\n"
+            "  name: default\n"
+            "spec:\n"
+            "  curvePreferences: [X25519MLKEM768, CurveP256]\n"   # 23
+            "---\n"
+            "kind: IstioOperator\n"
+            "spec:\n"
+            "  meshConfig:\n"
+            "    tlsDefaults:\n"
+            "      ecdhCurves:\n"                                 # 29
+            "      - \"{{ .Values.curves }}\"\n")
+        values = ("controller:\n"
+                  "  config:\n"
+                  "    ssl-ecdh-curve: auto\n"                    # the default: not reported
+                  "meshConfig:\n"
+                  "  tlsDefaults:\n"
+                  "    ecdhCurves: ['X25519MLKEM768', X25519]\n"  # 6
+                  "cluster:\n"
+                  "  ecdhCurves: [X25519]\n")                     # unknown owner: skipped
+        self.assertEqual(self.kubernetes({"all.yaml": manifests, "values.yaml": values}), [
+            ("all.yaml", 6, "ingress-nginx", ("X25519", "prime256v1"), "classical"),
+            ("all.yaml", 14, "envoy-gateway", ("X25519", "P-256"), "classical"),
+            ("all.yaml", 23, "traefik", ("X25519MLKEM768", "CurveP256"), "pq"),
+            ("all.yaml", 29, "istio", None, "unknown"),
+            ("values.yaml", 6, "istio", ("X25519MLKEM768", "X25519"), "pq"),
+        ])
+
+    def test_kubernetes_hybrid_names_and_templates(self):
+        def status(provider, groups):
+            return iac_lb.Listener("a", 1, "k", None, True, "", provider, groups).status
+        self.assertEqual(status("ingress-nginx", ("SecP256r1MLKEM768", "prime256v1")), "pq")
+        self.assertEqual(status("envoy-gateway", ("X25519",)), "classical")
+        self.assertEqual(status("traefik", None), "unknown")
+        found = self.kubernetes({"a.yaml": "data:\n  ssl-ecdh-curve: {{ .Values.curve }}\n",
+                                 "b.yaml": "data:\n  ssl-ecdh-curve: $CURVES\n"})
+        self.assertEqual([f[4] for f in found], ["unknown", "unknown"])
+        broken = iac_lb.Listener("a", 1, "k", None, True, "", "envoy-gateway", ("X25519",))
+        self.assertEqual(broken.describe(), "ClientTrafficPolicy tls.ecdhCurves X25519: no "
+                         "post-quantum key exchange")
+
     def test_skipped_files(self):
         tf = 'resource "aws_lb_listener" "a" {\n  protocol = "HTTPS"\n}\n'
         self.assertEqual(self.scan({".terraform/modules/x/main.tf": tf,
@@ -341,6 +516,17 @@ class CheckTest(unittest.TestCase):
         [listener] = check["probe"]["listeners"]
         self.assertEqual((listener["provider"], listener["groups"]),
                          ("azure", ["X25519", "prime256v1"]))
+
+    def test_kubernetes_classical_list_fails_with_its_own_advice(self):
+        yaml = ("apiVersion: gateway.envoyproxy.io/v1alpha1\nkind: ClientTrafficPolicy\n"
+                "metadata:\n  name: tls\nspec:\n  tls:\n    ecdhCurves: [X25519, P-256]\n")
+        code, result = self.run_pqassay({"infra/policy.yaml": yaml})
+        [check] = result["checks"]
+        self.assertEqual((code, check["status"]), (1, "fail"))
+        self.assertIn("Envoy Gateway: add X25519MLKEM768 first", check["details"])
+        [listener] = check["probe"]["listeners"]
+        self.assertEqual((listener["provider"], listener["groups"], listener["policy"]),
+                         ("envoy-gateway", ["X25519", "P-256"], "X25519:P-256"))
 
     def test_nothing_found_warns_and_strict_fails(self):
         self.assertEqual(self.run_pqassay({})[1]["checks"][0]["status"], "warn")

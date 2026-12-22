@@ -319,6 +319,17 @@ class EvaluateTest(unittest.TestCase):
         self.assertEqual(run("pass"), compliance.EVIDENCED)
         self.assertEqual(run("fail"), compliance.FAILED)
 
+    def test_client_cipher_suite_check_evidences_the_cnsa_cipher(self):
+        def run(status):
+            result = copy.deepcopy(CNSA_RESULT)
+            result["checks"].append({
+                "id": "client.cipher-suite", "title": "Client: Connects with TLS_AES_256_GCM_SHA384",
+                "status": status, "summary": "s", "details": "",
+                "probe": {"handshake_ok": status == "pass", "role": "client"}})
+            return evaluate(result)["cnsa2.tls-aes256"]["status"]
+        self.assertEqual(run("pass"), compliance.EVIDENCED)
+        self.assertEqual(run("fail"), compliance.FAILED)
+
     def test_profile_is_a_run_fact(self):
         result = dict(CNSA_RESULT, profile="cnsa2")
         report = compliance.evaluate(result, MAPPING, ["cnsa2"], True)

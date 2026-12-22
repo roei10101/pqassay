@@ -147,6 +147,16 @@ class ClientTest(unittest.TestCase):
         clean["psk_modes"] = ["psk_dhe_ke"]
         self.assertTrue(all(c.status == "pass"
                             for c in cnsa_exclusive.client_checks(p, clean)))
+        # A ClientHello that leaves a list out offers nothing else, but does
+        # not meet the requirement either: a TLS 1.2 client has no
+        # supported_versions extension. Leaving psk_ke out is fine.
+        empty = {key: [] for key in hello}
+        empty["ciphers"] = ["TLS_AES_256_GCM_SHA384"]
+        status = {c.id: c.status for c in cnsa_exclusive.client_checks(p, empty)}
+        self.assertEqual(status, {
+            "client.exclusive-interop": "pass", "client.exclusive-key-exchange": "fail",
+            "client.exclusive-cipher-suite": "pass", "client.exclusive-signature": "fail",
+            "client.exclusive-tls13": "fail", "client.exclusive-resumption": "pass"})
         none = cnsa_exclusive.client_checks(
             pqassay.Probe(peer="reference", peer_args=[], role="client", app_exit=1,
                           client_hellos=0), None)

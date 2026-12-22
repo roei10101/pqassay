@@ -252,30 +252,38 @@ def run_client(ref_image: str, app_image: str) -> list[q.CheckResult]:
 
 
 # (check id, title, ClientHello list, allowed entries, what it means, the
-# section of the TLS profile, how to fix it).
+# section of the TLS profile, how to fix it, what an absent list means; None
+# when leaving the list out meets the requirement).
 CLIENT_OFFERS = [
     ("client.exclusive-key-exchange", "Client: Offers only ML-KEM-1024", "groups",
      {"MLKEM1024"}, "groups", "7.2.1",
-     "Offer only MLKEM1024 (OpenSSL: SSL_CTX_set1_groups_list(ctx, \"MLKEM1024\"))."),
+     "Offer only MLKEM1024 (OpenSSL: SSL_CTX_set1_groups_list(ctx, \"MLKEM1024\")).",
+     "The ClientHello has no supported_groups extension, so the application offers no "
+     "ML-KEM-1024 key establishment."),
     ("client.exclusive-cipher-suite", f"Client: Offers only {CIPHER}", "ciphers",
      {CIPHER}, "cipher suites", "7.1",
      f"Offer only {CIPHER} (OpenSSL: SSL_CTX_set_ciphersuites(ctx, \"{CIPHER}\") and an "
-     "empty TLS 1.2 cipher list)."),
+     "empty TLS 1.2 cipher list).",
+     f"The ClientHello lists no cipher suite, so it does not offer {CIPHER}."),
     ("client.exclusive-signature", "Client: Offers only ML-DSA-87 signatures", "sigalgs",
      {"mldsa87"}, "signature algorithms", "8",
-     "Offer only mldsa87 (OpenSSL: SSL_CTX_set1_sigalgs_list(ctx, \"mldsa87\"))."),
+     "Offer only mldsa87 (OpenSSL: SSL_CTX_set1_sigalgs_list(ctx, \"mldsa87\")).",
+     "The ClientHello has no signature_algorithms extension, so the server may use TLS "
+     "1.2's defaults (SHA-1 with RSA or ECDSA, RFC 5246 section 7.4.1.4.1)."),
     ("client.exclusive-tls13", "Client: Offers only TLS 1.3", "versions",
      {"TLS 1.3"}, "protocol versions", "6",
-     "Allow only TLS 1.3 (OpenSSL: SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION))."),
+     "Allow only TLS 1.3 (OpenSSL: SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION)).",
+     "The ClientHello has no supported_versions extension, which every TLS 1.3 client "
+     "sends (RFC 8446 section 4.2.1), so the application offers TLS 1.2 or earlier."),
     ("client.exclusive-resumption", "Client: Offers no resumption without a key exchange",
      "psk_modes", {"psk_dhe_ke"}, "PSK key exchange modes", "9",
-     "Do not offer psk_ke (OpenSSL: do not set SSL_OP_ALLOW_NO_DHE_KEX)."),
+     "Do not offer psk_ke (OpenSSL: do not set SSL_OP_ALLOW_NO_DHE_KEX).", None),
 ]
 
 
 def client_checks(p: q.Probe, hello: dict | None) -> list[q.CheckResult]:
     checks = [check_client_interop(p)]
-    for check_id, title, key, allowed, what, section, fix in CLIENT_OFFERS:
+    for check_id, title, key, allowed, what, section, fix, absent in CLIENT_OFFERS:
         if hello is None:
             checks.append(q.CheckResult(
                 check_id, title, "fail", "No ClientHello reached the reference server.",
@@ -283,7 +291,14 @@ def client_checks(p: q.Probe, hello: dict | None) -> list[q.CheckResult]:
                 "judged (see the CNSA 2.0 server check).", asdict(p)))
             continue
         others = [name for name in hello[key] if name not in allowed]
-        if others:
+        if not hello[key] and absent:
+            # Offering nothing else is not enough: the requirement needs
+            # the list, with the one allowed entry in it.
+            checks.append(q.CheckResult(
+                check_id, title, "fail", f"The application's ClientHello offers no {what}.",
+                "NSA's CNSA 2.0 TLS profile (draft-becker-cnsa2-tls-profile, section "
+                f"{section}) requires the profile's {what}. {absent} {fix}", asdict(p)))
+        elif others:
             checks.append(q.CheckResult(
                 check_id, title, "fail",
                 f"The application's ClientHello also offers {', '.join(others)}.",

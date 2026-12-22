@@ -1,0 +1,7 @@
+# pqassay configuration (format version 0).
+# BROKEN: the Envoy Gateway ClientTrafficPolicy pins tls.ecdhCurves to
+# classical curves, which replaces Envoy's defaults, so clients of the
+# gateway get no post-quantum key exchange.
+version: 0
+load-balancers:
+  path: k8s

@@ -161,7 +161,7 @@
               },
               "listeners": {
                 "type": "array",
-                "description": "load-balancer.tls-policy only: the AWS load balancer TLS listeners, Google Cloud SSL policies and Azure Front Door custom domains found in the infrastructure code.",
+                "description": "load-balancer.tls-policy only: the AWS load balancer TLS listeners, Google Cloud SSL policies, Azure Front Door custom domains and explicit Kubernetes ingress or gateway key exchange lists found in the infrastructure code.",
                 "items": {
                   "type": "object",
                   "required": ["path", "line", "kind", "policy", "explicit", "status"],
@@ -170,9 +170,9 @@
                     "path": {"type": "string", "description": "Relative to the root of the code under test."},
                     "line": {"type": "integer", "minimum": 1},
                     "kind": {"type": "string"},
-                    "provider": {"enum": ["aws", "gcp", "azure"], "description": "aws: an ELB security policy; gcp: a Google Cloud SSL policy's post_quantum_key_exchange; azure: an Azure Front Door custom domain's TLS key exchange policy (serverTlsGroupPolicy)."},
-                    "policy": {"type": ["string", "null"], "description": "The security policy (aws), post_quantum_key_exchange value (gcp) or serverTlsGroupPolicy (azure: Standard, Enhanced or Custom), or null when it is set by a variable or expression."},
-                    "groups": {"type": "array", "items": {"type": "string"}, "description": "azure only, when written as a list: the serverTlsGroups of a Custom policy."},
+                    "provider": {"enum": ["aws", "gcp", "azure", "ingress-nginx", "envoy-gateway", "traefik", "istio"], "description": "aws: an ELB security policy; gcp: a Google Cloud SSL policy's post_quantum_key_exchange; azure: an Azure Front Door custom domain's TLS key exchange policy (serverTlsGroupPolicy); ingress-nginx (ssl-ecdh-curve), envoy-gateway (ClientTrafficPolicy tls.ecdhCurves), traefik (curvePreferences), istio (meshConfig.tlsDefaults.ecdhCurves): an explicit key exchange list."},
+                    "policy": {"type": ["string", "null"], "description": "The security policy (aws), post_quantum_key_exchange value (gcp) or serverTlsGroupPolicy (azure: Standard, Enhanced or Custom), the key exchange list joined with ':' (Kubernetes), or null when it is set by a variable or expression."},
+                    "groups": {"type": "array", "items": {"type": "string"}, "description": "When written as a literal list: the serverTlsGroups of an Azure Custom policy, or the key exchange list of a Kubernetes ingress controller or gateway."},
                     "explicit": {"type": "boolean", "description": "false: no policy is set and the default applies."},
                     "status": {"enum": ["pq", "classical", "unknown"]}
                   }
@@ -297,7 +297,7 @@
     },
     "environment": {
       "type": "object",
-      "description": "Versions of the peers that were used, keyed by peer id (reference, legacy, openssh-10, ...). peers holds the TLS peer matrix, ssh_peers the SSH peer matrix, reference_images the source of each reference image.",
+      "description": "Versions of the peers that were used, keyed by peer id (reference, legacy, openssh-10, ...). peers holds the TLS peer matrix, ssh_peers the SSH peer matrix, reference_images the source of each reference image, app_images the prebuilt application images.",
       "properties": {
         "peers": {
           "type": "object",
@@ -314,6 +314,13 @@
         "reference_images": {
           "type": "object",
           "description": "Where each reference image came from: the registry digest (name@sha256:...) when pulled, or the build directory when built locally. Absent with --no-build.",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "app_images": {
+          "type": "object",
+          "description": "The prebuilt application image (pqassay.yml image) of each role that has one, keyed by role: the digest Docker records for its repository (repository@sha256:...), otherwise the reference with the local image ID. Absent with --no-build.",
           "additionalProperties": {
             "type": "string"
           }

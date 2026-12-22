@@ -105,6 +105,13 @@ class RenderTest(unittest.TestCase):
         self.assertIn("not an active man-in-the-middle test", text)
         self.assertIn("- `result.json`: `" + "f" * 64 + "`", text)
 
+    def test_prebuilt_application_images_are_named(self):
+        result = {**RESULT, "environment": {**RESULT["environment"], "app_images": {
+            "server": "ghcr.io/acme/web@sha256:" + "cd" * 32}}}
+        self.assertIn("- server: `ghcr.io/acme/web@sha256:" + "cd" * 32 + "`",
+                      self.render(result))
+        self.assertNotIn("Prebuilt application images", self.render())
+
     def test_application_output_is_not_quoted(self):
         self.assertNotIn("injected from the application", self.render())
 
