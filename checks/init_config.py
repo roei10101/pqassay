@@ -71,13 +71,27 @@ class Candidate:
         return 100 - ports.index(self.port) if self.port in ports else 10
 
 
+# Variants that are copies kept aside, not files anyone builds.
+BACKUP_VARIANTS = {"old", "bak", "backup", "orig", "save", "tmp", "swp"}
+
+
 def is_dockerfile_name(name: str) -> bool:
-    """Dockerfile, dockerfile, Dockerfile.<variant>, <variant>.dockerfile, and
-    Podman's Containerfile, in any case: real repositories use all of them
-    (pqassay.yml names the file, so the name need not be the default)."""
+    """Dockerfile, dockerfile, Dockerfile.<variant>, Dockerfile-<variant>,
+    <variant>.dockerfile, and Podman's Containerfile, in any case: real
+    repositories use all of them (pqassay.yml names the file, so the name
+    need not be the default). Backup copies (Dockerfile.old, Dockerfile-bak)
+    are left out."""
     lower = name.lower()
-    return any(lower == base or lower.startswith(base + ".") or lower.endswith("." + base)
-               for base in ("dockerfile", "containerfile"))
+    for base in ("dockerfile", "containerfile"):
+        if lower == base:
+            return True
+        if lower.endswith("." + base):
+            return lower[:-len(base) - 1] not in BACKUP_VARIANTS
+        if lower.startswith((base + ".", base + "-")):
+            variant = lower[len(base) + 1:]
+            return re.fullmatch(r"[a-z0-9][a-z0-9._-]*", variant) is not None \
+                and variant not in BACKUP_VARIANTS
+    return False
 
 
 def find_dockerfiles(root: Path) -> list[Path]:

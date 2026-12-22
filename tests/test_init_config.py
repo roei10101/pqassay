@@ -167,11 +167,16 @@ class InitTest(unittest.TestCase):
     def test_dockerfile_names_real_repositories_use(self):
         names = ["Dockerfile", "dockerfile", "Dockerfile.alpine", "dockerfile.dev",
                  "debian-base.dockerfile", "app.Dockerfile", "Containerfile",
-                 "Containerfile.fedora", "web.containerfile"]
+                 "Containerfile.fedora", "web.containerfile",
+                 # ghostunnel names its variants Dockerfile-debian,
+                 # Dockerfile-alpine and Dockerfile-distroless.
+                 "Dockerfile-debian", "Containerfile-ubi9"]
         for name in names:
             self.assertTrue(init_config.is_dockerfile_name(name), name)
-        for name in ("Dockerfile-old", "dockerfiles", "README.dockerfile.md", ".dockerignore",
-                     "docker-compose.yml", "Containerfile~"):
+        for name in ("Dockerfile-old", "Dockerfile.bak", "Dockerfile.orig", "old.dockerfile",
+                     "Dockerfile-", "Dockerfile.", "dockerfiles", "README.dockerfile.md",
+                     ".dockerignore", "docker-compose.yml", "Containerfile~",
+                     "Dockerfile.swp"):
             self.assertFalse(init_config.is_dockerfile_name(name), name)
         root = self.repo({"docker/dockerfile": "FROM node:24\nCOPY server /app\nEXPOSE 3001\n",
                           "server/main.js": ""})
