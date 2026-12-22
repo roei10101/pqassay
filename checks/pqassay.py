@@ -683,6 +683,23 @@ def command_summary(role: "RoleConfig") -> str:
 
 
 @contextlib.contextmanager
+def command_kept_out(role: "RoleConfig"):
+    """Leave the pqassay.yml command out of a failing docker run's error:
+    Docker quotes the program it could not start (exec: "<word>": ...),
+    and the error reaches the report."""
+    try:
+        yield
+    except InfraError as exc:
+        message = str(exc)
+        for word in sorted(set(role.command), key=len, reverse=True):
+            if len(word) >= 3:
+                message = message.replace(word, "<command argument>")
+        if message == str(exc):
+            raise
+        raise InfraError(message) from None
+
+
+@contextlib.contextmanager
 def server_env_args(role: "RoleConfig"):
     """docker run arguments that give the server its pqassay.yml env: an env
     file rather than --env arguments, so that the values stay out of process
@@ -3990,9 +4007,10 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
                 wait_until_ready(network, ref_image, behind, upstream.host,
                                  upstream.role.port, upstream.role.startup_timeout)
                 log(f"server role: upstream ready after {time.monotonic() - started:.1f}s")
-            docker("run", "--detach", "--name", app, "--network", network,
-                   "--network-alias", host, *_hardened_run_args(), *app_args, *env_args,
-                   app_image, *role.command, timeout=120)
+            with command_kept_out(role):
+                docker("run", "--detach", "--name", app, "--network", network,
+                       "--network-alias", host, *_hardened_run_args(), *app_args, *env_args,
+                       app_image, *role.command, timeout=120)
             started = time.monotonic()
             wait_until_ready(network, ref_image, app, host, role.port, role.startup_timeout)
             log(f"server role: application ready after {time.monotonic() - started:.1f}s")
@@ -4052,7 +4070,7 @@ def run_proxy_upstream_probe(role: RoleConfig, upstream: UpstreamConfig, ref_ima
             wait_for_listening_server(reference)
             # The proxy gets its pqassay.yml env again (the docker CLI reads
             # the file when the container is created).
-            with server_env_args(role) as env_args:
+            with server_env_args(role) as env_args, command_kept_out(role):
                 docker("run", "--detach", "--name", proxy, "--network", network,
                        "--network-alias", "app-under-test", *_hardened_run_args(),
                        *env_args, proxy_image, *role.command, timeout=120)

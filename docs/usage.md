@@ -746,8 +746,11 @@ run and says how to replace them: see
   `*`) is expanded. The report and the evidence pack show only the
   program and the number of arguments (or only the number, when the
   command starts with an option), since a command line can hold
-  passwords; still, never put a real secret there: the arguments reach
-  `docker run` on the runner's command line
+  passwords; still, never put a real secret there: on the runner the
+  arguments are visible in the process list (`ps`) while `docker run`
+  starts the container and in `docker inspect` while it exists, and the
+  application's own output that a report quotes (start-up errors, its log
+  tail) shows them if the application prints them
   (`examples/openssl-server-command`).
 - The GitHub token is only available to the step that writes the PR comment,
   never to the step that builds and runs your application.

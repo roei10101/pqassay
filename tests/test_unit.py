@@ -1276,6 +1276,27 @@ class ServerCommandTest(unittest.TestCase):
                 path.write_text("version: 0\nclient:\n  image: app:1\n  command: x\n")
                 pqassay.load_config(path)
 
+    def test_dockers_own_error_leaves_the_command_out(self):
+        # Docker 29 quotes the program it could not start (recorded
+        # 2026-12-22 with an option as the first word and no entrypoint).
+        from unittest import mock
+        role = self.load("  command: --requirepass hunter2pass --port 0\n").server
+
+        def docker(*args, **kwargs):
+            if args[0] == "run":
+                raise pqassay.InfraError(
+                    'docker run failed:\ndocker: Error response from daemon: failed to create '
+                    'task for container: ... exec: "--requirepass": executable file not found '
+                    'in $PATH')
+            return mock.Mock(stdout="", stderr="")
+
+        with mock.patch.object(pqassay, "docker", docker), \
+                self.assertRaises(pqassay.InfraError) as ctx:
+            pqassay.run_server_role(role, "ref", "legacy", "app", False)
+        self.assertNotIn("requirepass", str(ctx.exception))
+        self.assertIn('exec: "<command argument>": executable file not found',
+                      str(ctx.exception))
+
     def test_arguments_follow_the_image_and_stay_out_of_reprs_and_reports(self):
         import subprocess
         from unittest import mock
