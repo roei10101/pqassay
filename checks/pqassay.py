@@ -1138,24 +1138,33 @@ PROBE_ATTEMPTS = 2
 
 
 # Docker's own messages (exit code 125: the container never started) when the
-# image of a probe is neither local nor pullable.
-MISSING_IMAGE_RE = re.compile(r"Unable to find image '([^']+)' locally|"
-                              r"No such image: (\S+)|"
-                              r"pull access denied for (\S+?),")
+# image of a probe is neither local nor pullable: the daemon's error itself
+# must say so. "Unable to find image ... locally" alone is not enough: Docker
+# prints it before every pull, also one that succeeds and is followed by an
+# unrelated error (a missing network, a refused limit).
+MISSING_IMAGE_ERROR_RE = re.compile(
+    r"Error response from daemon: (?:pull access denied for (?P<denied>\S+?),"
+    r"|No such image: (?P<nosuch>\S+)"
+    r"|manifest (?:for (?P<manifest>\S+) not found|unknown)"
+    r"|(?:Get|Head) \"https?://)")
+UNABLE_TO_FIND_RE = re.compile(r"Unable to find image '([^']+)' locally")
 
 
 def missing_image_error(proc: subprocess.CompletedProcess) -> str | None:
     """The infrastructure error for a probe container whose image is
     missing, or None. Without this the probe counted as a failed handshake,
     and the report blamed the application for a peer that never ran."""
+    stderr = proc.stderr or ""
     if proc.returncode != 125:
         return None
-    m = MISSING_IMAGE_RE.search(proc.stderr or "")
+    m = MISSING_IMAGE_ERROR_RE.search(stderr)
     if not m:
         return None
-    image = next(g for g in m.groups() if g)
-    detail = _clean_line(next((line for line in (proc.stderr or "").splitlines()
-                               if "Error response from daemon" in line), m.group(0)))
+    local = UNABLE_TO_FIND_RE.search(stderr)
+    image = ((local.group(1) if local else None) or m.group("nosuch") or m.group("manifest")
+             or m.group("denied") or "of a peer")
+    detail = _clean_line(next(line for line in stderr.splitlines()
+                              if "Error response from daemon" in line))
     detail = detail.removeprefix("docker: ")
     return (f"the probe image {image} is not available (docker: {detail}), so a peer "
             "could not run; this says nothing about the application. pqassay prepares "

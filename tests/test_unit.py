@@ -1567,6 +1567,22 @@ class MissingProbeImageTest(unittest.TestCase):
         self.assertEqual(pqassay.missing_image_error(subprocess.CompletedProcess(
             [], 125, "", "Error response from daemon: No such image: ref:1\n"))[:28],
             "the probe image ref:1 is not")
+        # Docker prints "Unable to find image" before every pull; when the
+        # pull worked and something else failed, the image is not missing
+        # (recorded with Docker 29).
+        pulled = ("Unable to find image 'ubuntu:26.04' locally\n26.04: Pulling from "
+                  "library/ubuntu\nStatus: Downloaded newer image for ubuntu:26.04\n"
+                  "docker: Error response from daemon: failed to set up container "
+                  "networking: network pqassay-x not found\n")
+        self.assertIsNone(pqassay.missing_image_error(
+            subprocess.CompletedProcess([], 125, "", pulled)))
+        # A registry that cannot be reached: the image cannot be had either.
+        offline = ("Unable to find image 'pqassay/peer:rustls' locally\n"
+                   "docker: Error response from daemon: Get \"https://registry-1.docker.io/"
+                   "v2/\": dial tcp: lookup registry-1.docker.io: no such host\n")
+        self.assertIn("pqassay/peer:rustls is not available",
+                      pqassay.missing_image_error(
+                          subprocess.CompletedProcess([], 125, "", offline)))
 
 
 if __name__ == "__main__":
