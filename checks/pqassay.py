@@ -1137,6 +1137,33 @@ def _partial_output_tail(exc: subprocess.TimeoutExpired) -> str:
 PROBE_ATTEMPTS = 2
 
 
+# Docker's own messages (exit code 125: the container never started) when the
+# image of a probe is neither local nor pullable.
+MISSING_IMAGE_RE = re.compile(r"Unable to find image '([^']+)' locally|"
+                              r"No such image: (\S+)|"
+                              r"pull access denied for (\S+?),")
+
+
+def missing_image_error(proc: subprocess.CompletedProcess) -> str | None:
+    """The infrastructure error for a probe container whose image is
+    missing, or None. Without this the probe counted as a failed handshake,
+    and the report blamed the application for a peer that never ran."""
+    if proc.returncode != 125:
+        return None
+    m = MISSING_IMAGE_RE.search(proc.stderr or "")
+    if not m:
+        return None
+    image = next(g for g in m.groups() if g)
+    detail = _clean_line(next((line for line in (proc.stderr or "").splitlines()
+                               if "Error response from daemon" in line), m.group(0)))
+    detail = detail.removeprefix("docker: ")
+    return (f"the probe image {image} is not available (docker: {detail}), so a peer "
+            "could not run; this says nothing about the application. pqassay prepares "
+            "its reference and peer images before the checks, so the image was left out "
+            "or removed since (for example by pruning Docker's cache during the run): "
+            "build or pull it, then run pqassay again.")
+
+
 def docker_run_probe(*args: str, timeout: float, stdin: str | None = None
                      ) -> subprocess.CompletedProcess:
     """`docker run --rm ARGS` for one probe container, retried once if it
@@ -1153,6 +1180,9 @@ def docker_run_probe(*args: str, timeout: float, stdin: str | None = None
             # --rm removed it; stop tracking it for the run-deadline cleanup.
             with _LIVE_LOCK:
                 _LIVE_RESOURCES["container"].discard(name)
+            missing = missing_image_error(proc)
+            if missing:
+                raise InfraError(missing)
             return proc
         except DockerTimeout:
             docker("rm", "--force", name, timeout=30, check=False)

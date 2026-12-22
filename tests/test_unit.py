@@ -1541,6 +1541,33 @@ class ConfigTest(unittest.TestCase):
             with self.assertRaises(pqassay.ConfigError):
                 pqassay.load_config(path)
 
+class MissingProbeImageTest(unittest.TestCase):
+    def test_missing_probe_image_is_an_infrastructure_error(self):
+        # Real docker 29 output when a peer image is missing (recorded
+        # 2026-12-22): the SSH peer rows used to fail as "Key exchange failed".
+        stderr = ("Unable to find image 'pqassay/ssh:go-ssh' locally\n"
+                  "docker: Error response from daemon: pull access denied for pqassay/ssh, "
+                  "repository does not exist or may require 'docker login'\n\n"
+                  "Run 'docker run --help' for more information\n")
+        import subprocess
+        from unittest import mock
+        proc = subprocess.CompletedProcess([], 125, "", stderr)
+        why = pqassay.missing_image_error(proc)
+        self.assertIn("the probe image pqassay/ssh:go-ssh is not available (docker: "
+                      "Error response from daemon: pull access denied", why)
+        self.assertIn("says nothing about the application", why)
+        with mock.patch.object(pqassay, "docker", return_value=proc):
+            with self.assertRaisesRegex(pqassay.InfraError, "pqassay/ssh:go-ssh"):
+                pqassay.docker_run_probe("pqassay/ssh:go-ssh", timeout=5)
+        # A peer or application that exits 125 itself, or a docker error
+        # about something else, is not a missing image.
+        for code, err in ((125, "some other daemon error"), (1, stderr)):
+            self.assertIsNone(pqassay.missing_image_error(
+                subprocess.CompletedProcess([], code, "", err)))
+        self.assertEqual(pqassay.missing_image_error(subprocess.CompletedProcess(
+            [], 125, "", "Error response from daemon: No such image: ref:1\n"))[:28],
+            "the probe image ref:1 is not")
+
 
 if __name__ == "__main__":
     unittest.main()
