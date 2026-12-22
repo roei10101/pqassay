@@ -1746,6 +1746,32 @@ class ClientHybridShareTest(unittest.TestCase):
         self.assertEqual(self.retry(self.answers(short="waiting", zero="waiting",
                                                  retries=["no_hybrid_share"])).status, "pass")
 
+    def middlebox(self, reset=(), close=(), reset_response="middlebox_reset"):
+        answers = self.answers()
+        answers["middlebox-reset"] = {"response": reset_response, "retries": list(reset)}
+        answers["middlebox-close"] = {"response": "middlebox_closed", "retries": list(close)}
+        return answers
+
+    def test_classical_retry_after_a_middlebox_reset(self):
+        # The share modes are rejected without a retry; only the reset
+        # leads to a classical retry, as in client-broken-middlebox-retry.
+        c = self.retry(self.middlebox(reset=["no_hybrid_share"]))
+        self.assertEqual(c.status, "warn")
+        self.assertIn("after a middlebox reset the connection (TCP RST)", c.summary)
+        self.assertNotIn("invalid", c.summary)
+        self.assertIn("injecting a TCP reset", c.details)
+        self.assertIn("middlebox-reset", c.probe["errors"][0])
+        self.assertEqual(self.retry(self.middlebox(close=["no_hybrid_share"]),
+                                    strict=True).status, "fail")
+        # Retrying with the hybrid group still offered is fine.
+        c = self.retry(self.middlebox(reset=["middlebox_reset"], close=["middlebox_closed"]))
+        self.assertEqual(c.status, "pass")
+        self.assertIn("nor after a middlebox reset or closed the connection", c.summary)
+        # The middlebox never saw a hybrid ClientHello: nothing to judge.
+        self.assertEqual(self.retry(self.middlebox(reset=["no_hybrid_share"],
+                                                   reset_response="no_hybrid_share")).status,
+                         "pass")
+
 
 def session_trace(resumed=False, share="AA" * 1088 + "11" * 32, ticket=False,
                   group="X25519MLKEM768", completed=True):
