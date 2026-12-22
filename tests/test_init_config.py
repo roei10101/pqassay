@@ -184,6 +184,53 @@ class InitTest(unittest.TestCase):
         self.assertEqual((cand.dockerfile.as_posix(), cand.context.as_posix(), cand.port),
                          ("docker/dockerfile", ".", 3001))
 
+    def test_expose_with_variables(self):
+        # docker-http-https-echo: ENV HTTP_PORT=8080 HTTPS_PORT=8443, then
+        # EXPOSE $HTTP_PORT $HTTPS_PORT. init used to say "no EXPOSE line".
+        root = self.repo({"Dockerfile": "FROM node:26-alpine AS build\n"
+                                        "FROM node:26-alpine AS final\n"
+                                        "ENV HTTP_PORT=8080 HTTPS_PORT=8443\n"
+                                        "EXPOSE $HTTP_PORT $HTTPS_PORT\n"})
+        [cand] = init_config.scan(root)
+        self.assertEqual((cand.port, cand.port_comment), (8443, "guessed from EXPOSE"))
+        self.assertEqual(cand.notes, ["EXPOSE lists 8080, 8443; 8443 was picked as the TLS port"])
+
+    def test_variables_follow_docker_rules(self):
+        ex = init_config.exposed(
+            "# syntax=docker/dockerfile:1\n"
+            "ARG TLS_PORT=9443\n"
+            "FROM debian:13 AS base\n"
+            "ARG TLS_PORT\n"                       # takes the global default
+            "ENV LEGACY 4443\n"                    # old ENV form
+            "ENV A=${TLS_PORT} \\\n"
+            "    # a comment inside a continuation\n"
+            "    B=\"443\"\n"
+            "EXPOSE ${A}/tcp $LEGACY ${UNSET:-8443} ${B:+5671} $B\n"
+            "FROM base\n"                          # ENV carries over, ARG does not
+            "EXPOSE ${A} $TLS_PORT\n")
+        self.assertEqual(ex.ports, [9443, 4443, 8443, 5671, 443])
+        self.assertEqual(ex.unresolved, ["$TLS_PORT"])
+
+    def test_heredoc_bodies_are_not_instructions(self):
+        ex = init_config.exposed("FROM debian:13\n"
+                                 "RUN <<EOF\nFROM scratch\nEXPOSE 1\nEOF\n"
+                                 "COPY <<-'CONF' /etc/app.conf\n\tEXPOSE 2\n\tCONF\n"
+                                 "EXPOSE 8443\n")
+        self.assertEqual(ex.ports, [8443])
+
+    def test_only_the_stages_of_the_built_image_count(self):
+        ex = init_config.exposed("FROM golang:1.27 AS build\nEXPOSE 6060\n"
+                                 "FROM debian:13\nEXPOSE 8443\n")
+        self.assertEqual(ex.ports, [8443])
+
+    def test_unknown_variable_is_named(self):
+        root = self.repo({"Dockerfile": "FROM nginx\nEXPOSE $PORT\n"})
+        code, out, _ = run_init([str(root)])
+        self.assertEqual(code, 0)
+        self.assertIn("EXPOSE names $PORT, which the Dockerfile gives no value", out)
+        self.assertIn("port: 8443  # guessed: EXPOSE uses a variable with no value here",
+                      (root / "pqassay.yml").read_text())
+
     def test_unprivileged_ldap_ports(self):
         # Bitnami's OpenLDAP image exposes 1389 and 1636, osixia's 3890 and
         # 6360: LDAPS (TLS from the first byte) is preferred.
