@@ -1003,7 +1003,11 @@ and `openssl-server-good-rhel9-pq-subpolicy`.
 *(unreleased)* GnuTLS is read too. The report names its package next to the
 system OpenSSL, and when interop fails and the GnuTLS library does not know
 the X25519-MLKEM768 group at all, the failure says that no setting can add
-it to an application that uses GnuTLS. GnuTLS 3.8 has the group on Fedora 43
+it to an application that uses GnuTLS. The note needs evidence that a program
+uses GnuTLS: an installed package that is not a library and depends on it
+directly (dpkg or apk), such as `wget`. Images that ship GnuTLS only for
+other libraries (`nginx:1.29`, through `librtmp1`) get no note, and neither
+do rpm-based images, whose dependencies are not read. GnuTLS 3.8 has the group on Fedora 43
 and AlmaLinux 10, but not on Ubuntu 26.04, whose GnuTLS 3.8.12 is built
 without a post-quantum backend (checked 2026-12-22 with GNU wget there).
 

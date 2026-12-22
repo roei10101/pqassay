@@ -143,6 +143,11 @@ class SystemGnuTLS:
     version: str        # the package version, e.g. "3.8.12-2ubuntu1.1"
     manager: str        # "dpkg", "apk" or "rpm"
     has_pq: bool | None = None  # whether the library knows X25519-MLKEM768
+    # Installed programs (packages that are not libraries) that depend on
+    # GnuTLS directly, e.g. ("wget",); None when the package database does
+    # not say (rpm). Many images ship GnuTLS only as a dependency of other
+    # libraries (nginx:1.29 through librtmp1) and never use it for TLS.
+    users: tuple[str, ...] | None = None
 
     def describe(self) -> str:
         m = UPSTREAM_VERSION_RE.match(self.version)
@@ -150,6 +155,8 @@ class SystemGnuTLS:
         text = f"GnuTLS {upstream} ({self.manager} package {self.package} {self.version})"
         if self.has_pq is not None:
             text += ", with ML-KEM" if self.has_pq else ", built without ML-KEM"
+        if self.users:
+            text += f"; used by {', '.join(self.users)}"
         return text
 
 
@@ -287,12 +294,47 @@ def gnutls_has_pq(root: Path) -> bool | None:
     return None
 
 
+DPKG_DEPENDS_GNUTLS_RE = re.compile(r"^(?:Pre-)?Depends:.*\blibgnutls30", re.MULTILINE)
+APK_DEPENDS_GNUTLS_RE = re.compile(r"^D:.*\bso:libgnutls\.so\.30\b", re.MULTILINE)
+
+
+def gnutls_users(root: Path) -> tuple[str, ...] | None:
+    """Installed packages that are not libraries and depend on GnuTLS
+    directly, from the dpkg or apk database copied under root; None when
+    neither database is there (rpm requirements are not read)."""
+    texts, seen = [], False
+    status = root / "var/lib/dpkg/status"
+    status_d = root / "var/lib/dpkg/status.d"
+    apk = root / "lib/apk/db/installed"
+    for path in [status, *(sorted(p for p in status_d.iterdir() if _regular_file(p))
+                           if status_d.is_dir() and not status_d.is_symlink() else [])]:
+        if _regular_file(path):
+            seen = True
+            for stanza in re.split(r"\n\s*\n", path.read_text(errors="replace")):
+                m = re.search(r"^Package: ?(\S+)", stanza, re.MULTILINE)
+                status_line = re.search(r"^Status: ?(.*)$", stanza, re.MULTILINE)
+                if (m and DPKG_DEPENDS_GNUTLS_RE.search(stanza)
+                        and (not status_line or status_line.group(1).endswith(" installed"))):
+                    texts.append(m.group(1))
+    if _regular_file(apk):
+        seen = True
+        for stanza in re.split(r"\n\s*\n", apk.read_text(errors="replace")):
+            m = re.search(r"^P:(\S+)", stanza, re.MULTILINE)
+            if m and APK_DEPENDS_GNUTLS_RE.search(stanza):
+                texts.append(m.group(1))
+    if not seen:
+        return None
+    return tuple(sorted({name for name in texts if not name.startswith("lib")}))
+
+
 def parse_gnutls(root: Path) -> SystemGnuTLS | None:
-    """The GnuTLS package copied under root and what its library knows."""
+    """The GnuTLS package copied under root, what its library knows and
+    which programs use it."""
     found = newest(parse_databases(root, gnutls=True))
     if found is None:
         return None
-    return SystemGnuTLS(found.package, found.version, found.manager, gnutls_has_pq(root))
+    return SystemGnuTLS(found.package, found.version, found.manager, gnutls_has_pq(root),
+                        gnutls_users(root))
 
 
 def parse_crypto_policy(root: Path) -> CryptoPolicy | None:
@@ -409,13 +451,17 @@ def ignores_policy(found: SystemOpenSSL, negotiated: str | None) -> bool:
 def gnutls_hint(found: SystemGnuTLS | None) -> str:
     """Note for a failed interop check when the image's GnuTLS cannot do
     X25519MLKEM768 at all, or ""."""
-    if found is None or found.has_pq is not False:
+    # Only with evidence that a program uses it: an image that ships
+    # GnuTLS only for other libraries would otherwise get this note on
+    # every failure, whatever the application uses.
+    if found is None or found.has_pq is not False or not found.users:
         return ""
+    users = ", ".join(found.users)
     return (f"The application image also ships {found.describe()}: its library does not "
-            "know X25519MLKEM768, so if the application uses GnuTLS (GNU wget on Ubuntu "
-            "does, for example) no setting can add it. Use a distribution whose GnuTLS has "
-            "ML-KEM (Fedora 43 and AlmaLinux 10 do; Ubuntu 26.04 does not, checked "
-            "2026-12-22), or a build of the application that uses OpenSSL 3.5 or later.")
+            f"know X25519MLKEM768, so if the application is {users} or otherwise uses "
+            "GnuTLS, no setting can add it. Use a distribution whose GnuTLS has ML-KEM "
+            "(Fedora 43 and AlmaLinux 10 do; Ubuntu 26.04 does not, checked 2026-12-22), "
+            "or a build of the application that uses OpenSSL 3.5 or later.")
 
 
 def interop_hint(found: SystemOpenSSL, negotiated: str | None = None) -> str:

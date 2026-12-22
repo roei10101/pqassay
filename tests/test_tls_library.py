@@ -334,15 +334,23 @@ class HintTest(unittest.TestCase):
         failed = pqassay.CheckResult("client.interop", "t", "fail", "s", "x", {})
         checks, environment = [failed], {}
         openssl = tls_library.SystemOpenSSL("libssl3t64", "3.5.5-1ubuntu3.7", "dpkg")
-        gnutls = tls_library.SystemGnuTLS("libgnutls30t64", "3.8.12-2ubuntu1.1", "dpkg", False)
+        gnutls = tls_library.SystemGnuTLS("libgnutls30t64", "3.8.12-2ubuntu1.1", "dpkg", False,
+                                          ("wget",))
         with unittest.mock.patch.object(tls_library, "system_libraries",
                                         return_value=(openssl, gnutls)):
             pqassay.explain_old_openssl(cfg, {"client": "app"}, checks, environment)
         self.assertEqual(environment["client_app_gnutls"], "GnuTLS 3.8.12 (dpkg package "
-                         "libgnutls30t64 3.8.12-2ubuntu1.1), built without ML-KEM")
+                         "libgnutls30t64 3.8.12-2ubuntu1.1), built without ML-KEM; used by wget")
         self.assertTrue(checks[0].details.startswith(
             "x\n\nThe application image also ships GnuTLS 3.8.12"), checks[0].details)
-        self.assertIn("no setting can add it", checks[0].details)
+        self.assertIn("if the application is wget or otherwise uses GnuTLS, no setting can "
+                      "add it", checks[0].details)
+        # nginx:1.29 (Debian 13, recorded 2026-12-22) ships GnuTLS only for
+        # librtmp1: no program uses it, so no note. Unknown users (rpm): no
+        # note either.
+        for users in ((), None):
+            self.assertEqual(tls_library.gnutls_hint(tls_library.SystemGnuTLS(
+                "libgnutls30t64", "3.8.9-3+deb13u2", "dpkg", False, users)), "")
         # A GnuTLS with ML-KEM, or one whose library was not found: no note.
         for has_pq in (True, None):
             self.assertEqual(tls_library.gnutls_hint(
@@ -359,7 +367,7 @@ class HintTest(unittest.TestCase):
                 "Version: 3.8.12-2ubuntu1.1\n")
             self.assertEqual(tls_library.parse_gnutls(root),
                              tls_library.SystemGnuTLS("libgnutls30t64", "3.8.12-2ubuntu1.1",
-                                                      "dpkg", None))
+                                                      "dpkg", None, ()))
             self.assertEqual([f.package for f in tls_library.parse_databases(root)],
                              ["libssl3t64"])
             library = root / "usr/lib64/libgnutls.so.30"
@@ -368,11 +376,39 @@ class HintTest(unittest.TestCase):
             self.assertIs(tls_library.parse_gnutls(root).has_pq, False)
             library.write_bytes(b"\0X25519-MLKEM768\0SECP256R1-MLKEM768\0")
             self.assertIs(tls_library.parse_gnutls(root).has_pq, True)
+            self.assertEqual(tls_library.parse_gnutls(root).users, ())
             # A link is not followed outside the copy.
             library.unlink()
             library.symlink_to("/etc/hostname")
             self.assertIsNone(tls_library.parse_gnutls(root).has_pq)
 
+
+    def test_gnutls_users(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            self.assertIsNone(tls_library.gnutls_users(root))
+            (root / "var/lib/dpkg").mkdir(parents=True)
+            status = root / "var/lib/dpkg/status"
+            # nginx:1.29 (Debian 13): only a library depends on GnuTLS.
+            status.write_text(
+                "Package: librtmp1\nStatus: install ok installed\n"
+                "Depends: libc6 (>= 2.14), libgnutls30t64 (>= 3.8.1), libgmp10\n\n"
+                "Package: nginx\nStatus: install ok installed\nDepends: libc6, libssl3t64\n")
+            self.assertEqual(tls_library.gnutls_users(root), ())
+            # Ubuntu 26.04 with wget; a removed package does not count.
+            status.write_text(
+                "Package: wget\nStatus: install ok installed\n"
+                "Depends: libc6 (>= 2.38), libgnutls30t64 (>= 3.8.1), libidn2-0\n\n"
+                "Package: gnutls-bin\nStatus: deinstall ok config-files\n"
+                "Depends: libgnutls30t64\n")
+            self.assertEqual(tls_library.gnutls_users(root), ("wget",))
+            status.unlink()
+            (root / "lib/apk/db").mkdir(parents=True)
+            (root / "lib/apk/db/installed").write_text(
+                "P:curl\nV:8.0\nD:so:libc.musl-x86_64.so.1 so:libgnutls.so.30\n\n"
+                "P:libcurl\nV:8.0\nD:so:libgnutls.so.30\n")
+            self.assertEqual(tls_library.gnutls_users(root), ("curl",))
 
 if __name__ == "__main__":
     unittest.main()
