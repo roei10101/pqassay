@@ -1,6 +1,8 @@
 """Sharding of the end-to-end examples (tests/run_examples.py --shard)."""
 
 import sys
+import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -92,6 +94,88 @@ class ShardTest(unittest.TestCase):
         for bad in ("0/4", "5/4", "x", "1/0", "1"):
             with self.assertRaises(ValueError, msg=bad):
                 run_examples.parse_shard(bad)
+
+
+class BuildThenRunTest(unittest.TestCase):
+    def test_a_run_starts_while_a_slower_build_is_still_going(self):
+        slow_build_may_end = threading.Event()
+        order = []
+
+        def slow():
+            # Ends only after the fast example has run, so this deadlocks
+            # (and times out) if runs wait for every build.
+            if not slow_build_may_end.wait(10):
+                return "the fast example never ran during the slow build"
+            order.append("slow built")
+            return None
+
+        def run_fast():
+            order.append("fast ran")
+            slow_build_may_end.set()
+            return True
+
+        errors, results = run_examples.build_then_run(
+            {"slow": slow, "fast": lambda: None},
+            [({"slow"}, lambda: order.append("slow ran") or True), ({"fast"}, run_fast)],
+            workers=2)
+        self.assertEqual(errors, {})
+        self.assertEqual(results, [True, True])
+        self.assertEqual(order, ["fast ran", "slow built", "slow ran"])
+
+    def test_runs_wait_for_every_build_they_need(self):
+        built = set()
+
+        def build(key):
+            def fn():
+                time.sleep(0.05 if key == "upstream" else 0)
+                built.add(key)
+            return fn
+
+        seen = []
+        errors, results = run_examples.build_then_run(
+            {"app": build("app"), "upstream": build("upstream")},
+            [({"app", "upstream"}, lambda: seen.append(set(built)) or "done")], workers=4)
+        self.assertEqual((errors, results), ({}, ["done"]))
+        self.assertEqual(seen, [{"app", "upstream"}])
+
+    def test_a_failed_build_skips_only_its_runs(self):
+        ran = []
+        errors, results = run_examples.build_then_run(
+            {"bad": lambda: "docker build failed for bad", "good": lambda: None},
+            [({"bad"}, lambda: ran.append("bad")), ({"good"}, lambda: ran.append("good") or True),
+             (set(), lambda: "no image")],
+            workers=1)
+        self.assertEqual(errors, {"bad": "docker build failed for bad"})
+        self.assertEqual(results, [None, True, "no image"])
+        self.assertEqual(ran, ["good"])
+
+    def test_never_more_than_workers_at_once(self):
+        lock = threading.Lock()
+        active = [0]
+        peak = [0]
+
+        def busy(value=None):
+            with lock:
+                active[0] += 1
+                peak[0] = max(peak[0], active[0])
+            time.sleep(0.02)
+            with lock:
+                active[0] -= 1
+            return value
+
+        builds = {f"b{i}": busy for i in range(6)}
+        runs = [({f"b{i % 6}"}, lambda: busy(True)) for i in range(12)]
+        errors, results = run_examples.build_then_run(builds, runs, workers=3)
+        self.assertEqual((errors, results), ({}, [True] * 12))
+        self.assertLessEqual(peak[0], 3)
+
+    def test_builds_done_is_reported_once_after_the_last_build(self):
+        calls = []
+        run_examples.build_then_run(
+            {"a": lambda: calls.append("a"), "b": lambda: calls.append("b")},
+            [({"a"}, lambda: True)], workers=1, on_builds_done=lambda: calls.append("done"))
+        self.assertEqual(calls.count("done"), 1)
+        self.assertGreater(calls.index("done"), max(calls.index("a"), calls.index("b")))
 
 
 class NoResultTest(unittest.TestCase):
