@@ -1,0 +1,1 @@
+The Kubernetes ingress and gateway part of the load balancer check no longer passes a hybrid group list that a TLS 1.2 maximum makes useless: ingress-nginx `ssl-protocols` without TLSv1.3, Traefik `maxVersion: VersionTLS12`, Envoy Gateway `tls.maxVersion: "1.2"` and an Istio Gateway `maxProtocolVersion: TLSV1_2` now fail. Example `lb-kubernetes-broken-tls12`.

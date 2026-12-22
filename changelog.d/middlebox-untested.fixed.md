@@ -1,0 +1,1 @@
+`client.no-classical-retry` no longer passes, claiming "nor after a middlebox reset or closed the connection", when a middlebox persona never saw a hybrid ClientHello: that case is now inconclusive (a warning, a failure with `strict: true`).
