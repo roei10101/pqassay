@@ -1,0 +1,1 @@
+The report's "where to look" lines now also point at Dovecot `ssl_curve_list`, quoted OpenSSL group lists in any language, and settings that cap TLS below 1.3 (nginx `ssl_protocols`, Apache `SSLProtocol`, Go `MaxVersion`, Python `maximum_version`, OpenSSL `set_max_proto_version`/`MaxProtocol`, `GODEBUG=tlsmlkem`). Before, a failing Dovecot or TLS 1.2-only server got none.

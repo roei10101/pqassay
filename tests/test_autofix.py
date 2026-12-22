@@ -1241,5 +1241,33 @@ class ForkCommentTest(unittest.TestCase):
         self.assertIsNone(fork_comment.fix_status(result))
 
 
+
+class HintsCoverFixesTest(unittest.TestCase):
+    """The report's "where to look" lines (find_config_hints) must point at
+    every setting a verified fix changes: when no fix is proposed or it
+    cannot be verified, those lines are all the reader gets."""
+
+    # Fixes that change no existing setting line: they add a line, bump an
+    # image, a toolchain or a dependency, or change a structure that a
+    # one-line pattern cannot recognise.
+    NOT_A_SETTING_LINE = {"dockerfile-crypto-policy-pq", "envoy-upstream-tls13",
+                          "go-mod-tlsmlkem", "postgres-ssl-groups-default", "pip-cryptography",
+                          "cargo-lock-aws-lc-rs", "cargo-rustls-aws-lc-rs",
+                          "rust-rustls-aws-lc-rs-provider"}
+
+    def test_every_changed_setting_is_hinted(self):
+        missing = []
+        for example, changes in EXPECTED["changes"].items():
+            root = ROOT / "examples" / example.split("/")[0]
+            hinted = {h.split(": ", 1)[0]
+                      for h in pqassay.find_config_hints(root, ROOT, limit=500)}
+            for change in changes:
+                template = change["template"]
+                if template in self.NOT_A_SETTING_LINE or template.startswith("image-"):
+                    continue
+                if f"{change['path']}:{change['line']}" not in hinted:
+                    missing.append(f"{example}: {template} {change['path']}:{change['line']}")
+        self.assertEqual(missing, [])
+
 if __name__ == "__main__":
     unittest.main()

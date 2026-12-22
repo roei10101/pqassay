@@ -302,6 +302,16 @@ CONFIG_HINT_PATTERNS = [
     r"\bssl_groups\b",
     # OpenLDAP slapd.conf / cn=config.
     r"\bTLSECName\b",
+    # Dovecot ssl_curve_list.
+    r"\bssl_curve_list\b",
+    # A quoted OpenSSL group list in any language, e.g. "X25519:P-256".
+    r'"[^"\n]*\b(?:X25519|X448|P-256|P-384|P-521|prime256v1|secp256r1|secp384r1)'
+    r'\s*[:/]\s*[A-Za-z]',
+    # Settings that cap TLS below 1.3, where post-quantum key exchange
+    # cannot happen: nginx (also proxy_ssl_protocols), Apache, Go, Python,
+    # OpenSSL, and Go's GODEBUG switch for its hybrid group.
+    r"ssl_protocols\b", r"\bSSLProtocol\b", r"\bMaxVersion\b", r"\bmaximum_version\b",
+    r"set_max_proto_version", r"\bMaxProtocol\b", r"\btlsmlkem\b",
     # Redis / Valkey redis.conf.
     r"^\s*tls-protocols\s",
     # Caddyfile "curves" subdirective and HAProxy "curves" bind option.
