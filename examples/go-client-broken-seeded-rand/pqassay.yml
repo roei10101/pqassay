@@ -1,0 +1,9 @@
+# pqassay configuration (format version 0).
+# Paths are relative to the directory of this file.
+# The client image must connect once to $PQASSAY_HOST:$PQASSAY_PORT, trust
+# the CA in $PQASSAY_CA_FILE, and exit 0 only if the TLS handshake succeeded.
+# BROKEN: a seeded tls.Config.Rand; client.key-shares fails.
+version: 0
+client:
+  dockerfile: Dockerfile
+  context: .
