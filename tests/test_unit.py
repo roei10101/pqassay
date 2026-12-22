@@ -1673,6 +1673,43 @@ class PolicyGroupTest(unittest.TestCase):
 SERVER_PEER_PROFILES_BY_ID = {prof.id: prof for prof in pqassay.SERVER_PEER_PROFILES}
 
 
+class RejectedCertificateTest(unittest.TestCase):
+    """A peer that refuses the server's certificate is not a key exchange failure."""
+
+    JAVA = ("javax.net.ssl.SSLHandshakeException: (bad_certificate) Failed to parse server "
+            "certificates")
+
+    def test_java_refusing_the_certificate_names_the_certificate(self):
+        for peer in ("java27-default", "java21-default"):
+            probe = failed_probe()
+            probe.errors = [self.JAVA]
+            check = pqassay.check_peer(SERVER_PEER_PROFILES_BY_ID[peer], probe)
+            self.assertEqual(check.status, "fail")
+            self.assertIn("rejected the server's certificate", check.summary)
+            self.assertIn("Failed to parse server certificates", check.details)
+            self.assertNotIn("post-quantum support.", check.summary)
+            self.assertNotIn("X25519:P-256", check.details)
+
+    def test_go_and_rustls_wordings_are_recognised(self):
+        for error in ("tls: failed to parse certificate from server: x509: malformed issuer",
+                      "invalid peer certificate: BadEncoding"):
+            probe = failed_probe()
+            probe.errors = [error]
+            self.assertIsNotNone(pqassay._rejected_certificate(probe), error)
+
+    def test_other_failures_keep_their_explanation(self):
+        probe = failed_probe()
+        probe.errors = ["javax.net.ssl.SSLHandshakeException: Received fatal alert: "
+                        "handshake_failure"]
+        check = pqassay.check_peer(SERVER_PEER_PROFILES_BY_ID["java21-default"], probe)
+        self.assertIn("without post-quantum support", check.summary)
+        # In the client role the certificate is the peer's, not the application's.
+        probe = failed_probe(role="client", app_exit=1)
+        probe.errors = [self.JAVA]
+        check = pqassay.check_peer(CLIENT_PROFILES["go-default"], probe)
+        self.assertNotIn("rejected the server's certificate", check.summary)
+
+
 class HelloRetryRequestNamingTest(unittest.TestCase):
     """A result reached only after a HelloRetryRequest says so."""
 

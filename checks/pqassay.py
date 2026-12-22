@@ -2526,8 +2526,9 @@ def parse_certificate_text(text: str) -> dict:
     subject, issuer, key ("EC P-256", "RSA 2048", "ML-DSA-65", "ED25519"),
     signature algorithm, notBefore and notAfter (ISO 8601, UTC, None if
     unreadable) and whether it is a CA."""
-    subject = _cert_field(text, r"^\s*Subject:\s*(.*)$") or ""
-    issuer = _cert_field(text, r"^\s*Issuer:\s*(.*)$") or ""
+    # [ \t]*, not \s*: an empty name must not run on into the next line.
+    subject = _cert_field(text, r"^\s*Subject:[ \t]*(.*)$") or ""
+    issuer = _cert_field(text, r"^\s*Issuer:[ \t]*(.*)$") or ""
     algorithm = _cert_field(text, r"^\s*Public Key Algorithm:\s*(.*)$") or "unknown"
     bits = _cert_field(text, r"Public-Key: \((\d+) bit\)")
     curve = _cert_field(text, r"^\s*NIST CURVE:\s*(.*)$") or _cert_field(
@@ -2638,6 +2639,11 @@ def check_certificate_chain(p: Probe, strict: bool = False,
         if WEAK_SIGNATURE_RE.search(cert.get("signature", "")) and not cert.get("self_signed"):
             failures.append(f"{label} is signed with {cert['signature']}, which browsers "
                             "no longer accept.")
+        if not cert.get("issuer"):
+            failures.append(f"{label} has an empty issuer name. RFC 5280 (section 4.1.2.4) "
+                            "requires one, and Java clients refuse to parse such a "
+                            "certificate; give it an issuer (for a self-signed certificate, "
+                            "a subject such as CN=<host name>).")
         if index > 0 and cert.get("key") == "EC P-256":
             warnings.append(f"{label} is a CA with an ECDSA P-256 key.")
     top = chain[-1] if chain else {}
@@ -3454,8 +3460,19 @@ def check_peer(profile: PeerProfile, p: Probe, policy_group: str | None = None) 
     peer_kind = "server" if role == "client" else "client"
     retry = " after a HelloRetryRequest" if p.hello_retry_request else ""
     common = _client_outcome(p) if role == "client" else None
+    rejected = _rejected_certificate(p) if role == "server" else None
     if common:
         status, summary, details = common
+    elif rejected:
+        status = "fail"
+        summary = "The client rejected the server's certificate, before the key exchange mattered."
+        details = (f"This client stopped the handshake at the application's certificate "
+                   f"({rejected}), so this row says nothing about post-quantum support: "
+                   "clients built on the same TLS library cannot connect to this server at "
+                   "all, whatever the key exchange. Common causes are an empty issuer name "
+                   "(RFC 5280, section 4.1.2.4, requires one; Java refuses it), a malformed "
+                   "extension, or a key or signature type this client does not implement. The "
+                   "certificate chain check shows the certificate the server sends.")
     elif profile.expects == "hybrid":
         if not p.handshake_ok:
             status, summary = "fail", "Handshake failed."
@@ -3534,6 +3551,25 @@ def check_peer(profile: PeerProfile, p: Probe, policy_group: str | None = None) 
         else:
             status, summary, details = "pass", f"Connected over TLS 1.3 with {p.group}{retry}.", ""
     return CheckResult(f"{role}.peer.{profile.id}", title, status, summary, details, asdict(p))
+
+
+# Errors with which a peer matrix client reports that it could not parse or
+# accept the server's certificate, as Java (SunJSSE), Go (crypto/tls) and
+# rustls word them. The handshake stops there, so the key exchange is not
+# what failed.
+CERT_REJECTED_RE = re.compile(
+    r"Failed to parse server certificates|failed to parse certificate from server"
+    r"|invalid peer certificate", re.I)
+
+
+def _rejected_certificate(p: Probe) -> str | None:
+    """The peer's error, shortened, when it rejected the server's certificate."""
+    if p.handshake_ok:
+        return None
+    for error in p.errors:
+        if CERT_REJECTED_RE.search(error):
+            return error.strip()[:200]
+    return None
 
 
 def _client_outcome(p: Probe) -> tuple[str, str, str] | None:
