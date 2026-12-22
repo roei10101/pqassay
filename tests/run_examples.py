@@ -316,6 +316,11 @@ def main(argv=None):
             schema_errors += [f"JUnit {e}" for e in junit_errors(junit_out.read_text(), result)]
             schema_errors += [f"check id {check_id} appears more than once"
                               for check_id in duplicate_check_ids(result)]
+            # An example that must not run names a part of the error it
+            # must end with (for example the hint that says how to allow it).
+            error_ok = want.get("error", "") in result.get("error", "")
+            if not error_ok:
+                schema_errors.append(f"error does not contain {want['error']!r}")
             ok = proc.returncode == want["exit"] and got == want["checks"] and not schema_errors
             fix_note = ""
             if name in fix_expected:
