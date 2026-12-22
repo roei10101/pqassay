@@ -1,0 +1,1 @@
+A server that exits during start-up without naming a restriction (SQLite only says "unable to open database file") now gets a hint that lists pqassay's container restrictions and the setting to try first. Hints for `ssh-server:` and `upstream:` containers no longer suggest `writable-root`, `cap-add` or `exec-tmp`, which those sections do not accept.

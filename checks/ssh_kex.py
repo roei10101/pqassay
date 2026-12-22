@@ -538,7 +538,8 @@ def run_ssh_server_role(role: core.RoleConfig, peer_images: dict[str, str], app_
                     "--network-alias", host, *core._hardened_run_args(), app_image,
                     timeout=120)
         started = time.monotonic()
-        core.wait_until_ready(network, modern, app, host, role.port, role.startup_timeout)
+        core.wait_until_ready(network, modern, app, host, role.port, role.startup_timeout,
+                              section="ssh-server")
         core.log(f"ssh-server role: application ready after {time.monotonic() - started:.1f}s")
         started = time.monotonic()
         interop = run_ssh_probe(network, modern, "openssh-10", host, role.port,
