@@ -239,6 +239,7 @@ the two rows read from source only (Zig, Node.js `ssh2`).
 | **Compliance report** | The checks mapped to 36 cited requirements of NSA CNSA 2.0, OMB M-26-15, NIST (FIPS 203, SP 800-227, IR 8547), RFC 10024 and RFC 10042, the EU roadmap and the UK NCSC timelines, including what the run does not prove; Markdown, HTML and PDF ([sample](docs/sample-compliance/compliance.md)) | `compliance: all` | [compliance](docs/compliance.md) |
 | **Organisation report** *(unreleased)* | The newest result of every repository in one table: pass, fail, stale, the key exchange negotiated, the most failed checks, and altered packs | `checks/org_report.py packs/` | [organisation report](docs/org-report.md) |
 | **GitLab CI** *(unreleased)* | The same checks in a GitLab pipeline from the pqassay container image; failed checks show in the merge request's test report (JUnit), the report and CBOM are job artifacts | a job in `.gitlab-ci.yml` | [GitLab CI](docs/gitlab.md) |
+| **GitHub Enterprise Server** *(unreleased)* | The same action on GHES; steps GHES cannot run (artifact v4 uploads, attestations) are skipped with a warning that says how to replace them | `uses: roei10101/pqassay@v0` | [GHES](docs/ghes.md) |
 | **Monitoring** | The TLS server checks against a live endpoint on a schedule, with one issue kept open while it fails | `endpoint: example.com` | [monitoring](docs/monitoring.md) |
 | **AI coding agents** | An MCP server, so the agent runs the checks before it opens the pull request | `.mcp.json` | [MCP](docs/mcp.md), [agents](docs/ai-agents.md) |
 
