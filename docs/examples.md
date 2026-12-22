@@ -61,6 +61,7 @@ nginx (Ubuntu 26.04 package, system OpenSSL 3.5), configured with
 | `openssl-cnf-broken-groups` | no `ssl_ecdh_curve`; an `openssl.cnf` (via `OPENSSL_CONF`) whose `system_default` section sets `Groups = X25519:prime256v1:secp384r1` | interop and downgrade fail |
 | `openssl-server-broken-rhel9-crypto-policy` | OpenSSL 3.5 `s_server` with default groups on AlmaLinux 9: the system crypto policy `DEFAULT` leaves ML-KEM out of OpenSSL's groups; the report names the policy as the root cause | interop and downgrade fail |
 | `openssl-server-good-rhel9-pq-subpolicy` | the same server after `update-crypto-policies --set DEFAULT:PQ` | pass |
+| `openssl-server-env-groups` | OpenSSL 3.5 `s_server` that takes its group list from `$TLS_GROUPS`, set to a hybrid-first list with `env` in pqassay.yml; `pqassay.broken.yml` sets `X25519:P-256` | passes, naming `TLS_GROUPS` but not its value; the broken config fails interop and downgrade |
 
 Other TLS-terminating proxies and web servers, each with its defaults and
 the setting that most often undoes the migration:

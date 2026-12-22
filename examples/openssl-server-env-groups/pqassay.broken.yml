@@ -1,0 +1,7 @@
+# The same image configured with a classical group list only.
+version: 0
+server:
+  dockerfile: Dockerfile
+  context: .
+  port: 8443
+  env: TLS_GROUPS=X25519:P-256

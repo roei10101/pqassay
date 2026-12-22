@@ -721,8 +721,19 @@ run and says how to replace them: see
   read-only root filesystem (with a writable `/tmp`), and limits of 512 MB of
   memory and 256 processes. Files written to `/tmp` are kept in memory and
   count against the limit, so a database that keeps its data there needs
-  small buffers (see `examples/mysql-good/my.cnf`). No environment variables
-  or secrets are passed to it.
+  small buffers (see `examples/mysql-good/my.cnf`). No secrets are passed
+  to it, and no environment variables except the ones its `server:`
+  section sets with `env` (below).
+- An image configured through its environment (a vendor image that reads
+  its TLS settings or start-up options from variables) gets them from
+  `env` in the `server:` section *(unreleased)*:
+  `env: TLS_GROUPS='X25519MLKEM768 / X25519:P-256' MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1`.
+  Values are literal text from `pqassay.yml`, with shell-style quoting
+  for spaces and no `#` (it starts a comment); nothing is read from the
+  runner's environment, so never put a real secret there. They reach the
+  container through a private env file, and the report and the evidence
+  pack name the variables, never their values. Names starting with
+  `PQASSAY_` are reserved (`examples/openssl-server-env-groups`).
 - The GitHub token is only available to the step that writes the PR comment,
   never to the step that builds and runs your application.
 - `docker build` itself has network access (to install packages), as in any
