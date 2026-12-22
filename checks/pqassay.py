@@ -384,6 +384,11 @@ class RoleConfig:
     # TLS server role only: the application protocol that upgrades to TLS
     # (pqassay.yml "starttls"), e.g. "postgres"; None for TLS from the start.
     starttls: str | None = None
+    # Server role only: explicit exceptions to the container restrictions
+    # (see _hardened_run_args), for images that cannot be changed:
+    # pqassay.yml "writable-root: true" and "cap-add: CHOWN SETUID ...".
+    writable_root: bool = False
+    cap_add: tuple[str, ...] = ()
 
 
 @dataclass
@@ -589,13 +594,58 @@ def _load_role(base: Path, root: Path, name: str, section: object,
         if quic_port is not None:
             raise ConfigError(f"'{name}.quic-port' cannot be combined with 'starttls': "
                               "QUIC carries TLS in its own packets, with no upgrade step")
+    writable_root_raw = str(section.get("writable-root", "false")).lower()
+    if writable_root_raw not in ("true", "false"):
+        raise ConfigError(f"'{name}.writable-root' must be true or false")
+    cap_add = _cap_add(name, section.get("cap-add"))
     return RoleConfig(dockerfile=dockerfile, context=context, port=port,
                       require_group=require_group, require_signature=require_signature,
                       client_certificate=client_certificate == "required",
                       quic_port=quic_port, quic=quic, grpc=grpc,
                       startup_timeout=startup_timeout,
                       max_handshake_bytes=max_bytes, max_handshake_ms=max_ms,
-                      starttls=starttls, image=image)
+                      starttls=starttls, image=image,
+                      writable_root=writable_root_raw == "true", cap_add=cap_add)
+
+
+# Capabilities a server role may get back with "cap-add": the ones Docker
+# grants every container by default that stock images use to start as root
+# and drop privileges (change owners, switch users, bind low ports, chroot).
+# NET_RAW (raw packets on the test network), MKNOD and everything outside
+# Docker's default set are never granted.
+ALLOWED_CAPABILITIES = ("AUDIT_WRITE", "CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL",
+                        "NET_BIND_SERVICE", "SETFCAP", "SETGID", "SETPCAP", "SETUID",
+                        "SYS_CHROOT")
+
+
+def _cap_add(name: str, raw: object) -> tuple[str, ...]:
+    """pqassay.yml "cap-add": capability names separated by spaces or commas,
+    with or without the CAP_ prefix, in any case."""
+    if raw is None:
+        return ()
+    caps = []
+    for item in re.split(r"[\s,]+", str(raw).strip().strip("[]")):
+        if not item:
+            continue
+        cap = item.upper().removeprefix("CAP_")
+        if cap not in ALLOWED_CAPABILITIES:
+            raise ConfigError(f"'{name}.cap-add': {item!r} cannot be granted; allowed: "
+                              f"{', '.join(ALLOWED_CAPABILITIES)}")
+        if cap not in caps:
+            caps.append(cap)
+    if not caps:
+        raise ConfigError(f"'{name}.cap-add' names no capability")
+    return tuple(sorted(caps))
+
+
+def sandbox_exceptions(role: "RoleConfig") -> str:
+    """The restrictions a role's pqassay.yml lifts, in words; "" for none."""
+    parts = []
+    if role.writable_root:
+        parts.append("writable container file system (writable-root)")
+    if role.cap_add:
+        parts.append(f"capabilities {', '.join(role.cap_add)} (cap-add)")
+    return "; ".join(parts)
 
 
 # A Docker image reference: [registry[:port]/]name[:tag][@sha256:digest].
@@ -722,7 +772,8 @@ def _load_profile(data: dict) -> str | None:
 # Keys of each section; schema/pqassay.schema.json must list the same.
 ROLE_KEYS = {"server": {"dockerfile", "context", "image", "port", "require-group",
                         "require-signature", "startup-timeout", "client-certificate",
-                        "quic-port", "max-handshake-bytes", "max-handshake-ms", "starttls"},
+                        "quic-port", "max-handshake-bytes", "max-handshake-ms", "starttls",
+                        "writable-root", "cap-add"},
              "client": {"dockerfile", "context", "image", "require-group", "require-signature",
                         "client-certificate", "quic", "grpc"},
              "ssh-server": {"dockerfile", "context", "image", "port", "startup-timeout"},
@@ -3720,6 +3771,15 @@ def find_config_hints(root: Path, source_root: Path, limit: int = 15) -> list[st
 # (see _hardened_run_args), and what to change.
 READ_ONLY_RE = re.compile(r"Read-only file system", re.I)
 NOT_PERMITTED_RE = re.compile(r"Operation not permitted|setgid|setuid|chown\(", re.I)
+PERMISSION_DENIED_RE = re.compile(r"Permission denied", re.I)
+# What a typical distribution image that starts as root and switches its
+# workers to another user needs (verified with Ubuntu 26.04's nginx).
+ROOT_IMAGE_NOTE = ("Images that start as root and switch to another user usually need "
+                   "'writable-root: true' and 'cap-add: CHOWN DAC_OVERRIDE SETGID SETUID'.")
+# Which capability the failing call in a "not permitted" message needs.
+CAPABILITY_HINTS = (("CHOWN", re.compile(r"\bchown|changing ownership", re.I)),
+                    ("SETGID", re.compile(r"\bsetgid|setgroups|initgroups", re.I)),
+                    ("SETUID", re.compile(r"\bsetuid", re.I)))
 
 
 def startup_hints(output: str, exit_code: str, oom_killed: bool) -> list[str]:
@@ -3734,12 +3794,24 @@ def startup_hints(output: str, exit_code: str, oom_killed: bool) -> list[str]:
     if READ_ONLY_RE.search(output):
         hints.append("the root file system is read-only; only /tmp is writable. Point "
                      "pid, cache and temporary files to /tmp (for nginx: pid, "
-                     "client_body_temp_path and the other *_temp_path directives).")
+                     "client_body_temp_path and the other *_temp_path directives). For a "
+                     "server image you cannot change, 'writable-root: true' in the server: "
+                     "section allows writes to the container's own file system (the report "
+                     f"then says so). {ROOT_IMAGE_NOTE}")
     if NOT_PERMITTED_RE.search(output):
+        caps = [cap for cap, pattern in CAPABILITY_HINTS if pattern.search(output)]
         hints.append("the container runs with every Linux capability dropped, so it "
                      "cannot switch users, change file owners or bind with special "
                      "privileges. Run the server as an unprivileged user from the start "
-                     "(USER in the Dockerfile), e.g. the nginx-unprivileged image pattern.")
+                     "(USER in the Dockerfile), e.g. the nginx-unprivileged image pattern. "
+                     "For a server image you cannot change, grant only what it needs in "
+                     f"the server: section, e.g. 'cap-add: {' '.join(caps or ['CHOWN', 'SETGID', 'SETUID'])}' "
+                     f"(the report then says so). {ROOT_IMAGE_NOTE}")
+    elif PERMISSION_DENIED_RE.search(output):
+        hints.append("a file could not be opened (permission denied). If the server runs as "
+                     "root, it lacks DAC_OVERRIDE, which lets root use files owned by other "
+                     "users: for a server image you cannot change, add DAC_OVERRIDE to "
+                     f"'cap-add' in the server: section. {ROOT_IMAGE_NOTE}")
     return hints
 
 
@@ -3785,11 +3857,17 @@ def wait_until_ready(network: str, probe_image: str, app: str, host: str, port: 
 APP_MEMORY_LIMIT_MB = 512
 
 
-def _hardened_run_args() -> list[str]:
-    """docker run flags applied to every application container."""
-    return ["--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-            "--pids-limit", "256", "--memory", f"{APP_MEMORY_LIMIT_MB}m",
-            "--read-only", "--tmpfs", "/tmp"]
+def _hardened_run_args(role: "RoleConfig | None" = None) -> list[str]:
+    """docker run flags applied to every application container. A server
+    role may lift two of them explicitly (writable-root, cap-add); the
+    internal network, no-new-privileges and the limits always apply."""
+    args = ["--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+            "--pids-limit", "256", "--memory", f"{APP_MEMORY_LIMIT_MB}m"]
+    for cap in role.cap_add if role is not None else ():
+        args += ["--cap-add", cap]
+    if role is None or not role.writable_root:
+        args.append("--read-only")
+    return args + ["--tmpfs", "/tmp"]
 
 
 def accepted_pq_groups(network: str, ref_image: str, host: str, port: int,
@@ -3844,7 +3922,7 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
                              upstream.role.startup_timeout)
             log(f"server role: upstream ready after {time.monotonic() - started:.1f}s")
         docker("run", "--detach", "--name", app, "--network", network,
-               "--network-alias", host, *_hardened_run_args(), *app_args, app_image,
+               "--network-alias", host, *_hardened_run_args(role), *app_args, app_image,
                timeout=120)
         started = time.monotonic()
         wait_until_ready(network, ref_image, app, host, role.port, role.startup_timeout)
@@ -5106,6 +5184,8 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                    if role is not None and role.image in APP_IMAGE_SOURCES}
     if app_sources:
         environment["app_images"] = app_sources
+    if cfg.server is not None and sandbox_exceptions(cfg.server):
+        environment["server_sandbox"] = sandbox_exceptions(cfg.server)
     environment["pqassay"] = tool_version()
     explain_old_openssl(cfg, app_images, checks, environment)
 
@@ -5570,7 +5650,8 @@ def render_markdown(result: dict) -> str:
               "openssh-8.9": "SSH client", "kat_vectors": "Known-answer test vectors",
               "pqassay": "pqassay version", "controls": "Known-answer controls",
               "server_app_openssl": "System OpenSSL in the application image (server)",
-              "client_app_openssl": "System OpenSSL in the application image (client)"}
+              "client_app_openssl": "System OpenSSL in the application image (client)",
+              "server_sandbox": "Container restrictions lifted for the server by pqassay.yml"}
     out += ["<details><summary>How this was tested</summary>", ""]
     for key, value in env.items():
         if key == "peers":
