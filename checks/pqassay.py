@@ -356,9 +356,10 @@ class RoleConfig:
     # TLS server role only: the server requires client certificates (mTLS),
     # pqassay.yml "client-certificate: required".
     client_certificate: bool = False
-    # TLS server role and endpoints only: a TLS 1.3 cipher suite the server
-    # must select whenever the client offers it, set by a profile (cnsa2:
-    # TLS_AES_256_GCM_SHA384); see check_cipher_suite.
+    # TLS roles: a TLS 1.3 cipher suite set by a profile (cnsa2:
+    # TLS_AES_256_GCM_SHA384). A server must select it whenever the client
+    # offers it (check_cipher_suite); a client must connect to a server that
+    # accepts only it (check_client_cipher_suite).
     require_cipher_suite: str | None = None
     # TLS server role and endpoints only: profile: cnsa2-exclusive, the
     # server must refuse every client that is not CNSA 2.0
@@ -2071,6 +2072,29 @@ def check_cipher_suite(required: str, p: Probe) -> CheckResult:
         f"`ssl_conf_command Ciphersuites {required}:TLS_CHACHA20_POLY1305_SHA256:"
         "TLS_AES_128_GCM_SHA256;`. OpenSSL API: SSL_OP_CIPHER_SERVER_PREFERENCE with "
         f"SSL_CTX_set_ciphersuites(\"{required}:...\").", asdict(p))
+
+
+def check_client_cipher_suite(required: str, p: Probe) -> CheckResult:
+    """Client role: the application connects to a server that accepts only
+    the required cipher suite (CNSA 2.0 TLS profile, section 7.1)."""
+    title = f"Client: Connects with {required}"
+    common = _client_outcome(p)
+    if common:
+        status, summary, details = common
+    elif not p.handshake_ok:
+        status = "fail"
+        summary = f"Could not connect to a server that accepts only {required}."
+        details = (f"The profile requires {required} (NSA's CNSA 2.0 TLS profile, "
+                   "draft-becker-cnsa2-tls-profile, section 7.1). An OpenSSL 3.5 server that "
+                   f"accepts only that TLS 1.3 cipher suite, with its default groups, could "
+                   f"not complete a handshake with the application. Offer {required} "
+                   f"(OpenSSL: SSL_CTX_set_ciphersuites with {required} in the list; it is in "
+                   "OpenSSL's default list).")
+    else:
+        status = "pass"
+        summary = f"Connected to a server that accepts only {required}."
+        details = ""
+    return CheckResult("client.cipher-suite", title, status, summary, details, asdict(p))
 
 
 def check_policy_group(required: str, only: Probe, preferred: Probe,
@@ -4515,7 +4539,8 @@ def run_client_role(ref_image: str, legacy_image: str, app_image: str,
                     require_group_source: str = "require-group",
                     require_signature: str | None = None,
                     client_certificate: bool = False,
-                    require_signature_source: str = "require-signature"
+                    require_signature_source: str = "require-signature",
+                    require_cipher_suite: str | None = None
                     ) -> list[CheckResult]:
     with tempfile.TemporaryDirectory(prefix="pqassay-") as tmp:
         server_dir, ca_dir = Path(tmp) / "server", Path(tmp) / "ca"
@@ -4591,6 +4616,15 @@ def run_client_role(ref_image: str, legacy_image: str, app_image: str,
                                                ml_server, ml_ca)
             signature_probe.peer_desc = (f"OpenSSL 3.5 `s_server` with a {require_signature} "
                                          f"certificate issued by a {require_signature} CA")
+        cipher_probe = None
+        if require_cipher_suite:
+            # A server that accepts only the required cipher suite, with
+            # OpenSSL's default groups, so that only the cipher suite decides.
+            cipher_probe = run_client_probe(ref_image, "reference",
+                                            ["-ciphersuites", require_cipher_suite, *verify],
+                                            app_image, server_dir, ca_dir)
+            cipher_probe.peer_desc = ("OpenSSL 3.5 `s_server` that accepts only the TLS 1.3 "
+                                      f"cipher suite {require_cipher_suite}")
     share_probe = Probe(peer="go-hybrid-share", role="client",
                         peer_args=["-hybrid-share", "|".join(CLIENT_SHARE_MODES)])
     share_probe.peer_desc = ("hand-built TLS 1.3 ServerHello selecting "
@@ -4613,6 +4647,8 @@ def run_client_role(ref_image: str, legacy_image: str, app_image: str,
     if signature_probe is not None:
         checks.append(check_client_policy_signature(require_signature, signature_probe,
                                                     source=require_signature_source))
+    if cipher_probe is not None:
+        checks.append(check_client_cipher_suite(require_cipher_suite, cipher_probe))
     checks += [check_peer(prof, probe, require_group)
                for prof, probe in zip(CLIENT_PEER_PROFILES, peer_probes)]
     if mldsa_auth is not None and downgrade.client_auth == "no certificate":
@@ -4936,7 +4972,8 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                                   cfg.client.require_group_source,
                                   cfg.client.require_signature,
                                   cfg.client.client_certificate,
-                                  cfg.client.require_signature_source)
+                                  cfg.client.require_signature_source,
+                                  cfg.client.require_cipher_suite)
         roles.append("client")
     scope = []
     if cfg.endpoint is not None:
