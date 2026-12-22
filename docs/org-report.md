@@ -31,15 +31,19 @@ file is not a pqassay result.
   scope). The row shows the newest run: result, the key exchange a default
   post-quantum capable peer got, failed and warned checks, time, commit, a
   link to the run, and how many older runs were found.
-- Integrity: when a pack has `SHA256SUMS`, every file it lists is checked.
-  A mismatch marks the pack as altered and puts it at the top. A matching
+- Integrity: when a pack has `SHA256SUMS`, every file it lists is checked,
+  and it must list `result.json` and `run.json`, the files the report reads.
+  A mismatch or a missing line marks the pack as altered and puts it at the
+  top. A matching
   `SHA256SUMS` shows that the files agree with each other, not who wrote
   them; verify signed packs with `python3 checks/attestation.py verify`
   ([signed evidence](signed-evidence.md)).
 
 The repository, commit, time and run link come from the pack's `run.json`.
 A bare `result.json` without it is shown under its directory name, undated
-and therefore stale. All text from the packs is escaped, and only `https`
+and therefore stale. A time more than an hour after the report's own is
+treated as undated too, so a wrong or forged date cannot hide the newer runs
+of its repository. All text from the packs is escaped, and only `https`
 links are kept.
 
 ## Collecting the packs
