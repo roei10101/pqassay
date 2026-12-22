@@ -142,10 +142,10 @@ jobs:
     # Every example must produce exactly the result in tests/expected.json:
     # each broken example must be caught by the check it exists for. One job
     # per role, in parallel; each pulls only the peers its examples use.
-    # The TLS server role has by far the most examples (one per language and
-    # server), so the full run splits it into shards; alone it took about
-    # 9 minutes and was the critical path of the whole workflow. The matrix
-    # comes from tests/select_examples.py (FULL_MATRIX for a full run).
+    # The TLS server and client roles have by far the most examples (one
+    # per language and server), so the full run splits them into shards;
+    # the shard counts and the matrix come from tests/select_examples.py
+    # (SHARDS and FULL_MATRIX).
     needs: [changes, maven-repo]
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.scope != 'none' }}
     name: examples (${{ matrix.group }} ${{ matrix.shard }})
