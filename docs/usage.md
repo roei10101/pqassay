@@ -3,7 +3,7 @@
 New here? [The quick start](quickstart.md) walks through checking an
 nginx server in five minutes.
 
-Add `pqassay.yml` to your repository. `pqassay init` *(unreleased)*
+Add `pqassay.yml` to your repository. `pqassay init`
 writes a first one from your Dockerfiles (`Dockerfile`, `Dockerfile.*`,
 `*.dockerfile` and Podman's `Containerfile`, in any case, up to three
 directories deep): it picks the server's
@@ -86,7 +86,7 @@ probes speak TLS (and, for mutual TLS, HTTP) from the first byte or over QUIC.
 `max-handshake-bytes` and `max-handshake-ms` (TLS server role only) set a
 performance budget and turn on the check `server.performance`; see
 [Performance budget](checks.md#performance-budget-optional).
-`load-balancers` *(unreleased)* reads the AWS load balancer listeners
+`load-balancers` reads the AWS load balancer listeners
 declared in Terraform, CloudFormation and Kubernetes manifests, and the
 Google Cloud SSL policies declared in Terraform, under `path`, and checks
 that each one allows post-quantum key exchange; it builds and runs
@@ -254,7 +254,7 @@ when Docker records none (an image built on the runner with the classic
 image store), the reference with its local image ID.
 
 To check one image's TLS server without writing a `pqassay.yml`, for example
-an image from a vendor, name it on the command line *(unreleased)*:
+an image from a vendor, name it on the command line:
 
 ```sh
 python3 checks/pqassay.py --image ghcr.io/acme/gateway:4.2 --port 8443
@@ -315,7 +315,7 @@ on the command line). It knows these key exchange settings:
   TLS 1.2 maximum (`SSL_CTX_set_max_proto_version`)
 - OpenSSH: `KexAlgorithms`, `-o KexAlgorithms=`
 - AlmaLinux 9 and Rocky Linux 9 images: the system crypto policy, with
-  `RUN update-crypto-policies --set DEFAULT:PQ` after the final `FROM` *(unreleased)*
+  `RUN update-crypto-policies --set DEFAULT:PQ` after the final `FROM`
 
 A change is offered only after it was verified: pqassay applies it to a copy
 of the code, rebuilds the application and runs every check again. It counts
@@ -493,7 +493,7 @@ you, pin the action by its full commit SHA instead, with the version in a
 comment:
 
 ```yaml
-      - uses: roei10101/pqassay@<full commit SHA>   # v0.2.0
+      - uses: roei10101/pqassay@<full commit SHA>   # v0.3.0
 ```
 
 Use `@v0` if you prefer to get fixes without updating the workflow.
@@ -674,7 +674,7 @@ exchange configuration, at most 10), so they are marked in the pull
 request's "Files changed" view. The annotation text is pqassay's own; file
 names from the pull request are escaped.
 
-### JUnit XML for other CI systems *(unreleased)*
+### JUnit XML for other CI systems
 
 `--junit-out report.xml` writes a JUnit XML test report, the format GitLab
 (the merge request test report), Jenkins, Azure Pipelines, CircleCI and
@@ -694,7 +694,7 @@ Buildkite read:
 
 The exit code does not change: 0 pass, 1 fail, 2 error.
 
-## Run with Docker only *(unreleased)*
+## Run with Docker only
 
 Without Python or a clone of pqassay, the checks run from its container
 image. It drives your Docker daemon through its socket: your application,
@@ -724,11 +724,11 @@ Releases from the next one on also publish the image as
   mounted directory are owned by root.
 
 The same image runs pqassay in GitLab CI, with a Docker-in-Docker service:
-see [GitLab CI](gitlab.md) *(unreleased)*.
+see [GitLab CI](gitlab.md).
 
 On GitHub Enterprise Server the action skips the steps the server cannot
 run and says how to replace them: see
-[GitHub Enterprise Server](ghes.md) *(unreleased)*.
+[GitHub Enterprise Server](ghes.md).
 
 ## How it runs your code
 

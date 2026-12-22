@@ -1,1 +1,0 @@
-The report, the JSON result (`environment.app_images`) and the evidence pack name the prebuilt application image (`image:`) that was tested: the digest Docker records for its repository, otherwise the reference with its local image ID.

@@ -604,7 +604,7 @@ and so the result, comes before that. Examples: `proxy-good`,
 
 ### Load balancers in infrastructure code (optional)
 
-*(unreleased)* When TLS ends at a cloud load balancer, clients do their key
+When TLS ends at a cloud load balancer, clients do their key
 exchange with the load balancer, not with the application, so a migrated
 application behind it changes nothing for them. On AWS, an Application or
 Network Load Balancer offers the hybrid groups (`X25519MLKEM768`,

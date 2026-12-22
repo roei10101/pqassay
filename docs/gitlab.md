@@ -1,4 +1,4 @@
-# GitLab CI *(unreleased)*
+# GitLab CI
 
 pqassay runs in GitLab CI from its container image, with a Docker-in-Docker
 service that builds and runs your application, the reference peers and the

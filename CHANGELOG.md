@@ -10,6 +10,176 @@ change; `tools/changelog.py release` moves them here when a version is cut.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-22
+
+Not yet run on real instances: the GitHub Enterprise Server support follows GitHub's
+documentation and is checked by the workflow tests only, and the GitLab CI job was run
+in a local copy of GitLab's Docker executor layout only. Neither has run on a GHES
+instance or on GitLab.com; docs/ghes.md and docs/gitlab.md say what was verified.
+
+### Added
+
+- The report, the JSON result (`environment.app_images`) and the evidence pack name the prebuilt application image (`image:`) that was tested: the digest Docker records for its repository, otherwise the reference with its local image ID.
+- Verified fix for AlmaLinux 9 and Rocky Linux 9 images: after the final
+  `FROM`, `RUN update-crypto-policies --set DEFAULT:PQ` adds the ML-KEM
+  hybrid groups that the system crypto policy `DEFAULT` leaves out of
+  OpenSSL 3.5's default groups.
+- Verified fix for `ubuntu` 20.04, 22.04 and 24.04 base images (OpenSSL 3.0
+  or older, OpenSSH without ML-KEM): the `FROM` line moves to Ubuntu 26.04
+  LTS (OpenSSL 3.5, OpenSSH 10.2), pinned to its digest. This fixes TLS and
+  SSH applications that use the system libraries.
+- Verified fix for PostgreSQL 18 servers that leave `ssl_groups` unset: its
+  default, `X25519:prime256v1`, replaces OpenSSL's defaults and leaves the
+  hybrid group out, so pqassay adds
+  `ssl_groups = 'X25519MLKEM768 / X25519:prime256v1'` after `ssl = on`.
+  New example `postgres-broken-default-groups`.
+- Client role: `client.psk-modes` warns (fails with `strict: true`) when the
+  application offers TLS 1.3 session resumption without a key exchange
+  (`psk_ke`), which lets a server resume with neither `X25519MLKEM768` nor
+  forward secrecy. Reported only when `psk_ke` is offered. Example:
+  `client-weak-psk-ke`.
+- `profile: cnsa2` now checks the cipher suite in the client role too:
+  `client.cipher-suite` passes only if the application connects to a server
+  that accepts only `TLS_AES_256_GCM_SHA384` (CNSA 2.0 TLS profile, section
+  7.1). The CNSA 2.0 compliance row `cnsa2.tls-aes256` counts it as direct
+  evidence. Examples: `client-cnsa2-good`, `client-cnsa2-broken-cipher`.
+- `profile: cnsa2-exclusive` now also covers the client role: the application
+  must connect to a server that accepts only TLS 1.3, ML-KEM-1024,
+  TLS_AES_256_GCM_SHA384 and an ML-DSA-87 certificate chain, and five more
+  `client.exclusive-*` checks read its ClientHello, which must offer nothing
+  else (groups, cipher suites, signature algorithms, versions, and
+  `psk_dhe_ke` only). New examples `client-cnsa2-exclusive-good` and
+  `client-cnsa2-exclusive-broken-sigalgs`.
+- `profile: cnsa2-exclusive` checks a server or monitored endpoint that talks
+  only to CNSA 2.0 clients, as CNSA 2.0 requires of web servers by 2033. A
+  client offering only TLS 1.3, ML-KEM-1024, TLS_AES_256_GCM_SHA384 and
+  ML-DSA-87 must connect with exactly those. Clients that leave out any one of
+  them, and TLS 1.2 clients, must be refused, and resumed sessions must run a
+  new key exchange (no `psk_ke`). These six `server.exclusive-*`
+  checks replace the fallback checks and the peer matrix in this mode. The
+  compliance report now evidences `cnsa2.web-exclusive-2033`. New examples
+  `nginx-cnsa2-exclusive-good`, `nginx-cnsa2-exclusive-broken-tls12`,
+  `nginx-cnsa2-exclusive-broken-psk-ke` and
+  `nginx-cnsa2-good/pqassay.exclusive.yml`.
+- Compliance framework `vendors`: the 31 questions of "Post-quantum questions
+  to ask your vendors" (ASD's ACSC with CISA and NSA, November 2026), each
+  mapped to the evidence a run gives or marked as needing other evidence, so a
+  vendor can attach the report to its answers. A source checked later than the
+  rest of the mapping now shows its own date in the report.
+- Valkey example `valkey-broken-bookworm`: the bookworm variant of the
+  official Valkey 8 image runs on OpenSSL 3.0, so the checks fail it, and
+  the verified fix moves it to the trixie variant (OpenSSL 3.5).
+- Verified fixes for Dovecot's `ssl_curve_list` without a hybrid group (puts
+  `X25519MLKEM768` first in its own tuple). Examples `imap-broken-curve-list`
+  and `smtp-broken-curve-list`.
+- GitHub Enterprise Server support: on GHES the action skips the steps the server cannot run (`comment: artifact`, the evidence pack upload and signing, which need `actions/upload-artifact` v4 or later and artifact attestations) instead of failing, warns about each one, and `docs/ghes.md` explains what an instance needs and how to upload the evidence pack with `actions/upload-artifact` v3.2.2.
+- GitLab CI guide: a job that runs pqassay from its container image with a
+  Docker-in-Docker service, and shows failed checks in the merge request's
+  test report (`docs/gitlab.md`).
+- `load-balancer.tls-policy` also reads Azure Front Door custom domains in ARM
+  templates, Bicep and Terraform (`azapi_resource`, `azurerm_cdn_frontdoor_custom_domain`)
+  and fails a `Custom` TLS key exchange policy (`serverTlsGroupPolicy`) that
+  lists no hybrid group. The default `Standard` policy passes.
+- `load-balancer.tls-policy` also reads Google Cloud SSL policies in Terraform
+  (`google_compute_ssl_policy`, `google_compute_region_ssl_policy`) and fails
+  one that sets `post_quantum_key_exchange = "DEFERRED"`, which keeps
+  `X25519MLKEM768` off until October 2027. Examples `lb-gcp-good` and
+  `lb-gcp-broken-deferred`.
+- `load-balancer.tls-policy` also reads explicit key exchange lists of
+  Kubernetes ingress controllers and gateways (ingress-nginx `ssl-ecdh-curve`,
+  Envoy Gateway `ClientTrafficPolicy` `tls.ecdhCurves`, Traefik
+  `curvePreferences`, Istio `meshConfig.tlsDefaults.ecdhCurves`) and fails a
+  list without an ML-KEM group.
+- Check `load-balancer.tls-policy` (`load-balancers:` in `pqassay.yml`): reads
+  AWS Application and Network Load Balancer listeners from Terraform,
+  CloudFormation and AWS Load Balancer Controller manifests and fails a listener
+  without a post-quantum (`-PQ-`) security policy, including one that sets none
+  and so gets `ELBSecurityPolicy-2016-08`. Examples `lb-aws-*`.
+- `--image IMAGE --port N [--starttls PROTOCOL]` checks the TLS server in a prebuilt image without a `pqassay.yml`, for example a vendor's image; the report's reproduce command repeats the same arguments.
+- `pqassay init` adds a `load-balancers:` section when the repository holds
+  AWS or Google Cloud load balancer TLS settings in Terraform, CloudFormation
+  or Kubernetes files (the deepest directory that holds all of them), and
+  works for repositories with only such files and no Dockerfile.
+- `pqassay.py init` writes a first `pqassay.yml` from the repository's
+  Dockerfiles: the server's Dockerfile and build context, its TLS or SSH
+  port from `EXPOSE`, and `starttls:` for PostgreSQL, MySQL and LDAP
+  servers, each guess marked with a comment. It builds and runs nothing,
+  validates the file like a run would, and does not overwrite an existing
+  file without `--force`.
+- `--junit-out` writes a JUnit XML test report, one test case per check (a
+  failed check is a failure, a run that ended in an error is one errored test
+  case), for GitLab, Jenkins and other CI systems that read JUnit.
+- A container image of pqassay (Dockerfile at the repository root) runs the
+  checks with Docker only, without Python or a clone: it drives the host's
+  Docker daemon through its socket. pqassay stops with the exact command
+  when the temporary directory or the working directory is not mounted
+  from the host. Releases publish it as `ghcr.io/<owner>/<repo>:<version>`.
+- Middlebox personas for the client role: `client.no-classical-retry` now
+  also checks what the application does when a middlebox resets (TCP RST) or
+  closes the connection on a ClientHello that carries the hybrid key share.
+  An application that then connects again without `X25519MLKEM768` can be
+  downgraded by anyone who can inject a reset. Example:
+  `client-broken-middlebox-retry`.
+- `checks/org_report.py`: an organisation report from the evidence packs of
+  many repositories (newest result per repository and scope, totals, most
+  failed checks, stale results, `SHA256SUMS` integrity), as Markdown and
+  JSON, with `--check` for a non-zero exit code on problems.
+- `starttls: smtp` and `starttls: imap` for mail servers. A server that offers
+  no STARTTLS ends the run with an error that says so, even though s_client
+  sends a ClientHello anyway. Examples `imap-good`, `imap-broken-curve-list`,
+  `imap-broken-noble`, `smtp-good` and `smtp-broken-curve-list` (Dovecot,
+  run without root).
+- Root cause for RHEL 9, its rebuilds and Amazon Linux 2023: they ship
+  OpenSSL 3.5, but the system crypto policy `DEFAULT` leaves ML-KEM out of
+  OpenSSL's default groups. A failed interop check now names the policy and
+  the fix (`update-crypto-policies --set DEFAULT:PQ`); examples
+  `openssl-server-broken-rhel9-crypto-policy` and
+  `openssl-server-good-rhel9-pq-subpolicy`.
+- The system OpenSSL root-cause hint also reads rpm package databases
+  (Fedora, RHEL 9 and 10 and their rebuilds, Amazon Linux 2023), so a failed
+  interop check on an image with OpenSSL older than 3.5 there names it too.
+
+### Changed
+
+- The BoringSSL reference peer moves to commit `f82522929104` (2026-12-18)
+  from `7ed38a89a1a4`. Its results are unchanged on the examples run against it.
+- Support matrix: new section for databases, message brokers and
+  directories (PostgreSQL, MySQL, MariaDB, Redis, RabbitMQ, MongoDB,
+  OpenLDAP), and the SSH table has its heading back. PostgreSQL 18 does not
+  offer the hybrid group by default: its default `ssl_groups` is
+  `X25519:prime256v1`.
+- GitHub releases are no longer marked as pre-releases, so the newest
+  version is shown as "Latest" and on the Marketplace listing. The beta
+  status is stated in the README.
+
+### Fixed
+
+- When a tried fix stops the application from starting, the "No verified
+  fix" report now shows the application's last output lines (for example a
+  setting its version does not know) instead of guessing that the TLS
+  library is too old. The JSON result carries them in `fixes.error_output`.
+- Exclusive CNSA 2.0 client checks no longer pass when the ClientHello leaves out a list: a client without a `supported_versions`, `supported_groups` or `signature_algorithms` extension (for example a TLS 1.2 client) failed to connect, but `client.exclusive-tls13`, `client.exclusive-key-exchange` and `client.exclusive-signature` passed because it "offered nothing else".
+- `pqassay init` finds lowercase `dockerfile`, `*.dockerfile` and Podman `Containerfile` files, and knows the unprivileged LDAP ports of the Bitnami (1389, 1636) and osixia (3890, 6360) OpenLDAP images, preferring LDAPS.
+- The Kubernetes ingress and gateway part of the load balancer check no longer passes a hybrid group list that a TLS 1.2 maximum makes useless: ingress-nginx `ssl-protocols` without TLSv1.3, Traefik `maxVersion: VersionTLS12`, Envoy Gateway `tls.maxVersion: "1.2"` and an Istio Gateway `maxProtocolVersion: TLSV1_2` now fail. Example `lb-kubernetes-broken-tls12`.
+- The load balancer check no longer passes while missing AWS listeners. It now also finds listeners in the `listeners` map of the `terraform-aws-modules/alb` module (default `ELBSecurityPolicy-TLS13-1-3-2021-06`, no post-quantum group). It finds HTTPS Ingresses that use certificate discovery (HTTPS in `listen-ports`, no `certificate-arn`), and listeners whose protocol is a variable but that have a certificate. An `IngressClassParams` `spec.sslPolicy` now counts, and overrides the `ssl-policy` annotation of the Ingresses of its class. Examples `lb-aws-broken-alb-module` and `lb-aws-broken-ingress-class-params`.
+- `client.no-classical-retry` no longer passes, claiming "nor after a middlebox reset or closed the connection", when a middlebox persona never saw a hybrid ClientHello: that case is now inconclusive (a warning, a failure with `strict: true`).
+- Organisation report: a pack whose `SHA256SUMS` does not list `result.json` or `run.json` is marked altered instead of verified, and a run dated in the future is treated as undated, so it can no longer hide the newer runs of its repository.
+- A peer matrix client that refuses the server's certificate (Java, for an empty issuer name) no longer reports a post-quantum or group-list problem: its row names the certificate. The certificate chain check fails a certificate with an empty issuer name, and an empty subject or issuer no longer reads as the next line of the certificate. Example `nginx-cert-broken-empty-issuer`.
+- The root-cause note no longer blames a RHEL-family crypto policy when the server sets its own group list (for example MySQL 9.7 on Oracle Linux 9): when the default OpenSSL 3.5 client gets a different classical group than the policy's groups would give, the note says the policy is not what decides and that changing it alone will not help.
+- Documented that GitHub blocks `pull_request_target` by default in public
+  repositories since 2 December 2026, and how to allow it for the pqassay
+  workflow. Without that policy the secure-mode workflow ends with
+  `startup_failure` and posts no comment.
+- The container image accepts a working directory and `TMPDIR` inside a
+  mounted volume, not only at its mount point, so it runs in CI build
+  directories such as GitLab's `/builds/<group>/<project>`.
+
+### Security
+
+- Package databases copied out of the application image are no longer read
+  through symbolic links, which could point at files of the machine running
+  pqassay.
+
 ## [0.2.0] - 2026-12-20
 
 ### Added
