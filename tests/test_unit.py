@@ -1549,6 +1549,28 @@ class PolicyGroupTest(unittest.TestCase):
         self.assertIn("section 7.1", check.details)
         self.assertEqual(pqassay.check_cipher_suite(required, failed_probe()).status, "fail")
 
+    def test_client_cipher_suite(self):
+        required = "TLS_AES_256_GCM_SHA384"
+        check = pqassay.check_client_cipher_suite(
+            required, ok_probe("MLKEM1024", role="client", app_exit=0))
+        self.assertEqual((check.id, check.status), ("client.cipher-suite", "pass"))
+        # The client reached the server but no handshake completed: it does
+        # not offer the required suite.
+        refused = failed_probe(role="client", app_exit=1)
+        refused.client_hellos = 1
+        check = pqassay.check_client_cipher_suite(required, refused)
+        self.assertEqual(check.status, "fail")
+        self.assertIn("accepts only TLS_AES_256_GCM_SHA384", check.summary)
+        self.assertIn("section 7.1", check.details)
+        # Exit code 0 without a completed handshake is never trusted, and a
+        # client that never connects fails with the shared explanation.
+        self.assertEqual(pqassay.check_client_cipher_suite(
+            required, failed_probe(role="client", app_exit=0)).status, "fail")
+        never = failed_probe(role="client", app_exit=1)
+        never.client_hellos = 0
+        silent = pqassay.check_client_cipher_suite(required, never)
+        self.assertIn("did not start a TLS handshake", silent.summary)
+
     def test_policy_offer(self):
         self.assertEqual(pqassay.policy_offer(self.REQ),
                          "SecP384r1MLKEM1024:X25519MLKEM768:X25519")
@@ -2467,8 +2489,11 @@ class StartTlsTest(unittest.TestCase):
         self.assertEqual(cfg.server.starttls, "mysql")
         cfg = self.config("version: 0\nserver:\n  port: 3389\n  starttls: ldap\n")
         self.assertEqual(cfg.server.starttls, "ldap")
-        self.assertIn("must be one of postgres, mysql, ldap",
-                      self.error("version: 0\nserver:\n  port: 25\n  starttls: smtp\n"))
+        for protocol in ("smtp", "imap"):
+            cfg = self.config(f"version: 0\nserver:\n  port: 1587\n  starttls: {protocol}\n")
+            self.assertEqual(cfg.server.starttls, protocol)
+        self.assertIn("must be one of postgres, mysql, ldap, smtp, imap",
+                      self.error("version: 0\nserver:\n  port: 110\n  starttls: pop3\n"))
         self.assertIn("cannot be combined with 'starttls'",
                       self.error("version: 0\nserver:\n  port: 1\n  starttls: postgres\n"
                                  "  max-handshake-ms: 5\n"))
@@ -2533,6 +2558,20 @@ class StartTlsTest(unittest.TestCase):
         why = pqassay.starttls_refusal("ldap", [refused])
         self.assertIn("(s_client: STARTTLS failed, LDAP Result Code: 2)", why)
         self.assertIn("TLSCertificateFile", why)
+
+    def test_mail_server_without_starttls(self):
+        # Real s_client 3.5 output: Dovecot 2.4 (IMAP and the SMTP submission
+        # service) with ssl = no. s_client sends a ClientHello anyway, so only
+        # its "Didn't find STARTTLS" line shows that the upgrade never happened.
+        for protocol, words in (("smtp", "EHLO response"), ("imap", "capabilities")):
+            with self.subTest(protocol=protocol):
+                probe = probe_from_fixture(f"s_client-3.5-starttls-{protocol}-not-offered.txt")
+                why = pqassay.starttls_refusal(protocol, [probe, probe])
+                self.assertIn(f"over {protocol} STARTTLS (s_client: Didn't find STARTTLS", why)
+                self.assertIn(words, why)
+        ok = probe_from_fixture("s_client-3.5-hybrid-ok.txt")
+        not_offered = probe_from_fixture("s_client-3.5-starttls-imap-not-offered.txt")
+        self.assertIsNone(pqassay.starttls_refusal("imap", [not_offered, ok]))
 
     def test_a_tls_level_failure_is_not_a_refused_upgrade(self):
         # MySQL 9.7 upgrades, then rejects the hybrid-only ClientHello: that

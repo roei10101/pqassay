@@ -59,6 +59,8 @@ nginx (Ubuntu 26.04 package, system OpenSSL 3.5), configured with
 | `nginx-cert-chain-broken-expired` | same as the good one, but the issuing CA certificate expired on 2025-01-01 | the certificate chain check fails |
 | `nginx-broken-conf-command` | no `ssl_ecdh_curve`, but `ssl_conf_command Groups X25519:prime256v1` | interop and downgrade fail |
 | `openssl-cnf-broken-groups` | no `ssl_ecdh_curve`; an `openssl.cnf` (via `OPENSSL_CONF`) whose `system_default` section sets `Groups = X25519:prime256v1:secp384r1` | interop and downgrade fail |
+| `openssl-server-broken-rhel9-crypto-policy` | OpenSSL 3.5 `s_server` with default groups on AlmaLinux 9: the system crypto policy `DEFAULT` leaves ML-KEM out of OpenSSL's groups; the report names the policy as the root cause | interop and downgrade fail |
+| `openssl-server-good-rhel9-pq-subpolicy` | the same server after `update-crypto-policies --set DEFAULT:PQ` | pass |
 
 Other TLS-terminating proxies and web servers, each with its defaults and
 the setting that most often undoes the migration:
@@ -149,6 +151,18 @@ OpenLDAP 2.6 slapd, reached with LDAP StartTLS (`starttls: ldap`):
 | `ldap-broken-ecname` | the same with `TLSECName prime256v1` | interop and downgrade fail |
 | `ldap-broken-noble` | Ubuntu 24.04 (OpenSSL 3.0), no `TLSECName` | interop and downgrade fail |
 
+Dovecot mail servers, reached with the IMAP STARTTLS command (`starttls:
+imap`) and, for its SMTP submission service, with SMTP STARTTLS (`starttls:
+smtp`). Dovecot runs without root, as pqassay's container requires:
+
+| Example | Server | Expected |
+| --- | --- | --- |
+| `imap-good` | Dovecot 2.4 IMAP, Ubuntu 26.04 (OpenSSL 3.5), no `ssl_curve_list` | all pass |
+| `imap-broken-curve-list` | the same with `ssl_curve_list = X25519:prime256v1` | interop and downgrade fail |
+| `imap-broken-noble` | Dovecot 2.3 IMAP, Ubuntu 24.04 (OpenSSL 3.0) | interop and downgrade fail |
+| `smtp-good` | Dovecot 2.4 submission (SMTP, RFC 6409), Ubuntu 26.04, `ssl_curve_list = X25519MLKEM768 / X25519:P-256` | all pass |
+| `smtp-broken-curve-list` | the same with `ssl_curve_list = X25519:prime256v1` | interop and downgrade fail |
+
 Client role:
 
 | Example | Client groups (OpenSSL syntax) | Expected |
@@ -173,6 +187,8 @@ Client role:
 | `python-grpc-client-good` | gRPC client on grpcio 1.86.1, default `grpc.ssl_channel_credentials` (`grpc: true`) | all pass |
 | `python-grpc-client-broken-1.82` | the same client on grpcio 1.82.0 | gRPC interop and gRPC downgrade fail: it offers only P-256 |
 | `client-policy-cnsa-good` | `SecP384r1MLKEM1024:X25519MLKEM768:X25519:P-256`, `require-group: SecP384r1MLKEM1024` | all pass; the Go server agrees on `SecP384r1MLKEM1024` (the policy group, so no warning) |
+| `client-cnsa2-good` | `MLKEM1024:X25519MLKEM768:X25519:P-256`, default cipher suites, `profile: cnsa2` | all pass, including the policy group, policy signature (ML-DSA-87) and cipher suite checks |
+| `client-cnsa2-broken-cipher` | the same client with TLS 1.3 cipher suites limited to AES-128 and ChaCha20 (`SSL_CTX_set_ciphersuites`) | only the cipher suite check fails: it cannot connect to a server that accepts only `TLS_AES_256_GCM_SHA384` |
 | `client-policy-broken-not-preferred` | `X25519MLKEM768:SecP384r1MLKEM1024:X25519:P-256`, `require-group: SecP384r1MLKEM1024` | only the policy check fails: the client takes `X25519MLKEM768` when the server lets it choose |
 | `client-hostile-output` | `X25519MLKEM768`, prints text that tries to break out of the report and issue workflow commands | fallback fails; the text shows up only inside a code block |
 | `client-broken-classical-keyshare` | `X25519MLKEM768:*X25519:P-256` (hybrid listed first, but the only key share is X25519) | hybrid preference fails and the Java 27 server falls back to `X25519`; interop and the Go, rustls, BoringSSL and OpenSSL 4.1 servers reach `X25519MLKEM768` only after a HelloRetryRequest, which the results name |
@@ -304,6 +320,8 @@ AWS and Google Cloud load balancer TLS policies in infrastructure code
 | `lb-aws-broken-default` | Terraform HTTPS listener with no `ssl_policy`, so `ELBSecurityPolicy-2016-08` | fails |
 | `lb-aws-broken-cloudformation` | CloudFormation (JSON) listener with `ELBSecurityPolicy-TLS13-1-2-2021-06`, TLS 1.3 but no post-quantum group | fails |
 | `lb-aws-broken-ingress` | Ingress with a certificate and no `ssl-policy`, and an NLB Service with `ELBSecurityPolicy-TLS13-1-2-2021-06` (no post-quantum group) | fails |
+| `lb-aws-broken-alb-module` | `terraform-aws-modules/alb` HTTPS listener with no `ssl_policy` (the module's default `ELBSecurityPolicy-TLS13-1-3-2021-06`), next to an NLB listener resource with a PQ policy | fails |
+| `lb-aws-broken-ingress-class-params` | Ingress with the PQ `ssl-policy` annotation, overridden by its IngressClassParams `spec.sslPolicy: ELBSecurityPolicy-TLS13-1-2-2021-06` | fails |
 | `lb-aws-warn-variable` | Terraform `ssl_policy = var.ssl_policy`: the value is not known from the code | warns |
 | `lb-gcp-good` | Google Cloud SSL policy with `post_quantum_key_exchange = "ENABLED"` on an HTTPS target proxy | pass |
 | `lb-gcp-broken-deferred` | regional Google Cloud SSL policy with `post_quantum_key_exchange = "DEFERRED"`: no hybrid until October 2027 | fails |

@@ -49,13 +49,17 @@ MAX_PACKS = 5000
 MAX_RESULT_BYTES = 16 * 1024 * 1024
 DEFAULT_MAX_AGE_DAYS = 30
 TOP_FAILURES = 10
+# Clock difference allowed between the runner that wrote a pack and the
+# machine that builds the report.
+FUTURE_TOLERANCE_HOURS = 1
 # The checks whose negotiated group is what a default, post-quantum capable
 # peer ends up with, in order of preference.
 KEY_EXCHANGE_CHECKS = ("server.downgrade", "client.downgrade", "ssh-server.downgrade",
                        "ssh-client.downgrade", "server.interop", "client.interop",
                        "ssh-server.interop", "ssh-client.interop")
 OVERALL_WORDS = {"pass": "Pass", "fail": "Fail", "error": "Error"}
-INTEGRITY_WORDS = {"verified": "SHA256SUMS verified", "altered": "ALTERED: hash mismatch",
+INTEGRITY_WORDS = {"verified": "SHA256SUMS verified",
+                   "altered": "ALTERED: hash mismatch or a file not listed",
                    "none": "no SHA256SUMS"}
 
 
@@ -121,11 +125,15 @@ def find_results(paths: list[Path]) -> list[Path]:
     return sorted(set(found))
 
 
-def _integrity(directory: Path) -> str:
-    """verified, altered or none, from the pack's SHA256SUMS."""
+def _integrity(directory: Path, read: tuple[str, ...]) -> str:
+    """verified, altered or none, from the pack's SHA256SUMS. The files the
+    report reads (read) must be listed too: an evidence pack always lists
+    them, so a SHA256SUMS without them was edited, and matching hashes of
+    the other files would vouch for nothing."""
     sums = directory / "SHA256SUMS"
     if not sums.is_file():
         return "none"
+    listed = set()
     for line in sums.read_text(encoding="utf-8", errors="replace").splitlines():
         m = re.fullmatch(r"([0-9a-f]{64})  ([A-Za-z0-9._-]+)", line.strip())
         if not m:
@@ -135,7 +143,8 @@ def _integrity(directory: Path) -> str:
             return "altered"
         if hashlib.sha256(target.read_bytes()).hexdigest() != m.group(1):
             return "altered"
-    return "verified"
+        listed.add(m.group(2))
+    return "verified" if set(read) <= listed else "altered"
 
 
 def _key_exchange(checks: list[dict]) -> str | None:
@@ -182,7 +191,8 @@ def read_pack(result_path: Path) -> dict:
         "commit": run.get("commit") if isinstance(run.get("commit"), str) else None,
         "generated_at": run.get("generated_at") if _parse_time(run.get("generated_at")) else None,
         "run_url": _https(run.get("run_url")),
-        "integrity": _integrity(directory),
+        "integrity": _integrity(directory, (result_path.name,
+                                            *(["run.json"] if run_path.is_file() else []))),
         "source": str(result_path),
     }
 
@@ -194,7 +204,13 @@ def read_pack(result_path: Path) -> dict:
 def build(entries: list[dict], now: datetime, max_age_days: int) -> dict:
     """Newest entry per repository and scope, with totals."""
     groups: dict[tuple[str, str], list[dict]] = {}
+    latest_allowed = now + timedelta(hours=FUTURE_TOLERANCE_HOURS)
     for e in entries:
+        when = _parse_time(e["generated_at"])
+        if when is not None and when > latest_allowed:
+            # A run cannot be newer than the report: a date in the future
+            # would otherwise hide every real run of the repository behind it.
+            e = {**e, "generated_at": None, "future_date": e["generated_at"]}
         groups.setdefault((e["label"], e["scope"]), []).append(e)
     shown = []
     oldest_allowed = now - timedelta(days=max_age_days)
@@ -271,7 +287,8 @@ def render_markdown(report: dict) -> str:
         result = f"**{OVERALL_WORDS[e['overall']]}**"
         if e["error"]:
             result += f": {_cell(e['error'][:200])}"
-        when = e["generated_at"] or "undated"
+        when = e["generated_at"] or (f"undated (run.json says {e['future_date']}, in the "
+                                     "future)" if e.get("future_date") else "undated")
         if e["stale"]:
             when += " (stale)"
         run = _cell(when)
