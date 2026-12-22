@@ -377,6 +377,75 @@ class ScanTest(unittest.TestCase):
             ("fd.tf", 15, None, None, True, "unknown", "var.p"),
         ])
 
+    def kubernetes(self, files):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name, text in files.items():
+                (root / name).write_text(text, encoding="utf-8")
+            return [(l.path, l.line, l.provider, l.groups, l.status)
+                    for l in iac_lb.scan(root) if l.provider in iac_lb.K8S_SETTINGS]
+
+    def test_kubernetes_ingress_and_gateways(self):
+        manifests = (
+            "apiVersion: v1\n"
+            "kind: ConfigMap\n"
+            "metadata:\n"
+            "  name: ingress-nginx-controller\n"
+            "data:\n"
+            "  ssl-ecdh-curve: \"X25519:prime256v1\"\n"          # 6
+            "---\n"
+            "apiVersion: gateway.envoyproxy.io/v1alpha1\n"
+            "kind: ClientTrafficPolicy\n"
+            "metadata:\n"
+            "  name: client-tls\n"
+            "spec:\n"
+            "  tls:\n"
+            "    ecdhCurves:\n"                                   # 14
+            "      - X25519\n"
+            "      - P-256  # classical\n"
+            "---\n"
+            "apiVersion: traefik.io/v1alpha1\n"
+            "kind: TLSOption\n"
+            "metadata:\n"
+            "  name: default\n"
+            "spec:\n"
+            "  curvePreferences: [X25519MLKEM768, CurveP256]\n"   # 23
+            "---\n"
+            "kind: IstioOperator\n"
+            "spec:\n"
+            "  meshConfig:\n"
+            "    tlsDefaults:\n"
+            "      ecdhCurves:\n"                                 # 29
+            "      - \"{{ .Values.curves }}\"\n")
+        values = ("controller:\n"
+                  "  config:\n"
+                  "    ssl-ecdh-curve: auto\n"                    # the default: not reported
+                  "meshConfig:\n"
+                  "  tlsDefaults:\n"
+                  "    ecdhCurves: ['X25519MLKEM768', X25519]\n"  # 6
+                  "cluster:\n"
+                  "  ecdhCurves: [X25519]\n")                     # unknown owner: skipped
+        self.assertEqual(self.kubernetes({"all.yaml": manifests, "values.yaml": values}), [
+            ("all.yaml", 6, "ingress-nginx", ("X25519", "prime256v1"), "classical"),
+            ("all.yaml", 14, "envoy-gateway", ("X25519", "P-256"), "classical"),
+            ("all.yaml", 23, "traefik", ("X25519MLKEM768", "CurveP256"), "pq"),
+            ("all.yaml", 29, "istio", None, "unknown"),
+            ("values.yaml", 6, "istio", ("X25519MLKEM768", "X25519"), "pq"),
+        ])
+
+    def test_kubernetes_hybrid_names_and_templates(self):
+        def status(provider, groups):
+            return iac_lb.Listener("a", 1, "k", None, True, "", provider, groups).status
+        self.assertEqual(status("ingress-nginx", ("SecP256r1MLKEM768", "prime256v1")), "pq")
+        self.assertEqual(status("envoy-gateway", ("X25519",)), "classical")
+        self.assertEqual(status("traefik", None), "unknown")
+        found = self.kubernetes({"a.yaml": "data:\n  ssl-ecdh-curve: {{ .Values.curve }}\n",
+                                 "b.yaml": "data:\n  ssl-ecdh-curve: $CURVES\n"})
+        self.assertEqual([f[4] for f in found], ["unknown", "unknown"])
+        broken = iac_lb.Listener("a", 1, "k", None, True, "", "envoy-gateway", ("X25519",))
+        self.assertEqual(broken.describe(), "ClientTrafficPolicy tls.ecdhCurves X25519: no "
+                         "post-quantum key exchange")
+
     def test_skipped_files(self):
         tf = 'resource "aws_lb_listener" "a" {\n  protocol = "HTTPS"\n}\n'
         self.assertEqual(self.scan({".terraform/modules/x/main.tf": tf,
@@ -447,6 +516,17 @@ class CheckTest(unittest.TestCase):
         [listener] = check["probe"]["listeners"]
         self.assertEqual((listener["provider"], listener["groups"]),
                          ("azure", ["X25519", "prime256v1"]))
+
+    def test_kubernetes_classical_list_fails_with_its_own_advice(self):
+        yaml = ("apiVersion: gateway.envoyproxy.io/v1alpha1\nkind: ClientTrafficPolicy\n"
+                "metadata:\n  name: tls\nspec:\n  tls:\n    ecdhCurves: [X25519, P-256]\n")
+        code, result = self.run_pqassay({"infra/policy.yaml": yaml})
+        [check] = result["checks"]
+        self.assertEqual((code, check["status"]), (1, "fail"))
+        self.assertIn("Envoy Gateway: add X25519MLKEM768 first", check["details"])
+        [listener] = check["probe"]["listeners"]
+        self.assertEqual((listener["provider"], listener["groups"], listener["policy"]),
+                         ("envoy-gateway", ["X25519", "P-256"], "X25519:P-256"))
 
     def test_nothing_found_warns_and_strict_fails(self):
         self.assertEqual(self.run_pqassay({})[1]["checks"][0]["status"], "warn")

@@ -441,8 +441,9 @@ class Config:
     profile: str | None = None
     # The application behind the server role when that is a reverse proxy.
     upstream: UpstreamConfig | None = None
-    # Directory with infrastructure code whose AWS, Google Cloud and Azure Front Door
-    # TLS key exchange policies are checked (pqassay.yml "load-balancers", iac_lb.py).
+    # Directory with infrastructure code whose AWS, Google Cloud, Azure Front Door and
+    # Kubernetes ingress/gateway TLS key exchange settings are checked
+    # (pqassay.yml "load-balancers", iac_lb.py).
     load_balancers: Path | None = None
 
 
@@ -4868,8 +4869,9 @@ def explain_old_openssl(cfg: Config, app_images: dict[str, str],
 
 def check_load_balancers(root: Path, source_root: Path, strict: bool) -> CheckResult:
     """load-balancer.tls-policy: the AWS ALB/NLB listeners, Google Cloud SSL
-    policies and Azure Front Door custom domains configured under root (iac_lb.py) must allow post-quantum
-    key exchange. Read from the files only: nothing is deployed or
+    policies, Azure Front Door custom domains and Kubernetes ingress or
+    gateway key exchange lists configured under root (iac_lb.py) must allow
+    post-quantum key exchange. Read from the files only: nothing is deployed or
     contacted."""
     import iac_lb  # imported here, like the other optional check modules
     listeners = iac_lb.scan(root)
@@ -4891,8 +4893,9 @@ def check_load_balancers(root: Path, source_root: Path, strict: bool) -> CheckRe
                            "pqassay.yml has a 'load-balancers:' section, but no Terraform "
                            "aws_lb_listener or google_compute_ssl_policy, CloudFormation "
                            "AWS::ElasticLoadBalancingV2::Listener, AWS Load Balancer "
-                           "Controller annotation with TLS, or Azure Front Door custom "
-                           f"domain (ARM, Bicep, Terraform) was found under {where}. Check "
+                           "Controller annotation with TLS, Azure Front Door custom "
+                           "domain (ARM, Bicep, Terraform), or Kubernetes ingress or gateway "
+                           f"key exchange list was found under {where}. Check "
                            "the 'path' setting.", probe)
     lines = [f"- {(Path(where) / l.path).as_posix()}:{l.line} {l.kind}: {l.describe()}"
              for l in listeners]
@@ -5043,8 +5046,8 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                      + " and ".join(ssh_roles))
     if cfg.load_balancers is not None:
         checks.append(check_load_balancers(cfg.load_balancers, cfg.source_root, cfg.strict))
-        scope.append("AWS, Google Cloud and Azure Front Door load balancer TLS policies "
-                     "in infrastructure code (not deployed)")
+        scope.append("AWS, Google Cloud, Azure Front Door and Kubernetes ingress load "
+                     "balancer TLS policies in infrastructure code (not deployed)")
     if cfg.kat is not None:
         import kat  # imported here: it imports this module
         kat_checks = kat.run_kat(app_images["kat"])

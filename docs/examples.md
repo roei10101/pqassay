@@ -327,6 +327,9 @@ AWS and Google Cloud load balancer TLS policies in infrastructure code
 | `lb-gcp-broken-deferred` | regional Google Cloud SSL policy with `post_quantum_key_exchange = "DEFERRED"`: no hybrid until October 2027 | fails |
 | `lb-azure-good` | Azure Front Door custom domain (Bicep) with the `Standard` TLS key exchange policy (`X25519MLKEM768`, `SecP256r1MLKEM768`) | pass |
 | `lb-azure-broken-custom-groups` | Azure Front Door custom domain (ARM template) with a `Custom` policy listing only `X25519` and `prime256v1` | fails |
+| `lb-kubernetes-good` | Traefik `TLSOption` and Envoy Gateway `ClientTrafficPolicy` that list `X25519MLKEM768` first | pass |
+| `lb-kubernetes-broken-ingress-nginx` | ingress-nginx ConfigMap with `ssl-ecdh-curve: "X25519:prime256v1:secp384r1"` | fails |
+| `lb-kubernetes-broken-envoy-gateway` | Envoy Gateway `ClientTrafficPolicy` with `tls.ecdhCurves` X25519 and P-256 only | fails |
 
 Known-answer test harnesses (Go standard library, with one deliberate bug
 each):
