@@ -3853,7 +3853,8 @@ def check_client_key_shares(runs: list[tuple[str, list[list[str]]]],
             "without entropy.")
     if within:
         names = sorted({k.split(" ")[0] for k in within})
-        parts.append(f"reused a {' and '.join(names)} key in two connections of one run")
+        parts.append(f"reused the same {' and '.join(names)} key in two connections of one "
+                     "run")
         advice.append(
             f"Inside one run, two connections carried the same {' and '.join(names)} key: "
             "the application or its TLS library caches ephemeral keys between connections. "
@@ -3869,6 +3870,25 @@ def check_client_key_shares(runs: list[tuple[str, list[list[str]]]],
                   errors=[f"repeated key: {k}" for k in across + within][:6])
     probe.peer_desc = "every reference server of this run that recorded the key shares"
     return CheckResult("client.key-shares", title, status, summary, details, asdict(probe))
+
+
+def key_share_coverage(runs: list[tuple[str, list[list[str]]]]) -> str:
+    """What the key share comparison could observe in this run, for "How
+    this was tested": client.key-shares is reported only when a key repeats,
+    so without this line a reader could not tell a clean comparison from
+    one that saw no key shares at all."""
+    runs = [r for r in runs if r[1]]
+    if not runs:
+        return ("not compared: no reference server recorded the application's key shares, "
+                "so key reuse was not checked")
+    hellos = sum(len(conns) for _, conns in runs)
+    retried = sum(len(conns) > 1 for _, conns in runs)
+    inside = (f"reuse inside one process was observable in {retried} of them, where the "
+              "application connected more than once" if retried else
+              "the application connected once per run, so reuse inside one long-lived "
+              "process was not observable")
+    return (f"{hellos} connections from {len(runs)} separate runs compared for repeated keys; "
+            f"{inside}")
 
 
 def check_client_downgrade(p: Probe) -> CheckResult:
@@ -4842,7 +4862,8 @@ def run_client_role(ref_image: str, legacy_image: str, app_image: str,
                     require_signature: str | None = None,
                     client_certificate: bool = False,
                     require_signature_source: str = "require-signature",
-                    require_cipher_suite: str | None = None
+                    require_cipher_suite: str | None = None,
+                    environment: dict | None = None
                     ) -> list[CheckResult]:
     with tempfile.TemporaryDirectory(prefix="pqassay-") as tmp:
         server_dir, ca_dir = Path(tmp) / "server", Path(tmp) / "ca"
@@ -4952,6 +4973,8 @@ def run_client_role(ref_image: str, legacy_image: str, app_image: str,
                    if k])
                  for mode, data in share_answers.items()]
     key_check = check_client_key_shares([r for r in key_runs if r[1]], strict)
+    if environment is not None:
+        environment["client_key_shares"] = key_share_coverage(key_runs)
     if key_check is not None:
         checks.append(key_check)
     psk_check = check_client_psk_modes(downgrade, strict)
@@ -5265,6 +5288,8 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
     app_log = ""
     roles = []
     control_summaries = []
+    # What a role could observe, for "How this was tested".
+    role_environment: dict = {}
     if cfg.server is not None or cfg.endpoint is not None or cfg.client is not None:
         # Prove that the clients and servers that judge the application
         # answer correctly on this machine first (ControlError otherwise).
@@ -5296,7 +5321,8 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                                   cfg.client.require_signature,
                                   cfg.client.client_certificate,
                                   cfg.client.require_signature_source,
-                                  cfg.client.require_cipher_suite)
+                                  cfg.client.require_cipher_suite,
+                                  environment=role_environment)
         roles.append("client")
     scope = []
     if cfg.endpoint is not None:
@@ -5361,6 +5387,7 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                    if role is not None and role.image in APP_IMAGE_SOURCES}
     if app_sources:
         environment["app_images"] = app_sources
+    environment.update(role_environment)
     environment["pqassay"] = tool_version()
     explain_old_openssl(cfg, app_images, checks, environment)
 
@@ -5829,7 +5856,8 @@ def render_markdown(result: dict) -> str:
               "openssh-8.9": "SSH client", "kat_vectors": "Known-answer test vectors",
               "pqassay": "pqassay version", "controls": "Known-answer controls",
               "server_app_openssl": "System OpenSSL in the application image (server)",
-              "client_app_openssl": "System OpenSSL in the application image (client)"}
+              "client_app_openssl": "System OpenSSL in the application image (client)",
+              "client_key_shares": "Client key shares"}
     out += ["<details><summary>How this was tested</summary>", ""]
     for key, value in env.items():
         if key == "peers":

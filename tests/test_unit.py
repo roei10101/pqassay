@@ -3201,6 +3201,24 @@ class ClientKeySharesTest(unittest.TestCase):
         # The hybrid and the X25519 share of one ClientHello may share a key.
         self.assertIsNone(pqassay.check_client_key_shares([("a", [["X25519 2", "X25519 2"]])]))
 
+    def test_the_report_says_what_was_compared(self):
+        # client.key-shares appears only when a key repeats, so "How this
+        # was tested" says what the comparison covered, also when nothing
+        # was recorded (which would otherwise look like a clean result).
+        once = [("interop", [["ML-KEM-768 1", "X25519 2"]]),
+                ("downgrade", [["ML-KEM-768 3", "X25519 4"]])]
+        self.assertEqual(pqassay.key_share_coverage(once),
+                         "2 connections from 2 separate runs compared for repeated keys; the "
+                         "application connected once per run, so reuse inside one long-lived "
+                         "process was not observable")
+        retried = once + [("middlebox-reset", [["X25519 5"], ["X25519 6"]])]
+        self.assertIn("4 connections from 3 separate runs", pqassay.key_share_coverage(retried))
+        self.assertIn("observable in 1 of them", pqassay.key_share_coverage(retried))
+        self.assertTrue(pqassay.key_share_coverage([("a", [])]).startswith("not compared"))
+        result = {"overall": "pass", "checks": [], "scope": "t", "strict": False,
+                  "environment": {"client_key_shares": "2 connections ..."}}
+        self.assertIn("- Client key shares: 2 connections ...", pqassay.render_markdown(result))
+
     def test_same_key_in_separate_runs_fails(self):
         runs = [("interop", [["ML-KEM-768 1", "X25519 2"]]),
                 ("downgrade", [["ML-KEM-768 3", "X25519 2"]])]
@@ -3216,5 +3234,5 @@ class ClientKeySharesTest(unittest.TestCase):
                 ("interop", [["ML-KEM-768 3", "X25519 4"]])]
         c = pqassay.check_client_key_shares(runs)
         self.assertEqual(c.status, "warn")
-        self.assertIn("reused a ML-KEM-768 key in two connections of one run", c.summary)
+        self.assertIn("reused the same ML-KEM-768 key in two connections of one run", c.summary)
         self.assertEqual(pqassay.check_client_key_shares(runs, strict=True).status, "fail")

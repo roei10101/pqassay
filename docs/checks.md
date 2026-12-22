@@ -505,7 +505,10 @@ applications connect once per run, so reuse inside one process is
 observed only when the application retries; a run without a repeated key
 proves fresh keys across runs, not inside a long-lived process. The
 result says which of the two was observed (example:
-`go-client-broken-seeded-rand`).
+`go-client-broken-seeded-rand`). Because the check is reported only when a
+key repeats, "How this was tested" always says what was compared: how many
+connections from how many runs, whether reuse inside one process was
+observable, or that no key shares were recorded at all.
 
 ### Performance budget (optional)
 
