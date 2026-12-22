@@ -1,1 +1,1 @@
-The OpenSSH 9.x warning for an SSH server built on Go's `golang.org/x/crypto/ssh` no longer tells you to add sntrup761x25519-sha512 to KexAlgorithms, which Go does not implement. It now says that no server setting fixes this, and that those clients need OpenSSH 9.9 or later.
+The OpenSSH 9.x warning for an SSH server built on Go's `golang.org/x/crypto/ssh` (banner `Go` or `SFTPGo_...`) no longer tells you to add sntrup761x25519-sha512 to KexAlgorithms, which Go does not implement. It now says that no server setting fixes this, and that those clients need OpenSSH 9.9 or later.

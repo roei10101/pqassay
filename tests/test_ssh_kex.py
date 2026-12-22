@@ -135,9 +135,12 @@ class SshChecksTest(unittest.TestCase):
         weak.server_software = "Go"
         details = ssh_kex.check_ssh_ntru_clients(weak).details
         self.assertNotIn("KexAlgorithms", details)
-        self.assertIn("golang.org/x/crypto/ssh, which does not implement "
-                      "sntrup761x25519-sha512", details)
+        self.assertIn("The server (Go) is built on Go's golang.org/x/crypto/ssh, which does "
+                      "not implement sntrup761x25519-sha512", details)
         self.assertIn("upgrading to OpenSSH 9.9 or later", details)
+        # SFTPGo 2.8.0 (stock x/crypto/ssh v0.62.0) names itself.
+        weak.server_software = "SFTPGo_2.8.0"
+        self.assertNotIn("KexAlgorithms", ssh_kex.check_ssh_ntru_clients(weak).details)
         for other in ("OpenSSH_9.6p1 Ubuntu-3ubuntu13", "Gogs", None):
             weak.server_software = other
             self.assertIn("in KexAlgorithms", ssh_kex.check_ssh_ntru_clients(weak).details, other)

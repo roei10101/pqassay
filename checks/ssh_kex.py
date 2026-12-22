@@ -244,18 +244,20 @@ def check_ssh_downgrade(p: SshProbe) -> core.CheckResult:
     return core.CheckResult("ssh-server.downgrade", title, status, summary, details, asdict(p))
 
 
-# Go's golang.org/x/crypto/ssh names itself "SSH-2.0-Go" unless the
-# application sets ServerVersion. It has no sntrup761x25519-sha512
-# (checked up to v0.62.0, 2026-12-15), so no server setting can offer it.
-GO_SSH_SOFTWARE_RE = re.compile(r"^Go\b")
+# SSH servers built on Go's golang.org/x/crypto/ssh, by their banner: "Go"
+# is the library's default (soft-serve, for one), "SFTPGo_<version>" is
+# SFTPGo (stock x/crypto/ssh, checked in 2.8.0). The library has no
+# sntrup761x25519-sha512 (checked up to v0.62.0, 2026-12-15), so no
+# server setting can offer it.
+GO_SSH_SOFTWARE_RE = re.compile(r"^(?:Go\b|SFTPGo_)")
 
 
 def _ntru_advice(software: str | None) -> str:
     """How to keep OpenSSH 9.0 to 9.8 clients post-quantum, for the server's
     SSH implementation (its version banner)."""
     if software and GO_SSH_SOFTWARE_RE.match(software):
-        return ("The server identifies as Go's golang.org/x/crypto/ssh, which does not "
-                "implement sntrup761x25519-sha512, so no server setting fixes this: these "
+        return (f"The server ({software}) is built on Go's golang.org/x/crypto/ssh, which does "
+                "not implement sntrup761x25519-sha512, so no server setting fixes this: these "
                 "clients get post-quantum protection by upgrading to OpenSSH 9.9 or later "
                 "(Ubuntu 26.04 LTS and Debian 13 ship it).")
     return (f"Add sntrup761x25519-sha512 after {MLKEM_KEX} in KexAlgorithms to keep them "
