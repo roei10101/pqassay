@@ -423,7 +423,17 @@ Application as a client:
 | Classic fallback | OpenSSL 3.0 server (no PQC) | the client completes a TLS 1.3 handshake with a classical group |
 | Prefers the hybrid group | OpenSSL 3.5 server supporting both, following the client's preference | the negotiated group is `X25519MLKEM768` |
 | Rejects invalid hybrid key shares (warning; failure with `strict: true`) | hand-built ServerHellos selecting `X25519MLKEM768`: a valid share (control), a share one byte short, and an all-zero X25519 key | the client aborts after both invalid shares |
-| No classical retry (warning; failure with `strict: true`) | the same ServerHellos | after rejecting an invalid share, the client does not connect again without offering `X25519MLKEM768` |
+| No classical retry (warning; failure with `strict: true`) | the same ServerHellos, and two middlebox personas that answer a ClientHello carrying the hybrid key share with a TCP reset or a close | after rejecting an invalid share, and after the reset or close, the client does not connect again without offering `X25519MLKEM768` |
+
+The middlebox personas play the firewalls and TLS inspection boxes that
+dropped connections when browsers turned on `X25519MLKEM768`: a hybrid
+ClientHello is about 1.2 KB larger than a classical one. Some applications
+"work around" them by connecting again with classical groups only when a
+handshake is reset or closed. An active attacker can inject such a reset
+just as easily, and then gets a classical key exchange, so the check warns
+(example: `client-broken-middlebox-retry`, which still aborts on an invalid
+key share without retrying, so only the personas catch it). A retry that
+still offers `X25519MLKEM768` passes.
 
 For the client role, the group and the completion of the handshake are read
 from the reference server's protocol trace (`openssl s_server -trace`). The

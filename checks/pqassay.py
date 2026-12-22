@@ -3324,6 +3324,16 @@ CLIENT_SHARE_MODE_TEXT = {
 # mean the client went on with the handshake, and those that mean it stopped.
 SHARE_ACCEPTED = ("waiting", "closed_late")
 SHARE_REJECTED = ("alert", "closed")
+# Middlebox personas of the same server: instead of answering a ClientHello
+# that carries the hybrid key share, it resets the TCP connection or closes
+# it, as some firewalls and TLS inspection boxes did when browsers turned on
+# X25519MLKEM768. Only what the application does next matters.
+CLIENT_MIDDLEBOX_MODES = ("middlebox-reset", "middlebox-close")
+CLIENT_MIDDLEBOX_MODE_TEXT = {
+    "middlebox-reset": "a middlebox reset the connection (TCP RST)",
+    "middlebox-close": "a middlebox closed the connection without answering",
+}
+MIDDLEBOX_CUT = ("middlebox_reset", "middlebox_closed")
 
 
 def _client_share_answer(data: dict) -> str:
@@ -3394,26 +3404,36 @@ def check_client_classical_retry(probe: Probe, answers: dict,
     title = "Client: No classical retry after a failed hybrid handshake"
     if answers.get("valid", {}).get("response") in (None, "no_hybrid_share", "no_client_hello"):
         return None
+
+    def downgraded(mode: str) -> bool:
+        return "no_hybrid_share" in answers.get(mode, {}).get("retries", [])
     retried = [m for m in CLIENT_SHARE_MODES[1:]
-               if answers.get(m, {}).get("response") in SHARE_REJECTED
-               and "no_hybrid_share" in answers.get(m, {}).get("retries", [])]
-    if retried:
+               if answers.get(m, {}).get("response") in SHARE_REJECTED and downgraded(m)]
+    cut = [m for m in CLIENT_MIDDLEBOX_MODES
+           if answers.get(m, {}).get("response") in MIDDLEBOX_CUT and downgraded(m)]
+    if retried or cut:
         status = "fail" if strict else "warn"
-        summary = (f"After rejecting an invalid {HYBRID_GROUP} share, the application "
-                   f"connected again without offering {HYBRID_GROUP} ({', '.join(retried)}).")
+        triggers = ([f"rejecting an invalid {HYBRID_GROUP} share ({', '.join(retried)})"]
+                    if retried else [])
+        triggers += [CLIENT_MIDDLEBOX_MODE_TEXT[m] for m in cut]
+        summary = (f"The application connected again without offering {HYBRID_GROUP} after "
+                   + "; and after ".join(triggers) + ".")
         details = ("A client that falls back to classical groups when a hybrid handshake "
                    "fails can be downgraded by anyone on the network path: breaking the "
-                   "first handshake (here with an invalid key share, but a reset connection "
-                   "works too) is enough to get a classical key exchange, which a future "
-                   "quantum computer can break. Report the failure instead of retrying, or "
+                   "first handshake, with an invalid key share or simply by injecting a TCP "
+                   "reset, is enough to get a classical key exchange, which a future "
+                   "quantum computer can break. Retrying without the hybrid group \"in case "
+                   "a middlebox chokes on the large ClientHello\" has exactly this effect. "
+                   "Report the failure instead of retrying, or "
                    f"retry with {HYBRID_GROUP} still offered. "
                    + ("This repository sets 'strict: true', so it is a failure." if strict else
                       "It is a warning; set 'strict: true' in pqassay.yml to fail on it."))
-        probe.errors.append("retried without the hybrid group after: " + ", ".join(retried))
+        probe.errors.append("retried without the hybrid group after: "
+                            + ", ".join(retried + cut))
     else:
         status = "pass"
         summary = ("The application did not retry without the hybrid group after a failed "
-                   "hybrid handshake.")
+                   "hybrid handshake, nor after a middlebox reset or closed the connection.")
         details = ""
     probe.handshake_ok = False
     return CheckResult("client.no-classical-retry", title, status, summary, details,
@@ -4643,10 +4663,12 @@ def run_client_role(ref_image: str, legacy_image: str, app_image: str,
                 CLIENT_PEER_PROFILES))
         log(f"client role: peer matrix finished in {time.monotonic() - started:.1f}s")
         started = time.monotonic()
-        with ThreadPoolExecutor(max_workers=len(CLIENT_SHARE_MODES)) as pool:
+        share_modes = CLIENT_SHARE_MODES + CLIENT_MIDDLEBOX_MODES
+        with ThreadPoolExecutor(max_workers=len(share_modes)) as pool:
             share_runs = list(pool.map(lambda m: run_client_share_probe(m, app_image, ca_dir),
-                                       CLIENT_SHARE_MODES))
-        log(f"client role: hybrid share probes finished in {time.monotonic() - started:.1f}s")
+                                       share_modes))
+        log("client role: hybrid share and middlebox probes finished in "
+            f"{time.monotonic() - started:.1f}s")
         signature_probe = None
         if require_signature:
             # Its own CA, of the required ML-DSA parameter set: the
@@ -4669,9 +4691,12 @@ def run_client_role(ref_image: str, legacy_image: str, app_image: str,
             cipher_probe.peer_desc = ("OpenSSL 3.5 `s_server` that accepts only the TLS 1.3 "
                                       f"cipher suite {require_cipher_suite}")
     share_probe = Probe(peer="go-hybrid-share", role="client",
-                        peer_args=["-hybrid-share", "|".join(CLIENT_SHARE_MODES)])
+                        peer_args=["-hybrid-share",
+                                   "|".join(CLIENT_SHARE_MODES + CLIENT_MIDDLEBOX_MODES)])
     share_probe.peer_desc = ("hand-built TLS 1.3 ServerHello selecting "
-                             f"{HYBRID_GROUP} (Go, reference/go-tls/servershare.go)")
+                             f"{HYBRID_GROUP}, and a middlebox persona that resets or closes "
+                             "the connection on a hybrid ClientHello (Go, "
+                             "reference/go-tls/servershare.go)")
     share_probe.raw_tail = "\n".join(out for *_, out in share_runs)[-4000:]
     share_answers = {mode: data for mode, data, _, _ in share_runs}
     share_probe.peer_version = share_answers.get("valid", {}).get("peer", "")

@@ -186,7 +186,7 @@ func main() {
 	clientKey := flag.String("client-key", "", "client mode: PEM private key for -client-cert")
 	splitAt := flag.Int("split-first-write", 0, "client mode: send the ClientHello as two TCP segments, the first this many bytes")
 	bench := flag.Int("bench", 0, "client mode: run this many full handshakes and print their median and p95 time and the handshake bytes (see bench.go)")
-	share := flag.String("hybrid-share", "", "client mode: send one hand-built ClientHello with a valid, bad-coefficient or short X25519MLKEM768 share and report the answer (see hybridshare.go); server mode (with -accept): answer each ClientHello with a hand-built ServerHello carrying a valid, short or zero-x25519 share (see servershare.go)")
+	share := flag.String("hybrid-share", "", "client mode: send one hand-built ClientHello with a valid, bad-coefficient or short X25519MLKEM768 share and report the answer (see hybridshare.go); server mode (with -accept): answer each ClientHello with a hand-built ServerHello carrying a valid, short or zero-x25519 share, or play a middlebox that resets (middlebox-reset) or closes (middlebox-close) the connection on a hybrid ClientHello (see servershare.go)")
 	flag.Parse()
 
 	if *share != "" && *accept != 0 {
