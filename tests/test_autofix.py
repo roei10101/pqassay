@@ -1024,6 +1024,35 @@ class ImageFixTest(InRepo):
                     if needs == "image":
                         self.assertNotIn("X25519MLKEM768", runs[-1][1])
 
+    def test_test_code_is_not_changed(self):
+        # Found on ghostunnel (cbf8c6d): MaxVersion TLS 1.2 in a Go test file
+        # and a Python test client would have been "fixed".
+        for rel, expected in (("certloader/session_generation_test.go", True),
+                              ("tests/test-server-acme-tls-alpn-renewal.py", True),
+                              ("internal/testdata/server.go", True),
+                              ("src/__tests__/tls.js", True),
+                              ("web/tls.spec.ts", True),
+                              ("test_client.py", True),
+                              ("server.go", False), ("conf/nginx.conf", False),
+                              ("testing/server.go", False), ("contest.py", False)):
+            with self.subTest(rel=rel):
+                self.assertEqual(autofix.is_test_source(rel), expected)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "pqassay.yml").write_text("version: 0\nserver:\n  port: 8443\n")
+            (root / "Dockerfile").write_text("FROM golang:1.26\n")
+            (root / "main_test.go").write_text("\tMaxVersion: tls.VersionTLS12,\n")
+            (root / "main.go").write_text("\tMaxVersion: tls.VersionTLS12,\n")
+            cwd = os.getcwd()
+            os.chdir(root)
+            try:
+                cfg = pqassay.load_config(Path("pqassay.yml"))
+            finally:
+                os.chdir(cwd)
+            changes = autofix.find_changes(cfg, failed_result({"server.interop": "fail"}))
+            self.assertEqual([c.path for c in changes if c.template == "go-max-version"],
+                             ["main.go"])
+
     def test_upgrades_are_not_crowded_out_by_setting_lines(self):
         # Found on the haproxy source tree built on Ubuntu 24.04: eight
         # setting-like lines in haproxy's own C sources filled MAX_CHANGES,

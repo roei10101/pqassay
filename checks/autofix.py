@@ -1217,6 +1217,22 @@ def application_sets_groups(result: dict, role_name: str) -> bool:
                for c in result.get("checks", []))
 
 
+# Test code is not part of the server that runs: Go never builds *_test.go
+# or testdata/ into a binary, and test directories hold fixtures that set
+# old protocol versions on purpose (ghostunnel: MaxVersion TLS 1.2 in
+# certloader/session_generation_test.go and a Python test client).
+TEST_DIRS = {"test", "tests", "testdata", "__tests__", "spec"}
+TEST_FILE_RE = re.compile(r"(?:_test\.go|_test\.py|^test_[^/]*\.py|\.test\.[jt]s|"
+                          r"\.spec\.[jt]s)$")
+
+
+def is_test_source(rel: str) -> bool:
+    """Whether a path relative to the source root is test code."""
+    parts = PurePosixPath(rel).parts
+    return any(part.lower() in TEST_DIRS for part in parts[:-1]) or \
+        bool(TEST_FILE_RE.search(parts[-1]))
+
+
 def find_changes(cfg: "pqassay.Config", result: dict) -> list[Change]:
     kinds = failing_kinds(result)
     roles = []
@@ -1240,6 +1256,8 @@ def find_changes(cfg: "pqassay.Config", result: dict) -> list[Change]:
             try:
                 rel = path.relative_to(cfg.source_root).as_posix()
             except ValueError:
+                continue
+            if is_test_source(path.relative_to(role.context).as_posix()):
                 continue
             prefer = getattr(role, "require_group", None) or HYBRID
             for change in find_changes_in_file(path, rel, templates, prefer):
