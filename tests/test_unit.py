@@ -3086,6 +3086,24 @@ class StartupHintsTest(unittest.TestCase):
             pqassay.wait_until_ready("net", "img", "app", "host", 8443, 5)
         self.assertIn("The image runs as user 65534", str(ctx.exception))
 
+    def test_a_program_that_is_not_found_is_not_blamed_on_the_restrictions(self):
+        # Found by a fix verification: Ubuntu 24.04 -> 26.04 left a start
+        # script calling PostgreSQL 16's initdb, and the report blamed the
+        # sandbox with the general note.
+        for output in ("/start.sh: 4: /usr/lib/postgresql/16/bin/initdb: not found",
+                       'exec: "nginx": executable file not found in $PATH',
+                       "/docker-entrypoint.sh: exec: line 9: /app/server: "
+                       "No such file or directory"):
+            with self.subTest(output=output[:30]):
+                [hint] = pqassay.startup_hints(output, "127", False)
+                self.assertIn("a program the container runs was not found", hint)
+                self.assertNotIn("writable-root", hint)
+        # Another exit code with "No such file or directory" (SQLite under
+        # a read-only root) keeps the general note.
+        [hint] = pqassay.startup_hints("unable to open database file: No such file or "
+                                       "directory", "1", False)
+        self.assertIn("one of pqassay's restrictions may have stopped it", hint)
+
     def test_hints_name_the_narrowest_exception(self):
         self.assertIn("'writable-root: true'",
                       pqassay.startup_hints(self.NGINX_READ_ONLY, "1", False)[0])
