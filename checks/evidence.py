@@ -160,9 +160,10 @@ def render_evidence(result: dict, cbom_doc: dict | None, run: dict,
                     "kat_vectors"):
             if env.get(key):
                 out.append(f"- `{key}`: {_cell(env[key])}")
-        if env.get("server_sandbox"):
-            out.append(f"- Restrictions lifted for the server by pqassay.yml: "
-                       f"{_cell(env['server_sandbox'])}")
+        for key, who in (("server_sandbox", "the server"),
+                         ("ssh_server_sandbox", "the SSH server")):
+            if env.get(key):
+                out.append(f"- Restrictions lifted for {who} by pqassay.yml: {_cell(env[key])}")
         peers = {**env.get("peers", {}), **env.get("ssh_peers", {})}
         for check_id, version in sorted(peers.items()):
             out.append(f"- `{check_id}`: {_cell(version)}")

@@ -662,6 +662,19 @@ def sandbox_exceptions(role: "RoleConfig") -> str:
     return "; ".join(parts)
 
 
+# The sections that can lift container restrictions, with the environment
+# key and the wording the report uses for them.
+SANDBOX_ROLES = (("server", "server_sandbox", "the server"),
+                 ("ssh-server", "ssh_server_sandbox", "the SSH server"))
+
+
+def role_sandboxes(cfg: "Config") -> dict[str, str]:
+    """{environment key: lifted restrictions} of every role that lifts some."""
+    roles = {"server": cfg.server, "ssh-server": cfg.ssh_server}
+    return {key: sandbox_exceptions(roles[name]) for name, key, _ in SANDBOX_ROLES
+            if roles[name] is not None and sandbox_exceptions(roles[name])}
+
+
 # A Docker image reference: [registry[:port]/]name[:tag][@sha256:digest].
 # Docker itself checks the details; this keeps out anything a shell or the
 # docker CLI could read as an option or a second argument.
@@ -790,7 +803,8 @@ ROLE_KEYS = {"server": {"dockerfile", "context", "image", "port", "require-group
                         "writable-root", "cap-add", "exec-tmp"},
              "client": {"dockerfile", "context", "image", "require-group", "require-signature",
                         "client-certificate", "quic", "grpc"},
-             "ssh-server": {"dockerfile", "context", "image", "port", "startup-timeout"},
+             "ssh-server": {"dockerfile", "context", "image", "port", "startup-timeout",
+                            "writable-root", "cap-add", "exec-tmp"},
              "ssh-client": {"dockerfile", "context", "image"},
              "kat": {"dockerfile", "context", "image"},
              "upstream": {"dockerfile", "context", "port", "startup-timeout", "host", "path"},
@@ -3980,14 +3994,23 @@ ROOT_IMAGE_NOTE = ("Images that start as root and switch to another user usually
 # setresgid without SETGID, setresuid without SETUID; checked 2026-12-22),
 # so either one names both.
 SWITCH_USER_RE = re.compile(r"\bset(?:re|res)?[ug]id|setgroups|initgroups", re.I)
+# OpenSSH's privilege separation: for every connection, sshd chroots to
+# its empty directory (/run/sshd on Debian and Ubuntu, /var/empty
+# elsewhere) and switches to its own user. Verified with Ubuntu 26.04's
+# OpenSSH 10.2 started as root: it needs exactly SYS_CHROOT, SETGID and
+# SETUID, and the failure first shows as the chroot.
+SSHD_PRIVSEP_RE = re.compile(r'\bchroot\("?/(?:run/sshd|var/run/sshd|var/empty)')
 CAPABILITY_HINTS = (("CHOWN", re.compile(r"\bchown|changing ownership", re.I)),
-                    ("SETGID", SWITCH_USER_RE),
-                    ("SETUID", SWITCH_USER_RE))
+                    ("SYS_CHROOT", re.compile(r"\bchroot\(")),
+                    ("SETGID", re.compile(f"{SWITCH_USER_RE.pattern}|{SSHD_PRIVSEP_RE.pattern}",
+                                          re.I)),
+                    ("SETUID", re.compile(f"{SWITCH_USER_RE.pattern}|{SSHD_PRIVSEP_RE.pattern}",
+                                          re.I)))
 
 
 # Sections whose container restrictions pqassay.yml can lift
 # (writable-root, cap-add, exec-tmp: _load_role).
-SANDBOX_SECTIONS = ("server",)
+SANDBOX_SECTIONS = ("server", "ssh-server")
 
 
 def _lift(section: str, setting: str) -> str:
@@ -4001,13 +4024,17 @@ def _lift(section: str, setting: str) -> str:
 
 
 def startup_hints(output: str, exit_code: str, oom_killed: bool,
-                  section: str = "server") -> list[str]:
+                  section: str = "server", fallback: bool = True) -> list[str]:
     """Why a container that exits during start-up may have been stopped by
     pqassay's restrictions rather than by a bug, so the report says what to
     change instead of leaving users to guess. section is the pqassay.yml
-    section the container belongs to."""
+    section the container belongs to; fallback=False leaves out the general
+    note for an output that names no restriction."""
     hints = []
-    root_note = f" {ROOT_IMAGE_NOTE}" if section in SANDBOX_SECTIONS else ""
+    # The general note on root images does not fit OpenSSH, whose exact
+    # needs the capability hint already names.
+    root_note = (f" {ROOT_IMAGE_NOTE}"
+                 if section in SANDBOX_SECTIONS and not SSHD_PRIVSEP_RE.search(output) else "")
     if oom_killed or exit_code == "137":
         hints.append("the container was killed, most likely for running out of memory: "
                      f"pqassay limits the application to {APP_MEMORY_LIMIT_MB} MB, and files "
@@ -4051,7 +4078,7 @@ def startup_hints(output: str, exit_code: str, oom_killed: bool,
         hints.append("a file could not be opened (permission denied). If the server runs as "
                      "root, it lacks DAC_OVERRIDE, which lets root use files owned by other "
                      "users. " + _lift(section, "add DAC_OVERRIDE to 'cap-add'") + root_note)
-    if not hints:
+    if not hints and fallback:
         # Many programs do not say why a write failed (SQLite: "unable to
         # open database file: no such file or directory"), so a start-up
         # failure under the restrictions can look like any other crash.
@@ -5454,8 +5481,7 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                    if role is not None and role.image in APP_IMAGE_SOURCES}
     if app_sources:
         environment["app_images"] = app_sources
-    if cfg.server is not None and sandbox_exceptions(cfg.server):
-        environment["server_sandbox"] = sandbox_exceptions(cfg.server)
+    environment.update(role_sandboxes(cfg))
     environment["pqassay"] = tool_version()
     explain_old_openssl(cfg, app_images, checks, environment)
 
@@ -5841,10 +5867,11 @@ def render_markdown(result: dict) -> str:
 
     if overall == "error":
         out += [*code_block(result.get("error", "unknown error")), ""]
-        sandbox = result.get("environment", {}).get("server_sandbox")
-        if sandbox:
-            out += [f"Container restrictions lifted for the server by pqassay.yml: {sandbox}.",
-                    ""]
+        for _, key, who in SANDBOX_ROLES:
+            sandbox = result.get("environment", {}).get(key)
+            if sandbox:
+                out += [f"Container restrictions lifted for {who} by pqassay.yml: {sandbox}.",
+                        ""]
         out += _reproduce_section(result)
         return "\n".join(out) + "\n"
 
@@ -5929,7 +5956,9 @@ def render_markdown(result: dict) -> str:
               "pqassay": "pqassay version", "controls": "Known-answer controls",
               "server_app_openssl": "System OpenSSL in the application image (server)",
               "client_app_openssl": "System OpenSSL in the application image (client)",
-              "server_sandbox": "Container restrictions lifted for the server by pqassay.yml"}
+              "server_sandbox": "Container restrictions lifted for the server by pqassay.yml",
+              "ssh_server_sandbox": "Container restrictions lifted for the SSH server by "
+                                    "pqassay.yml"}
     out += ["<details><summary>How this was tested</summary>", ""]
     for key, value in env.items():
         if key == "peers":
@@ -6243,8 +6272,9 @@ def main(argv: list[str] | None = None) -> int:
             cfg = load_config(args.config, args.source)
             # Kept on args so that an error report, also one written by the
             # deadline timer, still names what the server was allowed.
-            if cfg.server is not None:
-                args.server_sandbox = sandbox_exceptions(cfg.server)
+            sandboxes = role_sandboxes(cfg)
+            args.server_sandbox = sandboxes.get("server_sandbox", "")
+            args.ssh_server_sandbox = sandboxes.get("ssh_server_sandbox", "")
             if args.compare_base and any(
                     r is not None and r.image is not None
                     for r in (cfg.server, cfg.client, cfg.ssh_server, cfg.ssh_client, cfg.kat)):
@@ -6350,10 +6380,11 @@ def image_arguments(args: argparse.Namespace) -> list[str]:
 
 
 def write_outputs(args: argparse.Namespace, result: dict) -> None:
-    sandbox = getattr(args, "server_sandbox", "")
-    if sandbox and result["overall"] == "error":
-        # The server may have run with these before the error.
-        result.setdefault("environment", {})["server_sandbox"] = sandbox
+    for _, key, _ in SANDBOX_ROLES:
+        sandbox = getattr(args, key, "")
+        if sandbox and result["overall"] == "error":
+            # The server may have run with these before the error.
+            result.setdefault("environment", {})[key] = sandbox
     result["reproduce"] = reproduce_command(args.config, getattr(args, "endpoint", None),
                                             image_arguments(args))
     markdown = render_markdown(result)

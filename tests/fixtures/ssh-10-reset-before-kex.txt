@@ -1,0 +1,31 @@
+debug1: OpenSSH_10.2p1 Ubuntu-2ubuntu3.8, OpenSSL 3.5.5 27 Jan 2026
+debug1: Reading configuration data /etc/ssh/ssh_config
+debug1: Reading configuration data /etc/ssh/ssh_config.d/20-systemd-ssh-proxy.conf
+debug1: /etc/ssh/ssh_config line 21: Applying options for *
+debug2: resolving "ot" port 22
+debug1: Connecting to ot [172.23.0.2] port 22.
+debug1: Connection established.
+debug1: no pubkey loaded from /root/.ssh/id_rsa
+debug1: identity file /root/.ssh/id_rsa type -1
+debug1: no identity pubkey loaded from /root/.ssh/id_rsa
+debug1: no pubkey loaded from /root/.ssh/id_ecdsa
+debug1: identity file /root/.ssh/id_ecdsa type -1
+debug1: no identity pubkey loaded from /root/.ssh/id_ecdsa
+debug1: no pubkey loaded from /root/.ssh/id_ecdsa_sk
+debug1: identity file /root/.ssh/id_ecdsa_sk type -1
+debug1: no identity pubkey loaded from /root/.ssh/id_ecdsa_sk
+debug1: no pubkey loaded from /root/.ssh/id_ed25519
+debug1: identity file /root/.ssh/id_ed25519 type -1
+debug1: no identity pubkey loaded from /root/.ssh/id_ed25519
+debug1: no pubkey loaded from /root/.ssh/id_ed25519_sk
+debug1: identity file /root/.ssh/id_ed25519_sk type -1
+debug1: no identity pubkey loaded from /root/.ssh/id_ed25519_sk
+debug1: Local version string SSH-2.0-OpenSSH_10.2p1 Ubuntu-2ubuntu3.8
+debug1: Remote protocol version 2.0, remote software version OpenSSH_10.2p1 Ubuntu-2ubuntu3.8
+debug1: compat_banner: match: OpenSSH_10.2p1 Ubuntu-2ubuntu3.8 pat OpenSSH* compat 0x04000000
+debug2: fd 3 setting O_NONBLOCK
+debug1: Authenticating to ot:22 as 'pqassay'
+debug1: load_hostkeys: fopen /etc/ssh/ssh_known_hosts: No such file or directory
+debug1: load_hostkeys: fopen /etc/ssh/ssh_known_hosts2: No such file or directory
+debug1: SSH2_MSG_KEXINIT sent
+Connection reset by 172.23.0.2 port 22

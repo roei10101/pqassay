@@ -201,6 +201,41 @@ def go_probe(stdout, profile):
     return p
 
 
+class RestrictionStoppedConnectionsTest(unittest.TestCase):
+    # Real output: Ubuntu 26.04's stock OpenSSH 10.2 started as root under
+    # pqassay's restrictions (recorded 2026-12-22). sshd starts, then fails
+    # its privilege separation for every connection; the client sees a
+    # reset right after sending its KEXINIT. Every check used to fail.
+    PRIVSEP = 'chroot("/run/sshd"): Operation not permitted [preauth]'
+
+    def test_dropped_clients_with_a_restriction_in_the_log_stop_the_run(self):
+        reset = probe("ssh-10-reset-before-kex.txt")
+        self.assertFalse(reset.handshake_ok)
+        self.assertEqual(reset.server_kex, [])
+        why = ssh_kex.restriction_stopped_connections([reset, reset], self.PRIVSEP)
+        self.assertIn("dropped every client before the key exchange", why)
+        self.assertIn(self.PRIVSEP, why)
+        self.assertIn("'cap-add: SYS_CHROOT SETGID SETUID', in the ssh-server: section", why)
+        # The general note on root images (CHOWN DAC_OVERRIDE) does not
+        # fit OpenSSH.
+        self.assertNotIn("DAC_OVERRIDE", why)
+
+    def test_otherwise_the_checks_report_as_usual(self):
+        reset = probe("ssh-10-reset-before-kex.txt")
+        ok = probe("ssh-10-mlkem-ok.txt")
+        no_match = probe("ssh-10-no-match.txt")
+        # One client got through, or the server sent its offer: the server
+        # really answered, so the checks judge it.
+        self.assertIsNone(ssh_kex.restriction_stopped_connections([reset, ok], self.PRIVSEP))
+        self.assertTrue(no_match.server_kex)
+        self.assertIsNone(ssh_kex.restriction_stopped_connections([no_match], self.PRIVSEP))
+        # Nothing in the log names a restriction (a server that is down or
+        # broken for other reasons).
+        self.assertIsNone(ssh_kex.restriction_stopped_connections(
+            [reset], "fatal: no hostkeys available -- exiting."))
+        self.assertIsNone(ssh_kex.restriction_stopped_connections([], self.PRIVSEP))
+
+
 class SshPeerMatrixTest(unittest.TestCase):
     default, classical = ssh_kex.SSH_SERVER_PEER_PROFILES[:2]
 
