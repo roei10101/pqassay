@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "checks"))
 
 import dockerops  # noqa: E402
+import pq_chain  # noqa: E402
 import pq_probes  # noqa: E402
 import pq_session  # noqa: E402
 import pqassay  # noqa: E402
@@ -3497,7 +3498,7 @@ class StartTlsTest(unittest.TestCase):
 
         with mock.patch.object(pq_probes, "run_probe", fake_probe), \
                 mock.patch.object(pq_session, "run_session_probe", fake_session), \
-                mock.patch.object(pqassay, "run_chain_probe", fake_chain), \
+                mock.patch.object(pq_chain, "run_chain_probe", fake_chain), \
                 mock.patch.object(pq_session, "check_session_keys",
                                   lambda *a: pqassay.CheckResult("server.session-keys", "", "pass",
                                                                  "", "", {})), \
