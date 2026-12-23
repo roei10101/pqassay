@@ -5536,15 +5536,19 @@ def explain_old_openssl(cfg: Config, app_images: dict[str, str],
     for role_name, role in (("server", cfg.server), ("client", cfg.client)):
         if role is None:
             continue
-        found = tls_library.system_openssl(app_images[role_name])
-        if found is None:
-            continue
-        environment[f"{role_name}_app_openssl"] = found.describe()
-        downgrade = next((c for c in checks if c.id == f"{role_name}.downgrade"), None)
-        negotiated = (downgrade.probe.get("group") if role_name == "server" and downgrade
-                      and downgrade.probe.get("handshake_ok") else None)
-        hint = tls_library.interop_hint(found, negotiated)
-        cause = tls_library.interop_cause(found, negotiated)
+        found, gnutls = tls_library.system_libraries(app_images[role_name])
+        if gnutls is not None:
+            environment[f"{role_name}_app_gnutls"] = gnutls.describe()
+        hints = [tls_library.gnutls_hint(gnutls)]
+        cause = ""
+        if found is not None:
+            environment[f"{role_name}_app_openssl"] = found.describe()
+            downgrade = next((c for c in checks if c.id == f"{role_name}.downgrade"), None)
+            negotiated = (downgrade.probe.get("group") if role_name == "server" and downgrade
+                          and downgrade.probe.get("handshake_ok") else None)
+            hints.insert(0, tls_library.interop_hint(found, negotiated))
+            cause = tls_library.interop_cause(found, negotiated)
+        hint = "\n\n".join(h for h in hints if h)
         for i, check in enumerate(checks):
             if check.id == f"{role_name}.interop" and check.status == "fail":
                 # root_cause tells suggest-fixes which changes can help.
@@ -6236,7 +6240,9 @@ def render_markdown(result: dict) -> str:
               "ssh_server_sandbox": "Container restrictions lifted for the SSH server by "
                                     "its configuration",
               "server_env": "Environment variables set for the server by pqassay.yml",
-              "server_command": "Server command set by pqassay.yml"}
+              "server_command": "Server command set by pqassay.yml",
+              "server_app_gnutls": "GnuTLS in the application image (server)",
+              "client_app_gnutls": "GnuTLS in the application image (client)"}
     out += ["<details><summary>How this was tested</summary>", ""]
     for key, value in env.items():
         if key == "peers":
