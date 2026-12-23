@@ -159,6 +159,6 @@ work relevant to this scope:
   the hybrid key exchange design work in the IETF), for the protocol-level
   questions 2 and 3.
 
-Suggested scope for a quote: this packet, `checks/` (about 4,000 lines of
+Suggested scope for a quote: this packet, `checks/` (about 17,500 lines of
 Python), the peer probes under `reference/`, and the examples; questions
 1 to 5 above; a short public report.
