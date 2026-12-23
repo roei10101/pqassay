@@ -1226,11 +1226,30 @@ TEST_FILE_RE = re.compile(r"(?:_test\.go|_test\.py|^test_[^/]*\.py|\.test\.[jt]s
                           r"\.spec\.[jt]s)$")
 
 
-def is_test_source(rel: str) -> bool:
-    """Whether a path relative to the source root is test code."""
+def is_test_source(rel: str, dockerfile_dir: str = ".") -> bool:
+    """Whether a path relative to the build context is test code.
+
+    dockerfile_dir is the Dockerfile's directory relative to the same
+    context. Below it, only the directories under it count: an application
+    built from tests/docker/Dockerfile keeps its configuration next to it,
+    and that is not test code (tests/unit/ beside it still is).
+    """
     parts = PurePosixPath(rel).parts
-    return any(part.lower() in TEST_DIRS for part in parts[:-1]) or \
+    built_from = PurePosixPath(dockerfile_dir).parts
+    dirs = parts[:-1]
+    if dirs[:len(built_from)] == built_from:
+        dirs = dirs[len(built_from):]
+    return any(part.lower() in TEST_DIRS for part in dirs) or \
         bool(TEST_FILE_RE.search(parts[-1]))
+
+
+def _dockerfile_dir(role) -> str:
+    """The role's Dockerfile directory relative to its build context, or "."
+    when the Dockerfile is outside the context."""
+    try:
+        return role.dockerfile.parent.relative_to(role.context).as_posix()
+    except (AttributeError, ValueError):
+        return "."
 
 
 def find_changes(cfg: "pqassay.Config", result: dict) -> list[Change]:
@@ -1252,12 +1271,13 @@ def find_changes(cfg: "pqassay.Config", result: dict) -> list[Change]:
     changes: list[Change] = []
     seen: set[tuple[str, int]] = set()
     for role, templates in roles:
+        dockerfile_dir = _dockerfile_dir(role)
         for path in _source_files(role.context):
             try:
                 rel = path.relative_to(cfg.source_root).as_posix()
             except ValueError:
                 continue
-            if is_test_source(path.relative_to(role.context).as_posix()):
+            if is_test_source(path.relative_to(role.context).as_posix(), dockerfile_dir):
                 continue
             prefer = getattr(role, "require_group", None) or HYBRID
             for change in find_changes_in_file(path, rel, templates, prefer):

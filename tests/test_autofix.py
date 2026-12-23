@@ -1037,6 +1037,17 @@ class ImageFixTest(InRepo):
                               ("testing/server.go", False), ("contest.py", False)):
             with self.subTest(rel=rel):
                 self.assertEqual(autofix.is_test_source(rel), expected)
+        # A test directory the application is built from is not test code:
+        # its Dockerfile lives there, next to the configuration it copies.
+        for rel, dockerfile_dir, expected in (
+                ("tests/docker/nginx.conf", "tests/docker", False),
+                ("test/nginx.conf", "test", False),
+                ("tests/docker/conf/nginx.conf", "tests/docker", False),
+                ("tests/other/nginx.conf", "tests/docker", True),
+                ("tests/docker/main_test.go", "tests/docker", True),
+                ("tests/docker/nginx.conf", ".", True)):
+            with self.subTest(rel=rel, dockerfile_dir=dockerfile_dir):
+                self.assertEqual(autofix.is_test_source(rel, dockerfile_dir), expected)
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "pqassay.yml").write_text("version: 0\nserver:\n  port: 8443\n")
@@ -1052,6 +1063,31 @@ class ImageFixTest(InRepo):
             changes = autofix.find_changes(cfg, failed_result({"server.interop": "fail"}))
             self.assertEqual([c.path for c in changes if c.template == "go-max-version"],
                              ["main.go"])
+
+    def test_test_directory_with_the_dockerfile_is_searched(self):
+        # The application of a repository's integration tests, built from
+        # tests/docker/Dockerfile with the repository root as context.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "pqassay.yml").write_text(
+                "version: 0\nserver:\n  dockerfile: tests/docker/Dockerfile\n"
+                "  context: .\n  port: 8443\n")
+            (root / "tests" / "docker").mkdir(parents=True)
+            (root / "tests" / "docker" / "Dockerfile").write_text("FROM golang:1.26\n")
+            (root / "tests" / "docker" / "main.go").write_text(
+                "\tMaxVersion: tls.VersionTLS12,\n")
+            (root / "tests" / "unit").mkdir()
+            (root / "tests" / "unit" / "client.go").write_text(
+                "\tMaxVersion: tls.VersionTLS12,\n")
+            cwd = os.getcwd()
+            os.chdir(root)
+            try:
+                cfg = pqassay.load_config(Path("pqassay.yml"))
+            finally:
+                os.chdir(cwd)
+            changes = autofix.find_changes(cfg, failed_result({"server.interop": "fail"}))
+            self.assertEqual([c.path for c in changes if c.template == "go-max-version"],
+                             ["tests/docker/main.go"])
 
     def test_upgrades_are_not_crowded_out_by_setting_lines(self):
         # Found on the haproxy source tree built on Ubuntu 24.04: eight
