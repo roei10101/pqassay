@@ -39,7 +39,12 @@ def _bound_names(stmts: list[ast.stmt]) -> tuple[set[str], set[str]]:
             # `import os` binds a module: patching it is not a re-export.
             defined.update((a.asname or a.name).split(".")[0] for a in node.names)
         elif isinstance(node, ast.ImportFrom):
-            imported.update(a.asname or a.name for a in node.names)
+            for alias in node.names:
+                if alias.name == "*":
+                    # `from pq_constants import *`: the names in its __all__.
+                    imported.update(star_names(node.module or ""))
+                else:
+                    imported.add(alias.asname or alias.name)
         for block in ("body", "orelse", "finalbody"):
             if isinstance(node, (ast.If, ast.Try, ast.With)) and getattr(node, block, None):
                 d, i = _bound_names(getattr(node, block))
@@ -51,6 +56,19 @@ def _bound_names(stmts: list[ast.stmt]) -> tuple[set[str], set[str]]:
                 defined |= d
                 imported |= i
     return defined, imported - defined
+
+
+def star_names(module: str) -> set[str]:
+    """The names `from <module> import *` binds, for a sibling module in
+    checks/ that lists them in a literal __all__ (all of pqassay's do)."""
+    path = SOURCE.parent / f"{module}.py"
+    if not path.exists():
+        raise AssertionError(f"{MODULE}.py star-imports {module}, which is not in checks/")
+    for node in ast.parse(path.read_text(encoding="utf-8")).body:
+        if (isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "__all__"
+                                                  for t in node.targets)):
+            return set(ast.literal_eval(node.value))
+    raise AssertionError(f"checks/{module}.py has no literal __all__ for its star import")
 
 
 def patched_names(tree: ast.AST) -> list[tuple[int, str]]:
@@ -122,9 +140,28 @@ class PatchTargetTest(unittest.TestCase):
             "X = 1\n"
             "def run_probe(): pass\n"
             "try:\n    import yaml\nexcept ImportError:\n    yaml = None\n"
-            "if True:\n    from probes import run_probe as rp\n").body)
+            "if True:\n    from probes import run_probe as rp\n"
+            "from pq_constants import *\n").body)
         self.assertLessEqual({"os", "X", "run_probe", "yaml"}, defined)
-        self.assertEqual(reexported, {"dataclass", "docker", "rp"})
+        self.assertLessEqual({"dataclass", "docker", "rp", "HYBRID_GROUP", "PROBE_TIMEOUT_S"},
+                             reexported)
+        self.assertNotIn("run_probe", reexported)
+
+
+class ReexportTest(unittest.TestCase):
+    """Modules split out of pqassay.py stay reachable as pqassay.<name>: the
+    check modules (autofix, ssh_kex, ...) and the tests use that name."""
+
+    def test_split_modules_are_reexported_unchanged(self):
+        import sys
+        sys.path.insert(0, str(SOURCE.parent))
+        import pqassay
+        for node in ast.parse(SOURCE.read_text(encoding="utf-8")).body:
+            if isinstance(node, ast.ImportFrom) and any(a.name == "*" for a in node.names):
+                module = __import__(node.module)
+                for name in star_names(node.module):
+                    with self.subTest(module=node.module, name=name):
+                        self.assertIs(getattr(pqassay, name), getattr(module, name))
 
 
 if __name__ == "__main__":
