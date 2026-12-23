@@ -1304,8 +1304,9 @@ class SandboxExceptionTest(unittest.TestCase):
                        "to map segment from shared object"):
             [hint] = pqassay.startup_hints(output, "1", False)
             self.assertIn("'exec-tmp: true'", hint)
-        self.assertEqual(pqassay.startup_hints("java.lang.UnsatisfiedLinkError: no foo in "
-                                               "java.library.path", "1", False), [])
+        [hint] = pqassay.startup_hints("java.lang.UnsatisfiedLinkError: no foo in "
+                                       "java.library.path", "1", False)
+        self.assertNotIn("could not be loaded", hint)
 
     def test_dangerous_or_unknown_values_are_refused(self):
         for extra, message in (("  cap-add: NET_RAW\n", "cannot be granted"),
@@ -2666,6 +2667,36 @@ class StartupHintsTest(unittest.TestCase):
         self.assertIn("DAC_OVERRIDE", hint)
         self.assertIn("'cap-add: CHOWN DAC_OVERRIDE SETGID SETUID'", hint)
 
+    def test_program_with_file_capabilities(self):
+        # Found on real software: smallstep/step-ca 0.31.0 runs as user step,
+        # but its binary carries cap_net_bind_service (setcap in the
+        # Dockerfile), so it cannot be executed with every capability
+        # dropped. The hint used to say to run as an unprivileged user.
+        for output, program in (
+                ("/entrypoint.sh: line 111: /usr/local/bin/step-ca: Operation not permitted",
+                 "/usr/local/bin/step-ca"),
+                ("exec /usr/local/bin/step-ca: operation not permitted",
+                 "/usr/local/bin/step-ca")):
+            with self.subTest(output=output):
+                [hint] = pqassay.startup_hints(output, "126", False)
+                self.assertIn(f"{program} could not be started at all", hint)
+                self.assertIn("file capabilities", hint)
+                self.assertIn("'cap-add: NET_BIND_SERVICE'", hint)
+                self.assertNotIn("USER in the Dockerfile", hint)
+                [hint] = pqassay.startup_hints(output, "126", False, "ssh-server")
+                self.assertNotIn("cap-add", hint)
+
+    def test_program_name_is_only_quoted_when_plain(self):
+        # The path comes from the image: one with markup or a workflow
+        # command in it gets the general hint, which quotes nothing.
+        for path in ("/bin/`id`", "/bin/<b>x</b>", "/bin/x::error::y", "/bin/a\x1b[31m"):
+            with self.subTest(path=path):
+                [hint] = pqassay.startup_hints(f"exec {path}: operation not permitted",
+                                               "126", False)
+                self.assertNotIn(path, hint)
+                self.assertNotIn("could not be started at all", hint)
+                self.assertIn("every Linux capability dropped", hint)
+
     def test_out_of_memory(self):
         self.assertIn("512 MB", pqassay.startup_hints("", "137", True)[0])
         self.assertIn("512 MB", pqassay.startup_hints("", "137", False)[0])
@@ -2686,8 +2717,35 @@ class StartupHintsTest(unittest.TestCase):
         self.assertIn("Read-only file system", text)
         self.assertIn("Hint: the root file system is read-only", text)
 
-    def test_an_ordinary_crash_gets_no_hint(self):
-        self.assertEqual(pqassay.startup_hints("panic: config file not found", "2", False), [])
+    def test_an_unexplained_exit_names_the_restrictions(self):
+        # Found on real software: SFTPGo 2.8 (drakkan/sftpgo 46c8379) creates
+        # its SQLite database in /var/lib/sftpgo and, under the read-only
+        # root, only logs "unable to open database file: no such file or
+        # directory". No pattern matched, so the report gave no hint at all.
+        sftpgo = ('{"level":"error","sender":"service","message":"error initializing data '
+                  'provider: unable to open database file: no such file or directory"}')
+        [hint] = pqassay.startup_hints(sftpgo, "1", False)
+        self.assertIn("if the image starts with a plain `docker run`", hint)
+        self.assertIn("the root file system is read-only", hint)
+        self.assertIn("'writable-root: true' first", hint)
+        self.assertIn("in the server: section", hint)
+        # Only when nothing more specific matched.
+        [hint] = pqassay.startup_hints(self.NGINX_READ_ONLY, "1", False)
+        self.assertNotIn("plain `docker run`", hint)
+
+    def test_sections_without_exceptions_are_not_told_to_use_them(self):
+        # ssh-server: and upstream: have no writable-root, cap-add or
+        # exec-tmp: pqassay.yml refuses them there.
+        for section in ("ssh-server", "upstream"):
+            for output in (self.NGINX_READ_ONLY, self.NGINX_NO_CAPS, "Permission denied",
+                           "failed to map segment from shared object", "panic"):
+                with self.subTest(section=section, output=output):
+                    [hint] = pqassay.startup_hints(output, "1", False, section)
+                    self.assertNotIn("writable-root", hint)
+                    self.assertNotIn("cap-add", hint)
+                    self.assertNotIn("exec-tmp", hint)
+                    self.assertIn("no setting that lifts this", hint.replace("these", "this"))
+                    self.assertIn(f"the {section}: section", hint)
 
 
 class DockerPreflightTest(unittest.TestCase):

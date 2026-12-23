@@ -3959,6 +3959,13 @@ def find_config_hints(root: Path, source_root: Path, limit: int = 15) -> list[st
 READ_ONLY_RE = re.compile(r"Read-only file system", re.I)
 NOT_PERMITTED_RE = re.compile(r"Operation not permitted|set(?:re|res)?[ug]id|chown\(", re.I)
 PERMISSION_DENIED_RE = re.compile(r"Permission denied", re.I)
+# A program that could not be started at all: runc's message for the
+# entrypoint, and bash's for a program a script runs. The path is quoted in
+# the hint, and it comes from the image, so only plain path characters match
+# (anything else gets the general capability hint, without the name).
+EXEC_PATH = r"(/[A-Za-z0-9._+@/-]{1,200})"
+EXEC_NOT_PERMITTED_RE = re.compile(rf"\bexec {EXEC_PATH}: operation not permitted"
+                                   rf"|\bline \d+: {EXEC_PATH}: Operation not permitted", re.I)
 # A shared library or program loaded from the noexec /tmp: glibc's dlopen
 # error, and Java's when it unpacks native libraries to java.io.tmpdir.
 NOEXEC_TMP_RE = re.compile(r"failed to map segment from shared object"
@@ -3978,11 +3985,29 @@ CAPABILITY_HINTS = (("CHOWN", re.compile(r"\bchown|changing ownership", re.I)),
                     ("SETUID", SWITCH_USER_RE))
 
 
-def startup_hints(output: str, exit_code: str, oom_killed: bool) -> list[str]:
+# Sections whose container restrictions pqassay.yml can lift
+# (writable-root, cap-add, exec-tmp: _load_role).
+SANDBOX_SECTIONS = ("server",)
+
+
+def _lift(section: str, setting: str) -> str:
+    """How to lift one restriction for an image the user cannot change: the
+    setting when the section has it, else that the image has to change."""
+    if section in SANDBOX_SECTIONS:
+        return (f"For a server image you cannot change, {setting} in the {section}: section "
+                "(the report then says so).")
+    return (f"pqassay has no setting that lifts this for the {section}: section, so the "
+            "image has to change.")
+
+
+def startup_hints(output: str, exit_code: str, oom_killed: bool,
+                  section: str = "server") -> list[str]:
     """Why a container that exits during start-up may have been stopped by
     pqassay's restrictions rather than by a bug, so the report says what to
-    change instead of leaving users to guess."""
+    change instead of leaving users to guess. section is the pqassay.yml
+    section the container belongs to."""
     hints = []
+    root_note = f" {ROOT_IMAGE_NOTE}" if section in SANDBOX_SECTIONS else ""
     if oom_killed or exit_code == "137":
         hints.append("the container was killed, most likely for running out of memory: "
                      f"pqassay limits the application to {APP_MEMORY_LIMIT_MB} MB, and files "
@@ -3990,35 +4015,62 @@ def startup_hints(output: str, exit_code: str, oom_killed: bool) -> list[str]:
     if NOEXEC_TMP_RE.search(output):
         hints.append("a native library or program in /tmp could not be loaded: /tmp, the "
                      "only writable place, is mounted noexec. Load it from the image instead "
-                     "(extract it at build time and point the loader at it), or, for a "
-                     "server image you cannot change, set 'exec-tmp: true' in the server: "
-                     "section (the report then says so).")
+                     "(extract it at build time and point the loader at it). "
+                     + _lift(section, "set 'exec-tmp: true'"))
     if READ_ONLY_RE.search(output):
         hints.append("the root file system is read-only; only /tmp is writable. Point "
                      "pid, cache and temporary files to /tmp (for nginx: pid, "
-                     "client_body_temp_path and the other *_temp_path directives). For a "
-                     "server image you cannot change, 'writable-root: true' in the server: "
-                     "section allows writes to the container's own file system (the report "
-                     f"then says so). {ROOT_IMAGE_NOTE}")
-    if NOT_PERMITTED_RE.search(output):
+                     "client_body_temp_path and the other *_temp_path directives). "
+                     + _lift(section, "'writable-root: true' allows writes to the "
+                                      "container's own file system; set it")
+                     + root_note)
+    exec_failed = EXEC_NOT_PERMITTED_RE.search(output)
+    if exec_failed:
+        # Verified with smallstep/step-ca 0.31.0, whose Dockerfile runs
+        # `setcap CAP_NET_BIND_SERVICE=+eip` on the binary: it starts with
+        # NET_BIND_SERVICE granted, and not without it.
+        program = exec_failed.group(1) or exec_failed.group(2)
+        hints.append(f"{program} could not be started at all (operation not permitted). This "
+                     "usually means it carries file capabilities (setcap in the Dockerfile, "
+                     "typically cap_net_bind_service to bind ports below 1024), and such a "
+                     "program cannot start once every capability is dropped, even when it "
+                     "runs as an unprivileged user. If the server listens on a port above "
+                     "1024, drop the setcap. "
+                     + _lift(section, "grant the capability it carries, usually 'cap-add: "
+                                      "NET_BIND_SERVICE',"))
+    elif NOT_PERMITTED_RE.search(output):
         caps = [cap for cap, pattern in CAPABILITY_HINTS if pattern.search(output)]
         hints.append("the container runs with every Linux capability dropped, so it "
                      "cannot switch users, change file owners or bind with special "
                      "privileges. Run the server as an unprivileged user from the start "
                      "(USER in the Dockerfile), e.g. the nginx-unprivileged image pattern. "
-                     "For a server image you cannot change, grant only what it needs in "
-                     f"the server: section, e.g. 'cap-add: {' '.join(caps or ['CHOWN', 'SETGID', 'SETUID'])}' "
-                     f"(the report then says so). {ROOT_IMAGE_NOTE}")
+                     + _lift(section, "grant only what it needs, e.g. 'cap-add: "
+                                      f"{' '.join(caps or ['CHOWN', 'SETGID', 'SETUID'])}',")
+                     + root_note)
     elif PERMISSION_DENIED_RE.search(output):
         hints.append("a file could not be opened (permission denied). If the server runs as "
                      "root, it lacks DAC_OVERRIDE, which lets root use files owned by other "
-                     "users: for a server image you cannot change, add DAC_OVERRIDE to "
-                     f"'cap-add' in the server: section. {ROOT_IMAGE_NOTE}")
+                     "users. " + _lift(section, "add DAC_OVERRIDE to 'cap-add'") + root_note)
+    if not hints:
+        # Many programs do not say why a write failed (SQLite: "unable to
+        # open database file: no such file or directory"), so a start-up
+        # failure under the restrictions can look like any other crash.
+        hints.append("if the image starts with a plain `docker run`, one of pqassay's "
+                     "restrictions may have stopped it even though the output does not say "
+                     "so: the root file system is read-only (only /tmp is writable, and "
+                     "noexec), every Linux capability is dropped and memory is limited to "
+                     f"{APP_MEMORY_LIMIT_MB} MB. A database, cache or pid file that cannot be "
+                     "created is the most common cause. "
+                     + (_lift(section, "try 'writable-root: true' first, then 'cap-add' or "
+                                       "'exec-tmp',")
+                        if section in SANDBOX_SECTIONS else
+                        f"pqassay has no setting that lifts these for the {section}: "
+                        "section, so the image has to write only to /tmp."))
     return hints
 
 
 def wait_until_ready(network: str, probe_image: str, app: str, host: str, port: int,
-                     timeout_s: int = READY_TIMEOUT_S) -> None:
+                     timeout_s: int = READY_TIMEOUT_S, section: str = "server") -> None:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         state = docker("inspect", "--format", "{{.State.Running}} {{.State.ExitCode}} "
@@ -4028,7 +4080,7 @@ def wait_until_ready(network: str, probe_image: str, app: str, host: str, port: 
             logs = docker("logs", "--tail", "30", app, check=False)
             output = (logs.stdout + logs.stderr).strip()
             exit_code, _, oom = rest.partition(" ")
-            hints = startup_hints(output, exit_code, oom == "true")
+            hints = startup_hints(output, exit_code, oom == "true", section)
             raise InfraError(f"the application container exited during start-up "
                              f"(exit code {exit_code or 'unknown'}):\n{output}"
                              + "".join(f"\n\nHint: {hint}" for hint in hints))
@@ -4122,7 +4174,7 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
                    timeout=120)
             started = time.monotonic()
             wait_until_ready(network, ref_image, behind, upstream.host, upstream.role.port,
-                             upstream.role.startup_timeout)
+                             upstream.role.startup_timeout, section="upstream")
             log(f"server role: upstream ready after {time.monotonic() - started:.1f}s")
         docker("run", "--detach", "--name", app, "--network", network,
                "--network-alias", host, *_hardened_run_args(role), *app_args, app_image,
