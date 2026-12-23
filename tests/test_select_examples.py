@@ -35,7 +35,10 @@ class SelectTest(unittest.TestCase):
         self.assertTrue(matrix, "an empty matrix is an error even for a skipped job")
 
     def test_code_and_infrastructure_run_everything(self):
-        for path in ("checks/pqassay.py", "reference/Dockerfile", "action.yml",
+        # Every module in checks/, not only the entry point: a change to
+        # dockerops.py or pq_probes.py can change any example's result.
+        for path in ("checks/pqassay.py", "checks/dockerops.py", "checks/pq_probes.py",
+                     "reference/Dockerfile", "action.yml",
                      "tests/run_examples.py", "tests/select_examples.py",
                      ".github/workflows/self-test.yml", "schema/pqassay.schema.json",
                      "examples/README.md", "docs/../checks/x.py"):
