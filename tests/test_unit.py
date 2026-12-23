@@ -3056,6 +3056,36 @@ class StartupHintsTest(unittest.TestCase):
         self.assertIn("capability dropped", hints[0])
         self.assertIn("'cap-add: CHOWN'", hints[0])
 
+    def test_permission_denied_as_a_non_root_user_names_the_image_permissions(self):
+        # Found with ghostunnel: a root-owned 0600 key read by USER 65534;
+        # reproduced with a minimal image, which fails the same way under a
+        # plain `docker run`.
+        output = "cat: /key.pem: Permission denied"
+        for user in ("65534", "nobody", "app:app", "1000:1000"):
+            with self.subTest(user=user):
+                [hint] = pqassay.startup_hints(output, "1", False, user=user)
+                self.assertIn(f"The image runs as user {user} (USER in the Dockerfile)", hint)
+                self.assertIn("same failure happens with a plain `docker run`", hint)
+                self.assertNotIn("DAC_OVERRIDE", hint)
+                self.assertNotIn("writable-root", hint)
+        for user in (None, "", "root", "0", "0:0", "root:root"):
+            with self.subTest(user=user):
+                [hint] = pqassay.startup_hints(output, "1", False, user=user)
+                self.assertIn("If the server runs as root, it lacks DAC_OVERRIDE", hint)
+
+    def test_exit_during_start_up_passes_the_image_user_to_the_hints(self):
+        import subprocess
+        from unittest import mock
+
+        def fake_docker(*args, **kwargs):
+            if args[0] == "inspect":
+                return subprocess.CompletedProcess(args, 0, "false 1 false 65534\n", "")
+            return subprocess.CompletedProcess(args, 0, "", "open /key.pem: permission denied\n")
+        with mock.patch.object(pqassay.dockerops, "docker", fake_docker), \
+                self.assertRaises(pqassay.InfraError) as ctx:
+            pqassay.wait_until_ready("net", "img", "app", "host", 8443, 5)
+        self.assertIn("The image runs as user 65534", str(ctx.exception))
+
     def test_hints_name_the_narrowest_exception(self):
         self.assertIn("'writable-root: true'",
                       pqassay.startup_hints(self.NGINX_READ_ONLY, "1", False)[0])
