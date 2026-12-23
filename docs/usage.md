@@ -331,7 +331,7 @@ on the command line). It knows these key exchange settings:
 - Node: `ecdhCurve`
 - Python: `set_ecdh_curve`, `set_groups`, `maximum_version` below TLS 1.3
 - Perl: `SSL_ecdh_curve`
-- Java: `jdk.tls.namedGroups`
+- Java: `jdk.tls.namedGroups`; *(unreleased)* the `openjdk-21` (or older) packages in a Dockerfile on Ubuntu 24.04 or 26.04 become `openjdk-25` (25.0.5)
 - OpenLDAP: `TLSECName`, `olcTLSECName`
 - Dovecot (IMAP, SMTP submission): `ssl_curve_list`
 - Erlang/Elixir: `supported_groups`

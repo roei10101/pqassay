@@ -18,6 +18,7 @@
     "openssl-cnf-broken-groups": "verified",
     "openssl-server-broken-rhel9-crypto-policy": "verified",
     "php-apache-broken-curves": "verified",
+    "java-openjdk-broken-21": "verified",
     "php-apache-broken-tls12": "verified",
     "haproxy-broken-curves": "verified",
     "haproxy-proxy-broken-upstream-curves": "verified",
@@ -729,6 +730,16 @@
         "template": "image-temurin-25",
         "new": [
           "FROM ${PQASSAY_BASE_REGISTRY}/eclipse-temurin:25-jre@sha256:<new digest>"
+        ]
+      }
+    ],
+    "java-openjdk-broken-21": [
+      {
+        "path": "examples/java-openjdk-broken-21/Dockerfile",
+        "line": 12,
+        "template": "dockerfile-openjdk-25",
+        "new": [
+          " && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends openjdk-25-jdk-headless openssl \\"
         ]
       }
     ],
