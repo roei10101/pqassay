@@ -36,7 +36,7 @@ server:
   # require-signature: mldsa87           # optional ML-DSA signature policy
   # client-certificate: required         # optional; mutual TLS (see below)
   # quic-port: 4433        # optional; UDP port of an HTTP/3 (QUIC) listener
-  # startup-timeout: 120   # optional; seconds to wait for the port (default 30)
+  # startup-timeout: 120   # optional; seconds to wait for the port (default 60)
   # max-handshake-bytes: 14000   # optional performance budget (docs/checks.md)
   # max-handshake-ms: 50         # optional performance budget (docs/checks.md)
   # starttls: postgres     # optional; postgres, mysql, ldap, smtp or imap: the server upgrades to TLS inside its protocol
@@ -69,12 +69,14 @@ At least one of `server`, `client`, `ssh-server`, `ssh-client`, `kat` and
 `load-balancers` is required. `dockerfile` and `context` default to `Dockerfile` and the directory
 of `pqassay.yml`; paths are relative to that directory and must stay inside
 the repository.
-`startup-timeout` (server roles only, 1 to 600 seconds, default 30) is how
+`startup-timeout` (server roles only, 1 to 600 seconds, default 60; 30 up to v0.3.0) is how
 long pqassay waits for the application to accept TCP connections on `port`
 after its container starts; raise it for servers that take long to start,
 such as a JVM or one that loads data first. The checks themselves start only
 once the port accepts connections, so a higher value costs nothing when the
-server is quick.
+server is quick. If the time runs out, the error shows how many connection
+attempts were made and the application's last 30 lines of output, which
+usually say whether it was still starting.
 `upstream` (needs `server`) is the application behind a TLS-terminating
 reverse proxy; the server role then builds the proxy, the check
 `server.proxy-forwarding` sends a request through it, and

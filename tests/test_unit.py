@@ -3092,6 +3092,9 @@ class StartupHintsTest(unittest.TestCase):
                 self.assertNotIn("could not be started at all", hint)
                 self.assertIn("every Linux capability dropped", hint)
 
+    def test_default_wait_leaves_room_for_a_busy_runner(self):
+        self.assertGreaterEqual(pqassay.READY_TIMEOUT_S, 60)
+
     def test_out_of_memory(self):
         self.assertIn("512 MB", pqassay.startup_hints("", "137", True)[0])
         self.assertIn("512 MB", pqassay.startup_hints("", "137", False)[0])

@@ -279,7 +279,13 @@ CLIENT_PEER_PROFILES = [
             "HelloRetryRequest if the client sent no hybrid key share."),
 ]
 PROBE_TIMEOUT_S = 30
-READY_TIMEOUT_S = 30
+# Default wait for a server to accept TCP connections (pqassay.yml
+# "startup-timeout"). 30 s was too short on a busy shared runner: a MariaDB
+# first-run initialisation, plus a container start for every readiness
+# attempt, went past it while a large image built on the same machine. The
+# checks start as soon as the port accepts connections, so a quick server
+# loses nothing; only a server that never listens is reported later.
+READY_TIMEOUT_S = 60
 # One readiness attempt (a TCP connection from a throwaway container).
 READY_ATTEMPT_TIMEOUT_S = 20
 # Upper bound for pqassay.yml "startup-timeout": long enough for a JVM or a
