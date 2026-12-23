@@ -156,6 +156,26 @@ class SshChecksTest(unittest.TestCase):
         weak = probe("ssh-9.6-classic-ok.txt", peer="openssh-9.6")
         self.assertEqual(ssh_kex.check_ssh_ntru_clients(weak).status, "warn")
         self.assertEqual(ssh_kex.check_ssh_ntru_clients(weak, strict=True).status, "fail")
+        self.assertIn("Add sntrup761x25519-sha512 after mlkem768x25519-sha256 in "
+                      "KexAlgorithms", ssh_kex.check_ssh_ntru_clients(weak).details)
+
+    def test_ntru_advice_for_a_go_server(self):
+        # Found on real software: soft-serve (Go x/crypto/ssh, banner
+        # "SSH-2.0-Go") was told to add sntrup761x25519-sha512 to
+        # KexAlgorithms, which Go does not implement.
+        weak = probe("ssh-9.6-classic-ok.txt", peer="openssh-9.6")
+        weak.server_software = "Go"
+        details = ssh_kex.check_ssh_ntru_clients(weak).details
+        self.assertNotIn("KexAlgorithms", details)
+        self.assertIn("The server (Go) is built on Go's golang.org/x/crypto/ssh, which does "
+                      "not implement sntrup761x25519-sha512", details)
+        self.assertIn("upgrading to OpenSSH 9.9 or later", details)
+        # SFTPGo 2.8.0 (stock golang.org/x/crypto v0.59.0, no replace) names itself.
+        weak.server_software = "SFTPGo_2.8.0"
+        self.assertNotIn("KexAlgorithms", ssh_kex.check_ssh_ntru_clients(weak).details)
+        for other in ("OpenSSH_9.6p1 Ubuntu-3ubuntu13", "Gogs", None):
+            weak.server_software = other
+            self.assertIn("in KexAlgorithms", ssh_kex.check_ssh_ntru_clients(weak).details, other)
 
     def test_peer_description(self):
         p = ssh_kex.SshProbe(peer="openssh-8.9", peer_args=ssh_kex.LEGACY_CLASSICAL_ONLY)
@@ -179,6 +199,41 @@ def go_probe(stdout, profile):
     p = ssh_kex.SshProbe(peer=profile.id, peer_args=list(profile.args))
     ssh_kex.fill_ssh_peer_probe(p, stdout)
     return p
+
+
+class RestrictionStoppedConnectionsTest(unittest.TestCase):
+    # Real output: Ubuntu 26.04's stock OpenSSH 10.2 started as root under
+    # pqassay's restrictions (recorded 2026-12-22). sshd starts, then fails
+    # its privilege separation for every connection; the client sees a
+    # reset right after sending its KEXINIT. Every check used to fail.
+    PRIVSEP = 'chroot("/run/sshd"): Operation not permitted [preauth]'
+
+    def test_dropped_clients_with_a_restriction_in_the_log_stop_the_run(self):
+        reset = probe("ssh-10-reset-before-kex.txt")
+        self.assertFalse(reset.handshake_ok)
+        self.assertEqual(reset.server_kex, [])
+        why = ssh_kex.restriction_stopped_connections([reset, reset], self.PRIVSEP)
+        self.assertIn("dropped every client before the key exchange", why)
+        self.assertIn(self.PRIVSEP, why)
+        self.assertIn("'cap-add: SYS_CHROOT SETGID SETUID', in the ssh-server: section", why)
+        # The general note on root images (CHOWN DAC_OVERRIDE) does not
+        # fit OpenSSH.
+        self.assertNotIn("DAC_OVERRIDE", why)
+
+    def test_otherwise_the_checks_report_as_usual(self):
+        reset = probe("ssh-10-reset-before-kex.txt")
+        ok = probe("ssh-10-mlkem-ok.txt")
+        no_match = probe("ssh-10-no-match.txt")
+        # One client got through, or the server sent its offer: the server
+        # really answered, so the checks judge it.
+        self.assertIsNone(ssh_kex.restriction_stopped_connections([reset, ok], self.PRIVSEP))
+        self.assertTrue(no_match.server_kex)
+        self.assertIsNone(ssh_kex.restriction_stopped_connections([no_match], self.PRIVSEP))
+        # Nothing in the log names a restriction (a server that is down or
+        # broken for other reasons).
+        self.assertIsNone(ssh_kex.restriction_stopped_connections(
+            [reset], "fatal: no hostkeys available -- exiting."))
+        self.assertIsNone(ssh_kex.restriction_stopped_connections([], self.PRIVSEP))
 
 
 class SshPeerMatrixTest(unittest.TestCase):

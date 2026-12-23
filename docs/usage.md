@@ -746,6 +746,27 @@ run and says how to replace them: see
   count against the limit, so a database that keeps its data there needs
   small buffers (see `examples/mysql-good/my.cnf`). No environment variables
   or secrets are passed to it.
+- A server image that cannot be changed (a vendor's or a distribution's
+  stock image that starts as root) can get three exceptions in its
+  `server:` or `ssh-server:` section *(unreleased)*, and only there:
+  `writable-root: true` lets it write to its own container file system
+  (still discarded after the run), and `cap-add: CHOWN DAC_OVERRIDE SETGID
+  SETUID` gives back named capabilities from Docker's default set
+  (`AUDIT_WRITE`, `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `FSETID`, `KILL`,
+  `NET_BIND_SERVICE`, `SETFCAP`, `SETGID`, `SETPCAP`, `SETUID`,
+  `SYS_CHROOT`; never `NET_RAW`, `MKNOD` or anything outside the default
+  set), and `exec-tmp: true` mounts `/tmp` without `noexec`, for programs
+  that unpack and load native code there (PyInstaller one-file binaries,
+  Java libraries such as Netty and JNA). The internal network, `no-new-privileges`, the limits and the
+  absence of secrets do not change, and the report names every exception
+  under "How this was tested". When a server stops at start-up because of
+  a restriction, the error says which one and which exception would allow
+  it (`examples/nginx-stock-root-good`,
+  `examples/python-pyinstaller-exec-tmp-good`). So does an SSH server that
+  starts but drops every client before the key exchange because of one
+  (OpenSSH started as root needs `cap-add: SYS_CHROOT SETGID SETUID` for its
+  privilege separation, `examples/openssh-stock-root-good`). Prefer changing the image to run
+  unprivileged where you can.
 - The GitHub token is only available to the step that writes the PR comment,
   never to the step that builds and runs your application.
 - `docker build` itself has network access (to install packages), as in any
