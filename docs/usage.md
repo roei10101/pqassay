@@ -83,6 +83,11 @@ the first byte but upgrade inside their own protocol; see
 [STARTTLS servers](checks.md#starttls-servers-optional). It cannot be
 combined with `max-handshake-ms`, `client-certificate` or `quic-port`, whose
 probes speak TLS (and, for mutual TLS, HTTP) from the first byte or over QUIC.
+*(unreleased)* When the port answers the ClientHello with data that is not
+TLS (for example NATS, which sends a plaintext `INFO` line first), pqassay
+stops with an error (exit code 2) that says so, instead of failing every
+check; set `starttls`, point `port` at a TLS port, or make the server start
+with TLS (NATS: `handshake_first: true`).
 `max-handshake-bytes` and `max-handshake-ms` (TLS server role only) set a
 performance budget and turn on the check `server.performance`; see
 [Performance budget](checks.md#performance-budget-optional).
@@ -754,7 +759,7 @@ run and says how to replace them: see
   or secrets are passed to it.
 - A server image that cannot be changed (a vendor's or a distribution's
   stock image that starts as root) can get three exceptions in its
-  `server:` section *(unreleased)*, and only there:
+  `server:` or `ssh-server:` section *(unreleased)*, and only there:
   `writable-root: true` lets it write to its own container file system
   (still discarded after the run), and `cap-add: CHOWN DAC_OVERRIDE SETGID
   SETUID` gives back named capabilities from Docker's default set
@@ -768,7 +773,10 @@ run and says how to replace them: see
   under "How this was tested". When a server stops at start-up because of
   a restriction, the error says which one and which exception would allow
   it (`examples/nginx-stock-root-good`,
-  `examples/python-pyinstaller-exec-tmp-good`). Prefer changing the image to run
+  `examples/python-pyinstaller-exec-tmp-good`). So does an SSH server that
+  starts but drops every client before the key exchange because of one
+  (OpenSSH started as root needs `cap-add: SYS_CHROOT SETGID SETUID` for its
+  privilege separation, `examples/openssh-stock-root-good`). Prefer changing the image to run
   unprivileged where you can.
 - The GitHub token is only available to the step that writes the PR comment,
   never to the step that builds and runs your application.

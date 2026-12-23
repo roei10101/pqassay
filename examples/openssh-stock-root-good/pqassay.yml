@@ -1,0 +1,13 @@
+# pqassay configuration (format version 0).
+# Paths are relative to the directory of this file.
+version: 0
+ssh-server:
+  dockerfile: Dockerfile
+  context: .
+  port: 22
+  # The distribution's sshd starts as root and, for every connection,
+  # chroots to /run/sshd and switches to its own user. These three
+  # capabilities let it do that; the report names them. The read-only root,
+  # the internal network, no-new-privileges and the memory and process
+  # limits still apply (sshd only warns that it cannot write its pid file).
+  cap-add: SYS_CHROOT SETGID SETUID

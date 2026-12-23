@@ -1,0 +1,1 @@
+An SSH server that starts but drops every client before the key exchange because of a container restriction (OpenSSH started as root cannot `chroot` for its privilege separation) now stops the run with an error that names the capabilities to grant, instead of failing every key exchange check.

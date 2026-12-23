@@ -63,6 +63,7 @@ nginx (Ubuntu 26.04 package, system OpenSSL 3.5), configured with
 | `nginx-broken-conf-command` | no `ssl_ecdh_curve`, but `ssl_conf_command Groups X25519:prime256v1` | interop and downgrade fail |
 | `openssl-cnf-broken-groups` | no `ssl_ecdh_curve`; an `openssl.cnf` (via `OPENSSL_CONF`) whose `system_default` section sets `Groups = X25519:prime256v1:secp384r1` | interop and downgrade fail |
 | `openssl-server-broken-rhel9-crypto-policy` | OpenSSL 3.5 `s_server` with default groups on AlmaLinux 9: the system crypto policy `DEFAULT` leaves ML-KEM out of OpenSSL's groups; the report names the policy as the root cause | interop and downgrade fail |
+| `openssl-server-broken-rhel9-own-groups` | OpenSSL 3.5 `s_server -groups P-256:P-384` on AlmaLinux 9: the crypto policy `DEFAULT` also leaves ML-KEM out, but the server's own list decides; the report says the policy is not the cause, and `--suggest-fixes` does not propose the crypto-policy change | interop and downgrade fail |
 | `openssl-server-good-rhel9-pq-subpolicy` | the same server after `update-crypto-policies --set DEFAULT:PQ` | pass |
 
 Other TLS-terminating proxies and web servers, each with its defaults and
@@ -206,6 +207,7 @@ SSH server role (OpenSSH servers unless noted):
 | --- | --- | --- |
 | `ssh-baseline` | OpenSSH 9.6 defaults (Ubuntu 24.04, `sntrup761x25519` but no ML-KEM) | interop fails |
 | `ssh-good-migration` | OpenSSH 10.2 defaults | all pass |
+| `openssh-stock-root-good` | Ubuntu 26.04's OpenSSH 10.2 as the distribution ships it (starts as root on port 22; for every connection it chroots to /run/sshd and switches users), with `cap-add: SYS_CHROOT SETGID SETUID` in `ssh-server:`; `pqassay.strict-sandbox.yml` has no exceptions | passes, naming the exceptions; without them sshd drops every client before the key exchange, and the run ends in an error whose hint names the capabilities |
 | `ssh-broken-no-fallback` | `mlkem768x25519-sha256` only | fallback fails, OpenSSH 9.x locked out |
 | `ssh-broken-interop` | `sntrup761x25519-sha512@openssh.com` and classical, no ML-KEM | interop fails |
 | `ssh-broken-downgrade` | OpenSSH 10.2 with a pre-PQC hardening `KexAlgorithms` line | interop and downgrade fail |

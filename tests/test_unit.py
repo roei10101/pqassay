@@ -1304,8 +1304,9 @@ class SandboxExceptionTest(unittest.TestCase):
                        "to map segment from shared object"):
             [hint] = pqassay.startup_hints(output, "1", False)
             self.assertIn("'exec-tmp: true'", hint)
-        self.assertEqual(pqassay.startup_hints("java.lang.UnsatisfiedLinkError: no foo in "
-                                               "java.library.path", "1", False), [])
+        [hint] = pqassay.startup_hints("java.lang.UnsatisfiedLinkError: no foo in "
+                                       "java.library.path", "1", False)
+        self.assertNotIn("could not be loaded", hint)
 
     def test_dangerous_or_unknown_values_are_refused(self):
         for extra, message in (("  cap-add: NET_RAW\n", "cannot be granted"),
@@ -1316,12 +1317,32 @@ class SandboxExceptionTest(unittest.TestCase):
             with self.assertRaisesRegex(pqassay.ConfigError, message, msg=extra):
                 self.load(extra)
 
-    def test_only_the_server_role_accepts_them(self):
+    def test_only_the_server_roles_accept_them(self):
         import tempfile
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "pqassay.yml"
             path.write_text("version: 0\nclient:\n  image: app:1\n  writable-root: true\n")
             with self.assertRaisesRegex(pqassay.ConfigError, "unknown keys in 'client'"):
+                pqassay.load_config(path)
+            for section in ("ssh-client", "kat"):
+                path.write_text(f"version: 0\n{section}:\n  image: app:1\n  cap-add: CHOWN\n")
+                with self.assertRaisesRegex(pqassay.ConfigError, f"unknown keys in '{section}'"):
+                    pqassay.load_config(path)
+            # The SSH server takes the same keys, with the same checks.
+            path.write_text("version: 0\nssh-server:\n  image: sftpgo:2\n  port: 2022\n"
+                            "  writable-root: true\n  cap-add: chown, setuid\n")
+            cfg = pqassay.load_config(path)
+            self.assertEqual((cfg.ssh_server.writable_root, cfg.ssh_server.cap_add),
+                             (True, ("CHOWN", "SETUID")))
+            self.assertEqual(pqassay.role_sandboxes(cfg), {"ssh_server_sandbox": (
+                "writable container file system (writable-root); capabilities CHOWN, SETUID "
+                "(cap-add)")})
+            args = pqassay._hardened_run_args(cfg.ssh_server)
+            self.assertNotIn("--read-only", args)
+            self.assertEqual(args[args.index("--cap-add") + 1], "CHOWN")
+            path.write_text("version: 0\nssh-server:\n  image: sftpgo:2\n  port: 2022\n"
+                            "  cap-add: NET_RAW\n")
+            with self.assertRaisesRegex(pqassay.ConfigError, "'ssh-server.cap-add'"):
                 pqassay.load_config(path)
 
     def test_report_and_evidence_name_them(self):
@@ -1334,6 +1355,12 @@ class SandboxExceptionTest(unittest.TestCase):
         text = evidence.render_evidence(result, cbom.build_cbom(result, "x"), {}, {})
         self.assertIn("Restrictions lifted for the server by its configuration: capabilities CHOWN",
                       text)
+        result["environment"] = {"ssh_server_sandbox": "writable container file system "
+                                                       "(writable-root)"}
+        self.assertIn("- Container restrictions lifted for the SSH server by its configuration: "
+                      "writable container file system", pqassay.render_markdown(result))
+        text = evidence.render_evidence(result, cbom.build_cbom(result, "x"), {}, {})
+        self.assertIn("Restrictions lifted for the SSH server by its configuration: writable", text)
 
     def test_an_error_report_still_names_them(self):
         # The server can fail, or the run can stop, after it started with
@@ -2679,6 +2706,12 @@ class StartupHintsTest(unittest.TestCase):
         [hint] = pqassay.startup_hints('nginx: [emerg] setgid(101) failed (1: Operation not '
                                        'permitted)\nsetuid(101) failed', "1", False)
         self.assertIn("'cap-add: SETGID SETUID'", hint)
+        # redis:7.4 (Debian 12): its entrypoint switches to the redis user
+        # with setpriv, which names one call; switching needs both.
+        for call in ("setresuid", "setresgid"):
+            [hint] = pqassay.startup_hints(f"setpriv: {call} failed: Operation not permitted",
+                                           "127", False)
+            self.assertIn("'cap-add: SETGID SETUID'", hint, call)
         [hint] = pqassay.startup_hints("bind: Operation not permitted", "1", False)
         self.assertIn("'cap-add: CHOWN SETGID SETUID'", hint)
         # Ubuntu 26.04 nginx as root with CHOWN, SETGID and SETUID granted.
@@ -2686,6 +2719,36 @@ class StartupHintsTest(unittest.TestCase):
                                        '(13: Permission denied)', "1", False)
         self.assertIn("DAC_OVERRIDE", hint)
         self.assertIn("'cap-add: CHOWN DAC_OVERRIDE SETGID SETUID'", hint)
+
+    def test_program_with_file_capabilities(self):
+        # Found on real software: smallstep/step-ca 0.31.0 runs as user step,
+        # but its binary carries cap_net_bind_service (setcap in the
+        # Dockerfile), so it cannot be executed with every capability
+        # dropped. The hint used to say to run as an unprivileged user.
+        for output, program in (
+                ("/entrypoint.sh: line 111: /usr/local/bin/step-ca: Operation not permitted",
+                 "/usr/local/bin/step-ca"),
+                ("exec /usr/local/bin/step-ca: operation not permitted",
+                 "/usr/local/bin/step-ca")):
+            with self.subTest(output=output):
+                [hint] = pqassay.startup_hints(output, "126", False)
+                self.assertIn(f"{program} could not be started at all", hint)
+                self.assertIn("file capabilities", hint)
+                self.assertIn("'cap-add: NET_BIND_SERVICE'", hint)
+                self.assertNotIn("USER in the Dockerfile", hint)
+                [hint] = pqassay.startup_hints(output, "126", False, "upstream")
+                self.assertNotIn("cap-add", hint)
+
+    def test_program_name_is_only_quoted_when_plain(self):
+        # The path comes from the image: one with markup or a workflow
+        # command in it gets the general hint, which quotes nothing.
+        for path in ("/bin/`id`", "/bin/<b>x</b>", "/bin/x::error::y", "/bin/a\x1b[31m"):
+            with self.subTest(path=path):
+                [hint] = pqassay.startup_hints(f"exec {path}: operation not permitted",
+                                               "126", False)
+                self.assertNotIn(path, hint)
+                self.assertNotIn("could not be started at all", hint)
+                self.assertIn("every Linux capability dropped", hint)
 
     def test_out_of_memory(self):
         self.assertIn("512 MB", pqassay.startup_hints("", "137", True)[0])
@@ -2707,8 +2770,44 @@ class StartupHintsTest(unittest.TestCase):
         self.assertIn("Read-only file system", text)
         self.assertIn("Hint: the root file system is read-only", text)
 
-    def test_an_ordinary_crash_gets_no_hint(self):
-        self.assertEqual(pqassay.startup_hints("panic: config file not found", "2", False), [])
+    def test_an_unexplained_exit_names_the_restrictions(self):
+        # Found on real software: SFTPGo 2.8 (drakkan/sftpgo 46c8379) creates
+        # its SQLite database in /var/lib/sftpgo and, under the read-only
+        # root, only logs "unable to open database file: no such file or
+        # directory". No pattern matched, so the report gave no hint at all.
+        sftpgo = ('{"level":"error","sender":"service","message":"error initializing data '
+                  'provider: unable to open database file: no such file or directory"}')
+        [hint] = pqassay.startup_hints(sftpgo, "1", False)
+        self.assertIn("if the image starts with a plain `docker run`", hint)
+        self.assertIn("the root file system is read-only", hint)
+        self.assertIn("'writable-root: true' first", hint)
+        self.assertIn("in the server: section", hint)
+        # Only when nothing more specific matched.
+        [hint] = pqassay.startup_hints(self.NGINX_READ_ONLY, "1", False)
+        self.assertNotIn("plain `docker run`", hint)
+
+    def test_ssh_server_hints_name_its_own_section(self):
+        # SFTPGo 2.8 under the read-only root (drakkan/sftpgo 46c8379).
+        [hint] = pqassay.startup_hints("unable to open database file: no such file or "
+                                       "directory", "1", False, "ssh-server")
+        self.assertIn("'writable-root: true' first", hint)
+        self.assertIn("in the ssh-server: section", hint)
+        [hint] = pqassay.startup_hints(self.NGINX_READ_ONLY, "1", False, "ssh-server")
+        self.assertIn("in the ssh-server: section", hint)
+
+    def test_sections_without_exceptions_are_not_told_to_use_them(self):
+        # upstream: has no writable-root, cap-add or exec-tmp: pqassay.yml
+        # refuses them there.
+        for section in ("upstream",):
+            for output in (self.NGINX_READ_ONLY, self.NGINX_NO_CAPS, "Permission denied",
+                           "failed to map segment from shared object", "panic"):
+                with self.subTest(section=section, output=output):
+                    [hint] = pqassay.startup_hints(output, "1", False, section)
+                    self.assertNotIn("writable-root", hint)
+                    self.assertNotIn("cap-add", hint)
+                    self.assertNotIn("exec-tmp", hint)
+                    self.assertIn("no setting that lifts this", hint.replace("these", "this"))
+                    self.assertIn(f"the {section}: section", hint)
 
 
 class DockerPreflightTest(unittest.TestCase):
@@ -2922,6 +3021,51 @@ class StartTlsTest(unittest.TestCase):
         why = pqassay.starttls_refusal("postgres", [ssl_off])
         self.assertIn("ssl = on", why)
         self.assertNotIn("s_client:", why)
+
+    def test_port_that_does_not_speak_tls(self):
+        # Real s_client 3.5 output: NATS 2 with a tls block, which sends its
+        # plaintext INFO line before any TLS (recorded 2026-12-22). Every
+        # check used to fail, with advice about the server's group list.
+        nats = probe_from_fixture("s_client-3.5-not-tls-nats.txt")
+        self.assertFalse(nats.handshake_ok)
+        why = pqassay.not_tls_reply(4443, [nats, nats])
+        self.assertIn("server on port 4443 answered the TLS ClientHello with data that is "
+                      "not TLS", why)
+        self.assertIn("'starttls:'", why)
+        self.assertIn("'handshake_first: true'", why)
+        # One probe that failed for another reason, or got a handshake: the
+        # port speaks TLS, so the checks report on it as usual.
+        for other in ("s_client-3.0-handshake-failure.txt", "s_client-3.5-hybrid-ok.txt"):
+            self.assertIsNone(pqassay.not_tls_reply(4443, [nats, probe_from_fixture(other)]),
+                              other)
+        self.assertIsNone(pqassay.not_tls_reply(4443, []))
+        # With what NATS sends unprompted, the report quotes it.
+        why = pqassay.not_tls_reply(4443, [nats], pqassay.quote_greeting(
+            'INFO {"server_id":"N1","tls_required":true}\r\n'))
+        self.assertIn('it sent "INFO ??server_id?:?N1?,?tls_required?:true?"', why)
+        self.assertIn("'starttls:'", why)
+
+    def test_ssh_server_on_a_tls_port(self):
+        # Found on real software: `pqassay init` set up soft-serve's SSH
+        # port (23231) as a TLS server, and the error then pointed at
+        # STARTTLS and NATS instead of the 'ssh-server:' section. OpenSSL
+        # fails on the SSH banner just as on NATS's INFO line.
+        probe = probe_from_fixture("s_client-3.5-not-tls-nats.txt")
+        why = pqassay.not_tls_reply(23231, [probe, probe],
+                                    pqassay.quote_greeting("SSH-2.0-Go\r\n"))
+        self.assertIn("the server on port 23231 is an SSH server, not a TLS server: it "
+                      "greeted with \"SSH-2.0-Go\"", why)
+        self.assertIn("'ssh-server:' section", why)
+        self.assertNotIn("starttls", why)
+
+    def test_quoted_greeting_is_one_safe_short_line(self):
+        self.assertEqual(pqassay.quote_greeting(""), "")
+        self.assertEqual(pqassay.quote_greeting("\n\n"), "")
+        self.assertEqual(pqassay.quote_greeting("220 mail ESMTP\r\nsecond line\r\n"),
+                         "220 mail ESMTP")
+        self.assertEqual(pqassay.quote_greeting("SSH-2.0-x `rm` <b>\x1b[31m\n"),
+                         "SSH-2.0-x ?rm? ?b???31m")
+        self.assertEqual(len(pqassay.quote_greeting("A" * 500)), pqassay.GREETING_MAX_CHARS)
 
     def test_refused_ldap_starttls(self):
         # Real s_client 3.5 output: OpenLDAP 2.6 without a certificate.

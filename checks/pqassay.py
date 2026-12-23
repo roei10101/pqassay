@@ -663,6 +663,19 @@ def sandbox_exceptions(role: "RoleConfig") -> str:
     return "; ".join(parts)
 
 
+# The sections that can lift container restrictions, with the environment
+# key and the wording the report uses for them.
+SANDBOX_ROLES = (("server", "server_sandbox", "the server"),
+                 ("ssh-server", "ssh_server_sandbox", "the SSH server"))
+
+
+def role_sandboxes(cfg: "Config") -> dict[str, str]:
+    """{environment key: lifted restrictions} of every role that lifts some."""
+    roles = {"server": cfg.server, "ssh-server": cfg.ssh_server}
+    return {key: sandbox_exceptions(roles[name]) for name, key, _ in SANDBOX_ROLES
+            if roles[name] is not None and sandbox_exceptions(roles[name])}
+
+
 # A Docker image reference: [registry[:port]/]name[:tag][@sha256:digest].
 # Docker itself checks the details; this keeps out anything a shell or the
 # docker CLI could read as an option or a second argument.
@@ -791,7 +804,8 @@ ROLE_KEYS = {"server": {"dockerfile", "context", "image", "port", "require-group
                         "writable-root", "cap-add", "exec-tmp"},
              "client": {"dockerfile", "context", "image", "require-group", "require-signature",
                         "client-certificate", "quic", "grpc"},
-             "ssh-server": {"dockerfile", "context", "image", "port", "startup-timeout"},
+             "ssh-server": {"dockerfile", "context", "image", "port", "startup-timeout",
+                            "writable-root", "cap-add", "exec-tmp"},
              "ssh-client": {"dockerfile", "context", "image"},
              "kat": {"dockerfile", "context", "image"},
              "upstream": {"dockerfile", "context", "port", "startup-timeout", "host", "path"},
@@ -3327,6 +3341,65 @@ def starttls_refusal(protocol: str | None, probes: list["Probe"]) -> str | None:
             + STARTTLS_REFUSAL_HINTS[protocol])
 
 
+# OpenSSL's error when the first bytes it read back are not a TLS record.
+NOT_TLS_RECORD_RE = re.compile(r":wrong version number:")
+
+
+# Reads what the server sends on its own after connecting, before the client
+# says anything: a plaintext greeting (SSH, NATS, SMTP) when there is one.
+GREETING_SCRIPT = ('exec 3<>"/dev/tcp/$0/$1" || exit 1; '
+                   'timeout 3 head -c 256 <&3 | head -n 1')
+# Characters of a greeting quoted in the report; anything else (it comes
+# from the application under test) is replaced.
+GREETING_UNSAFE_RE = re.compile(r"[^A-Za-z0-9 ._:/()+=,;@-]")
+GREETING_MAX_CHARS = 80
+
+
+def server_greeting(network: str, ref_image: str, host: str, port: int) -> str:
+    """The first line the server sends without being spoken to, made safe to
+    quote, or "" when it sends nothing (it waits for the client, as TLS and
+    HTTP servers do) or cannot be reached."""
+    try:
+        proc = docker_run_probe("--network", network, "--cap-drop", "ALL",
+                                "--security-opt", "no-new-privileges", "--read-only",
+                                "--entrypoint", "bash", ref_image, "-c", GREETING_SCRIPT,
+                                host, str(port), timeout=PROBE_TIMEOUT_S)
+    except InfraError:
+        return ""
+    return quote_greeting(proc.stdout)
+
+
+def quote_greeting(text: str) -> str:
+    """The first line of what a server sent, safe to quote in the report."""
+    lines = text.strip().splitlines()
+    return GREETING_UNSAFE_RE.sub("?", lines[0].strip())[:GREETING_MAX_CHARS] if lines else ""
+
+
+def not_tls_reply(port: int, probes: list["Probe"], greeting: str = "") -> str | None:
+    """Why no check can run when the server answers a ClientHello with data
+    that is not TLS (a plaintext protocol on the port), or None when any
+    probe got a handshake or failed some other way. Without this, every
+    check fails and the report blames the server's group list. greeting is
+    what the server sent unprompted (server_greeting): an SSH server is
+    named as one, with the section that checks it."""
+    if not probes or any(p.handshake_ok or not any(NOT_TLS_RECORD_RE.search(e)
+                                                   for e in p.errors) for p in probes):
+        return None
+    if greeting.startswith("SSH-"):
+        return (f"the server on port {port} is an SSH server, not a TLS server: it greeted "
+                f"with \"{greeting}\", so no TLS check could run. Check it with an "
+                "'ssh-server:' section (port, dockerfile and context as in 'server:') "
+                "instead of 'server:', or point 'port:' at the port where it speaks TLS.")
+    said = (f" Before the client sent anything, it sent \"{greeting}\"." if greeting else "")
+    return (f"the server on port {port} answered the TLS ClientHello with data that is not "
+            f"TLS (OpenSSL: \"wrong version number\"), so no check could run.{said} The port is "
+            "not a TLS port, or its protocol starts in plaintext. If it upgrades with "
+            f"STARTTLS, set 'starttls:' in the server: section ({', '.join(STARTTLS_PROTOCOLS)}). "
+            "Otherwise point 'port:' at a port that starts with TLS, or configure the "
+            "server to start with TLS (NATS, which sends INFO first: 'handshake_first: "
+            "true' in its tls block).")
+
+
 def run_session_probe(network: str, ref_image: str, host: str, port: int,
                       starttls: str | None = None,
                       client_args: tuple[str, ...] = ()) -> tuple[Probe, list[dict]]:
@@ -3906,8 +3979,15 @@ def find_config_hints(root: Path, source_root: Path, limit: int = 15) -> list[st
 # Messages that a server prints when the container's restrictions stop it
 # (see _hardened_run_args), and what to change.
 READ_ONLY_RE = re.compile(r"Read-only file system", re.I)
-NOT_PERMITTED_RE = re.compile(r"Operation not permitted|setgid|setuid|chown\(", re.I)
+NOT_PERMITTED_RE = re.compile(r"Operation not permitted|set(?:re|res)?[ug]id|chown\(", re.I)
 PERMISSION_DENIED_RE = re.compile(r"Permission denied", re.I)
+# A program that could not be started at all: runc's message for the
+# entrypoint, and bash's for a program a script runs. The path is quoted in
+# the hint, and it comes from the image, so only plain path characters match
+# (anything else gets the general capability hint, without the name).
+EXEC_PATH = r"(/[A-Za-z0-9._+@/-]{1,200})"
+EXEC_NOT_PERMITTED_RE = re.compile(rf"\bexec {EXEC_PATH}: operation not permitted"
+                                   rf"|\bline \d+: {EXEC_PATH}: Operation not permitted", re.I)
 # A shared library or program loaded from the noexec /tmp: glibc's dlopen
 # error, and Java's when it unpacks native libraries to java.io.tmpdir.
 NOEXEC_TMP_RE = re.compile(r"failed to map segment from shared object"
@@ -3917,16 +3997,52 @@ NOEXEC_TMP_RE = re.compile(r"failed to map segment from shared object"
 ROOT_IMAGE_NOTE = ("Images that start as root and switch to another user usually need "
                    "'writable-root: true' and 'cap-add: CHOWN DAC_OVERRIDE SETGID SETUID'.")
 # Which capability the failing call in a "not permitted" message needs.
+# Switching to another user takes both SETGID and SETUID, but tools stop
+# at the first call that fails (setpriv in the redis 7 images reports
+# setresgid without SETGID, setresuid without SETUID; checked 2026-12-22),
+# so either one names both.
+SWITCH_USER_RE = re.compile(r"\bset(?:re|res)?[ug]id|setgroups|initgroups", re.I)
+# OpenSSH's privilege separation: for every connection, sshd chroots to
+# its empty directory (/run/sshd on Debian and Ubuntu, /var/empty
+# elsewhere) and switches to its own user. Verified with Ubuntu 26.04's
+# OpenSSH 10.2 started as root: it needs exactly SYS_CHROOT, SETGID and
+# SETUID, and the failure first shows as the chroot.
+SSHD_PRIVSEP_RE = re.compile(r'\bchroot\("?/(?:run/sshd|var/run/sshd|var/empty)')
 CAPABILITY_HINTS = (("CHOWN", re.compile(r"\bchown|changing ownership", re.I)),
-                    ("SETGID", re.compile(r"\bsetgid|setgroups|initgroups", re.I)),
-                    ("SETUID", re.compile(r"\bsetuid", re.I)))
+                    ("SYS_CHROOT", re.compile(r"\bchroot\(")),
+                    ("SETGID", re.compile(f"{SWITCH_USER_RE.pattern}|{SSHD_PRIVSEP_RE.pattern}",
+                                          re.I)),
+                    ("SETUID", re.compile(f"{SWITCH_USER_RE.pattern}|{SSHD_PRIVSEP_RE.pattern}",
+                                          re.I)))
 
 
-def startup_hints(output: str, exit_code: str, oom_killed: bool) -> list[str]:
+# Sections whose container restrictions pqassay.yml can lift
+# (writable-root, cap-add, exec-tmp: _load_role).
+SANDBOX_SECTIONS = ("server", "ssh-server")
+
+
+def _lift(section: str, setting: str) -> str:
+    """How to lift one restriction for an image the user cannot change: the
+    setting when the section has it, else that the image has to change."""
+    if section in SANDBOX_SECTIONS:
+        return (f"For a server image you cannot change, {setting} in the {section}: section "
+                "(the report then says so).")
+    return (f"pqassay has no setting that lifts this for the {section}: section, so the "
+            "image has to change.")
+
+
+def startup_hints(output: str, exit_code: str, oom_killed: bool,
+                  section: str = "server", fallback: bool = True) -> list[str]:
     """Why a container that exits during start-up may have been stopped by
     pqassay's restrictions rather than by a bug, so the report says what to
-    change instead of leaving users to guess."""
+    change instead of leaving users to guess. section is the pqassay.yml
+    section the container belongs to; fallback=False leaves out the general
+    note for an output that names no restriction."""
     hints = []
+    # The general note on root images does not fit OpenSSH, whose exact
+    # needs the capability hint already names.
+    root_note = (f" {ROOT_IMAGE_NOTE}"
+                 if section in SANDBOX_SECTIONS and not SSHD_PRIVSEP_RE.search(output) else "")
     if oom_killed or exit_code == "137":
         hints.append("the container was killed, most likely for running out of memory: "
                      f"pqassay limits the application to {APP_MEMORY_LIMIT_MB} MB, and files "
@@ -3934,35 +4050,62 @@ def startup_hints(output: str, exit_code: str, oom_killed: bool) -> list[str]:
     if NOEXEC_TMP_RE.search(output):
         hints.append("a native library or program in /tmp could not be loaded: /tmp, the "
                      "only writable place, is mounted noexec. Load it from the image instead "
-                     "(extract it at build time and point the loader at it), or, for a "
-                     "server image you cannot change, set 'exec-tmp: true' in the server: "
-                     "section (the report then says so).")
+                     "(extract it at build time and point the loader at it). "
+                     + _lift(section, "set 'exec-tmp: true'"))
     if READ_ONLY_RE.search(output):
         hints.append("the root file system is read-only; only /tmp is writable. Point "
                      "pid, cache and temporary files to /tmp (for nginx: pid, "
-                     "client_body_temp_path and the other *_temp_path directives). For a "
-                     "server image you cannot change, 'writable-root: true' in the server: "
-                     "section allows writes to the container's own file system (the report "
-                     f"then says so). {ROOT_IMAGE_NOTE}")
-    if NOT_PERMITTED_RE.search(output):
+                     "client_body_temp_path and the other *_temp_path directives). "
+                     + _lift(section, "'writable-root: true' allows writes to the "
+                                      "container's own file system; set it")
+                     + root_note)
+    exec_failed = EXEC_NOT_PERMITTED_RE.search(output)
+    if exec_failed:
+        # Verified with smallstep/step-ca 0.31.0, whose Dockerfile runs
+        # `setcap CAP_NET_BIND_SERVICE=+eip` on the binary: it starts with
+        # NET_BIND_SERVICE granted, and not without it.
+        program = exec_failed.group(1) or exec_failed.group(2)
+        hints.append(f"{program} could not be started at all (operation not permitted). This "
+                     "usually means it carries file capabilities (setcap in the Dockerfile, "
+                     "typically cap_net_bind_service to bind ports below 1024), and such a "
+                     "program cannot start once every capability is dropped, even when it "
+                     "runs as an unprivileged user. If the server listens on a port above "
+                     "1024, drop the setcap. "
+                     + _lift(section, "grant the capability it carries, usually 'cap-add: "
+                                      "NET_BIND_SERVICE',"))
+    elif NOT_PERMITTED_RE.search(output):
         caps = [cap for cap, pattern in CAPABILITY_HINTS if pattern.search(output)]
         hints.append("the container runs with every Linux capability dropped, so it "
                      "cannot switch users, change file owners or bind with special "
                      "privileges. Run the server as an unprivileged user from the start "
                      "(USER in the Dockerfile), e.g. the nginx-unprivileged image pattern. "
-                     "For a server image you cannot change, grant only what it needs in "
-                     f"the server: section, e.g. 'cap-add: {' '.join(caps or ['CHOWN', 'SETGID', 'SETUID'])}' "
-                     f"(the report then says so). {ROOT_IMAGE_NOTE}")
+                     + _lift(section, "grant only what it needs, e.g. 'cap-add: "
+                                      f"{' '.join(caps or ['CHOWN', 'SETGID', 'SETUID'])}',")
+                     + root_note)
     elif PERMISSION_DENIED_RE.search(output):
         hints.append("a file could not be opened (permission denied). If the server runs as "
                      "root, it lacks DAC_OVERRIDE, which lets root use files owned by other "
-                     "users: for a server image you cannot change, add DAC_OVERRIDE to "
-                     f"'cap-add' in the server: section. {ROOT_IMAGE_NOTE}")
+                     "users. " + _lift(section, "add DAC_OVERRIDE to 'cap-add'") + root_note)
+    if not hints and fallback:
+        # Many programs do not say why a write failed (SQLite: "unable to
+        # open database file: no such file or directory"), so a start-up
+        # failure under the restrictions can look like any other crash.
+        hints.append("if the image starts with a plain `docker run`, one of pqassay's "
+                     "restrictions may have stopped it even though the output does not say "
+                     "so: the root file system is read-only (only /tmp is writable, and "
+                     "noexec), every Linux capability is dropped and memory is limited to "
+                     f"{APP_MEMORY_LIMIT_MB} MB. A database, cache or pid file that cannot be "
+                     "created is the most common cause. "
+                     + (_lift(section, "try 'writable-root: true' first, then 'cap-add' or "
+                                       "'exec-tmp',")
+                        if section in SANDBOX_SECTIONS else
+                        f"pqassay has no setting that lifts these for the {section}: "
+                        "section, so the image has to write only to /tmp."))
     return hints
 
 
 def wait_until_ready(network: str, probe_image: str, app: str, host: str, port: int,
-                     timeout_s: int = READY_TIMEOUT_S) -> None:
+                     timeout_s: int = READY_TIMEOUT_S, section: str = "server") -> None:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         state = docker("inspect", "--format", "{{.State.Running}} {{.State.ExitCode}} "
@@ -3972,7 +4115,7 @@ def wait_until_ready(network: str, probe_image: str, app: str, host: str, port: 
             logs = docker("logs", "--tail", "30", app, check=False)
             output = (logs.stdout + logs.stderr).strip()
             exit_code, _, oom = rest.partition(" ")
-            hints = startup_hints(output, exit_code, oom == "true")
+            hints = startup_hints(output, exit_code, oom == "true", section)
             raise InfraError(f"the application container exited during start-up "
                              f"(exit code {exit_code or 'unknown'}):\n{output}"
                              + "".join(f"\n\nHint: {hint}" for hint in hints))
@@ -4066,7 +4209,7 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
                    timeout=120)
             started = time.monotonic()
             wait_until_ready(network, ref_image, behind, upstream.host, upstream.role.port,
-                             upstream.role.startup_timeout)
+                             upstream.role.startup_timeout, section="upstream")
             log(f"server role: upstream ready after {time.monotonic() - started:.1f}s")
         docker("run", "--detach", "--name", app, "--network", network,
                "--network-alias", host, *_hardened_run_args(role), *app_args, app_image,
@@ -4354,7 +4497,11 @@ def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
     downgrade = run_probe(network, ref_image, "reference", host, port, tls)
     keyshare = run_probe(network, ref_image, "reference", host, port,
                          [*tls, "-groups", f"X25519:{HYBRID_GROUP}"])
-    refusal = starttls_refusal(starttls, [interop, fallback, downgrade, keyshare])
+    first = [interop, fallback, downgrade, keyshare]
+    refusal = starttls_refusal(starttls, first)
+    if refusal is None and not starttls and not_tls_reply(port, first):
+        # Only now, to name the protocol: what the server sends unprompted.
+        refusal = not_tls_reply(port, first, server_greeting(network, ref_image, host, port))
     if refusal:
         raise InfraError(refusal)
     if not interop.handshake_ok:
@@ -5137,9 +5284,13 @@ def explain_old_openssl(cfg: Config, app_images: dict[str, str],
         negotiated = (downgrade.probe.get("group") if role_name == "server" and downgrade
                       and downgrade.probe.get("handshake_ok") else None)
         hint = tls_library.interop_hint(found, negotiated)
+        cause = tls_library.interop_cause(found, negotiated)
         for i, check in enumerate(checks):
-            if hint and check.id == f"{role_name}.interop" and check.status == "fail":
-                checks[i] = replace(check, details=f"{check.details}\n\n{hint}".strip())
+            if check.id == f"{role_name}.interop" and check.status == "fail":
+                # root_cause tells suggest-fixes which changes can help.
+                probe = {**check.probe, "root_cause": cause} if cause else check.probe
+                details = f"{check.details}\n\n{hint}".strip() if hint else check.details
+                checks[i] = replace(check, details=details, probe=probe)
 
 
 def check_load_balancers(root: Path, source_root: Path, strict: bool) -> CheckResult:
@@ -5338,8 +5489,7 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                    if role is not None and role.image in APP_IMAGE_SOURCES}
     if app_sources:
         environment["app_images"] = app_sources
-    if cfg.server is not None and sandbox_exceptions(cfg.server):
-        environment["server_sandbox"] = sandbox_exceptions(cfg.server)
+    environment.update(role_sandboxes(cfg))
     environment["pqassay"] = tool_version()
     explain_old_openssl(cfg, app_images, checks, environment)
 
@@ -5725,10 +5875,11 @@ def render_markdown(result: dict) -> str:
 
     if overall == "error":
         out += [*code_block(result.get("error", "unknown error")), ""]
-        sandbox = result.get("environment", {}).get("server_sandbox")
-        if sandbox:
-            out += ["Container restrictions lifted for the server by its configuration: "
-                    f"{sandbox}.", ""]
+        for _, key, who in SANDBOX_ROLES:
+            sandbox = result.get("environment", {}).get(key)
+            if sandbox:
+                out += [f"Container restrictions lifted for {who} by its configuration: {sandbox}.",
+                        ""]
         out += _reproduce_section(result)
         return "\n".join(out) + "\n"
 
@@ -5813,7 +5964,10 @@ def render_markdown(result: dict) -> str:
               "pqassay": "pqassay version", "controls": "Known-answer controls",
               "server_app_openssl": "System OpenSSL in the application image (server)",
               "client_app_openssl": "System OpenSSL in the application image (client)",
-              "server_sandbox": "Container restrictions lifted for the server by its configuration"}
+              "server_sandbox": "Container restrictions lifted for the server by its "
+                                "configuration",
+              "ssh_server_sandbox": "Container restrictions lifted for the SSH server by "
+                                    "its configuration"}
     out += ["<details><summary>How this was tested</summary>", ""]
     for key, value in env.items():
         if key == "peers":
@@ -6145,8 +6299,9 @@ def main(argv: list[str] | None = None) -> int:
                                   "compare-base off")
         # Kept on args so that an error report, also one written by the
         # deadline timer, still names what the server was allowed.
-        if cfg.server is not None:
-            args.server_sandbox = sandbox_exceptions(cfg.server)
+        sandboxes = role_sandboxes(cfg)
+        args.server_sandbox = sandboxes.get("server_sandbox", "")
+        args.ssh_server_sandbox = sandboxes.get("ssh_server_sandbox", "")
         server_image = args.app_image or f"pqassay/app-under-test:server-{run_tag}"
         client_image = (args.client_app_image
                         or (args.app_image if cfg.server is None else None)
@@ -6252,10 +6407,11 @@ def image_arguments(args: argparse.Namespace) -> list[str]:
 
 
 def write_outputs(args: argparse.Namespace, result: dict) -> None:
-    sandbox = getattr(args, "server_sandbox", "")
-    if sandbox and result["overall"] == "error":
-        # The server may have run with these before the error.
-        result.setdefault("environment", {})["server_sandbox"] = sandbox
+    for _, key, _ in SANDBOX_ROLES:
+        sandbox = getattr(args, key, "")
+        if sandbox and result["overall"] == "error":
+            # The server may have run with these before the error.
+            result.setdefault("environment", {})[key] = sandbox
     result["reproduce"] = reproduce_command(args.config, getattr(args, "endpoint", None),
                                             image_arguments(args))
     markdown = render_markdown(result)
