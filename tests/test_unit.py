@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT / "checks"))
 
 import dockerops  # noqa: E402
 import pq_chain  # noqa: E402
+import pq_perf  # noqa: E402
 import pq_probes  # noqa: E402
 import pq_session  # noqa: E402
 import pqassay  # noqa: E402
@@ -3588,17 +3589,17 @@ class PerformanceBudgetTest(unittest.TestCase):
         from unittest import mock
         runs = iter([{"ok": True, "median_ms": 90.0}, {"ok": True, "median_ms": 3.0},
                      {"ok": True, "median_ms": 2.0}])
-        with mock.patch.object(pqassay, "run_bench_probe", lambda *a: next(runs)):
+        with mock.patch.object(pq_perf, "run_bench_probe", lambda *a: next(runs)):
             timing, classical = pqassay.measure_handshake_time("net", "host", 1, 50)
         self.assertEqual(timing["median_ms"], 3.0)
         self.assertEqual(timing["runs"], 2)
         self.assertEqual(classical["median_ms"], 2.0)
         runs = iter([{"ok": True, "median_ms": 3.0}, {"ok": True, "median_ms": 2.0}])
-        with mock.patch.object(pqassay, "run_bench_probe", lambda *a: next(runs)):
+        with mock.patch.object(pq_perf, "run_bench_probe", lambda *a: next(runs)):
             timing, classical = pqassay.measure_handshake_time("net", "host", 1, 50)
         self.assertNotIn("runs", timing)  # within budget: measured once
         self.assertEqual(classical["median_ms"], 2.0)
-        with mock.patch.object(pqassay, "run_bench_probe",
+        with mock.patch.object(pq_perf, "run_bench_probe",
                                lambda *a: {"ok": False, "error": "x"}):
             timing, classical = pqassay.measure_handshake_time("net", "host", 1, 50)
         self.assertFalse(timing["ok"])
