@@ -1247,6 +1247,12 @@ def find_changes(cfg: "pqassay.Config", result: dict) -> list[Change]:
                 if key not in seen:
                     seen.add(key)
                     changes.append(change)
+    # Upgrades are capped on their own: found after every setting, they
+    # used to be cut off whenever the build context held MAX_CHANGES
+    # setting-like lines (the haproxy source tree on Ubuntu 24.04: eight
+    # lines of its own C sources, and the base image upgrade that fixes it
+    # was never tried).
+    upgrades: list[Change] = []
     for role, _ in roles:
         for change in image_changes(role.dockerfile, cfg.source_root) + \
                 pin_changes(role.context, cfg.source_root) + \
@@ -1254,8 +1260,8 @@ def find_changes(cfg: "pqassay.Config", result: dict) -> list[Change]:
             key = (change.path, change.start_line)
             if key not in seen:
                 seen.add(key)
-                changes.append(change)
-    return changes[:MAX_CHANGES]
+                upgrades.append(change)
+    return changes[:MAX_CHANGES] + upgrades[:MAX_CHANGES]
 
 
 def image_changes(dockerfile: Path, source_root: Path) -> list[Change]:
@@ -1543,8 +1549,8 @@ def propose(cfg: "pqassay.Config", result: dict, run_checks: RunChecks,
     deadline, or None without one. resolve_digest(name:tag) returns the
     registry digest of an image, for upgraded base images that were pinned.
 
-    Configuration changes are tried first, alone; base image and library
-    upgrades are added only if the configuration alone does not verify.
+    Configuration changes are tried first, alone; then base image and
+    library upgrades alone, and both together only if neither verifies.
     """
     if result.get("overall") != "fail":
         return {"status": "not-needed"}
@@ -1573,6 +1579,11 @@ def propose(cfg: "pqassay.Config", result: dict, run_checks: RunChecks,
                                      explanation=c.explanation + FLAT_NOTE)
                              if c.alternative else c for c in config])
     if images:
+        # The upgrade alone first: when it is enough, the patch holds no
+        # setting change that did not help on its own (in the haproxy source
+        # tree those were lines of haproxy's C sources).
+        if config:
+            attempts.append(images)
         attempts.append(config + images)
     if not attempts:
         return {"status": "none", "message": "pqassay found an image or library to upgrade "
