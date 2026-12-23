@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT / "checks"))
 
 import dockerops  # noqa: E402
 import pq_probes  # noqa: E402
+import pq_session  # noqa: E402
 import pqassay  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -3495,9 +3496,9 @@ class StartTlsTest(unittest.TestCase):
             return probe_from_fixture("s_client-3.5-hybrid-ok.txt")
 
         with mock.patch.object(pq_probes, "run_probe", fake_probe), \
-                mock.patch.object(pqassay, "run_session_probe", fake_session), \
+                mock.patch.object(pq_session, "run_session_probe", fake_session), \
                 mock.patch.object(pqassay, "run_chain_probe", fake_chain), \
-                mock.patch.object(pqassay, "check_session_keys",
+                mock.patch.object(pq_session, "check_session_keys",
                                   lambda *a: pqassay.CheckResult("server.session-keys", "", "pass",
                                                                  "", "", {})), \
                 mock.patch.object(pq_probes, "run_peer_probe", must_not_run), \
