@@ -26,6 +26,7 @@ from pathlib import Path
 import dockerops
 import pq_probes
 import pq_session
+import pq_refserver
 import pqassay as q
 
 GROUP = "MLKEM1024"
@@ -234,7 +235,7 @@ def run_client(ref_image: str, app_image: str) -> list[q.CheckResult]:
         server_dir, ca_dir = Path(tmp) / "server", Path(tmp) / "ca"
         server_dir.mkdir()
         ca_dir.mkdir()
-        q.make_server_certificate(ref_image, server_dir, ca_dir, key=(SIGNATURE,))
+        pq_refserver.make_server_certificate(ref_image, server_dir, ca_dir, key=(SIGNATURE,))
         p = q.Probe(peer="reference", peer_args=CLIENT_SERVER_ARGS, role="client")
         p.peer_desc = ("OpenSSL 3.5 `s_server` that accepts only TLS 1.3, ML-KEM-1024, "
                        "TLS_AES_256_GCM_SHA384 and an ML-DSA-87 certificate chain")

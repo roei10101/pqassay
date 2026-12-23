@@ -94,6 +94,10 @@ from pq_client_checks import *  # noqa: E402,F401,F403  (re-exported names)
 from pq_matrix import *  # noqa: E402,F401,F403  (re-exported names)
 # The application container's sandbox flags, readiness wait and start-up hints.
 from pq_sandbox import *  # noqa: E402,F401,F403  (re-exported names)
+# Reference servers and throwaway certificates for client-role probes. Patch
+# wait_for_listening_server and make_server_certificate as pq_refserver.<name>.
+import pq_refserver  # noqa: E402
+from pq_refserver import *  # noqa: E402,F401,F403  (re-exported names)
 
 
 # --------------------------------------------------------------------------
@@ -203,7 +207,7 @@ def run_proxy_upstream_probe(role: RoleConfig, upstream: UpstreamConfig, ref_ima
         server_dir, ca_dir = Path(tmp) / "server", Path(tmp) / "ca"
         server_dir.mkdir()
         ca_dir.mkdir()
-        make_server_certificate(ref_image, server_dir, ca_dir, host=upstream.host)
+        pq_refserver.make_server_certificate(ref_image, server_dir, ca_dir, host=upstream.host)
         dockerops.docker("network", "create", "--internal", network)
         try:
             dockerops.docker("run", "--detach", "--name", reference, "--network", network,
@@ -214,7 +218,7 @@ def run_proxy_upstream_probe(role: RoleConfig, upstream: UpstreamConfig, ref_ima
                              "--entrypoint", "stdbuf", ref_image, "-o0", "-e0", "openssl",
                              "s_server", "-accept", str(upstream.role.port), "-www", "-trace",
                              "-cert", "/pqassay/cert.pem", "-key", "/pqassay/key.pem", timeout=60)
-            wait_for_listening_server(reference)
+            pq_refserver.wait_for_listening_server(reference)
             # The proxy gets its pqassay.yml env again (the docker CLI reads
             # the file when the container is created).
             with server_env_args(role) as env_args, command_kept_out(role):
@@ -594,24 +598,6 @@ def run_endpoint(endpoint: EndpointConfig, ref_image: str, legacy_image: str,
         dockerops.docker("network", "rm", network, check=False)
 
 
-def wait_for_listening_server(name: str) -> None:
-    """Wait until s_server prints ACCEPT, without opening a connection to it.
-
-    A TCP readiness probe would show up in the trace as a broken handshake.
-    """
-    deadline = time.monotonic() + READY_TIMEOUT_S
-    while time.monotonic() < deadline:
-        logs = dockerops.docker("logs", name, check=False)
-        if "ACCEPT" in logs.stdout + logs.stderr:
-            return
-        state = dockerops.docker("inspect", "--format", "{{.State.Running}}", name, check=False)
-        if state.stdout.strip() != "true":
-            raise InfraError("the reference server exited during start-up:\n"
-                             + (logs.stdout + logs.stderr).strip()[-2000:])
-        time.sleep(0.2)
-    raise InfraError(f"the reference server did not start within {READY_TIMEOUT_S} seconds")
-
-
 # Creating and starting an application container (docker's own work, not
 # the application's).
 APP_START_TIMEOUT_S = 120
@@ -687,24 +673,6 @@ def run_client_probe(peer_image: str, peer: str, server_args: list[str],
         dockerops.docker("network", "rm", network, check=False)
 
 
-def start_openssl_trace_server(network: str, name: str, peer_image: str,
-                               server_args: list[str], server_dir: Path) -> None:
-    """Start the OpenSSL reference server of a client-role probe (s_server
-    with -trace, so that the offered and negotiated groups can be read from
-    its logs) and wait until it listens."""
-    dockerops.docker("run", "--detach", "--name", name, "--network", network,
-                     "--network-alias", SERVER_HOST, "--cap-drop", "ALL",
-                     "--security-opt", "no-new-privileges",
-                     "--volume", f"{server_dir}:/pqassay:ro",
-                     # s_server writes its trace through stdio; without stdbuf the end of
-                     # the handshake stays in the buffer and never reaches the logs.
-                     "--entrypoint", "stdbuf", peer_image, "-o0", "-e0", "openssl",
-                     "s_server", "-accept", str(SERVER_PORT), "-www", "-trace",
-                     "-cert", "/pqassay/cert.pem", "-key", "/pqassay/key.pem", *server_args,
-                     timeout=60)
-    wait_for_listening_server(name)
-
-
 def _run_client_probe_on(network: str, name: str, probe: Probe, peer_image: str,
                          server_args: list[str], app_image: str, server_dir: Path,
                          ca_dir: Path) -> Probe:
@@ -746,20 +714,6 @@ def fill_client_peer_probe(probe: Probe, server_output: str, app_exit: int,
     probe.raw_tail = "\n".join(server_output.strip().splitlines()[-25:])
 
 
-def start_peer_server(network: str, name: str, profile: PeerProfile, server_dir: Path) -> None:
-    """Start the peer matrix server of a client-role probe (it prints one
-    JSON line per connection) and wait until it listens."""
-    env_args = [arg for pair in profile.env for arg in ("--env", pair)]
-    dockerops.docker("run", "--detach", "--name", name, "--network", network,
-                     "--network-alias", SERVER_HOST, "--cap-drop", "ALL",
-                     "--security-opt", "no-new-privileges", "--read-only", "--tmpfs", "/tmp",
-                     "--volume", f"{server_dir}:/pqassay:ro", *env_args,
-                     peer_image_tag(profile.image), "-accept", str(SERVER_PORT),
-                     "-cert", "/pqassay/cert.pem", "-key", "/pqassay/key.pem", *profile.args,
-                     timeout=60)
-    wait_for_listening_server(name)
-
-
 def run_client_peer_probe(profile: PeerProfile, app_image: str,
                           server_dir: Path, ca_dir: Path) -> Probe:
     """Start a peer matrix server, let the application connect once, read its report.
@@ -797,7 +751,7 @@ def run_client_share_probe(mode: str, app_image: str, ca_dir: Path) -> tuple[str
                          "--security-opt", "no-new-privileges", "--read-only",
                          peer_image_tag("go-tls"), "-accept", str(SERVER_PORT),
                          "-hybrid-share", mode, timeout=60)
-        wait_for_listening_server(name)
+        pq_refserver.wait_for_listening_server(name)
         # The handshake never reaches the certificate, but the application
         # gets the same CA file as in every other probe.
         app_exit, app_output = run_client_app(network, app_image, ca_dir)
@@ -821,85 +775,6 @@ def run_client_share_probe(mode: str, app_image: str, ca_dir: Path) -> tuple[str
     return mode, data, app_exit, (output.stdout + output.stderr).strip()
 
 
-EC_P256_KEY = ("ec", "-pkeyopt", "ec_paramgen_curve:P-256")
-
-
-def make_server_certificate(ref_image: str, server_dir: Path, ca_dir: Path,
-                            host: str = SERVER_HOST,
-                            key: tuple[str, ...] = EC_P256_KEY) -> None:
-    """Create a throwaway CA and a server certificate for host it signed,
-    both with the key type in key (`openssl req -newkey` arguments; P-256 by
-    default).
-
-    The client trusts the CA (ca_dir/ca.pem); the reference servers use the
-    server certificate (server_dir/cert.pem, key.pem). A single self-signed
-    certificate would be simpler, but webpki (rustls) rightly rejects a CA
-    certificate used as the server's own ("CaUsedAsEndEntity"), and OpenSSL
-    marks a self-signed `req -x509` certificate as a CA.
-    """
-    with tempfile.TemporaryDirectory(prefix="pqassay-ca-") as tmp:
-        # The CA key stays out of every container but these two.
-        run_as = ["run", "--rm", "--network", "none", "--user", f"{os.getuid()}:{os.getgid()}",
-                  "--volume", f"{tmp}:/ca", "--volume", f"{server_dir}:/out", ref_image]
-        dockerops.docker(*run_as, "req", "-x509", "-newkey", *key,
-                         "-nodes", "-keyout", "/ca/ca-key.pem", "-out", "/ca/ca.pem", "-days", "2",
-                         "-subj", "/CN=pqassay throwaway test CA",
-                         # Python 3.13+ verifies with VERIFY_X509_STRICT by default,
-                         # which rejects a CA certificate without a key usage
-                         # extension ("CA cert does not include key usage extension").
-                         "-addext", "basicConstraints=critical,CA:TRUE",
-                         "-addext", "keyUsage=critical,keyCertSign,cRLSign", timeout=60)
-        dockerops.docker(*run_as, "req", "-x509", "-CA", "/ca/ca.pem",
-                         "-CAkey", "/ca/ca-key.pem", "-newkey", *key, "-nodes",
-                         "-keyout", "/out/key.pem", "-out", "/out/cert.pem", "-days", "2",
-                         "-subj", f"/CN={host}", "-addext", f"subjectAltName=DNS:{host}",
-                         "-addext", "basicConstraints=critical,CA:FALSE",
-                         "-addext", "keyUsage=critical,digitalSignature",
-                         "-addext", "extendedKeyUsage=serverAuth", timeout=60)
-        (ca_dir / "ca.pem").write_bytes((Path(tmp) / "ca.pem").read_bytes())
-    (server_dir / "key.pem").chmod(0o644)  # read by the peer containers' own users
-
-
-def mtls_server_args(identity: str) -> list[str]:
-    """s_server arguments that require a client certificate from the
-    throwaway client CA of identity (see make_client_certificates)."""
-    return ["-Verify", "1", "-verify_return_error",
-            "-CAfile", f"/pqassay/client-ca-{identity}.pem"]
-
-
-def make_client_certificates(ref_image: str, client_dir: Path, app_dir: Path) -> None:
-    """Create the throwaway client certificates for mTLS mode.
-
-    For each MTLS_IDENTITIES entry: a CA and a client certificate it signed,
-    both with that key type, in client_dir/<identity>/{cert,key}.pem. The
-    application gets every CA in app_dir/client-ca.pem
-    ($PQASSAY_CLIENT_CA_FILE), so a server that rejects the ML-DSA client
-    does so by choice (or for lack of support), not for want of a trust
-    anchor. Each CA is also written alone, as app_dir/client-ca-<identity>.pem
-    (the client role's reference servers trust one at a time).
-    """
-    cas = []
-    for identity, key in MTLS_IDENTITIES.items():
-        out = client_dir / identity
-        out.mkdir()
-        with tempfile.TemporaryDirectory(prefix="pqassay-client-ca-") as tmp:
-            run_as = ["run", "--rm", "--network", "none",
-                      "--user", f"{os.getuid()}:{os.getgid()}",
-                      "--volume", f"{tmp}:/ca", "--volume", f"{out}:/out", ref_image]
-            dockerops.docker(*run_as, "req", "-x509", "-newkey", *key, "-nodes",
-                             "-keyout", "/ca/ca-key.pem", "-out", "/ca/ca.pem", "-days", "2",
-                             "-subj", f"/CN=pqassay throwaway client CA ({identity})", timeout=60)
-            dockerops.docker(*run_as, "req", "-x509", "-CA", "/ca/ca.pem",
-                             "-CAkey", "/ca/ca-key.pem", "-newkey", *key, "-nodes",
-                             "-keyout", "/out/key.pem", "-out", "/out/cert.pem", "-days", "2",
-                             "-subj", f"/CN=pqassay test client ({identity})",
-                             "-addext", "basicConstraints=critical,CA:FALSE",
-                             "-addext", "extendedKeyUsage=clientAuth", timeout=60)
-            cas.append((Path(tmp) / "ca.pem").read_bytes())
-        (app_dir / f"client-ca-{identity}.pem").write_bytes(cas[-1])
-        (out / "key.pem").chmod(0o644)  # read by the probe containers' own users
-    (app_dir / "client-ca.pem").write_bytes(b"".join(cas))
-    (app_dir / "client-ca.pem").chmod(0o644)
 # (image key, s_server arguments) of the OpenSSL servers of the client role,
 # in the order interop, fallback, hybrid preference. The known-answer
 # controls (checks/controls.py) start the same servers.
@@ -924,7 +799,7 @@ def run_client_role(ref_image: str, legacy_image: str, app_image: str,
         server_dir, ca_dir = Path(tmp) / "server", Path(tmp) / "ca"
         server_dir.mkdir()
         ca_dir.mkdir()
-        make_server_certificate(ref_image, server_dir, ca_dir)
+        pq_refserver.make_server_certificate(ref_image, server_dir, ca_dir)
         # mTLS: every OpenSSL server requires a client certificate from the
         # P-256 client CA, and the application gets one. A further probe
         # gives it an ML-DSA-65 certificate instead.
@@ -991,7 +866,8 @@ def run_client_role(ref_image: str, legacy_image: str, app_image: str,
             ml_server, ml_ca = Path(tmp) / "mldsa-server", Path(tmp) / "mldsa-ca"
             ml_server.mkdir()
             ml_ca.mkdir()
-            make_server_certificate(ref_image, ml_server, ml_ca, key=(require_signature,))
+            pq_refserver.make_server_certificate(ref_image, ml_server, ml_ca,
+                                                 key=(require_signature,))
             signature_probe = run_client_probe(ref_image, "reference", [], app_image,
                                                ml_server, ml_ca)
             signature_probe.peer_desc = (f"OpenSSL 3.5 `s_server` with a {require_signature} "
@@ -1092,7 +968,7 @@ def run_go_server_client_probe(kind: str, app_image: str, groups: str | None,
                          "--volume", f"{server_dir}:/pqassay:ro", peer_image_tag(image),
                          "-accept", str(SERVER_PORT), "-cert", "/pqassay/cert.pem",
                          "-key", "/pqassay/key.pem", *args, timeout=60)
-        wait_for_listening_server(name)
+        pq_refserver.wait_for_listening_server(name)
         app_exit, app_output = run_client_app(network, app_image, ca_dir)
         logs = dockerops.docker("logs", name, check=False)
     finally:
@@ -1165,7 +1041,7 @@ def run_go_server_client_role(kind: str, app_image: str, ref_image: str) -> list
         server_dir, ca_dir = Path(tmp) / "server", Path(tmp) / "ca"
         server_dir.mkdir()
         ca_dir.mkdir()
-        make_server_certificate(ref_image, server_dir, ca_dir)
+        pq_refserver.make_server_certificate(ref_image, server_dir, ca_dir)
         started = time.monotonic()
         with ThreadPoolExecutor(max_workers=len(GO_SERVER_PROBES)) as pool:
             probes = list(pool.map(
