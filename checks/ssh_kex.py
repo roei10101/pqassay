@@ -101,6 +101,9 @@ class SshProbe(core.Probe):
     # Client role: methods the application offered, and whether it logged in.
     client_kex: list[str] = field(default_factory=list)
     authenticated: bool = False
+    # Client role: the software version the application's client sent
+    # ("OpenSSH_9.6p1 Ubuntu-3ubuntu13.20"), as the reference server logged it.
+    client_software: str | None = None
 
     def __post_init__(self) -> None:
         tool = "sshd" if self.role == "ssh-client" else "ssh"
@@ -218,6 +221,31 @@ def _missing_mlkem_advice(software: str | None, server_kex: list[str] | None = N
     elif shown and not m:
         advice += (f" The server reports {shown}: if it has no such setting, or its version "
                    f"predates {MLKEM_KEX}, upgrade it to one that implements it.")
+    return advice
+
+
+def _missing_mlkem_client_advice(software: str | None, client_kex: list[str]) -> str:
+    """What to do when the client does not offer the hybrid: an upgrade
+    when its OpenSSH predates it, otherwise a setting (the client-side
+    counterpart of _missing_mlkem_advice)."""
+    shown = core._clean_line(software or "")[:80]
+    m = OPENSSH_VERSION_RE.match(shown)
+    old = bool(m) and (int(m.group(1)), int(m.group(2))) < FIRST_MLKEM_OPENSSH
+    if old and OPENSSH_9_9_KEX_NAME not in client_kex:
+        return (f"The client does not offer {MLKEM_KEX}, and it reports {shown}: OpenSSH "
+                f"added {MLKEM_KEX} in 9.9, so no setting adds it to this version. Upgrade "
+                "the OpenSSH client (Ubuntu 26.04 and Debian 13 ship versions that offer it "
+                "by default).")
+    advice = (f"The client does not offer {MLKEM_KEX}. Add it first to the client's key "
+              "exchange list (KexAlgorithms, or the equivalent setting of your SSH library).")
+    if old:
+        advice += (f" The client reports {shown}, but its list has {OPENSSH_9_9_KEX_NAME}, "
+                   f"a name OpenSSH added in 9.9 together with {MLKEM_KEX}: the version "
+                   "string was probably changed, and the method was left out by "
+                   "configuration.")
+    elif shown and not m:
+        advice += (f" The client reports {shown}: if its library has no such setting, or "
+                   f"its version predates {MLKEM_KEX}, upgrade it to one that implements it.")
     return advice
 
 
@@ -675,6 +703,8 @@ SSH_SERVER_HOST = "pqassay-ssh-server"
 SSH_SERVER_PORT = 2222
 SSH_SERVER_USER = "pqassay"  # created in the reference images (uid 10001)
 CONNECTION_RE = re.compile(r"^Connection from \S+ port \d+")
+REMOTE_SOFTWARE_RE = re.compile(r"^debug1: Remote protocol version [\d.]+, "
+                                r"remote software version (.+)$")
 SERVER_ERROR_RE = re.compile(
     r"Unable to negotiate|no matching|incorrect signature|Corrupted MAC|"
     r"message authentication code incorrect|Bad packet length|ssh_dispatch_run_fatal|"
@@ -697,7 +727,7 @@ def parse_sshd_log(log: str) -> list[dict]:
         line = re.sub(r" \[preauth\]$", "", line.rstrip())
         if CONNECTION_RE.match(line):
             connections.append({"kex": None, "client_kex": [], "kex_done": False,
-                                "authenticated": False})
+                                "authenticated": False, "software": None})
             continue
         if not connections:
             continue
@@ -714,6 +744,10 @@ def parse_sshd_log(log: str) -> list[dict]:
         m = re.match(r"debug1: kex: algorithm: (\S+)", line)
         if m and not m.group(1).startswith("(no"):
             conn["kex"] = m.group(1)
+            continue
+        m = REMOTE_SOFTWARE_RE.match(line)
+        if m:
+            conn["software"] = m.group(1).strip()
         elif line.startswith("debug1: userauth-request for user"):
             conn["kex_done"] = True
         elif line.startswith("Accepted publickey for"):
@@ -727,6 +761,7 @@ def fill_ssh_client_probe(probe: SshProbe, log: str, app_exit: int, app_output: 
     connections = parse_sshd_log(log)
     if connections:
         probe.client_kex = connections[0]["client_kex"]
+        probe.client_software = connections[0]["software"]
     done = [c for c in connections if c["kex_done"]]
     if done:
         first = done[0]
@@ -780,9 +815,7 @@ def check_ssh_client_interop(p: SshProbe) -> core.CheckResult:
         details = (f"An OpenSSH 10.2 server that accepts only {MLKEM_KEX} (RFC 10042) could not "
                    "complete a key exchange with the application.")
         if p.client_kex and MLKEM_KEX not in p.client_kex:
-            details += (f" The client does not offer {MLKEM_KEX}. Add it first to the "
-                        "client's key exchange list (KexAlgorithms, or the equivalent setting "
-                        "of your SSH library).")
+            details += " " + _missing_mlkem_client_advice(p.client_software, p.client_kex)
         elif p.group == MLKEM_KEX:
             details += (f" Both sides agreed on {MLKEM_KEX}, so the client's implementation "
                         "of it does not match OpenSSH's: RFC 10042 hashes the ML-KEM-768 and "
