@@ -1861,9 +1861,6 @@ def run_endpoint(endpoint: EndpointConfig, ref_image: str, legacy_image: str,
         dockerops.docker("network", "rm", network, check=False)
 
 
-SERVER_HOST = "pqassay-server"
-
-
 def wait_for_listening_server(name: str) -> None:
     """Wait until s_server prints ACCEPT, without opening a connection to it.
 
@@ -1881,12 +1878,7 @@ def wait_for_listening_server(name: str) -> None:
         time.sleep(0.2)
     raise InfraError(f"the reference server did not start within {READY_TIMEOUT_S} seconds")
 
-SERVER_PORT = 4433
 
-
-# run_client_app's exit code for an application that was stopped because it
-# did not exit within PROBE_TIMEOUT_S.
-APP_TIMED_OUT = -1
 # Creating and starting an application container (docker's own work, not
 # the application's).
 APP_START_TIMEOUT_S = 120
