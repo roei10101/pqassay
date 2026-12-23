@@ -1,1 +1,0 @@
-`pqassay init` finds lowercase `dockerfile`, `*.dockerfile` and Podman `Containerfile` files, and knows the unprivileged LDAP ports of the Bitnami (1389, 1636) and osixia (3890, 6360) OpenLDAP images, preferring LDAPS.

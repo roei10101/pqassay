@@ -3,7 +3,7 @@
 New here? [The quick start](quickstart.md) walks through checking an
 nginx server in five minutes.
 
-Add `pqassay.yml` to your repository. `pqassay init` *(unreleased)*
+Add `pqassay.yml` to your repository. `pqassay init`
 writes a first one from your Dockerfiles (`Dockerfile`, `Dockerfile.*`,
 `*.dockerfile` and Podman's `Containerfile`, in any case, up to three
 directories deep): it picks the server's
@@ -83,7 +83,7 @@ the first byte but upgrade inside their own protocol; see
 [STARTTLS servers](checks.md#starttls-servers-optional). It cannot be
 combined with `max-handshake-ms`, `client-certificate` or `quic-port`, whose
 probes speak TLS (and, for mutual TLS, HTTP) from the first byte or over QUIC.
-*(unreleased)* When the port answers the ClientHello with data that is not
+When the port answers the ClientHello with data that is not
 TLS (for example NATS, which sends a plaintext `INFO` line first), pqassay
 stops with an error (exit code 2) that says so, instead of failing every
 check; set `starttls`, point `port` at a TLS port, or make the server start
@@ -91,7 +91,7 @@ with TLS (NATS: `handshake_first: true`).
 `max-handshake-bytes` and `max-handshake-ms` (TLS server role only) set a
 performance budget and turn on the check `server.performance`; see
 [Performance budget](checks.md#performance-budget-optional).
-`load-balancers` *(unreleased)* reads the AWS load balancer listeners
+`load-balancers` reads the AWS load balancer listeners
 declared in Terraform, CloudFormation and Kubernetes manifests, and the
 Google Cloud SSL policies declared in Terraform, under `path`, and checks
 that each one allows post-quantum key exchange; it builds and runs
@@ -259,7 +259,7 @@ when Docker records none (an image built on the runner with the classic
 image store), the reference with its local image ID.
 
 To check one image's TLS server without writing a `pqassay.yml`, for example
-an image from a vendor, name it on the command line *(unreleased)*:
+an image from a vendor, name it on the command line:
 
 ```sh
 python3 checks/pqassay.py --image ghcr.io/acme/gateway:4.2 --port 8443
@@ -320,7 +320,7 @@ on the command line). It knows these key exchange settings:
   TLS 1.2 maximum (`SSL_CTX_set_max_proto_version`)
 - OpenSSH: `KexAlgorithms`, `-o KexAlgorithms=`
 - AlmaLinux 9 and Rocky Linux 9 images: the system crypto policy, with
-  `RUN update-crypto-policies --set DEFAULT:PQ` after the final `FROM` *(unreleased)*
+  `RUN update-crypto-policies --set DEFAULT:PQ` after the final `FROM`
 
 A change is offered only after it was verified: pqassay applies it to a copy
 of the code, rebuilds the application and runs every check again. It counts
@@ -498,7 +498,7 @@ you, pin the action by its full commit SHA instead, with the version in a
 comment:
 
 ```yaml
-      - uses: roei10101/pqassay@<full commit SHA>   # v0.2.0
+      - uses: roei10101/pqassay@<full commit SHA>   # v0.3.0
 ```
 
 Use `@v0` if you prefer to get fixes without updating the workflow.
@@ -679,7 +679,7 @@ exchange configuration, at most 10), so they are marked in the pull
 request's "Files changed" view. The annotation text is pqassay's own; file
 names from the pull request are escaped.
 
-### JUnit XML for other CI systems *(unreleased)*
+### JUnit XML for other CI systems
 
 `--junit-out report.xml` writes a JUnit XML test report, the format GitLab
 (the merge request test report), Jenkins, Azure Pipelines, CircleCI and
@@ -699,7 +699,7 @@ Buildkite read:
 
 The exit code does not change: 0 pass, 1 fail, 2 error.
 
-## Run with Docker only *(unreleased)*
+## Run with Docker only
 
 Without Python or a clone of pqassay, the checks run from its container
 image. It drives your Docker daemon through its socket: your application,
@@ -707,7 +707,7 @@ the reference peers and the test clients run as ordinary containers next
 to it, exactly as in the GitHub Action. From the root of your repository:
 
 ```sh
-docker build -t pqassay https://github.com/roei10101/pqassay.git#main
+docker build -t pqassay https://github.com/roei10101/pqassay.git#v0.3.0
 docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
   -v /tmp/pqassay:/tmp/pqassay -v "$PWD:/work" pqassay --config pqassay.yml
 ```
@@ -715,8 +715,9 @@ docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
 `--image` works the same way:
 `docker run ... pqassay --image ghcr.io/acme/gateway:4.2 --port 8443`.
 
-Releases from the next one on also publish the image as
-`ghcr.io/roei10101/pqassay:<version>`, so the first command is not needed.
+From 0.3.0 on, releases also publish the image as
+`ghcr.io/roei10101/pqassay:<version>` (and `:<major>`), so the first
+command is not needed.
 
 - The socket mount gives the container full control of your Docker
   daemon, as the `docker` command itself has. Run only images you trust
@@ -729,11 +730,11 @@ Releases from the next one on also publish the image as
   mounted directory are owned by root.
 
 The same image runs pqassay in GitLab CI, with a Docker-in-Docker service:
-see [GitLab CI](gitlab.md) *(unreleased)*.
+see [GitLab CI](gitlab.md).
 
 On GitHub Enterprise Server the action skips the steps the server cannot
 run and says how to replace them: see
-[GitHub Enterprise Server](ghes.md) *(unreleased)*.
+[GitHub Enterprise Server](ghes.md).
 
 ## How it runs your code
 
@@ -749,7 +750,7 @@ run and says how to replace them: see
   section sets with `env` (below).
 - A server image that cannot be changed (a vendor's or a distribution's
   stock image that starts as root) can get three exceptions in its
-  `server:` or `ssh-server:` section *(unreleased)*, and only there:
+  `server:` or `ssh-server:` section, and only there:
   `writable-root: true` lets it write to its own container file system
   (still discarded after the run), and `cap-add: CHOWN DAC_OVERRIDE SETGID
   SETUID` gives back named capabilities from Docker's default set
@@ -770,7 +771,7 @@ run and says how to replace them: see
   unprivileged where you can.
 - An image configured through its environment (a vendor image that reads
   its TLS settings or start-up options from variables) gets them from
-  `env` in the `server:` section *(unreleased)*:
+  `env` in the `server:` section:
   `env: TLS_GROUPS='X25519MLKEM768 / X25519:P-256' MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1`.
   Values are literal text from `pqassay.yml`, with shell-style quoting
   for spaces and no `#` (it starts a comment); nothing is read from the

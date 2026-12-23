@@ -1,1 +1,0 @@
-SSH servers that let anyone log in (soft-serve, for example) no longer fail the Dropbear 2020 and PuTTY peers: the client getting a session, and the server then rejecting the probe's command, is now counted as a completed key exchange.
