@@ -7,6 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "checks"))
 import controls  # noqa: E402
+import dockerops  # noqa: E402
 import pqassay  # noqa: E402
 
 
@@ -85,7 +86,7 @@ class ReportTest(unittest.TestCase):
                                       "wrong answer")
         with tempfile.TemporaryDirectory() as d, \
                 unittest.mock.patch.object(pqassay, "run_checks", side_effect=error), \
-                unittest.mock.patch.object(pqassay, "check_docker"), \
+                unittest.mock.patch.object(dockerops, "check_docker"), \
                 unittest.mock.patch("sys.stdout", new=io.StringIO()):
             out = Path(d) / "result.json"
             code = pqassay.main(["--endpoint", "example.com", "--json-out", str(out)])

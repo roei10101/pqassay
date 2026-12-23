@@ -15,6 +15,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "checks"))
 
+import dockerops  # noqa: E402
 import pqassay  # noqa: E402
 import ssh_kex  # noqa: E402
 
@@ -219,7 +220,7 @@ class SshClientAppTest(unittest.TestCase):
             if args[0] == "logs":
                 return subprocess.CompletedProcess(args, 0, "debug1: Connecting\n", "")
             return subprocess.CompletedProcess(args, 0, "", "")
-        with mock.patch.object(pqassay, "docker", fake_docker):
+        with mock.patch.object(dockerops, "docker", fake_docker):
             result = ssh_kex.run_ssh_client_app("net", "pqassay-sshd-x-app", "img", Path("/k"))
         return result, calls
 

@@ -12,6 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "checks"))
 
+import dockerops  # noqa: E402
 import pqassay  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -353,7 +354,7 @@ class ClientCheckLogicTest(unittest.TestCase):
             if args[0] == "logs":
                 return subprocess.CompletedProcess(args, 0, "connecting...\n", "")
             return subprocess.CompletedProcess(args, 0, "", "")
-        with mock.patch.object(pqassay, "docker", fake_docker):
+        with mock.patch.object(dockerops, "docker", fake_docker):
             exit_code, output = pqassay.run_client_app("net", "app", Path("/ca"))
         return exit_code, output, calls
 
@@ -664,7 +665,7 @@ class WaitUntilReadyTest(unittest.TestCase):
             if outcome == "timeout":
                 raise pqassay.DockerTimeout("docker command timed out after 20s")
             return subprocess.CompletedProcess(args, outcome, "", "")
-        with mock.patch.object(pqassay, "docker", fake_docker), \
+        with mock.patch.object(dockerops, "docker", fake_docker), \
                 mock.patch.object(pqassay.time, "sleep", lambda s: None):
             pqassay.wait_until_ready("net", "probe", "app", "app", 4433, timeout_s)
         return calls
@@ -685,7 +686,7 @@ class WaitUntilReadyTest(unittest.TestCase):
             def fake_docker(*args, **kwargs):
                 out = state + "\n" if args[0] == "inspect" else "InnoDB initialization"
                 return subprocess.CompletedProcess(args, 0, out, "")
-            with self.subTest(state=state), mock.patch.object(pqassay, "docker", fake_docker), \
+            with self.subTest(state=state), mock.patch.object(dockerops, "docker", fake_docker), \
                     self.assertRaises(pqassay.InfraError) as ctx:
                 pqassay.wait_until_ready("net", "probe", "app", "app", 3306, 5)
             self.assertIn("InnoDB initialization", str(ctx.exception))
@@ -723,7 +724,7 @@ class BuildContextTest(unittest.TestCase):
         def fake_build(*args, **kwargs):
             seen.append(kwargs.get("build_contexts"))
             raise RuntimeError("stop after the builds")
-        with mock.patch.object(pqassay, "build_image", fake_build):
+        with mock.patch.object(dockerops, "build_image", fake_build):
             with self.assertRaises(RuntimeError):
                 pqassay.run_checks(cfg, "ref", "legacy", {"server": "app"}, build=True,
                                    ensure_peers=False,
@@ -798,8 +799,8 @@ class ProbeRetryTest(unittest.TestCase):
             if outcome == "timeout":
                 raise pqassay.DockerTimeout("docker command timed out: docker run --rm ...")
             return subprocess.CompletedProcess(args, 0, outcome, "")
-        with mock.patch.object(pqassay, "docker", fake_docker), \
-                mock.patch.object(pqassay, "log", lambda m: None):
+        with mock.patch.object(dockerops, "docker", fake_docker), \
+                mock.patch.object(dockerops, "log", lambda m: None):
             try:
                 return pqassay.docker_run_probe("img", "-connect", "h:1", timeout=5), calls
             except pqassay.DockerTimeout as exc:
@@ -835,7 +836,7 @@ class OpensslVersionTest(unittest.TestCase):
             if args[0] == "run":
                 return subprocess.CompletedProcess(args, 0, "OpenSSL 3.5.10 1 Dec 2026\n", "")
             return subprocess.CompletedProcess(args, inspect_rc, label + "\n", "")
-        with mock.patch.object(pqassay, "docker", fake_docker):
+        with mock.patch.object(dockerops, "docker", fake_docker):
             return pqassay.openssl_version("img")
 
     def test_source_build_names_its_tag(self):
@@ -984,8 +985,8 @@ class ReferenceSourcesTest(unittest.TestCase):
             if args[:2] == ("image", "inspect"):
                 return subprocess.CompletedProcess(args, inspect_rc, repo_digests + "\n", "")
             return subprocess.CompletedProcess(args, 0, "", "")
-        with mock.patch.object(pqassay, "docker", fake_docker), \
-                mock.patch.object(pqassay, "build_image") as build, \
+        with mock.patch.object(dockerops, "docker", fake_docker), \
+                mock.patch.object(dockerops, "build_image") as build, \
                 mock.patch.dict(pqassay.REFERENCE_SOURCES, clear=True):
             pqassay.ensure_reference_image("go-tls", "pqassay-test-go-tls", allow_pull=True)
             self.built = build.called
@@ -1177,19 +1178,19 @@ class ResultSchemaTest(unittest.TestCase):
 class BuildRetryTest(unittest.TestCase):
     def setUp(self):
         self.calls = []
-        self.saved = (pqassay.docker, pqassay.MIRROR_SYNC_WAIT_S, pqassay.time.sleep)
-        pqassay.MIRROR_SYNC_WAIT_S = 0
-        pqassay.time.sleep = lambda s: None
+        self.saved = (dockerops.docker, dockerops.MIRROR_SYNC_WAIT_S, dockerops.time.sleep)
+        dockerops.MIRROR_SYNC_WAIT_S = 0
+        dockerops.time.sleep = lambda s: None
 
     def tearDown(self):
-        pqassay.docker, pqassay.MIRROR_SYNC_WAIT_S, pqassay.time.sleep = self.saved
+        dockerops.docker, dockerops.MIRROR_SYNC_WAIT_S, dockerops.time.sleep = self.saved
 
     def fake_docker(self, failures):
         def docker(*args, **kwargs):
             self.calls.append(args)
             if failures:
                 raise pqassay.InfraError(failures.pop(0))
-        pqassay.docker = docker
+        dockerops.docker = docker
 
     def test_retries_a_mirror_sync(self):
         self.fake_docker(["docker build failed:\nFile has unexpected size (1 != 2). "
@@ -1408,7 +1409,7 @@ class SandboxExceptionTest(unittest.TestCase):
             raise pqassay.InfraError("the server stopped during start-up")
 
         with tempfile.TemporaryDirectory() as tmp, \
-                mock.patch.object(pqassay, "check_docker"), \
+                mock.patch.object(dockerops, "check_docker"), \
                 mock.patch.object(pqassay, "run_checks", server_fails), \
                 contextlib.redirect_stdout(io.StringIO()) as stdout:
             config = Path(tmp) / "pqassay.yml"
@@ -1452,7 +1453,7 @@ class SandboxExceptionTest(unittest.TestCase):
             return ""
 
         upstream = mock.Mock(host="app", role=mock.Mock(port=8443))
-        with mock.patch.object(pqassay, "docker", docker), \
+        with mock.patch.object(dockerops, "docker", docker), \
                 mock.patch.object(pqassay, "make_server_certificate"), \
                 mock.patch.object(pqassay, "wait_for_listening_server"):
             with self.assertRaises(pqassay.InfraError):
@@ -1525,7 +1526,7 @@ class ServerCommandTest(unittest.TestCase):
                     'in $PATH')
             return mock.Mock(stdout="", stderr="")
 
-        with mock.patch.object(pqassay, "docker", docker), \
+        with mock.patch.object(dockerops, "docker", docker), \
                 self.assertRaises(pqassay.InfraError) as ctx:
             pqassay.run_server_role(role, "ref", "legacy", "app", False)
         self.assertNotIn("requirepass", str(ctx.exception))
@@ -1544,7 +1545,7 @@ class ServerCommandTest(unittest.TestCase):
                 seen["args"] = args
                 raise pqassay.InfraError("stop here")
             return subprocess.CompletedProcess(args, 0, "", "")
-        with mock.patch.object(pqassay, "docker", fake_docker), \
+        with mock.patch.object(dockerops, "docker", fake_docker), \
                 self.assertRaises(pqassay.InfraError):
             pqassay.run_server_role(role, "ref", "legacy", "app", False)
         args = list(seen["args"])
@@ -1604,7 +1605,7 @@ class ServerEnvTest(unittest.TestCase):
                 raise pqassay.InfraError("stop here")
             return subprocess.CompletedProcess(args, 0, "", "")
         import subprocess
-        with mock.patch.object(pqassay, "docker", fake_docker), \
+        with mock.patch.object(dockerops, "docker", fake_docker), \
                 self.assertRaises(pqassay.InfraError):
             pqassay.run_server_role(role, "ref", "legacy", "app", False)
         self.assertEqual(seen["file"], "SECRETISH=hunter2\nB=2\n")
@@ -1659,7 +1660,7 @@ class ServerEnvTest(unittest.TestCase):
                 raise pqassay.InfraError("no network")
             return mock.Mock(stdout="", stderr="")
 
-        with mock.patch.object(pqassay, "docker", docker), \
+        with mock.patch.object(dockerops, "docker", docker), \
                 mock.patch.object(pqassay.tempfile, "mkdtemp", mkdtemp), \
                 self.assertRaises(pqassay.InfraError):
             pqassay.run_server_role(role, "ref", "legacy", "app", False)
@@ -1692,7 +1693,7 @@ class ServerEnvTest(unittest.TestCase):
             return mock.Mock(stdout="", stderr="")
 
         upstream = mock.Mock(host="app", role=mock.Mock(port=8443))
-        with mock.patch.object(pqassay, "docker", docker), \
+        with mock.patch.object(dockerops, "docker", docker), \
                 mock.patch.object(pqassay, "make_server_certificate"), \
                 mock.patch.object(pqassay, "wait_for_listening_server"), \
                 self.assertRaises(pqassay.InfraError):
@@ -1726,7 +1727,7 @@ class ImageCommandLineTest(unittest.TestCase):
             return {"overall": "pass", "scope": "test", "checks": [], "environment": {},
                     "strict": False}
         with tempfile.TemporaryDirectory() as tmp, \
-                mock.patch.object(pqassay, "check_docker", lambda: None), \
+                mock.patch.object(dockerops, "check_docker", lambda: None), \
                 mock.patch.object(pqassay, "run_checks", fake_run_checks), \
                 mock.patch.dict(os.environ, {"GITHUB_ACTION_REPOSITORY": "",
                                              "GITHUB_ACTION_REF": "",
@@ -1856,7 +1857,7 @@ class PrebuiltImageTest(unittest.TestCase):
     def test_a_local_image_is_tagged_not_pulled(self):
         from unittest import mock
         docker, calls = self.fake_docker(local=True)
-        with mock.patch.object(pqassay, "docker", docker):
+        with mock.patch.object(dockerops, "docker", docker):
             pqassay.use_prebuilt_image("pqassay/app-under-test:server-x", "app:1", True)
         self.assertNotIn("pull", [c[0] for c in calls])
         self.assertIn(("tag", "app:1", "pqassay/app-under-test:server-x"), calls)
@@ -1864,7 +1865,7 @@ class PrebuiltImageTest(unittest.TestCase):
     def test_a_missing_image_is_pulled(self):
         from unittest import mock
         docker, calls = self.fake_docker(local=False)
-        with mock.patch.object(pqassay, "docker", docker):
+        with mock.patch.object(dockerops, "docker", docker):
             pqassay.use_prebuilt_image("t", "ghcr.io/o/app:1", True)
         self.assertIn(("pull", "--quiet", "ghcr.io/o/app:1"), calls)
 
@@ -1878,7 +1879,7 @@ class PrebuiltImageTest(unittest.TestCase):
                 proc.stdout += ' ["ghcr.io/other/app@sha256:' + "c" * 64 + '",' \
                     ' "ghcr.io/o/app@sha256:' + "d" * 64 + '"]'
             return proc
-        with mock.patch.object(pqassay, "docker", with_digests), \
+        with mock.patch.object(dockerops, "docker", with_digests), \
                 mock.patch.dict(pqassay.APP_IMAGE_SOURCES, clear=True):
             pqassay.use_prebuilt_image("t", "ghcr.io/o/app:1", True)
             self.assertEqual(pqassay.APP_IMAGE_SOURCES,
@@ -1887,7 +1888,7 @@ class PrebuiltImageTest(unittest.TestCase):
     def test_an_image_without_a_registry_digest_is_named_by_its_id(self):
         from unittest import mock
         docker, _ = self.fake_docker(local=True)
-        with mock.patch.object(pqassay, "docker", docker), \
+        with mock.patch.object(dockerops, "docker", docker), \
                 mock.patch.dict(pqassay.APP_IMAGE_SOURCES, clear=True):
             pqassay.use_prebuilt_image("t", "app:pr", True)
             self.assertEqual(pqassay.APP_IMAGE_SOURCES,
@@ -1911,11 +1912,11 @@ class PrebuiltImageTest(unittest.TestCase):
     def test_a_missing_image_that_cannot_be_pulled_is_an_error(self):
         from unittest import mock
         docker, _ = self.fake_docker(local=False, pull_ok=False)
-        with mock.patch.object(pqassay, "docker", docker):
+        with mock.patch.object(dockerops, "docker", docker):
             with self.assertRaisesRegex(pqassay.InfraError, "could not be pulled: not found"):
                 pqassay.use_prebuilt_image("t", "app:1", True)
         docker, calls = self.fake_docker(local=False)
-        with mock.patch.object(pqassay, "docker", docker):
+        with mock.patch.object(dockerops, "docker", docker):
             with self.assertRaisesRegex(pqassay.InfraError, "pulling is turned off"):
                 pqassay.use_prebuilt_image("t", "app:1", False)
         self.assertNotIn("pull", [c[0] for c in calls])
@@ -2045,7 +2046,7 @@ class MissingProbeImageTest(unittest.TestCase):
         self.assertIn("the probe image pqassay/ssh:go-ssh is not available (docker: "
                       "Error response from daemon: pull access denied", why)
         self.assertIn("says nothing about the application", why)
-        with mock.patch.object(pqassay, "docker", return_value=proc):
+        with mock.patch.object(dockerops, "docker", return_value=proc):
             with self.assertRaisesRegex(pqassay.InfraError, "pqassay/ssh:go-ssh"):
                 pqassay.docker_run_probe("pqassay/ssh:go-ssh", timeout=5)
         # A peer or application that exits 125 itself, or a docker error
@@ -2122,7 +2123,7 @@ class StartupTimeoutTest(unittest.TestCase):
         def fake_docker(*args, **kwargs):
             out = "" if args[0] == "logs" else "true\n"
             return subprocess.CompletedProcess(args, 0, out, "")
-        with mock.patch.object(pqassay, "docker", fake_docker):
+        with mock.patch.object(dockerops, "docker", fake_docker):
             with self.assertRaises(pqassay.InfraError) as ctx:
                 pqassay.wait_until_ready("net", "img", "app", "host", 8443, timeout_s=0)
         self.assertEqual(str(ctx.exception),
@@ -2145,7 +2146,7 @@ class StartupTimeoutTest(unittest.TestCase):
                 self.assertIn(str(pqassay.READY_TIMEOUT_LOG_LINES), args)
                 return subprocess.CompletedProcess(args, 0, "", "InnoDB: Initializing buffer pool\n")
             return subprocess.CompletedProcess(args, 1, "", "")
-        with mock.patch.object(pqassay, "docker", fake_docker), \
+        with mock.patch.object(dockerops, "docker", fake_docker), \
                 mock.patch.object(pqassay.time, "monotonic", lambda: next(clock)), \
                 mock.patch.object(pqassay.time, "sleep", lambda s: None), \
                 self.assertRaises(pqassay.InfraError) as ctx:
@@ -3118,7 +3119,7 @@ class StartupHintsTest(unittest.TestCase):
             if args[0] == "inspect":
                 return subprocess.CompletedProcess(args, 0, "false 1 false\n", "")
             return subprocess.CompletedProcess(args, 0, "", self.NGINX_READ_ONLY + "\n")
-        with mock.patch.object(pqassay, "docker", fake_docker):
+        with mock.patch.object(dockerops, "docker", fake_docker):
             with self.assertRaises(pqassay.InfraError) as ctx:
                 pqassay.wait_until_ready("net", "img", "app", "host", 8443, 5)
         text = str(ctx.exception)
@@ -3266,7 +3267,7 @@ class RunnerMountsTest(unittest.TestCase):
         import subprocess
         done = subprocess.CompletedProcess([], 0, "29.0.1\n", "")
         with mock.patch.object(pqassay.subprocess, "run", return_value=done), \
-                mock.patch.object(pqassay, "check_runner_mounts") as mounts:
+                mock.patch.object(dockerops, "check_runner_mounts") as mounts:
             with mock.patch.dict(os.environ, {"PQASSAY_RUNNER_IMAGE": ""}):
                 pqassay.check_docker()
             mounts.assert_not_called()
@@ -3612,7 +3613,7 @@ class ProxyForwardingTest(unittest.TestCase):
             seen.append(args)
             return mock.Mock(stdout="HTTP/1.1 200 OK\n", stderr="")
 
-        with mock.patch.object(pqassay, "docker_run_probe", fake_run):
+        with mock.patch.object(dockerops, "docker_run_probe", fake_run):
             pqassay.run_forwarding_probe("net", "ref", "app", 443, "/")
             with mock.patch.object(pqassay, "MTLS_CLIENT_DIR", Path("/tmp/c")):
                 pqassay.run_forwarding_probe("net", "ref", "app", 443, "/")
@@ -3858,8 +3859,8 @@ class InternalErrorTest(unittest.TestCase):
             raise RuntimeError("boom")
 
         with tempfile.TemporaryDirectory() as tmp, \
-                mock.patch.object(pqassay, "check_docker", crash), \
-                mock.patch.object(pqassay, "remove_live_resources") as cleanup, \
+                mock.patch.object(dockerops, "check_docker", crash), \
+                mock.patch.object(dockerops, "remove_live_resources") as cleanup, \
                 contextlib.redirect_stderr(io.StringIO()) as stderr:
             out = Path(tmp) / "result.json"
             code = pqassay.main(["--endpoint", "example.com", "--json-out", str(out)])

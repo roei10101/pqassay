@@ -23,6 +23,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import dockerops
 import pqassay as core
 
 VECTOR_DIR = Path(__file__).resolve().parent.parent / "kat" / "vectors" / "wycheproof"
@@ -190,9 +191,9 @@ def build_cases(vectors: dict[str, dict]) -> list[KatCase]:
 def run_harness(image: str, cases: list[KatCase]) -> tuple[dict[str, dict], int, str]:
     """Send every request in one run; (responses by id, exit code, stderr tail)."""
     stdin = "".join(json.dumps(c.request, separators=(",", ":")) + "\n" for c in cases)
-    proc = core.docker("run", "--rm", "--interactive", "--network", "none",
-                       *core._hardened_run_args(), image,
-                       stdin=stdin, timeout=HARNESS_TIMEOUT_S, check=False)
+    proc = dockerops.docker("run", "--rm", "--interactive", "--network", "none",
+                            *core._hardened_run_args(), image,
+                            stdin=stdin, timeout=HARNESS_TIMEOUT_S, check=False)
     responses = {}
     for line in proc.stdout.splitlines():
         line = line.strip()
@@ -304,7 +305,7 @@ def vectors_label(checks: list[core.CheckResult]) -> str:
 def run_kat(app_image: str) -> list[core.CheckResult]:
     cases = build_cases(load_vectors())
     responses, app_exit, app_output = run_harness(app_image, cases)
-    core.log(f"kat: {len(responses)} of {len(cases)} requests answered, exit {app_exit}")
+    dockerops.log(f"kat: {len(responses)} of {len(cases)} requests answered, exit {app_exit}")
     checks = [r for s in SUITES if (r := evaluate(s, cases, responses, app_exit, app_output))]
     if not checks:
         probe = KatProbe(peer="wycheproof", peer_desc="Wycheproof", app_exit=app_exit,

@@ -1,0 +1,52 @@
+"""Making untrusted text safe for the report: the output, build log and
+source lines of the application under test only ever reach the PR comment
+through code_block, which strips terminal escapes and control characters,
+caps line length and count, and picks a fence the text cannot close.
+
+Moved out of pqassay.py unchanged; pqassay.py re-exports every name.
+"""
+
+from __future__ import annotations
+
+import re
+
+__all__ = [
+    "_ANSI_RE",
+    "_CONTROL_RE",
+    "MAX_LINE_CHARS",
+    "MAX_BLOCK_LINES",
+    "_clean_line",
+    "code_block",
+]
+
+
+# Text from the application under test (its output, build log and source
+# lines) is untrusted. It only ever goes into fenced code blocks, with a
+# fence longer than any backtick run in the text so it cannot close the
+# block early and inject Markdown, HTML or links into the comment. Terminal
+# escape sequences and other control characters are removed, and lines are
+# capped so one long line cannot push the comment past GitHub's size limit.
+_ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-_]")
+_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+MAX_LINE_CHARS = 400
+MAX_BLOCK_LINES = 60
+
+
+def _clean_line(line: str) -> str:
+    line = _CONTROL_RE.sub("", _ANSI_RE.sub("", line.rstrip("\r")))
+    if len(line) > MAX_LINE_CHARS:
+        line = line[:MAX_LINE_CHARS] + " [line truncated]"
+    return line
+
+
+def code_block(lines) -> list[str]:
+    """A fenced code block that untrusted text cannot break out of."""
+    if isinstance(lines, str):
+        lines = lines.splitlines()
+    lines = [_clean_line(str(l)) for l in lines]
+    if len(lines) > MAX_BLOCK_LINES:
+        # Logs end with the part that matters, so keep the tail.
+        lines = [f"[{len(lines) - MAX_BLOCK_LINES} earlier lines omitted]"] + lines[-MAX_BLOCK_LINES:]
+    longest = max((len(run) for l in lines for run in re.findall(r"`+", l)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return [fence, *lines, fence]

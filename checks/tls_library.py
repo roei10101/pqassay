@@ -55,6 +55,7 @@ import tempfile
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+import dockerops
 import pqassay as q
 
 # The first OpenSSL release with ML-KEM and X25519MLKEM768.
@@ -372,7 +373,7 @@ def system_openssl(image: str) -> SystemOpenSSL | None:
 def system_libraries(image: str) -> tuple[SystemOpenSSL | None, SystemGnuTLS | None]:
     """The newest system libssl in image and its GnuTLS, each None if the
     image has none we can read."""
-    created = q.docker("create", image, check=False)
+    created = dockerops.docker("create", image, check=False)
     if created.returncode != 0:
         return None, None
     container = created.stdout.strip()
@@ -383,25 +384,25 @@ def system_libraries(image: str) -> tuple[SystemOpenSSL | None, SystemGnuTLS | N
                 target = root / path.lstrip("/")
                 target.parent.mkdir(parents=True, exist_ok=True)
                 # A database the image does not have is simply skipped.
-                q.docker("cp", f"{container}:{path}", str(target), check=False)
+                dockerops.docker("cp", f"{container}:{path}", str(target), check=False)
             for path in (CRYPTO_POLICY_CONFIG, CRYPTO_POLICY_OPENSSL, CRYPTO_POLICY_COMMAND):
                 target = root / path.lstrip("/")
                 target.parent.mkdir(parents=True, exist_ok=True)
                 # -L: the back-end file is a link, resolved inside the image.
-                q.docker("cp", "-L", f"{container}:{path}", str(target), check=False)
+                dockerops.docker("cp", "-L", f"{container}:{path}", str(target), check=False)
             gnutls = None
             if newest(parse_databases(root, gnutls=True)) is not None:
                 for path in GNUTLS_LIBRARIES:
                     target = root / path.lstrip("/")
                     target.parent.mkdir(parents=True, exist_ok=True)
-                    q.docker("cp", "-L", f"{container}:{path}", str(target), check=False)
+                    dockerops.docker("cp", "-L", f"{container}:{path}", str(target), check=False)
                 gnutls = parse_gnutls(root)
             found = newest(parse_databases(root))
             if found is not None:
                 found = replace(found, crypto_policy=parse_crypto_policy(root))
             return found, gnutls
     finally:
-        q.docker("rm", "--force", container, check=False)
+        dockerops.docker("rm", "--force", container, check=False)
 
 
 # The classical groups an OpenSSL 3.5 client with default settings offers
