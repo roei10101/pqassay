@@ -25,9 +25,16 @@ from pathlib import Path
 
 import dockerops
 import pq_probes
-import pq_session
 import pq_refserver
-import pqassay as q
+import pq_session
+from pq_client_checks import _client_outcome
+from pq_client_role import run_client_app
+from pq_constants import CLASSICAL_SIGALGS
+from pq_errors import InfraError
+from pq_probes import MESSAGE_RE, RECORD_RE, Probe, fill_client_probe
+from pq_refserver import start_openssl_trace_server
+from pq_result import CheckResult
+from pq_starttls import starttls_args, starttls_refusal
 
 GROUP = "MLKEM1024"
 CIPHER = "TLS_AES_256_GCM_SHA384"
@@ -43,7 +50,7 @@ OTHER_CIPHERS = ":".join((
     "TLS_AES_128_GCM_SHA256", "TLS_CHACHA20_POLY1305_SHA256",
     "TLS_AES_128_CCM_SHA256", "TLS_AES_128_CCM_8_SHA256"))
 # Every signature scheme, except ML-DSA-87.
-OTHER_SIGALGS = f"mldsa65:mldsa44:{q.CLASSICAL_SIGALGS}"
+OTHER_SIGALGS = f"mldsa65:mldsa44:{CLASSICAL_SIGALGS}"
 
 PROFILE_ARGS = ["-groups", GROUP, "-ciphersuites", CIPHER, "-sigalgs", SIGNATURE]
 # (check id, title, requirement, the probe's s_client arguments, what the
@@ -68,16 +75,16 @@ REFUSALS = [
 ]
 
 
-def probe(network: str, host: str, port: int, role, ref_image: str) -> list[q.CheckResult]:
+def probe(network: str, host: str, port: int, role, ref_image: str) -> list[CheckResult]:
     """Every exclusive-mode check of a TLS server (the application in its
     container, or a live endpoint)."""
-    tls = q.starttls_args(role.starttls)
+    tls = starttls_args(role.starttls)
     cnsa = pq_probes.run_probe(network, ref_image, "reference", host, port, [*tls, *PROFILE_ARGS])
     refusals = [pq_probes.run_probe(network, ref_image, "reference", host, port, [*tls, *args])
                 for _, _, _, args, _, _ in REFUSALS]
-    refusal = q.starttls_refusal(role.starttls, [cnsa, *refusals])
+    refusal = starttls_refusal(role.starttls, [cnsa, *refusals])
     if refusal:
-        raise q.InfraError(refusal)
+        raise InfraError(refusal)
     checks = [check_interop(cnsa)]
     checks += [check_refusal(spec, p, cnsa) for spec, p in zip(REFUSALS, refusals)]
     if cnsa.handshake_ok:
@@ -87,13 +94,13 @@ def probe(network: str, host: str, port: int, role, ref_image: str) -> list[q.Ch
     return checks
 
 
-def check_interop(p: q.Probe) -> q.CheckResult:
+def check_interop(p: Probe) -> CheckResult:
     """A client that follows the profile connects and gets exactly its
     parameters."""
     title = "Server: CNSA 2.0 client connects (exclusive mode)"
     offered = f"{GROUP}, {CIPHER} and {SIGNATURE} only"
     if not p.handshake_ok:
-        return q.CheckResult(
+        return CheckResult(
             "server.exclusive-interop", title, "fail",
             f"An OpenSSL 3.5 client offering {offered} could not connect.",
             "In exclusive CNSA 2.0 mode the server must accept a client that offers exactly "
@@ -106,18 +113,18 @@ def check_interop(p: q.Probe) -> q.CheckResult:
     want = {"group": GROUP, "cipher suite": CIPHER, "signature": SIGNATURE}
     wrong = [f"{key} {got[key] or 'unknown'}" for key in want if got[key] != want[key]]
     if wrong:
-        return q.CheckResult(
+        return CheckResult(
             "server.exclusive-interop", title, "fail",
             f"Connected, but negotiated {', '.join(wrong)}.",
             f"The client offered {offered}, so a CNSA 2.0 server can negotiate nothing else.",
             asdict(p))
-    return q.CheckResult(
+    return CheckResult(
         "server.exclusive-interop", title, "pass",
         f"Connected with TLS 1.3, {GROUP}, {CIPHER} and an {SIGNATURE} signature.", "",
         asdict(p))
 
 
-def check_refusal(spec: tuple, p: q.Probe, cnsa: q.Probe) -> q.CheckResult:
+def check_refusal(spec: tuple, p: Probe, cnsa: Probe) -> CheckResult:
     """A client that differs from the profile in one respect is refused."""
     check_id, title, requirement, _, offered, section = spec
     source = ("NSA's CNSA 2.0 TLS profile (draft-becker-cnsa2-tls-profile, section "
@@ -126,7 +133,7 @@ def check_refusal(spec: tuple, p: q.Probe, cnsa: q.Probe) -> q.CheckResult:
         got = ", ".join(f"{key} {value}" for key, value in (
             ("protocol", p.protocol), ("group", p.group), ("cipher suite", p.cipher),
             ("signature", p.signature)) if value)
-        return q.CheckResult(
+        return CheckResult(
             check_id, title, "fail",
             f"Accepted a client that offered {offered}" + (f": {got}." if got else "."),
             f"{source}. Remove everything else from the server's configuration; "
@@ -135,17 +142,17 @@ def check_refusal(spec: tuple, p: q.Probe, cnsa: q.Probe) -> q.CheckResult:
     if not cnsa.handshake_ok:
         # Every client was refused: the refusal says nothing about this
         # requirement (see the interop check).
-        return q.CheckResult(
+        return CheckResult(
             check_id, title, "fail",
             "Refused, but so was the CNSA 2.0 client; see the CNSA 2.0 client check.",
             f"{source}. A server that refuses every client meets this requirement only "
             "vacuously.", asdict(p))
-    return q.CheckResult(
+    return CheckResult(
         check_id, title, "pass",
         f"Refused a client that offered {offered}.", "", asdict(p))
 
 
-def check_resumption(p: q.Probe, conns: list[dict]) -> q.CheckResult:
+def check_resumption(p: Probe, conns: list[dict]) -> CheckResult:
     """A resumed session runs a new ML-KEM-1024 key exchange (psk_dhe_ke),
     even for a client that also offers psk_ke (TLS profile section 9)."""
     title = "Server: Resumed sessions run a new key exchange (no psk_ke)"
@@ -153,14 +160,14 @@ def check_resumption(p: q.Probe, conns: list[dict]) -> q.CheckResult:
     source = ("NSA's CNSA 2.0 TLS profile (draft-becker-cnsa2-tls-profile, section 9) "
               "forbids psk_ke: every resumption needs a new key exchange")
     if not first.get("completed") or not second.get("completed"):
-        return q.CheckResult(
+        return CheckResult(
             "server.exclusive-resumption", title, "warn",
             "Inconclusive: one of two consecutive CNSA 2.0 connections did not complete.",
             "The server accepted a single CNSA 2.0 handshake, but not two in a row with "
             "session resumption, so resumption cannot be judged.", asdict(p))
     if second.get("resumed") and not second.get("share_group"):
         p.errors.append("second connection: resumed with no key_share in the ServerHello")
-        return q.CheckResult(
+        return CheckResult(
             "server.exclusive-resumption", title, "fail",
             "Resumed a session without a key exchange (psk_ke).",
             f"{source}. A client that also offered psk_ke resumed with no key_share in the "
@@ -174,7 +181,7 @@ def check_resumption(p: q.Probe, conns: list[dict]) -> q.CheckResult:
         summary = "The server sent a session ticket but did not resume with it."
     else:
         summary = f"The resumed connection ran a new {second['share_group']} key exchange."
-    return q.CheckResult("server.exclusive-resumption", title, "pass", summary, "", asdict(p))
+    return CheckResult("server.exclusive-resumption", title, "pass", summary, "", asdict(p))
 
 
 # Client role. The application connects once to an OpenSSL 3.5 server that
@@ -206,7 +213,7 @@ def parse_client_hello(trace: str) -> dict | None:
     hello = {key: [] for key in HELLO_LISTS.values()}
     current = None
     for line in lines[start + 1:]:
-        if q.RECORD_RE.match(line) or q.MESSAGE_RE.match(line):
+        if RECORD_RE.match(line) or MESSAGE_RE.match(line):
             break
         stripped = line.strip()
         label = next((key for key in HELLO_LISTS if stripped.startswith(key)), None)
@@ -229,29 +236,29 @@ def parse_client_hello(trace: str) -> dict | None:
     return hello
 
 
-def run_client(ref_image: str, app_image: str) -> list[q.CheckResult]:
+def run_client(ref_image: str, app_image: str) -> list[CheckResult]:
     """Every exclusive-mode check of a TLS client application."""
     with tempfile.TemporaryDirectory(prefix="pqassay-") as tmp:
         server_dir, ca_dir = Path(tmp) / "server", Path(tmp) / "ca"
         server_dir.mkdir()
         ca_dir.mkdir()
         pq_refserver.make_server_certificate(ref_image, server_dir, ca_dir, key=(SIGNATURE,))
-        p = q.Probe(peer="reference", peer_args=CLIENT_SERVER_ARGS, role="client")
+        p = Probe(peer="reference", peer_args=CLIENT_SERVER_ARGS, role="client")
         p.peer_desc = ("OpenSSL 3.5 `s_server` that accepts only TLS 1.3, ML-KEM-1024, "
                        "TLS_AES_256_GCM_SHA384 and an ML-DSA-87 certificate chain")
         run_id = uuid.uuid4().hex[:12]
         network, name = f"pqassay-{run_id}", f"pqassay-server-{run_id}"
         dockerops.docker("network", "create", "--internal", network)
         try:
-            q.start_openssl_trace_server(network, name, ref_image, CLIENT_SERVER_ARGS,
-                                         server_dir)
-            app_exit, app_output = q.run_client_app(network, app_image, ca_dir)
+            start_openssl_trace_server(network, name, ref_image, CLIENT_SERVER_ARGS,
+                                       server_dir)
+            app_exit, app_output = run_client_app(network, app_image, ca_dir)
             logs = dockerops.docker("logs", name, check=False)
         finally:
             dockerops.docker("rm", "--force", name, check=False)
             dockerops.docker("network", "rm", network, check=False)
     trace = logs.stdout + logs.stderr
-    q.fill_client_probe(p, trace, app_exit, app_output)
+    fill_client_probe(p, trace, app_exit, app_output)
     return client_checks(p, parse_client_hello(trace))
 
 
@@ -285,11 +292,11 @@ CLIENT_OFFERS = [
 ]
 
 
-def client_checks(p: q.Probe, hello: dict | None) -> list[q.CheckResult]:
+def client_checks(p: Probe, hello: dict | None) -> list[CheckResult]:
     checks = [check_client_interop(p)]
     for check_id, title, key, allowed, what, section, fix, absent in CLIENT_OFFERS:
         if hello is None:
-            checks.append(q.CheckResult(
+            checks.append(CheckResult(
                 check_id, title, "fail", "No ClientHello reached the reference server.",
                 "The application did not start a TLS handshake, so what it offers cannot be "
                 "judged (see the CNSA 2.0 server check).", asdict(p)))
@@ -298,27 +305,27 @@ def client_checks(p: q.Probe, hello: dict | None) -> list[q.CheckResult]:
         if not hello[key] and absent:
             # Offering nothing else is not enough: the requirement needs
             # the list, with the one allowed entry in it.
-            checks.append(q.CheckResult(
+            checks.append(CheckResult(
                 check_id, title, "fail", f"The application's ClientHello offers no {what}.",
                 "NSA's CNSA 2.0 TLS profile (draft-becker-cnsa2-tls-profile, section "
                 f"{section}) requires the profile's {what}. {absent} {fix}", asdict(p)))
         elif others:
-            checks.append(q.CheckResult(
+            checks.append(CheckResult(
                 check_id, title, "fail",
                 f"The application's ClientHello also offers {', '.join(others)}.",
                 "NSA's CNSA 2.0 TLS profile (draft-becker-cnsa2-tls-profile, section "
                 f"{section}) allows a CNSA 2.0 client nothing else in its {what}. The "
                 f"application offered: {', '.join(hello[key]) or 'none'}. {fix}", asdict(p)))
         else:
-            checks.append(q.CheckResult(
+            checks.append(CheckResult(
                 check_id, title, "pass",
                 f"Offers {', '.join(hello[key]) or 'none'} in its {what}.", "", asdict(p)))
     return checks
 
 
-def check_client_interop(p: q.Probe) -> q.CheckResult:
+def check_client_interop(p: Probe) -> CheckResult:
     title = "Client: Connects to a CNSA 2.0 server (exclusive mode)"
-    common = q._client_outcome(p)
+    common = _client_outcome(p)
     if common:
         status, summary, details = common
     elif not p.handshake_ok:
@@ -332,5 +339,5 @@ def check_client_interop(p: q.Probe) -> q.CheckResult:
         status = "pass"
         summary = f"Connected with {p.group or 'an unknown group'}."
         details = ""
-    return q.CheckResult("client.exclusive-interop", title, status, summary, details,
-                         asdict(p))
+    return CheckResult("client.exclusive-interop", title, status, summary, details,
+                       asdict(p))

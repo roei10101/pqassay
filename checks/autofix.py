@@ -37,7 +37,12 @@ from typing import Callable
 import cargo_bump
 import dep_bump
 import image_bump
-import pqassay
+from dockerops import BASE_REGISTRIES
+from pq_config import _inside
+from pq_constants import HINT_FILE_NAMES, HINT_FILE_SUFFIXES
+from pq_errors import ConfigError, InfraError
+from pq_hints import is_pqassay_config
+from pq_text import code_block
 
 # Most changes proposed in one run; more than this means pqassay is probably
 # matching something it should not.
@@ -1120,11 +1125,11 @@ def _source_files(root: Path, extra: Callable[[Path], bool] = lambda path: False
     for path in sorted(root.rglob("*")):
         if path.is_symlink() or not path.is_file() or ".git" in path.parts:
             continue
-        if any(parent.is_symlink() for parent in path.parents if pqassay._inside(parent, root)):
+        if any(parent.is_symlink() for parent in path.parents if _inside(parent, root)):
             continue
-        if (path.suffix.lower() not in pqassay.HINT_FILE_SUFFIXES | {".config", ".hrl",
+        if (path.suffix.lower() not in HINT_FILE_SUFFIXES | {".config", ".hrl",
                                                                      ".caddyfile"}
-                and path.name not in pqassay.HINT_FILE_NAMES | {"go.mod"} and not extra(path)):
+                and path.name not in HINT_FILE_NAMES | {"go.mod"} and not extra(path)):
             continue
         try:
             if path.stat().st_size > 512 * 1024:
@@ -1134,7 +1139,7 @@ def _source_files(root: Path, extra: Callable[[Path], bool] = lambda path: False
             continue
         # pqassay's own configuration: changing it is not a fix of the
         # application, and a diff would quote its server: env values.
-        if pqassay.is_pqassay_config(path, text):
+        if is_pqassay_config(path, text):
             continue
         yield path
 
@@ -1269,7 +1274,7 @@ def image_changes(dockerfile: Path, source_root: Path) -> list[Change]:
         if image.digest:
             tagged = image_bump.ImageRef(image.name, image.tag, None)
             lookup = [f"{name}:{image.tag}" for name in image_bump.lookup_names(
-                tagged.name, defaults, pqassay.BASE_REGISTRIES)]
+                tagged.name, defaults, BASE_REGISTRIES)]
         changes.append(Change(rel, i + 1, i + 1, [lines[i]], [new_line], template,
                               explanation, lookup=lookup))
     return changes
@@ -1343,7 +1348,7 @@ def cargo_changes(context: Path, dockerfile: Path, source_root: Path) -> list[Ch
                 pending={"kind": "cargo-lock", "manifest": rel, "dir": str(crate),
                          "old": lock_lines,
                          "images": cargo_bump.rust_image(docker_lines,
-                                                         pqassay.BASE_REGISTRIES)}))
+                                                         BASE_REGISTRIES)}))
         changes += group
     return changes
 
@@ -1472,7 +1477,7 @@ def _copy_sources(cfg: "pqassay.Config", dst: Path) -> None:
              if r is not None and r.context is not None]
     copied: list[Path] = []
     for context in sorted({r.context for r in roles}, key=lambda p: len(p.parts)):
-        if any(pqassay._inside(context, done) for done in copied):
+        if any(_inside(context, done) for done in copied):
             continue
         shutil.copytree(context, dst / context.relative_to(cfg.source_root), symlinks=True,
                         ignore=shutil.ignore_patterns(".git"), dirs_exist_ok=True)
@@ -1611,7 +1616,7 @@ def _try(cfg: "pqassay.Config", result: dict, changes: list[Change], run_checks:
             return {**entry, "status": "none", "message": f"could not apply the change: {exc}"}
         try:
             after = run_checks(_relocate(cfg, root), "fix")
-        except (pqassay.ConfigError, pqassay.InfraError) as exc:
+        except (ConfigError, InfraError) as exc:
             text = str(exc).strip()
             first, _, rest = text.partition("\n")
             first = first.rstrip(":").strip() or type(exc).__name__
@@ -1684,7 +1689,7 @@ def render(fixes: dict | None) -> list[str]:
             out.append(f"pqassay tried a configuration change, but {why}.")
             if fixes.get("error_output"):
                 out += ["", "Output with the change:", "",
-                        *pqassay.code_block(fixes["error_output"])]
+                        *code_block(fixes["error_output"])]
         else:
             details = []
             if still:
@@ -1715,7 +1720,7 @@ def _lines_md(starts: list[int]) -> str:
 
 
 def _diff_block(patch: str) -> list[str]:
-    block = pqassay.code_block(patch.splitlines())
+    block = code_block(patch.splitlines())
     return [block[0] + "diff", *block[1:]]
 
 

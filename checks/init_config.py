@@ -21,7 +21,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import iac_lb
-import pqassay
+from pq_config import _inside, load_config
+from pq_errors import ConfigError
 
 # Directories that hold dependencies or build output, not the application's
 # own Dockerfiles.
@@ -457,7 +458,7 @@ def find_load_balancers(root: Path) -> LoadBalancers | None:
     path = Path(common)
     # iac_lb makes repository paths safe for reports; a changed name cannot
     # be found again, so fall back to the root.
-    if not (root / path).is_dir() or not pqassay._inside((root / path).resolve(), root):
+    if not (root / path).is_dir() or not _inside((root / path).resolve(), root):
         path = Path(".")
     counts: dict[str, int] = {}
     for l in listeners:
@@ -545,8 +546,8 @@ def main(argv: list[str] | None = None) -> int:
     check = root / f".pqassay-init-{uuid.uuid4().hex[:8]}.yml"
     try:
         check.write_text(text, encoding="utf-8")
-        pqassay.load_config(check)
-    except pqassay.ConfigError as exc:
+        load_config(check)
+    except ConfigError as exc:
         print(f"pqassay init: the generated configuration is not valid: {exc}", file=sys.stderr)
         return 1
     finally:

@@ -38,11 +38,17 @@ from pathlib import Path
 import dockerops
 import pq_probes
 import pq_refserver
-import pqassay as q
+from pq_client_role import CLIENT_ROLE_OPENSSL_SERVERS, fill_client_peer_probe
+from pq_constants import (CLIENT_PEER_PROFILES, HYBRID_GROUP, SERVER_HOST, SERVER_PEER_PROFILES,
+                          SERVER_PORT, PeerProfile)
+from pq_errors import InfraError
+from pq_probes import Probe, fill_client_probe
+from pq_refserver import start_openssl_trace_server, start_peer_server
+from pq_result import _is_pq
 
 # The two control servers: s_server -groups for each.
 CONTROL_SERVERS = {
-    "migrated": f"{q.HYBRID_GROUP} / X25519:secp256r1:secp384r1",
+    "migrated": f"{HYBRID_GROUP} / X25519:secp256r1:secp384r1",
     "classical": "X25519:secp256r1:secp384r1",
 }
 CONTROL_PORT = 4433
@@ -53,7 +59,7 @@ CONTROL_PORT = 4433
 LANES = 2
 
 
-class ControlError(q.InfraError):
+class ControlError(InfraError):
     """A known-answer control gave the wrong answer; the run is inconclusive."""
 
     kind = "inconclusive"
@@ -64,7 +70,7 @@ class Control:
     client: str      # what the client is, for the report
     server: str      # key of CONTROL_SERVERS
     expected: str    # "hybrid", "classical" or "no handshake"
-    probe: q.Probe
+    probe: Probe
     # Client role: set when the server's report and the control client's own
     # view of the same handshake differ; such a control never passes.
     disagreement: str = ""
@@ -75,9 +81,9 @@ class Control:
             return self.disagreement
         if not self.probe.handshake_ok:
             return "no handshake"
-        if self.probe.group == q.HYBRID_GROUP:
+        if self.probe.group == HYBRID_GROUP:
             return "hybrid"
-        if q._is_pq(self.probe.group):
+        if _is_pq(self.probe.group):
             return f"another post-quantum group ({self.probe.group})"
         return "classical" if self.probe.group else "unknown group"
 
@@ -86,7 +92,7 @@ class Control:
         return self.answer == self.expected
 
 
-def expected_answers(profiles: list[q.PeerProfile]) -> list[tuple[str, str, list, str]]:
+def expected_answers(profiles: list[PeerProfile]) -> list[tuple[str, str, list, str]]:
     """(client label, control server, how to run the client, expected answer)
     for every control handshake. The client is ("openssl", image key, args)
     or ("peer", profile)."""
@@ -95,7 +101,7 @@ def expected_answers(profiles: list[q.PeerProfile]) -> list[tuple[str, str, list
         migrated = server == "migrated"
         plan += [
             ("OpenSSL 3.5 client offering only X25519MLKEM768", server,
-             ["openssl", "reference", ["-groups", q.HYBRID_GROUP]],
+             ["openssl", "reference", ["-groups", HYBRID_GROUP]],
              "hybrid" if migrated else "no handshake"),
             ("OpenSSL 3.5 client, default groups", server,
              ["openssl", "reference", []], "hybrid" if migrated else "classical"),
@@ -145,10 +151,10 @@ def summary(controls: list[Control]) -> str:
 
 
 def run_controls(ref_image: str, legacy_image: str,
-                 profiles: list[q.PeerProfile] | None = None) -> str:
+                 profiles: list[PeerProfile] | None = None) -> str:
     """Run every control handshake; return the summary for the report, or
     raise ControlError."""
-    profiles = q.SERVER_PEER_PROFILES if profiles is None else profiles
+    profiles = SERVER_PEER_PROFILES if profiles is None else profiles
     started = time.monotonic()
     run_id = uuid.uuid4().hex[:12]
     network = f"pqassay-controls-{run_id}"
@@ -207,7 +213,7 @@ def run_controls(ref_image: str, legacy_image: str,
 # The two control clients: (label, image key, s_client arguments).
 CONTROL_CLIENTS = [
     ("OpenSSL 3.5 client offering only X25519MLKEM768", "reference",
-     ["-groups", q.HYBRID_GROUP]),
+     ["-groups", HYBRID_GROUP]),
     ("OpenSSL 3.0 client (no PQC)", "legacy", []),
 ]
 
@@ -219,10 +225,10 @@ class ClientRoleServer:
     hybrid: bool      # accepts X25519MLKEM768
     classical: bool   # accepts a classical group
     openssl: tuple[str, list[str]] | None = None  # (image key, s_server arguments)
-    profile: q.PeerProfile | None = None
+    profile: PeerProfile | None = None
 
 
-def client_role_servers(profiles: list[q.PeerProfile]) -> list[ClientRoleServer]:
+def client_role_servers(profiles: list[PeerProfile]) -> list[ClientRoleServer]:
     """The servers run_client_role starts, with what each one accepts."""
     # What the interop, fallback and hybrid preference servers accept, in
     # the order of q.CLIENT_ROLE_OPENSSL_SERVERS.
@@ -231,7 +237,7 @@ def client_role_servers(profiles: list[q.PeerProfile]) -> list[ClientRoleServer]
              ("hybrid preference server (OpenSSL 3.5, one tuple)", True, True)]
     servers = [ClientRoleServer(label, hybrid, classical, openssl=(image, list(args)))
                for (label, hybrid, classical), (image, args)
-               in zip(kinds, q.CLIENT_ROLE_OPENSSL_SERVERS, strict=True)]
+               in zip(kinds, CLIENT_ROLE_OPENSSL_SERVERS, strict=True)]
     servers += [ClientRoleServer(prof.label, prof.expects == "hybrid", True, profile=prof)
                 for prof in profiles]
     return servers
@@ -243,7 +249,7 @@ def expected_client_answer(server: ClientRoleServer, client_image: str) -> str:
     return "classical" if server.classical else "no handshake"
 
 
-def _category(probe: q.Probe) -> str:
+def _category(probe: Probe) -> str:
     return Control("", "", "", probe).answer
 
 
@@ -252,22 +258,22 @@ def _new_part(text: str, before: str) -> str:
     return text[len(before):] if text.startswith(before) else text
 
 
-def _server_view(server: ClientRoleServer, stdout: str, stderr: str) -> q.Probe:
+def _server_view(server: ClientRoleServer, stdout: str, stderr: str) -> Probe:
     """Read one control connection from the server's log, the same way the
     application's connection is read."""
-    probe = q.Probe(peer=server.profile.id if server.profile else server.openssl[0],
-                    peer_args=[], role="client")
+    probe = Probe(peer=server.profile.id if server.profile else server.openssl[0],
+                  peer_args=[], role="client")
     if server.profile:
-        q.fill_client_peer_probe(probe, stdout + stderr, 0, "")
+        fill_client_peer_probe(probe, stdout + stderr, 0, "")
     else:
-        q.fill_client_probe(probe, stdout + stderr, 0, "")
+        fill_client_probe(probe, stdout + stderr, 0, "")
     # The fill functions speak of the application; here it is a control client.
     probe.errors = [e.replace("the application", "the control client") for e in probe.errors]
     return probe
 
 
 def judge_client_control(server: ClientRoleServer, client_label: str, client_image: str,
-                         seen_by_server: q.Probe, seen_by_client: q.Probe) -> Control:
+                         seen_by_server: Probe, seen_by_client: Probe) -> Control:
     """A Control whose answer is the server's report, or a disagreement
     between the server's report and the control client's own view."""
     control = Control(client_label, server.label,
@@ -288,15 +294,15 @@ def _control_one_server(server: ClientRoleServer, images: dict[str, str],
     dockerops.docker("network", "create", "--internal", network)
     try:
         if server.profile:
-            q.start_peer_server(network, name, server.profile, server_dir)
+            start_peer_server(network, name, server.profile, server_dir)
         else:
             image_key, args = server.openssl
-            q.start_openssl_trace_server(network, name, images[image_key], args, server_dir)
+            start_openssl_trace_server(network, name, images[image_key], args, server_dir)
         controls = []
         before = dockerops.docker("logs", name, check=False)
         for label, image_key, args in CONTROL_CLIENTS:
             seen_by_client = pq_probes.run_probe(network, images[image_key], image_key,
-                                                 q.SERVER_HOST, q.SERVER_PORT, args)
+                                                 SERVER_HOST, SERVER_PORT, args)
             after = dockerops.docker("logs", name, check=False)
             seen_by_server = _server_view(server, _new_part(after.stdout, before.stdout),
                                           _new_part(after.stderr, before.stderr))
@@ -316,10 +322,10 @@ def client_summary(controls: list[Control], servers: int) -> str:
 
 
 def run_client_controls(ref_image: str, legacy_image: str,
-                        profiles: list[q.PeerProfile] | None = None) -> str:
+                        profiles: list[PeerProfile] | None = None) -> str:
     """Control every server of the client role; return the summary for the
     report, or raise ControlError."""
-    profiles = q.CLIENT_PEER_PROFILES if profiles is None else profiles
+    profiles = CLIENT_PEER_PROFILES if profiles is None else profiles
     started = time.monotonic()
     servers = client_role_servers(profiles)
     images = {"reference": ref_image, "legacy": legacy_image}
