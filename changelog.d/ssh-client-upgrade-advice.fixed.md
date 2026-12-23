@@ -1,0 +1,1 @@
+SSH client role: an OpenSSH client older than 9.9 (Ubuntu 24.04 ships 9.6) that does not offer `mlkem768x25519-sha256` was told to add it to `KexAlgorithms`, which those versions cannot do. The advice now names the client's version and says to upgrade OpenSSH. Other clients still get the setting advice, plus an upgrade note when they report non-OpenSSH software.

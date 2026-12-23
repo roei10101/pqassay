@@ -1,0 +1,1 @@
+`pqassay init` now warns when no exposed port is a usual TLS port (only port 80, for example, while a command-line flag sets the TLS listener), instead of writing that port as a plain guess, and points at `command:` and `env:`. It also counts 4433 (the `openssl s_server` default) and 50051 (gRPC) as TLS ports.
