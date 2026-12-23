@@ -3957,7 +3957,7 @@ def find_config_hints(root: Path, source_root: Path, limit: int = 15) -> list[st
 # Messages that a server prints when the container's restrictions stop it
 # (see _hardened_run_args), and what to change.
 READ_ONLY_RE = re.compile(r"Read-only file system", re.I)
-NOT_PERMITTED_RE = re.compile(r"Operation not permitted|setgid|setuid|chown\(", re.I)
+NOT_PERMITTED_RE = re.compile(r"Operation not permitted|set(?:re|res)?[ug]id|chown\(", re.I)
 PERMISSION_DENIED_RE = re.compile(r"Permission denied", re.I)
 # A shared library or program loaded from the noexec /tmp: glibc's dlopen
 # error, and Java's when it unpacks native libraries to java.io.tmpdir.
@@ -3968,9 +3968,14 @@ NOEXEC_TMP_RE = re.compile(r"failed to map segment from shared object"
 ROOT_IMAGE_NOTE = ("Images that start as root and switch to another user usually need "
                    "'writable-root: true' and 'cap-add: CHOWN DAC_OVERRIDE SETGID SETUID'.")
 # Which capability the failing call in a "not permitted" message needs.
+# Switching to another user takes both SETGID and SETUID, but tools stop
+# at the first call that fails (setpriv in the redis 7 images reports
+# setresgid without SETGID, setresuid without SETUID; checked 2026-12-22),
+# so either one names both.
+SWITCH_USER_RE = re.compile(r"\bset(?:re|res)?[ug]id|setgroups|initgroups", re.I)
 CAPABILITY_HINTS = (("CHOWN", re.compile(r"\bchown|changing ownership", re.I)),
-                    ("SETGID", re.compile(r"\bsetgid|setgroups|initgroups", re.I)),
-                    ("SETUID", re.compile(r"\bsetuid", re.I)))
+                    ("SETGID", SWITCH_USER_RE),
+                    ("SETUID", SWITCH_USER_RE))
 
 
 def startup_hints(output: str, exit_code: str, oom_killed: bool) -> list[str]:
