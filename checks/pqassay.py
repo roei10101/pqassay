@@ -420,6 +420,10 @@ class RoleConfig:
     # (pqassay.yml "env"), as (name, value) pairs. Values are configuration,
     # never secrets, and are never written to the report.
     env: tuple[tuple[str, str], ...] = field(default=(), repr=False)
+    # Server role only: the container's command (pqassay.yml "command"), as
+    # an argument list that replaces the image's CMD; the ENTRYPOINT stays.
+    # Never written to the report beyond its program and length.
+    command: tuple[str, ...] = field(default=(), repr=False)
 
 
 @dataclass
@@ -638,7 +642,8 @@ def _load_role(base: Path, root: Path, name: str, section: object,
                       starttls=starttls, image=image,
                       writable_root=writable_root_raw == "true", cap_add=cap_add,
                       exec_tmp=_bool_key(section, name, "exec-tmp"),
-                      env=_load_env(name, section.get("env")))
+                      env=_load_env(name, section.get("env")),
+                      command=_load_command(name, section.get("command")))
 
 
 # Capabilities a server role may get back with "cap-add": the ones Docker
@@ -735,6 +740,64 @@ def _load_env(name: str, raw: object) -> tuple[tuple[str, str], ...]:
     if not pairs:
         raise ConfigError(f"'{name}.env' names no variable")
     return tuple(pairs.items())
+
+
+MAX_COMMAND_ARGS = 200
+MAX_COMMAND_BYTES = 16 * 1024
+
+
+def _load_command(name: str, raw: object) -> tuple[str, ...]:
+    """pqassay.yml "command": the server container's arguments, split like
+    shell words (quotes group words; nothing is expanded and no shell runs
+    them). Error messages never show the text, which may be sensitive."""
+    if raw is None:
+        return ()
+    text = str(raw)
+    if len(text.encode("utf-8")) > MAX_COMMAND_BYTES:
+        raise ConfigError(f"'{name}.command' is longer than {MAX_COMMAND_BYTES} bytes")
+    try:
+        words = shlex.split(text)
+    except ValueError as exc:
+        raise ConfigError(f"'{name}.command' cannot be split into arguments: {exc}") from None
+    if not words:
+        raise ConfigError(f"'{name}.command' is empty")
+    if len(words) > MAX_COMMAND_ARGS:
+        raise ConfigError(f"'{name}.command' has more than {MAX_COMMAND_ARGS} arguments")
+    if any(ch in word for word in words for ch in "\n\r\0"):
+        raise ConfigError(f"'{name}.command' has a line break or NUL character")
+    return tuple(words)
+
+
+def command_summary(role: "RoleConfig") -> str:
+    """The server command for reports: the program it names and how many
+    arguments follow, never the arguments (they can hold passwords or
+    tokens). A command that starts with an option goes to the image's
+    entrypoint, and only its length is shown."""
+    if not role.command:
+        return ""
+    first, rest = role.command[0], len(role.command) - 1
+    more = f"{rest} more argument{'s' if rest != 1 else ''}"
+    if first.startswith("-") or not re.fullmatch(r"[\w./+-]{1,64}", first):
+        return f"{len(role.command)} argument{'s' if len(role.command) != 1 else ''} for " \
+               "the image's entrypoint (not shown)"
+    return f"{Path(first).name} and {more} (not shown)" if rest else Path(first).name
+
+
+@contextlib.contextmanager
+def command_kept_out(role: "RoleConfig"):
+    """Leave the pqassay.yml command out of a failing docker run's error:
+    Docker quotes the program it could not start (exec: "<word>": ...),
+    and the error reaches the report."""
+    try:
+        yield
+    except InfraError as exc:
+        message = str(exc)
+        for word in sorted(set(role.command), key=len, reverse=True):
+            if len(word) >= 3:
+                message = message.replace(word, "<command argument>")
+        if message == str(exc):
+            raise
+        raise InfraError(message) from None
 
 
 @contextlib.contextmanager
@@ -892,7 +955,7 @@ def _load_profile(data: dict) -> str | None:
 ROLE_KEYS = {"server": {"dockerfile", "context", "image", "port", "require-group",
                         "require-signature", "startup-timeout", "client-certificate",
                         "quic-port", "max-handshake-bytes", "max-handshake-ms", "starttls",
-                        "writable-root", "cap-add", "exec-tmp", "env"},
+                        "writable-root", "cap-add", "exec-tmp", "env", "command"},
              "client": {"dockerfile", "context", "image", "require-group", "require-signature",
                         "client-certificate", "quic", "grpc"},
              "ssh-server": {"dockerfile", "context", "image", "port", "startup-timeout",
@@ -4405,9 +4468,10 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
                                  upstream.role.port, upstream.role.startup_timeout,
                                  section="upstream")
                 log(f"server role: upstream ready after {time.monotonic() - started:.1f}s")
-            docker("run", "--detach", "--name", app, "--network", network,
-                   "--network-alias", host, *_hardened_run_args(role), *app_args, *env_args,
-                   app_image, timeout=120)
+            with command_kept_out(role):
+                docker("run", "--detach", "--name", app, "--network", network,
+                       "--network-alias", host, *_hardened_run_args(role), *app_args, *env_args,
+                       app_image, *role.command, timeout=120)
             started = time.monotonic()
             wait_until_ready(network, ref_image, app, host, role.port, role.startup_timeout)
             log(f"server role: application ready after {time.monotonic() - started:.1f}s")
@@ -4467,10 +4531,10 @@ def run_proxy_upstream_probe(role: RoleConfig, upstream: UpstreamConfig, ref_ima
             wait_for_listening_server(reference)
             # The proxy gets its pqassay.yml env again (the docker CLI reads
             # the file when the container is created).
-            with server_env_args(role) as env_args:
+            with server_env_args(role) as env_args, command_kept_out(role):
                 docker("run", "--detach", "--name", proxy, "--network", network,
                        "--network-alias", "app-under-test", *_hardened_run_args(role),
-                       *env_args, proxy_image, timeout=120)
+                       *env_args, proxy_image, *role.command, timeout=120)
             wait_until_ready(network, ref_image, proxy, "app-under-test", role.port,
                              role.startup_timeout)
             run_forwarding_probe(network, ref_image, "app-under-test", role.port,
@@ -5688,6 +5752,8 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
     environment.update(role_sandboxes(cfg))
     if cfg.server is not None and cfg.server.env:
         environment["server_env"] = env_summary(cfg.server)
+    if cfg.server is not None and cfg.server.command:
+        environment["server_command"] = command_summary(cfg.server)
     environment["pqassay"] = tool_version()
     explain_old_openssl(cfg, app_images, checks, environment)
 
@@ -6169,7 +6235,8 @@ def render_markdown(result: dict) -> str:
                                 "configuration",
               "ssh_server_sandbox": "Container restrictions lifted for the SSH server by "
                                     "its configuration",
-              "server_env": "Environment variables set for the server by pqassay.yml"}
+              "server_env": "Environment variables set for the server by pqassay.yml",
+              "server_command": "Server command set by pqassay.yml"}
     out += ["<details><summary>How this was tested</summary>", ""]
     for key, value in env.items():
         if key == "peers":

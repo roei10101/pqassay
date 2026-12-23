@@ -1,0 +1,10 @@
+# pqassay configuration (format version 0).
+# Paths are relative to the directory of this file.
+version: 0
+server:
+  dockerfile: Dockerfile
+  context: .
+  port: 8443
+  # Arguments for the image's entrypoint (openssl s_server). Split like
+  # shell words, but no shell runs them; the report shows only their number.
+  command: -accept 8443 -cert /srv/tls/cert.pem -key /srv/tls/key.pem -groups 'X25519MLKEM768 / X25519:P-256' -www

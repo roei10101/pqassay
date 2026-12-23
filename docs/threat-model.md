@@ -38,6 +38,14 @@ pull request. They do not control the base branch.
   never read from the runner's environment. Reports name the variables,
   not their values; the application's own output that a report quotes
   (start-up errors, its log tail) can still contain them.
+  A `server:` section's `command` (the container's arguments, replacing
+  the image's `CMD`) is literal text too; it goes to `docker run` after the
+  image name, so no word of it can become a Docker option or change the
+  image, and no shell runs it. Reports show only its program and length.
+  On the runner, the arguments are visible to other processes (`ps`) while
+  `docker run` starts the container, and both the arguments and the `env`
+  values are visible in `docker inspect` while the container exists, so
+  neither may hold a real secret.
 - It runs on an **internal Docker network** (`--internal`) whose only other
   members are the reference peers, so it has no route to the internet, the
   runner or cloud metadata endpoints. The KAT harness runs with no network
