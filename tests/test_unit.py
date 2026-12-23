@@ -1360,7 +1360,8 @@ class SandboxExceptionTest(unittest.TestCase):
         self.assertIn("- Container restrictions lifted for the SSH server by its configuration: "
                       "writable container file system", pqassay.render_markdown(result))
         text = evidence.render_evidence(result, cbom.build_cbom(result, "x"), {}, {})
-        self.assertIn("Restrictions lifted for the SSH server by its configuration: writable", text)
+        self.assertIn("Restrictions lifted for the SSH server by its configuration: "
+                      "writable", text)
 
     def test_an_error_report_still_names_them(self):
         # The server can fail, or the run can stop, after it started with

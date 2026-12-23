@@ -163,7 +163,8 @@ def render_evidence(result: dict, cbom_doc: dict | None, run: dict,
         for key, who in (("server_sandbox", "the server"),
                          ("ssh_server_sandbox", "the SSH server")):
             if env.get(key):
-                out.append(f"- Restrictions lifted for {who} by its configuration: {_cell(env[key])}")
+                out.append(f"- Restrictions lifted for {who} by its configuration: "
+                           f"{_cell(env[key])}")
         peers = {**env.get("peers", {}), **env.get("ssh_peers", {})}
         for check_id, version in sorted(peers.items()):
             out.append(f"- `{check_id}`: {_cell(version)}")

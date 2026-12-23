@@ -5878,7 +5878,8 @@ def render_markdown(result: dict) -> str:
         for _, key, who in SANDBOX_ROLES:
             sandbox = result.get("environment", {}).get(key)
             if sandbox:
-                out += [f"Container restrictions lifted for {who} by its configuration: {sandbox}.",
+                out += [f"Container restrictions lifted for {who} by its configuration: "
+                        f"{sandbox}.",
                         ""]
         out += _reproduce_section(result)
         return "\n".join(out) + "\n"
