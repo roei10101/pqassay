@@ -362,6 +362,11 @@ def main(argv=None):
             schema_errors += [f"JUnit {e}" for e in junit_errors(junit_out.read_text(), result)]
             schema_errors += [f"check id {check_id} appears more than once"
                               for check_id in duplicate_check_ids(result)]
+            # An example that must not run names a part of the error it
+            # must end with (for example the hint that says how to allow it).
+            error_ok = want.get("error", "") in result.get("error", "")
+            if not error_ok:
+                schema_errors.append(f"error does not contain {want['error']!r}")
             # Optional "root_causes": {check id: probe.root_cause} rows pin
             # the cause suggest-fixes relies on (tests/update_autofix_expected.py).
             got_causes = {c["id"]: c["probe"].get("root_cause") for c in result["checks"]
