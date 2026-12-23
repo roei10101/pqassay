@@ -273,6 +273,17 @@ This is the same as a configuration with only a `server:` section that has
 `image`, `port` and, if given, `starttls`; `--config` is not read. Use a
 `pqassay.yml` for anything more (a client role, a policy, a profile).
 
+An image that starts as root and drops privileges, or unpacks libraries to
+`/tmp`, stops under pqassay's restrictions; the error names the restriction.
+The same narrow exceptions as in the `server:` section are flags here
+*(unreleased)*: `--writable-root`, `--cap-add CAPS` (comma-separated, from
+the same allowed list) and `--exec-tmp`. The report and the reproduce
+command name them, for example:
+
+```sh
+python3 checks/pqassay.py --image redis:7.4 --port 6380 --cap-add SETGID,SETUID
+```
+
 In secure mode, the step that builds the pull request's image runs the pull
 request's code: give it no secrets and no write token, exactly as pqassay
 does for its own builds, for example:

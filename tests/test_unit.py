@@ -1372,17 +1372,18 @@ class SandboxExceptionTest(unittest.TestCase):
         import evidence
         result = {"overall": "pass", "checks": [], "scope": "test", "strict": False,
                   "environment": {"server_sandbox": "capabilities CHOWN (cap-add)"}}
-        self.assertIn("- Container restrictions lifted for the server by pqassay.yml: "
+        self.assertIn("- Container restrictions lifted for the server by its configuration: "
                       "capabilities CHOWN (cap-add)", pqassay.render_markdown(result))
         text = evidence.render_evidence(result, cbom.build_cbom(result, "x"), {}, {})
-        self.assertIn("Restrictions lifted for the server by pqassay.yml: capabilities CHOWN",
+        self.assertIn("Restrictions lifted for the server by its configuration: capabilities CHOWN",
                       text)
         result["environment"] = {"ssh_server_sandbox": "writable container file system "
                                                        "(writable-root)"}
-        self.assertIn("- Container restrictions lifted for the SSH server by pqassay.yml: "
+        self.assertIn("- Container restrictions lifted for the SSH server by its configuration: "
                       "writable container file system", pqassay.render_markdown(result))
         text = evidence.render_evidence(result, cbom.build_cbom(result, "x"), {}, {})
-        self.assertIn("Restrictions lifted for the SSH server by pqassay.yml: writable", text)
+        self.assertIn("Restrictions lifted for the SSH server by its configuration: "
+                      "writable", text)
 
     def test_an_error_report_still_names_them(self):
         # The server can fail, or the run can stop, after it started with
@@ -1409,7 +1410,7 @@ class SandboxExceptionTest(unittest.TestCase):
         lifted = ("writable container file system (writable-root); capabilities SETUID "
                   "(cap-add)")
         self.assertEqual(result["environment"], {"server_sandbox": lifted})
-        self.assertIn(f"Container restrictions lifted for the server by pqassay.yml: {lifted}.",
+        self.assertIn(f"Container restrictions lifted for the server by its configuration: {lifted}.",
                       stdout.getvalue())
 
     def test_an_error_without_exceptions_has_no_environment(self):
@@ -1645,6 +1646,33 @@ class ImageCommandLineTest(unittest.TestCase):
         self.assertTrue(result["reproduce"].endswith(
             "checks/pqassay.py --image ghcr.io/acme/db:1 --port 5432 --starttls postgres"),
             result["reproduce"])
+
+    def test_sandbox_exceptions_from_the_command_line(self):
+        code, result, cfg = self.run_main(["--image", "redis:7.4", "--port", "6380",
+                                           "--writable-root", "--cap-add", "setuid,CAP_SETGID",
+                                           "--exec-tmp"])
+        self.assertEqual(code, 0)
+        self.assertEqual((cfg.server.writable_root, cfg.server.cap_add, cfg.server.exec_tmp),
+                         (True, ("SETGID", "SETUID"), True))
+        self.assertEqual(pqassay._hardened_run_args(cfg.server).count("--cap-add"), 2)
+        self.assertTrue(result["reproduce"].endswith(
+            "--image redis:7.4 --port 6380 --writable-root --cap-add setuid,CAP_SETGID "
+            "--exec-tmp"), result["reproduce"])
+        # Without them the image runs with every restriction.
+        code, result, cfg = self.run_main(["--image", "redis:8", "--port", "6380"])
+        self.assertEqual(pqassay.sandbox_exceptions(cfg.server), "")
+        for argv, message in (
+                (["--image", "app:1", "--port", "443", "--cap-add", "NET_RAW"],
+                 "--cap-add: 'NET_RAW' cannot be granted"),
+                (["--image", "app:1", "--port", "443", "--cap-add", ","],
+                 "--cap-add names no capability"),
+                (["--writable-root"], "go with --image"),
+                (["--cap-add", "CHOWN"], "go with --image"),
+                (["--exec-tmp"], "go with --image")):
+            with self.subTest(argv=argv):
+                code, result, cfg = self.run_main(argv)
+                self.assertEqual(code, 2)
+                self.assertIn(message, result["error"])
 
     def test_wrong_combinations_are_configuration_errors(self):
         for argv, message in (
