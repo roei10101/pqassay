@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "checks"))
 
 import dockerops  # noqa: E402
+import pq_probes  # noqa: E402
 import pqassay  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -3459,7 +3460,7 @@ class StartTlsTest(unittest.TestCase):
     def test_refused_upgrade_is_an_error_not_a_failed_check(self):
         from unittest import mock
         cfg = self.config("version: 0\nserver:\n  port: 3306\n  starttls: mysql\n")
-        with mock.patch.object(pqassay, "run_probe",
+        with mock.patch.object(pq_probes, "run_probe",
                                lambda *a: probe_from_fixture(
                                    "s_client-3.5-starttls-mysql-host-refused.txt")), \
                 self.assertRaisesRegex(pqassay.InfraError, "did not upgrade"):
@@ -3493,13 +3494,13 @@ class StartTlsTest(unittest.TestCase):
             calls.append(["chain", starttls])
             return probe_from_fixture("s_client-3.5-hybrid-ok.txt")
 
-        with mock.patch.object(pqassay, "run_probe", fake_probe), \
+        with mock.patch.object(pq_probes, "run_probe", fake_probe), \
                 mock.patch.object(pqassay, "run_session_probe", fake_session), \
                 mock.patch.object(pqassay, "run_chain_probe", fake_chain), \
                 mock.patch.object(pqassay, "check_session_keys",
                                   lambda *a: pqassay.CheckResult("server.session-keys", "", "pass",
                                                                  "", "", {})), \
-                mock.patch.object(pqassay, "run_peer_probe", must_not_run), \
+                mock.patch.object(pq_probes, "run_peer_probe", must_not_run), \
                 mock.patch.object(pqassay, "run_hybrid_share_probes", must_not_run):
             checks = pqassay.probe_tls_server("net", "app", 5432, cfg.server, "ref", "legacy",
                                               strict=False)
@@ -3615,7 +3616,7 @@ class ProxyForwardingTest(unittest.TestCase):
 
         with mock.patch.object(dockerops, "docker_run_probe", fake_run):
             pqassay.run_forwarding_probe("net", "ref", "app", 443, "/")
-            with mock.patch.object(pqassay, "MTLS_CLIENT_DIR", Path("/tmp/c")):
+            with mock.patch.object(pq_probes, "MTLS_CLIENT_DIR", Path("/tmp/c")):
                 pqassay.run_forwarding_probe("net", "ref", "app", 443, "/")
         self.assertNotIn("-cert", seen[0])
         self.assertIn("-cert", seen[1])

@@ -24,6 +24,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 import dockerops
+import pq_probes
 import pqassay as q
 
 GROUP = "MLKEM1024"
@@ -69,8 +70,8 @@ def probe(network: str, host: str, port: int, role, ref_image: str) -> list[q.Ch
     """Every exclusive-mode check of a TLS server (the application in its
     container, or a live endpoint)."""
     tls = q.starttls_args(role.starttls)
-    cnsa = q.run_probe(network, ref_image, "reference", host, port, [*tls, *PROFILE_ARGS])
-    refusals = [q.run_probe(network, ref_image, "reference", host, port, [*tls, *args])
+    cnsa = pq_probes.run_probe(network, ref_image, "reference", host, port, [*tls, *PROFILE_ARGS])
+    refusals = [pq_probes.run_probe(network, ref_image, "reference", host, port, [*tls, *args])
                 for _, _, _, args, _, _ in REFUSALS]
     refusal = q.starttls_refusal(role.starttls, [cnsa, *refusals])
     if refusal:
