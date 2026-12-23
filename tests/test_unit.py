@@ -1450,6 +1450,159 @@ class SandboxExceptionTest(unittest.TestCase):
         self.assertNotIn("--read-only", proxy_run)
 
 
+class ServerEnvTest(unittest.TestCase):
+    """server.env: variables for images configured through the environment."""
+
+    def load(self, env_line):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "pqassay.yml"
+            path.write_text("version: 0\nserver:\n  image: mariadb:11.8\n  port: 3306\n"
+                            + env_line)
+            return pqassay.load_config(path)
+
+    def test_pairs_are_parsed_with_shell_quoting(self):
+        role = self.load("  env: A=1 GROUPS='X25519MLKEM768 / X25519' EMPTY=\n").server
+        self.assertEqual(role.env, (("A", "1"), ("GROUPS", "X25519MLKEM768 / X25519"),
+                                    ("EMPTY", "")))
+        self.assertEqual(pqassay.env_summary(role), "A, GROUPS, EMPTY (values not shown)")
+        self.assertEqual(self.load("").server.env, ())
+        self.assertEqual(pqassay.env_summary(self.load("").server), "")
+
+    def test_errors_never_show_values(self):
+        for line, message in (("  env: TOKEN\n", "TOKEN is not NAME=value"),
+                              ("  env: 1BAD=hunter2\n", "an entry is not NAME=value"),
+                              ("  env: PQASSAY_HOST=hunter2\n", "reserved"),
+                              ("  env: A=hunter2 A=hunter2\n", "A is set twice"),
+                              ("  env: A='hunter2\n", "cannot be read"),
+                              ("  env: ''\n", "names no variable")):
+            with self.subTest(line=line):
+                with self.assertRaises(pqassay.ConfigError) as ctx:
+                    self.load(line)
+                self.assertIn(message, str(ctx.exception))
+                self.assertNotIn("hunter2", str(ctx.exception))
+
+    def test_values_reach_the_container_through_a_private_env_file(self):
+        from unittest import mock
+        role = self.load("  env: SECRETISH=hunter2 B=2\n").server
+        seen = {}
+
+        def fake_docker(*args, **kwargs):
+            if args[:1] == ("run",):
+                path = Path(args[args.index("--env-file") + 1])
+                seen["file"] = path.read_text()
+                seen["mode"] = path.stat().st_mode & 0o777
+                seen["args"] = args
+                raise pqassay.InfraError("stop here")
+            return subprocess.CompletedProcess(args, 0, "", "")
+        import subprocess
+        with mock.patch.object(pqassay, "docker", fake_docker), \
+                self.assertRaises(pqassay.InfraError):
+            pqassay.run_server_role(role, "ref", "legacy", "app", False)
+        self.assertEqual(seen["file"], "SECRETISH=hunter2\nB=2\n")
+        self.assertEqual(seen["mode"], 0o600)
+        self.assertFalse(any("hunter2" in a for a in seen["args"]))
+        self.assertFalse(Path(seen["args"][seen["args"].index("--env-file") + 1]).exists())
+
+    def test_config_hints_skip_pqassay_configuration_files(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "pqassay.yml").write_text("server:\n  env: TLS_GROUPS=X25519:P-256\n")
+            (root / "pqassay.broken.yml").write_text("  env: TLS_GROUPS=X25519:P-256\n")
+            (root / "nginx.conf").write_text("ssl_ecdh_curve X25519:P-256;\n")
+            hints = pqassay.find_config_hints(root, root)
+        self.assertEqual(hints, ["nginx.conf:1: ssl_ecdh_curve X25519:P-256;"])
+
+    def test_any_pqassay_configuration_is_skipped_whatever_its_name(self):
+        # The action's config input can name any file; hints and fix
+        # proposals must not quote its env values either.
+        import tempfile
+        import autofix
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "ci").mkdir()
+            (root / "ci" / "tls-check.yml").write_text(
+                "version: 0\nserver:\n  image: app:1\n  port: 443\n"
+                "  env: TLS_GROUPS=X25519:P-256\n")
+            (root / "app.yml").write_text("tls:\n  supported_groups: X25519:P-256\n")
+            hints = pqassay.find_config_hints(root, root)
+            files = [p.relative_to(root).as_posix() for p in autofix._source_files(root)]
+        self.assertEqual(hints, ["app.yml:2: supported_groups: X25519:P-256"])
+        self.assertEqual(files, ["app.yml"])
+
+    def test_values_are_not_in_the_role_repr(self):
+        role = self.load("  env: A=hunter2\n").server
+        self.assertNotIn("hunter2", repr(role))
+        self.assertNotIn("hunter2", repr(pqassay.Config(server=role, client=None)))
+
+    def test_the_env_file_is_removed_when_the_network_cannot_be_created(self):
+        from unittest import mock
+        role = self.load("  env: A=hunter2\n").server
+        made = []
+        real_mkdtemp = pqassay.tempfile.mkdtemp
+
+        def mkdtemp(**kwargs):
+            made.append(real_mkdtemp(**kwargs))
+            return made[-1]
+
+        def docker(*args, **kwargs):
+            if args[:2] == ("network", "create"):
+                raise pqassay.InfraError("no network")
+            return mock.Mock(stdout="", stderr="")
+
+        with mock.patch.object(pqassay, "docker", docker), \
+                mock.patch.object(pqassay.tempfile, "mkdtemp", mkdtemp), \
+                self.assertRaises(pqassay.InfraError):
+            pqassay.run_server_role(role, "ref", "legacy", "app", False)
+        self.assertEqual(len(made), 1)
+        self.assertFalse(Path(made[0]).exists())
+
+    def test_the_run_deadline_removes_the_env_file(self):
+        # The deadline ends the process with os._exit, which skips finally
+        # blocks; remove_live_resources must delete the file itself.
+        from unittest import mock
+        role = self.load("  env: A=hunter2\n").server
+        with mock.patch.object(pqassay.subprocess, "run"):
+            with pqassay.server_env_args(role) as args:
+                path = Path(args[1])
+                self.assertTrue(path.exists())
+                pqassay.remove_live_resources()
+                self.assertFalse(path.parent.exists())
+        self.assertEqual(pqassay._LIVE_DIRS, set())
+
+    def test_the_proxy_upstream_rerun_gets_the_env_again(self):
+        from unittest import mock
+        role = self.load("  env: A=hunter2\n").server
+        seen = {}
+
+        def docker(*args, **kwargs):
+            if args[0] == "run" and "app-under-test" in args:
+                path = Path(args[args.index("--env-file") + 1])
+                seen["file"], seen["path"] = path.read_text(), path
+                raise pqassay.InfraError("stop here")
+            return mock.Mock(stdout="", stderr="")
+
+        upstream = mock.Mock(host="app", role=mock.Mock(port=8443))
+        with mock.patch.object(pqassay, "docker", docker), \
+                mock.patch.object(pqassay, "make_server_certificate"), \
+                mock.patch.object(pqassay, "wait_for_listening_server"), \
+                self.assertRaises(pqassay.InfraError):
+            pqassay.run_proxy_upstream_probe(role, upstream, "ref", "proxy")
+        self.assertEqual(seen["file"], "A=hunter2\n")
+        self.assertFalse(seen["path"].exists())
+
+    def test_report_and_evidence_name_variables_only(self):
+        import cbom
+        import evidence
+        result = {"overall": "pass", "checks": [], "scope": "test", "strict": False,
+                  "environment": {"server_env": "A, B (values not shown)"}}
+        self.assertIn("- Environment variables set for the server by pqassay.yml: A, B "
+                      "(values not shown)", pqassay.render_markdown(result))
+        self.assertIn("Environment variables set for the server by pqassay.yml: A, B",
+                      evidence.render_evidence(result, cbom.build_cbom(result, "x"), {}, {}))
+
+
 class ImageCommandLineTest(unittest.TestCase):
     """--image REF --port N: the server checks against an image, no pqassay.yml."""
 
@@ -1676,7 +1829,7 @@ class ConfigErrorMessageTest(unittest.TestCase):
     def test_suggests_the_closest_section_key(self):
         msg = self.load("version: 0\nserver:\n  prot: 4433\n")
         self.assertIn("unknown keys in 'server': 'prot' (did you mean 'port'?)", msg)
-        self.assertIn("Allowed: cap-add, client-certificate, context, dockerfile, exec-tmp, "
+        self.assertIn("Allowed: cap-add, client-certificate, context, dockerfile, env, exec-tmp, "
                       "image, max-handshake-bytes", msg)
 
     def test_client_has_no_port(self):

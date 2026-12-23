@@ -164,6 +164,9 @@ def render_evidence(result: dict, cbom_doc: dict | None, run: dict,
                          ("ssh_server_sandbox", "the SSH server")):
             if env.get(key):
                 out.append(f"- Restrictions lifted for {who} by pqassay.yml: {_cell(env[key])}")
+        if env.get("server_env"):
+            out.append(f"- Environment variables set for the server by pqassay.yml: "
+                       f"{_cell(env['server_env'])}")
         peers = {**env.get("peers", {}), **env.get("ssh_peers", {})}
         for check_id, version in sorted(peers.items()):
             out.append(f"- `{check_id}`: {_cell(version)}")
