@@ -1317,6 +1317,51 @@ class OpenJdkPackageTemplateTest(unittest.TestCase):
                 self.assertEqual(self.changes(text), [])
 
 
+class OpenJdkHomeTemplateTest(unittest.TestCase):
+    TEMPLATES = {k: autofix.TLS_TEMPLATES[k]
+                 for k in ("dockerfile-openjdk-25", "dockerfile-openjdk-25-home")}
+
+    def changes(self, text):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "Dockerfile"
+            path.write_text(text)
+            return [(c.start_line, c.template, c.new) for c in
+                    autofix.find_changes_in_file(path, "Dockerfile", self.TEMPLATES)]
+
+    def test_old_jdk_directory_follows_the_package(self):
+        # JAVA_HOME, update-alternatives on the install line and an
+        # ENTRYPOINT path would otherwise name a directory that is gone.
+        self.assertEqual(self.changes(
+            "FROM ubuntu:26.04\nARG TARGETARCH\n"
+            "ENV JAVA_HOME=/usr/lib/jvm/java-21-openjdk-${TARGETARCH}\n"
+            "RUN apt-get install -y openjdk-21-jre-headless && update-alternatives "
+            "--set java /usr/lib/jvm/java-21-openjdk-amd64/bin/java\n"
+            'ENTRYPOINT ["/usr/lib/jvm/java-21-openjdk-amd64/bin/java", "-jar", "a.jar"]\n'), [
+            (3, "dockerfile-openjdk-25-home",
+             ["ENV JAVA_HOME=/usr/lib/jvm/java-25-openjdk-${TARGETARCH}"]),
+            (4, "dockerfile-openjdk-25",
+             ["RUN apt-get install -y openjdk-25-jre-headless && update-alternatives "
+              "--set java /usr/lib/jvm/java-25-openjdk-amd64/bin/java"]),
+            (5, "dockerfile-openjdk-25-home",
+             ['ENTRYPOINT ["/usr/lib/jvm/java-25-openjdk-amd64/bin/java", "-jar", "a.jar"]'])])
+
+    def test_left_alone(self):
+        for text in (
+                # A pinned package keeps the old Java: changing the rest of
+                # the stage would point it at a JDK that is not installed.
+                "FROM ubuntu:24.04\nENV JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64\n"
+                "RUN apt-get install -y openjdk-21-jre-headless=21.0.9+10-1 \\\n"
+                "    openjdk-17-jre\n",
+                # The directory in a build stage that is not the runtime.
+                "FROM ubuntu:24.04 AS build\nRUN apt-get install -y openjdk-21-jdk\n"
+                "ENV JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64\n"
+                "FROM eclipse-temurin:25\nCOPY --from=build /x /x\n",
+                # No old package installed in the stage.
+                "FROM ubuntu:24.04\nENV JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64\n"):
+            with self.subTest(text=text):
+                self.assertEqual(self.changes(text), [])
+
+
 class HintsCoverFixesTest(unittest.TestCase):
     """The report's "where to look" lines (find_config_hints) must point at
     every setting a verified fix changes: when no fix is proposed or it
@@ -1326,6 +1371,7 @@ class HintsCoverFixesTest(unittest.TestCase):
     # image, a toolchain or a dependency, or change a structure that a
     # one-line pattern cannot recognise.
     NOT_A_SETTING_LINE = {"dockerfile-crypto-policy-pq", "dockerfile-openjdk-25",
+                          "dockerfile-openjdk-25-home",
                           "envoy-upstream-tls13",
                           "go-mod-tlsmlkem", "pip-cryptography",
                           "cargo-lock-aws-lc-rs", "cargo-rustls-aws-lc-rs",

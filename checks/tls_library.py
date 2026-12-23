@@ -556,7 +556,8 @@ def java_hint(found: JavaRuntime | None) -> str:
             "and 25.0.1 to 25.0.4 have no post-quantum key exchange, and no setting adds "
             "it. Move the application to JDK 25.0.5 or later, for example the openjdk-25 "
             "packages (25.0.5 on Ubuntu 24.04 and 26.04, checked 2026-12-23) or the "
-            "eclipse-temurin:25 images.")
+            "eclipse-temurin:25 images. That is a major Java version upgrade: test the "
+            "application and its libraries on it.")
 
 
 def interop_hint(found: SystemOpenSSL, negotiated: str | None = None) -> str:
