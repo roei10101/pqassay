@@ -150,7 +150,7 @@ jobs:
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.scope != 'none' }}
     name: examples (${{ matrix.group }} ${{ matrix.shard }})
     runs-on: ubuntu-24.04
-    # Longer than one stalled build (BUILD_TIMEOUT_S in checks/pqassay.py)
+    # Longer than one stalled build (BUILD_TIMEOUT_S in checks/dockerops.py)
     # plus the rest of a shard, so that a stalled build fails with its own
     # error and the end of its build log instead of the job being cancelled
     # without either. A normal shard takes about 5 minutes.
