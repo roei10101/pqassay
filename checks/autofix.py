@@ -67,6 +67,9 @@ class Change:
     # OpenSSL group list without group tuples, for stacks that parse the
     # list syntax but not tuples (BoringSSL).
     alternative: list[str] | None = None
+    # The explanation that goes with the alternative, when it is not the
+    # same change written another way (Python: remove set_ecdh_curve).
+    alternative_explanation: str | None = None
     # Base image upgrades (image_bump.py): registry names to look the new
     # image up under, when the line pins a digest that must be replaced.
     lookup: list[str] | None = None
@@ -658,14 +661,23 @@ def _source_list(lines: list[str], i: int, path: Path,
 def _python_set_ecdh_curve(lines: list[str], i: int, path: Path,
                            prefer: str = HYBRID, flat: bool = False) -> Match | None:
     """ssl.SSLContext.set_ecdh_curve takes a single curve and replaces the
-    whole group list; set_groups (Python 3.15) takes an OpenSSL list."""
+    whole group list; set_groups (Python 3.15) takes an OpenSSL list.
+
+    Python 3.14 and older have no set_groups (Ubuntu 26.04 ships 3.14:
+    the set_groups line stopped the application with AttributeError), so
+    the second choice (flat=True) removes the call: OpenSSL's default
+    groups then apply, and OpenSSL 3.5 offers X25519MLKEM768 first. A
+    required policy group needs an explicit list, so it gets no second
+    choice."""
     if path.suffix != ".py":
         return None
     m = re.match(r'^(?P<pre>.*?\.)set_ecdh_curve\(\s*(?P<q>["\'])(?P<v>[\w-]+)(?P=q)\s*\)'
                  r'(?P<post>.*)$', lines[i])
     if not m:
         return None
-    fixed = fix_openssl_groups(m.group("v"), prefer=prefer, flat=flat)
+    if flat:
+        return _python_remove_ecdh_curve(lines, i, m) if prefer == HYBRID else None
+    fixed = fix_openssl_groups(m.group("v"), prefer=prefer)
     if fixed is None:
         return None
     q = m.group("q")
@@ -673,6 +685,27 @@ def _python_set_ecdh_curve(lines: list[str], i: int, path: Path,
         "Python ssl: set_ecdh_curve() replaces all groups with one curve. set_groups() "
         "(Python 3.15+) takes an OpenSSL group list; " + EXPLAIN_OPENSSL[0].lower()
         + EXPLAIN_OPENSSL[1:])
+
+
+def _python_remove_ecdh_curve(lines: list[str], i: int, m: re.Match) -> Match | None:
+    """Remove a set_ecdh_curve statement, or replace it with pass when it is
+    the only statement of its block. None when the call is part of a larger
+    statement."""
+    if not re.fullmatch(r"\s*[A-Za-z_][\w.]*\.", m.group("pre")) or \
+            not re.fullmatch(r"\s*(?:#.*)?", m.group("post")):
+        return None
+    indent = len(lines[i]) - len(lines[i].lstrip())
+
+    def code(rows):
+        return next((r for r in rows if r.strip() and not r.lstrip().startswith("#")), "")
+    before, after = code(reversed(lines[:i])), code(lines[i + 1:])
+    alone = before.rstrip().endswith(":") and \
+        len(after) - len(after.lstrip()) < indent if after else before.rstrip().endswith(":")
+    return i, i, [lines[i][:indent] + "pass"] if alone else [], (
+        "Python ssl: set_ecdh_curve() replaces all groups with one curve and cannot name a "
+        "hybrid group, and set_groups() needs Python 3.15 or later. Without the call, "
+        "Python uses OpenSSL's default groups; OpenSSL 3.5 and later offer X25519MLKEM768 "
+        "first and keep the classical groups for older clients.")
 
 
 PYTHON_MAX_VERSION_RE = re.compile(
@@ -1167,12 +1200,16 @@ def find_changes_in_file(path: Path, rel: str, templates: dict[str, Template],
             if found:
                 start, end, new, explanation = found
                 alternative = None
+                alternative_explanation = None
                 if name in OPENSSL_LIST_TEMPLATES:
                     flat = template(lines, i, path, prefer=prefer, flat=True)
                     if flat and flat[2] != new:
                         alternative = flat[2]
+                        if flat[3] != explanation:
+                            alternative_explanation = flat[3]
                 changes.append(Change(rel, start + 1, end + 1, lines[start:end + 1], new,
-                                      name, explanation, alternative))
+                                      name, explanation, alternative,
+                                      alternative_explanation=alternative_explanation))
                 i = end
                 break
         i += 1
@@ -1568,10 +1605,12 @@ def propose(cfg: "pqassay.Config", result: dict, run_checks: RunChecks,
     attempts = []
     if config:
         attempts.append(config)
-        if any(c.alternative for c in config):
+        if any(c.alternative is not None for c in config):
             attempts.append([replace(c, new=c.alternative, alternative=None,
-                                     explanation=c.explanation + FLAT_NOTE)
-                             if c.alternative else c for c in config])
+                                     alternative_explanation=None,
+                                     explanation=(c.alternative_explanation
+                                                  or c.explanation + FLAT_NOTE))
+                             if c.alternative is not None else c for c in config])
     if images:
         attempts.append(config + images)
     if not attempts:
@@ -1599,7 +1638,8 @@ def _try(cfg: "pqassay.Config", result: dict, changes: list[Change], run_checks:
     """Verify one set of changes."""
     patch = unified_diff(cfg.source_root, changes)
     entry = {"changes": [{k: v for k, v in asdict(c).items()
-                          if k not in ("alternative", "lookup", "pending")} for c in changes],
+                          if k not in ("alternative", "alternative_explanation", "lookup",
+                                        "pending")} for c in changes],
              "patch": patch}
     left = time_left()
     if left is not None and left < estimated_run_s * 1.2 + SAFETY_MARGIN_S:

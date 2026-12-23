@@ -691,6 +691,55 @@ class ProposeTest(InRepo):
         self.assertIn("one plain list", fixes["changes"][0]["explanation"])
         self.assertNotIn("alternative", fixes["changes"][0])
 
+    def test_python_without_set_groups_gets_the_call_removed(self):
+        # Ubuntu 26.04 ships Python 3.14, which has no set_groups(): the
+        # first choice stopped the server with AttributeError. Removing
+        # set_ecdh_curve leaves OpenSSL 3.5's defaults, hybrid first.
+        cfg = example_config("python-ssl-broken-ecdh-curve")
+        result = failed_result(EXAMPLES["python-ssl-broken-ecdh-curve"]["checks"])
+        seen = []
+
+        def no_set_groups(cfg, suffix):
+            fixed = (cfg.server.context / "server.py").read_text()
+            seen.append(fixed)
+            if "    ctx.set_groups(" in fixed:  # the code, not the docstring
+                raise pqassay.InfraError(
+                    "the application container exited during start-up (exit code 1):\n"
+                    "AttributeError: 'SSLContext' object has no attribute 'set_groups'")
+            return failed_result({cid: "pass" for cid in
+                                  EXAMPLES["python-ssl-broken-ecdh-curve"]["checks"]})
+        fixes = autofix.propose(cfg, result, no_set_groups)
+        self.assertEqual((fixes["status"], fixes["attempt"]), ("verified", 2))
+        self.assertNotIn("    ctx.set_ecdh_curve(", seen[1])
+        self.assertEqual(fixes["changes"][0]["new"], [])
+        self.assertIn("Without the call, Python uses OpenSSL's default groups",
+                      fixes["changes"][0]["explanation"])
+        self.assertNotIn("one plain list", fixes["changes"][0]["explanation"])
+
+    def test_python_set_ecdh_curve_removal(self):
+        def alternative(text, prefer=autofix.HYBRID):
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "server.py"
+                path.write_text(text)
+                [change] = autofix.find_changes_in_file(
+                    path, "server.py", {"python-set-ecdh-curve":
+                                        autofix.TLS_TEMPLATES["python-set-ecdh-curve"]},
+                    prefer)
+                return change.new, change.alternative
+        new, alt = alternative("ctx = make()\nctx.set_ecdh_curve('prime256v1')\nrun(ctx)\n")
+        self.assertEqual((new, alt), (["ctx.set_groups('X25519MLKEM768 / X25519:prime256v1')"], []))
+        # The only statement of a block becomes pass.
+        _, alt = alternative("if strict:\n    self.ctx.set_ecdh_curve(\"prime256v1\")  # pin\n"
+                             "serve()\n")
+        self.assertEqual(alt, ["    pass"])
+        _, alt = alternative("def setup(ctx):\n    ctx.set_ecdh_curve('secp384r1')\n")
+        self.assertEqual(alt, ["    pass"])
+        # Part of a larger expression, or a policy group to require: no
+        # second choice.
+        self.assertIsNone(alternative("ok = ctx.set_ecdh_curve('prime256v1') or True\n")[1])
+        self.assertIsNone(alternative("ctx.set_ecdh_curve('prime256v1')\n",
+                                      "SecP384r1MLKEM1024")[1])
+
     def passing_flat(self):
         return failed_result({cid: "pass" for cid in EXAMPLES[self.KEY]["checks"]})
 
