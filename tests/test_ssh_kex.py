@@ -102,6 +102,38 @@ class SshChecksTest(unittest.TestCase):
         failed = ssh_kex.check_ssh_interop(probe("ssh-10-no-match.txt"))
         self.assertEqual(failed.status, "fail")
         self.assertIn("is not in the server's list", failed.details)
+        self.assertIn("Add it first in the server's KexAlgorithms", failed.details)
+        self.assertIn("update-crypto-policies --set DEFAULT:PQ", failed.details)
+        self.assertNotIn("upgrade", failed.details.lower())
+
+    def test_missing_mlkem_advice_by_server_software(self):
+        from dataclasses import replace
+        failed = probe("ssh-10-no-match.txt")
+        # OpenSSH before 9.9 has no mlkem768x25519-sha256: no setting helps.
+        old = ssh_kex.check_ssh_interop(
+            replace(failed, server_software="OpenSSH_9.6p1 Ubuntu-3ubuntu13.14"))
+        self.assertIn("the server reports OpenSSH_9.6p1 Ubuntu-3ubuntu13.14: OpenSSH added "
+                      "mlkem768x25519-sha256 in 9.9, so no setting adds it", old.details)
+        self.assertNotIn("KexAlgorithms", old.details)
+        # tinysshd 20250501 (Ubuntu 26.04, recorded 2026-12-22) has no
+        # key exchange setting and offers sntrup761 only.
+        tiny = ssh_kex.check_ssh_interop(replace(failed, server_software="tinyssh YykEOlPL"))
+        self.assertIn("KexAlgorithms", tiny.details)
+        self.assertIn("The server reports tinyssh YykEOlPL: if it has no such setting, or "
+                      "its version predates mlkem768x25519-sha256, upgrade it", tiny.details)
+        # A version string that claims 9.6 over a 9.9+ list (the plain
+        # sntrup761x25519-sha512 name arrived with mlkem in 9.9): the method
+        # was configured away, so the setting advice applies.
+        disguised = ssh_kex.check_ssh_interop(replace(
+            failed, server_software="OpenSSH_9.6",
+            server_kex=["sntrup761x25519-sha512", "curve25519-sha256"]))
+        self.assertIn("Add it first in the server's KexAlgorithms", disguised.details)
+        self.assertIn("the version string was probably changed", disguised.details)
+        self.assertNotIn("no setting adds it", disguised.details)
+        for software in ("OpenSSH_9.9p2", None):
+            with self.subTest(software=software):
+                self.assertNotIn("upgrade", ssh_kex.check_ssh_interop(
+                    replace(failed, server_software=software)).details.lower())
 
     def test_fallback(self):
         ok = probe("ssh-8.9-classic-ok.txt", peer="openssh-8.9")
@@ -124,6 +156,26 @@ class SshChecksTest(unittest.TestCase):
         weak = probe("ssh-9.6-classic-ok.txt", peer="openssh-9.6")
         self.assertEqual(ssh_kex.check_ssh_ntru_clients(weak).status, "warn")
         self.assertEqual(ssh_kex.check_ssh_ntru_clients(weak, strict=True).status, "fail")
+        self.assertIn("Add sntrup761x25519-sha512 after mlkem768x25519-sha256 in "
+                      "KexAlgorithms", ssh_kex.check_ssh_ntru_clients(weak).details)
+
+    def test_ntru_advice_for_a_go_server(self):
+        # Found on real software: soft-serve (Go x/crypto/ssh, banner
+        # "SSH-2.0-Go") was told to add sntrup761x25519-sha512 to
+        # KexAlgorithms, which Go does not implement.
+        weak = probe("ssh-9.6-classic-ok.txt", peer="openssh-9.6")
+        weak.server_software = "Go"
+        details = ssh_kex.check_ssh_ntru_clients(weak).details
+        self.assertNotIn("KexAlgorithms", details)
+        self.assertIn("The server (Go) is built on Go's golang.org/x/crypto/ssh, which does "
+                      "not implement sntrup761x25519-sha512", details)
+        self.assertIn("upgrading to OpenSSH 9.9 or later", details)
+        # SFTPGo 2.8.0 (stock golang.org/x/crypto v0.59.0, no replace) names itself.
+        weak.server_software = "SFTPGo_2.8.0"
+        self.assertNotIn("KexAlgorithms", ssh_kex.check_ssh_ntru_clients(weak).details)
+        for other in ("OpenSSH_9.6p1 Ubuntu-3ubuntu13", "Gogs", None):
+            weak.server_software = other
+            self.assertIn("in KexAlgorithms", ssh_kex.check_ssh_ntru_clients(weak).details, other)
 
     def test_peer_description(self):
         p = ssh_kex.SshProbe(peer="openssh-8.9", peer_args=ssh_kex.LEGACY_CLASSICAL_ONLY)
@@ -147,6 +199,81 @@ def go_probe(stdout, profile):
     p = ssh_kex.SshProbe(peer=profile.id, peer_args=list(profile.args))
     ssh_kex.fill_ssh_peer_probe(p, stdout)
     return p
+
+
+class SshClientAppTest(unittest.TestCase):
+    """The SSH client role runs the application like the TLS client role:
+    its 30 s count from the container's start, not from `docker run`."""
+
+    def run_app(self, wait):
+        import subprocess
+        from unittest import mock
+        calls = []
+
+        def fake_docker(*args, **kwargs):
+            calls.append((args, kwargs.get("timeout")))
+            if args[0] == "wait":
+                if wait is None:
+                    raise pqassay.DockerTimeout("docker command timed out")
+                return subprocess.CompletedProcess(args, 0, f"{wait}\n", "")
+            if args[0] == "logs":
+                return subprocess.CompletedProcess(args, 0, "debug1: Connecting\n", "")
+            return subprocess.CompletedProcess(args, 0, "", "")
+        with mock.patch.object(pqassay, "docker", fake_docker):
+            result = ssh_kex.run_ssh_client_app("net", "pqassay-sshd-x-app", "img", Path("/k"))
+        return result, calls
+
+    def test_timeout_counts_from_the_start_and_keeps_the_output(self):
+        (code, output), calls = self.run_app(wait=None)
+        self.assertEqual(code, pqassay.APP_TIMED_OUT)
+        self.assertIn("debug1: Connecting", output)
+        self.assertRegex(output, r"did not exit within 30s \(its container took [0-9.]+s to start\)")
+        self.assertEqual([a[0] for a, _ in calls], ["create", "start", "wait", "logs", "rm"])
+        timeouts = {a[0]: t for a, t in calls}
+        self.assertEqual(timeouts["wait"], pqassay.PROBE_TIMEOUT_S)
+        self.assertEqual(timeouts["create"], pqassay.APP_START_TIMEOUT_S)
+        self.assertEqual(timeouts["start"], pqassay.APP_START_TIMEOUT_S)
+        self.assertEqual(calls[-1][0], ("rm", "--force", "pqassay-sshd-x-app"))
+
+    def test_exit_code_and_output(self):
+        (code, output), calls = self.run_app(wait=255)
+        self.assertEqual((code, output), (255, "debug1: Connecting\n"))
+        self.assertIn("--cap-drop", calls[0][0])
+
+
+class RestrictionStoppedConnectionsTest(unittest.TestCase):
+    # Real output: Ubuntu 26.04's stock OpenSSH 10.2 started as root under
+    # pqassay's restrictions (recorded 2026-12-22). sshd starts, then fails
+    # its privilege separation for every connection; the client sees a
+    # reset right after sending its KEXINIT. Every check used to fail.
+    PRIVSEP = 'chroot("/run/sshd"): Operation not permitted [preauth]'
+
+    def test_dropped_clients_with_a_restriction_in_the_log_stop_the_run(self):
+        reset = probe("ssh-10-reset-before-kex.txt")
+        self.assertFalse(reset.handshake_ok)
+        self.assertEqual(reset.server_kex, [])
+        why = ssh_kex.restriction_stopped_connections([reset, reset], self.PRIVSEP)
+        self.assertIn("dropped every client before the key exchange", why)
+        self.assertIn(self.PRIVSEP, why)
+        self.assertIn("'cap-add: SYS_CHROOT SETGID SETUID', in the ssh-server: section", why)
+        # The general note on root images (CHOWN DAC_OVERRIDE) does not
+        # fit OpenSSH.
+        self.assertNotIn("DAC_OVERRIDE", why)
+
+    def test_otherwise_the_checks_report_as_usual(self):
+        reset = probe("ssh-10-reset-before-kex.txt")
+        ok = probe("ssh-10-mlkem-ok.txt")
+        no_match = probe("ssh-10-no-match.txt")
+        # One client got through, or the server sent its offer: the server
+        # really answered, so the checks judge it.
+        self.assertIsNone(ssh_kex.restriction_stopped_connections([reset, ok], self.PRIVSEP))
+        self.assertTrue(no_match.server_kex)
+        self.assertIsNone(ssh_kex.restriction_stopped_connections([no_match], self.PRIVSEP))
+        # Nothing in the log names a restriction (a server that is down or
+        # broken for other reasons).
+        self.assertIsNone(ssh_kex.restriction_stopped_connections(
+            [reset], "fatal: no hostkeys available -- exiting."))
+        self.assertIsNone(ssh_kex.restriction_stopped_connections([], self.PRIVSEP))
 
 
 class SshPeerMatrixTest(unittest.TestCase):

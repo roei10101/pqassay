@@ -1,1 +1,0 @@
-`--image IMAGE --port N [--starttls PROTOCOL]` checks the TLS server in a prebuilt image without a `pqassay.yml`, for example a vendor's image; the report's reproduce command repeats the same arguments.

@@ -1,4 +1,4 @@
-# GitLab CI *(unreleased)*
+# GitLab CI
 
 pqassay runs in GitLab CI from its container image, with a Docker-in-Docker
 service that builds and runs your application, the reference peers and the
@@ -6,7 +6,7 @@ test clients. Failed checks show in the merge request's test report; the
 Markdown report, the JSON result and the CBOM are job artifacts.
 
 The image is published as `ghcr.io/roei10101/pqassay:<version>` (and
-`:<major>`) from the release after 0.2.0 on.
+`:<major>`) from 0.3.0 on.
 
 ## The job
 
