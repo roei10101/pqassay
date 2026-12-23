@@ -1,0 +1,112 @@
+"""Source hints: the configuration lines of the application under test
+that set or surround its TLS key exchange, for the report's "where to
+look" list. pqassay's own configuration files are never quoted.
+
+Moved out of pqassay.py unchanged; pqassay.py re-exports every name.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from pq_config import TOP_LEVEL_KEYS, _inside, parse_config_text
+from pq_constants import (CONFIG_HINT_PATTERNS, CONTEXT_HINT_PATTERNS, HINT_FILE_NAMES,
+                          HINT_FILE_SUFFIXES)
+from pq_errors import ConfigError
+
+__all__ = [
+    "COMMENT_LINE_RE",
+    "hint_rank",
+    "PQASSAY_CONFIG_NAME_RE",
+    "is_pqassay_config",
+    "find_config_hints",
+]
+
+
+# A whole-line comment (#, //, /*, *, ;, --, %): it may name a group list
+# (an example in prose, a disabled setting) but is not the line to change.
+# C preprocessor lines ("#define TLS_GROUPS ...") are settings, not comments.
+COMMENT_LINE_RE = re.compile(r"\s*(?:#(?!\s*(?:define|undef|if|ifdef|ifndef|elif|else|endif|"
+                             r"include|pragma)\b)|//|/\*|\*|;|--|%)")
+
+
+def hint_rank(hint: str) -> int:
+    """Where a find_config_hints line sorts: 0 for a key-exchange setting,
+    1 for a setting around it, 2 for a comment."""
+    text = hint.split(": ", 1)[1] if ": " in hint else hint
+    if COMMENT_LINE_RE.match(text):
+        return 2
+    return 0 if re.search("|".join(CONFIG_HINT_PATTERNS), text) else 1
+
+
+PQASSAY_CONFIG_NAME_RE = re.compile(r"pqassay(?:\.[\w-]+)?\.ya?ml", re.I)
+
+
+def is_pqassay_config(path: Path, text: str) -> bool:
+    """Whether a file is a pqassay configuration, whatever its name (the
+    action's config input can name any file): a pqassay*.yml name, or YAML
+    that pqassay itself parses as version 0 with a section. Such a file is
+    not the application's configuration, and its server: env values must
+    stay out of reports."""
+    if PQASSAY_CONFIG_NAME_RE.fullmatch(path.name):
+        return True
+    if path.suffix.lower() not in (".yml", ".yaml"):
+        return False
+    try:
+        data = parse_config_text(text)
+    except ConfigError:
+        return False
+    return str(data.get("version")) == "0" and bool(set(data) & (TOP_LEVEL_KEYS - {"version"}))
+
+
+def find_config_hints(root: Path, source_root: Path, limit: int = 15) -> list[str]:
+    """Configuration lines to look at, "path:line: text": key-exchange lines
+    (CONFIG_HINT_PATTERNS) first, then the settings around them
+    (CONTEXT_HINT_PATTERNS), then whole-line comments that mention either,
+    each in file order, at most limit."""
+    key_exchange = re.compile("|".join(CONFIG_HINT_PATTERNS))
+    context = re.compile("|".join(CONTEXT_HINT_PATTERNS))
+    hints: list[str] = []
+    around: list[str] = []
+    comments: list[str] = []
+    for path in sorted(root.rglob("*")):
+        if len(hints) >= limit:
+            break
+        # Never follow symlinks: in secure mode the tree comes from the pull
+        # request and a link could point at files of the runner.
+        if path.is_symlink() or not path.is_file() or ".git" in path.parts:
+            continue
+        if any(parent.is_symlink() for parent in path.parents if _inside(parent, root)):
+            continue
+        if path.suffix.lower() not in HINT_FILE_SUFFIXES and path.name not in HINT_FILE_NAMES:
+            continue
+        try:
+            if path.stat().st_size > 512 * 1024:
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if is_pqassay_config(path, text):
+            continue
+        lines = text.splitlines()
+        # Paths relative to the repository root, as they appear in the pull
+        # request diff.
+        try:
+            rel = path.relative_to(source_root)
+        except ValueError:
+            rel = path.relative_to(root)
+        for lineno, line in enumerate(lines, start=1):
+            if not (key_exchange.search(line) or context.search(line)):
+                continue
+            hint = f"{rel}:{lineno}: {line.strip()[:160]}"
+            if COMMENT_LINE_RE.match(line):
+                if len(comments) < limit:
+                    comments.append(hint)
+            elif key_exchange.search(line):
+                hints.append(hint)
+                if len(hints) >= limit:
+                    break
+            elif len(around) < limit:
+                around.append(hint)
+    return (hints + around + comments)[:limit]
