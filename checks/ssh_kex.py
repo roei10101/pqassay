@@ -34,7 +34,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import dockerops
-import pqassay as core
+from dockerops import DockerTimeout
+from pq_client_role import APP_START_TIMEOUT_S
+from pq_config import RoleConfig
+from pq_constants import APP_TIMED_OUT, PROBE_TIMEOUT_S, READY_TIMEOUT_S
+from pq_errors import InfraError
+from pq_probes import Probe
+from pq_result import CheckResult
+from pq_sandbox import _hardened_run_args, startup_hints, wait_until_ready
+from pq_text import _clean_line
 
 MLKEM_KEX = "mlkem768x25519-sha256"
 NTRU_KEX = {"sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com"}
@@ -82,7 +90,7 @@ def is_pq_kex(kex: str | None) -> bool:
 
 
 @dataclass
-class SshProbe(core.Probe):
+class SshProbe(Probe):
     """One SSH key exchange between a reference OpenSSH client and the app.
 
     Uses the TLS Probe fields so that reports treat both alike: `group` is
@@ -152,7 +160,7 @@ def run_ssh_probe(network: str, image: str, peer: str, host: str, port: int,
         "--network", network, "--cap-drop", "ALL",
         "--security-opt", "no-new-privileges", image,
         *CLIENT_OPTIONS, "-p", str(port), *peer_args, f"pqassay@{host}", "true",
-        timeout=core.PROBE_TIMEOUT_S, stdin="",
+        timeout=PROBE_TIMEOUT_S, stdin="",
     )
     parse_ssh_client_log(proc.stdout + "\n" + proc.stderr, probe)
     return probe
@@ -198,7 +206,7 @@ OPENSSH_9_9_KEX_NAME = "sntrup761x25519-sha512"
 def _missing_mlkem_advice(software: str | None, server_kex: list[str] | None = None) -> str:
     """What to do when the server's list lacks the hybrid: a setting when
     the software has it, an upgrade when its version predates it."""
-    shown = core._clean_line(software or "")[:80]
+    shown = _clean_line(software or "")[:80]
     m = OPENSSH_VERSION_RE.match(shown)
     old = bool(m) and (int(m.group(1)), int(m.group(2))) < FIRST_MLKEM_OPENSSH
     newer_list = OPENSSH_9_9_KEX_NAME in (server_kex or [])
@@ -277,7 +285,7 @@ def _missing_mlkem_client_advice(software: str | None, client_kex: list[str]) ->
     """What to do when the client does not offer the hybrid: an upgrade
     when its OpenSSH predates it, otherwise a setting (the client-side
     counterpart of _missing_mlkem_advice)."""
-    shown = core._clean_line(software or "")[:80]
+    shown = _clean_line(software or "")[:80]
     m = OPENSSH_VERSION_RE.match(shown)
     old = bool(m) and (int(m.group(1)), int(m.group(2))) < FIRST_MLKEM_OPENSSH
     if old and OPENSSH_9_9_KEX_NAME not in client_kex:
@@ -303,7 +311,7 @@ def _missing_mlkem_client_advice(software: str | None, client_kex: list[str]) ->
     return advice
 
 
-def check_ssh_interop(p: SshProbe) -> core.CheckResult:
+def check_ssh_interop(p: SshProbe) -> CheckResult:
     title = f"SSH server: interoperability with OpenSSH 10 ({MLKEM_KEX} only)"
     if not p.handshake_ok:
         status = "fail"
@@ -315,10 +323,10 @@ def check_ssh_interop(p: SshProbe) -> core.CheckResult:
             details += " " + _missing_mlkem_advice(p.server_software, p.server_kex)
     else:
         status, summary, details = "pass", f"Key exchange completed with {MLKEM_KEX}.", ""
-    return core.CheckResult("ssh-server.interop", title, status, summary, details, asdict(p))
+    return CheckResult("ssh-server.interop", title, status, summary, details, asdict(p))
 
 
-def check_ssh_fallback(p: SshProbe) -> core.CheckResult:
+def check_ssh_fallback(p: SshProbe) -> CheckResult:
     title = "SSH server: classic fallback for a client without PQC (OpenSSH 8.9)"
     if not p.handshake_ok:
         status = "fail"
@@ -335,10 +343,10 @@ def check_ssh_fallback(p: SshProbe) -> core.CheckResult:
                    "report it as a pqassay bug.")
     else:
         status, summary, details = "pass", f"Connected with {p.group}.", ""
-    return core.CheckResult("ssh-server.fallback", title, status, summary, details, asdict(p))
+    return CheckResult("ssh-server.fallback", title, status, summary, details, asdict(p))
 
 
-def check_ssh_downgrade(p: SshProbe) -> core.CheckResult:
+def check_ssh_downgrade(p: SshProbe) -> CheckResult:
     title = "SSH server: a default OpenSSH 10 client gets post-quantum key exchange"
     if not p.handshake_ok:
         status = "fail"
@@ -361,7 +369,7 @@ def check_ssh_downgrade(p: SshProbe) -> core.CheckResult:
         details = ""
     else:
         status, summary, details = "pass", f"Negotiated {MLKEM_KEX}.", ""
-    return core.CheckResult("ssh-server.downgrade", title, status, summary, details, asdict(p))
+    return CheckResult("ssh-server.downgrade", title, status, summary, details, asdict(p))
 
 
 # SSH servers built on Go's golang.org/x/crypto/ssh, by their banner: "Go"
@@ -384,7 +392,7 @@ def _ntru_advice(software: str | None) -> str:
             "protected.")
 
 
-def check_ssh_ntru_clients(p: SshProbe, strict: bool = False) -> core.CheckResult:
+def check_ssh_ntru_clients(p: SshProbe, strict: bool = False) -> CheckResult:
     title = "SSH server: OpenSSH 9.x clients (sntrup761, no ML-KEM) stay post-quantum"
     if not p.handshake_ok:
         status = "fail"
@@ -410,8 +418,8 @@ def check_ssh_ntru_clients(p: SshProbe, strict: bool = False) -> core.CheckResul
                    "does not offer it, so these clients, which include the default client of "
                    "Ubuntu 24.04 LTS, connect without post-quantum protection and are not "
                    "warned. " + _ntru_advice(p.server_software) + " " + severity)
-    return core.CheckResult("ssh-server.ntru-clients", title, status, summary, details,
-                            asdict(p))
+    return CheckResult("ssh-server.ntru-clients", title, status, summary, details,
+                       asdict(p))
 
 
 # --------------------------------------------------------------------------
@@ -517,7 +525,7 @@ def run_ssh_peer_probe(network: str, image: str, profile: SshPeerProfile, host: 
     proc = dockerops.docker_run_probe(
         "--network", network, "--cap-drop", "ALL",
         "--security-opt", "no-new-privileges", "--read-only", image, *args,
-        timeout=core.PROBE_TIMEOUT_S)
+        timeout=PROBE_TIMEOUT_S)
     if profile.kind == "relay":
         fill_relay_client_probe(probe, proc.stdout, proc.stderr)
     else:
@@ -634,7 +642,7 @@ BAD_SIGNATURE_RE = re.compile(
     r"Signature from server's host key is invalid|Failed to verify server hostkey signature")
 
 
-def check_ssh_peer(profile: SshPeerProfile, p: SshProbe) -> core.CheckResult:
+def check_ssh_peer(profile: SshPeerProfile, p: SshProbe) -> CheckResult:
     title = f"SSH server, peer matrix: {profile.label}"
     if profile.expects == "pq":
         if not p.handshake_ok:
@@ -667,16 +675,16 @@ def check_ssh_peer(profile: SshPeerProfile, p: SshProbe) -> core.CheckResult:
             status, summary, details = "pass", f"Connected with {p.group}.", ""
     if details:
         details += f"Why this client is tested: {profile.why}"
-    return core.CheckResult(f"ssh-server.peer.{profile.id}", title, status, summary,
-                            details.strip(), asdict(p))
+    return CheckResult(f"ssh-server.peer.{profile.id}", title, status, summary,
+                       details.strip(), asdict(p))
 
 
 # --------------------------------------------------------------------------
 # Orchestration
 # --------------------------------------------------------------------------
 
-def run_ssh_server_role(role: core.RoleConfig, peer_images: dict[str, str], app_image: str,
-                        strict: bool) -> tuple[list[core.CheckResult], str]:
+def run_ssh_server_role(role: RoleConfig, peer_images: dict[str, str], app_image: str,
+                        strict: bool) -> tuple[list[CheckResult], str]:
     """Start the application and run all SSH server checks against it.
 
     peer_images maps each key of SSH_PEERS to a local image tag.
@@ -690,11 +698,11 @@ def run_ssh_server_role(role: core.RoleConfig, peer_images: dict[str, str], app_
     dockerops.docker("network", "create", "--internal", network)
     try:
         dockerops.docker("run", "--detach", "--name", app, "--network", network,
-                         "--network-alias", host, *core._hardened_run_args(role), app_image,
+                         "--network-alias", host, *_hardened_run_args(role), app_image,
                          timeout=120)
         started = time.monotonic()
-        core.wait_until_ready(network, modern, app, host, role.port, role.startup_timeout,
-                              section="ssh-server")
+        wait_until_ready(network, modern, app, host, role.port, role.startup_timeout,
+                         section="ssh-server")
         dockerops.log(f"ssh-server role: application ready after {time.monotonic() - started:.1f}s")
         started = time.monotonic()
         # What the server logs from here on is about the probes' connections.
@@ -720,7 +728,7 @@ def run_ssh_server_role(role: core.RoleConfig, peer_images: dict[str, str], app_
         [interop, fallback, downgrade, ntru_class, *(probe for _, probe in peers)],
         (probe_logs.stdout + probe_logs.stderr).strip())
     if stopped:
-        raise core.InfraError(stopped)
+        raise InfraError(stopped)
     checks = [check_ssh_interop(interop), check_ssh_fallback(fallback),
               check_ssh_downgrade(downgrade), check_ssh_ntru_clients(ntru_class, strict)]
     checks += [check_ssh_peer(prof, probe) for prof, probe in peers]
@@ -739,7 +747,7 @@ def restriction_stopped_connections(probes: list[SshProbe], app_output: str) -> 
     check failed as if the server could not do key exchange at all."""
     if not probes or any(p.handshake_ok or p.server_kex for p in probes):
         return None
-    hints = core.startup_hints(app_output, "", False, "ssh-server", fallback=False)
+    hints = startup_hints(app_output, "", False, "ssh-server", fallback=False)
     if not hints:
         return None
     lines = app_output.splitlines()[-STOPPED_LOG_LINES:]
@@ -858,7 +866,7 @@ def _ssh_client_outcome(p: SshProbe) -> tuple[str, str, str] | None:
     return None
 
 
-def check_ssh_client_interop(p: SshProbe) -> core.CheckResult:
+def check_ssh_client_interop(p: SshProbe) -> CheckResult:
     title = f"SSH client: interoperability with an OpenSSH 10 server ({MLKEM_KEX} only)"
     common = _ssh_client_outcome(p)
     if common:
@@ -879,10 +887,10 @@ def check_ssh_client_interop(p: SshProbe) -> core.CheckResult:
         details = f"The server accepts only {MLKEM_KEX}; please report this as a pqassay bug."
     else:
         status, summary, details = "pass", f"Connected with {MLKEM_KEX}.", ""
-    return core.CheckResult("ssh-client.interop", title, status, summary, details, asdict(p))
+    return CheckResult("ssh-client.interop", title, status, summary, details, asdict(p))
 
 
-def check_ssh_client_fallback(p: SshProbe) -> core.CheckResult:
+def check_ssh_client_fallback(p: SshProbe) -> CheckResult:
     title = "SSH client: classic fallback against a server without PQC (OpenSSH 8.9)"
     common = _ssh_client_outcome(p)
     if common:
@@ -899,10 +907,10 @@ def check_ssh_client_fallback(p: SshProbe) -> core.CheckResult:
         details = "This should be impossible; please report it as a pqassay bug."
     else:
         status, summary, details = "pass", f"Connected with {p.group}.", ""
-    return core.CheckResult("ssh-client.fallback", title, status, summary, details, asdict(p))
+    return CheckResult("ssh-client.fallback", title, status, summary, details, asdict(p))
 
 
-def check_ssh_client_downgrade(p: SshProbe) -> core.CheckResult:
+def check_ssh_client_downgrade(p: SshProbe) -> CheckResult:
     title = "SSH client: prefers post-quantum key exchange when the server supports it"
     common = _ssh_client_outcome(p)
     if common:
@@ -921,23 +929,23 @@ def check_ssh_client_downgrade(p: SshProbe) -> core.CheckResult:
                    f"post-quantum ones (or it retried with one). List {MLKEM_KEX} first.")
     else:
         status, summary, details = "pass", f"Negotiated {p.group}.", ""
-    return core.CheckResult("ssh-client.downgrade", title, status, summary, details, asdict(p))
+    return CheckResult("ssh-client.downgrade", title, status, summary, details, asdict(p))
 
 
 def wait_for_sshd(name: str, marker: str = "Server listening on") -> None:
     """Wait until the server logs that it listens, without connecting to it."""
-    deadline = time.monotonic() + core.READY_TIMEOUT_S
+    deadline = time.monotonic() + READY_TIMEOUT_S
     while time.monotonic() < deadline:
         logs = dockerops.docker("logs", name, check=False)
         if marker in logs.stdout + logs.stderr:
             return
         state = dockerops.docker("inspect", "--format", "{{.State.Running}}", name, check=False)
         if state.stdout.strip() != "true":
-            raise core.InfraError("the reference SSH server exited during start-up:\n"
-                                  + (logs.stdout + logs.stderr).strip()[-2000:])
+            raise InfraError("the reference SSH server exited during start-up:\n"
+                             + (logs.stdout + logs.stderr).strip()[-2000:])
         time.sleep(0.2)
-    raise core.InfraError("the reference SSH server did not start within "
-                          f"{core.READY_TIMEOUT_S} seconds")
+    raise InfraError("the reference SSH server did not start within "
+                     f"{READY_TIMEOUT_S} seconds")
 
 
 def make_ssh_keys(image: str, server_dir: Path, app_dir: Path) -> None:
@@ -1016,32 +1024,32 @@ def run_ssh_client_app(network: str, app: str, app_image: str,
     for one). The container is always removed afterwards, also when the
     application outlives its timeout.
     """
-    dockerops.docker("create", "--name", app, "--network", network, *core._hardened_run_args(),
+    dockerops.docker("create", "--name", app, "--network", network, *_hardened_run_args(),
                      "--env", f"PQASSAY_HOST={SSH_SERVER_HOST}",
                      "--env", f"PQASSAY_PORT={SSH_SERVER_PORT}",
                      "--env", f"PQASSAY_SSH_USER={SSH_SERVER_USER}",
                      "--env", "PQASSAY_SSH_KEY=/pqassay/id_ed25519",
                      "--env", "PQASSAY_KNOWN_HOSTS=/pqassay/known_hosts",
                      "--volume", f"{app_dir}:/pqassay:ro", app_image,
-                     timeout=core.APP_START_TIMEOUT_S)
+                     timeout=APP_START_TIMEOUT_S)
     try:
         started = time.monotonic()
-        start = dockerops.docker("start", app, timeout=core.APP_START_TIMEOUT_S, check=False)
+        start = dockerops.docker("start", app, timeout=APP_START_TIMEOUT_S, check=False)
         start_s = time.monotonic() - started
         if start.returncode != 0:
             # For example an entrypoint that does not exist: the
             # application's problem, reported like a failed run.
             return start.returncode, (start.stdout + start.stderr).strip()
         try:
-            waited = dockerops.docker("wait", app, timeout=core.PROBE_TIMEOUT_S)
+            waited = dockerops.docker("wait", app, timeout=PROBE_TIMEOUT_S)
             exit_code = int(waited.stdout.strip())
-        except core.DockerTimeout:
-            exit_code = core.APP_TIMED_OUT
+        except DockerTimeout:
+            exit_code = APP_TIMED_OUT
         logs = dockerops.docker("logs", app, check=False)
         output = logs.stdout + logs.stderr
-        if exit_code == core.APP_TIMED_OUT:
+        if exit_code == APP_TIMED_OUT:
             output = (output.rstrip() + "\n[pqassay] the application did not exit within "
-                      f"{core.PROBE_TIMEOUT_S}s (its container took {start_s:.1f}s to "
+                      f"{PROBE_TIMEOUT_S}s (its container took {start_s:.1f}s to "
                       "start)").strip()
         return exit_code, output
     finally:
@@ -1100,7 +1108,7 @@ def run_ssh_client_peer_probe(image: str, profile: SshPeerProfile, app_image: st
         args = [image, *profile.args, "-serve", "-port", str(SSH_SERVER_PORT),
                 "-hostkey", "/pqassay/ssh_host_ed25519_key",
                 "-authorized", "/pqassay/authorized_keys",
-                "-user", SSH_SERVER_USER, "-timeout", f"{core.PROBE_TIMEOUT_S}s"]
+                "-user", SSH_SERVER_USER, "-timeout", f"{PROBE_TIMEOUT_S}s"]
         ready = GO_SERVER_READY
     dockerops.docker("network", "create", "--internal", network)
     try:
@@ -1115,7 +1123,7 @@ def run_ssh_client_peer_probe(image: str, profile: SshPeerProfile, app_image: st
         # application never connected, it would wait for its own timeout.
         try:
             dockerops.docker("wait", name, timeout=15)
-        except core.InfraError:
+        except InfraError:
             pass
         logs = dockerops.docker("logs", name, check=False)
     finally:
@@ -1196,7 +1204,7 @@ def fill_ssh_client_peer_probe(probe: SshProbe, stdout: str, stderr: str, app_ex
                                 if k and not PSEUDO_KEX_RE.match(k)]
 
 
-def check_ssh_client_peer(profile: SshPeerProfile, p: SshProbe) -> core.CheckResult:
+def check_ssh_client_peer(profile: SshPeerProfile, p: SshProbe) -> CheckResult:
     title = f"SSH client, peer matrix: {profile.label}"
     common = _ssh_client_outcome(p)
     if common:
@@ -1235,11 +1243,11 @@ def check_ssh_client_peer(profile: SshPeerProfile, p: SshProbe) -> core.CheckRes
             status, summary, details = "pass", f"Logged in after {p.group}.", ""
     if details and status == "fail":
         details += f" Why this server is tested: {profile.why}"
-    return core.CheckResult(f"ssh-client.peer.{profile.id}", title, status, summary,
-                            " ".join(details.split()), asdict(p))
+    return CheckResult(f"ssh-client.peer.{profile.id}", title, status, summary,
+                       " ".join(details.split()), asdict(p))
 
 
-def run_ssh_client_role(peer_images: dict[str, str], app_image: str) -> list[core.CheckResult]:
+def run_ssh_client_role(peer_images: dict[str, str], app_image: str) -> list[CheckResult]:
     modern, legacy = peer_images["openssh-10"], peer_images["openssh-8.9"]
     with tempfile.TemporaryDirectory(prefix="pqassay-ssh-") as tmp:
         server_dir, app_dir = Path(tmp) / "server", Path(tmp) / "app"

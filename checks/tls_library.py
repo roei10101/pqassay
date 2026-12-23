@@ -56,7 +56,6 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 import dockerops
-import pqassay as q
 
 # The first OpenSSL release with ML-KEM and X25519MLKEM768.
 FIRST_PQ_OPENSSL = (3, 5, 0)

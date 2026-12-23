@@ -24,7 +24,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import dockerops
-import pqassay as core
+from pq_errors import InfraError
+from pq_result import CheckResult
+from pq_sandbox import _hardened_run_args
 
 VECTOR_DIR = Path(__file__).resolve().parent.parent / "kat" / "vectors" / "wycheproof"
 COMBINER_DIR = VECTOR_DIR.parent / "combiner"
@@ -134,7 +136,7 @@ SUITES += [
 ]
 
 
-class VectorError(core.InfraError):
+class VectorError(InfraError):
     """A vendored vector file is missing or does not match SHA256SUMS."""
 
 
@@ -192,7 +194,7 @@ def run_harness(image: str, cases: list[KatCase]) -> tuple[dict[str, dict], int,
     """Send every request in one run; (responses by id, exit code, stderr tail)."""
     stdin = "".join(json.dumps(c.request, separators=(",", ":")) + "\n" for c in cases)
     proc = dockerops.docker("run", "--rm", "--interactive", "--network", "none",
-                            *core._hardened_run_args(), image,
+                            *_hardened_run_args(), image,
                             stdin=stdin, timeout=HARNESS_TIMEOUT_S, check=False)
     responses = {}
     for line in proc.stdout.splitlines():
@@ -248,7 +250,7 @@ class KatProbe:
 
 
 def evaluate(suite: KatSuite, cases: list[KatCase], responses: dict[str, dict],
-             app_exit: int, app_output: str) -> core.CheckResult | None:
+             app_exit: int, app_output: str) -> CheckResult | None:
     """The check for one suite, or None when the harness does not implement it."""
     own = [c for c in cases if c.suite is suite]
     verdicts = [(c, judge(c, responses.get(c.request["id"]))) for c in own]
@@ -271,8 +273,8 @@ def evaluate(suite: KatSuite, cases: list[KatCase], responses: dict[str, dict],
     if len(bad) > MAX_LISTED:
         probe.errors.append(f"... and {len(bad) - MAX_LISTED} more")
     if not bad:
-        return core.CheckResult(f"kat.{suite.id}", suite.title, "pass",
-                                f"All {len(own)} test vectors passed.", "", _asdict(probe))
+        return CheckResult(f"kat.{suite.id}", suite.title, "pass",
+                           f"All {len(own)} test vectors passed.", "", _asdict(probe))
     kinds = {v for _, v in bad}
     accepted = sum(v.startswith("accepted") for _, v in bad)
     summary = f"{len(bad)} of {len(own)} test vectors failed"
@@ -285,8 +287,8 @@ def evaluate(suite: KatSuite, cases: list[KatCase], responses: dict[str, dict],
     if "unsupported" in kinds:
         details += ("The harness answered some requests of this operation as unsupported; "
                     "an operation must be supported for every input or for none. ")
-    return core.CheckResult(f"kat.{suite.id}", suite.title, "fail", summary + ".",
-                            details.strip(), _asdict(probe))
+    return CheckResult(f"kat.{suite.id}", suite.title, "fail", summary + ".",
+                       details.strip(), _asdict(probe))
 
 
 def _asdict(probe: KatProbe) -> dict:
@@ -294,7 +296,7 @@ def _asdict(probe: KatProbe) -> dict:
     return asdict(probe)
 
 
-def vectors_label(checks: list[core.CheckResult]) -> str:
+def vectors_label(checks: list[CheckResult]) -> str:
     """The vector sets a run used, for the report's environment section."""
     label = f"Wycheproof {WYCHEPROOF_COMMIT[:12]}"
     if any(c.probe.get("peer") == "combiner" for c in checks):
@@ -302,7 +304,7 @@ def vectors_label(checks: list[core.CheckResult]) -> str:
     return label
 
 
-def run_kat(app_image: str) -> list[core.CheckResult]:
+def run_kat(app_image: str) -> list[CheckResult]:
     cases = build_cases(load_vectors())
     responses, app_exit, app_output = run_harness(app_image, cases)
     dockerops.log(f"kat: {len(responses)} of {len(cases)} requests answered, exit {app_exit}")
@@ -310,7 +312,7 @@ def run_kat(app_image: str) -> list[core.CheckResult]:
     if not checks:
         probe = KatProbe(peer="wycheproof", peer_desc="Wycheproof", app_exit=app_exit,
                          app_output=app_output, handshake_ok=bool(responses))
-        checks.append(core.CheckResult(
+        checks.append(CheckResult(
             "kat.harness", "Known-answer test harness", "fail",
             "The harness implements none of the operations.",
             "Every request was answered as unsupported or not at all. The harness must "
