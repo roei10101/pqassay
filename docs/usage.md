@@ -314,7 +314,7 @@ on the command line). It knows these key exchange settings:
 - OpenLDAP: `TLSECName`, `olcTLSECName`
 - Dovecot (IMAP, SMTP submission): `ssl_curve_list`
 - Erlang/Elixir: `supported_groups`
-- PostgreSQL 18+: `ssl_groups`, added after `ssl = on` when it is missing (the default leaves the hybrid out)
+- PostgreSQL 18+: `ssl_groups`, added after `ssl = on` when it is missing (the default leaves the hybrid out); *(unreleased)* also on the command line (`postgres -c ssl=on`, or the official image's `CMD ["-c", "ssl=on", ...]`, in a Dockerfile, shell script or compose file)
 - Redis and Valkey: `tls-protocols` without TLSv1.3
 - C: OpenSSL group lists (`#define ...GROUPS`, `SSL_CTX_set1_groups_list`), a
   TLS 1.2 maximum (`SSL_CTX_set_max_proto_version`)
