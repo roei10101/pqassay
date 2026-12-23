@@ -3056,6 +3056,23 @@ class StartupHintsTest(unittest.TestCase):
         self.assertIn("capability dropped", hints[0])
         self.assertIn("'cap-add: CHOWN'", hints[0])
 
+    def test_official_postgres_socket_directory(self):
+        # postgres:18 (18.7) under pqassay's flags, recorded 2026-12-23: the
+        # lock file in the read-only /var/run/postgresql, then (socket moved
+        # to /tmp) the entrypoint's psql still looking there.
+        for output in ('FATAL:  could not create lock file "/var/run/postgresql/.s.PGSQL.5432'
+                       '.lock": Read-only file system',
+                       'psql: error: connection to server on socket "/var/run/postgresql/'
+                       '.s.PGSQL.5432" failed: No such file or directory'):
+            with self.subTest(output=output[:30]):
+                [hint] = pqassay.startup_hints(output, "1", False)
+                self.assertIn("ln -s /tmp /var/run/postgresql", hint)
+                self.assertIn("ENV PGDATA=/tmp/pgdata", hint)
+                self.assertIn("'writable-root: true'", hint)
+        # Other read-only failures keep the general hint.
+        [hint] = pqassay.startup_hints(self.NGINX_READ_ONLY, "1", False)
+        self.assertNotIn("PostgreSQL", hint)
+
     def test_hints_name_the_narrowest_exception(self):
         self.assertIn("'writable-root: true'",
                       pqassay.startup_hints(self.NGINX_READ_ONLY, "1", False)[0])
