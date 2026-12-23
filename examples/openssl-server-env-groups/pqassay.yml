@@ -1,0 +1,9 @@
+# pqassay configuration (format version 0).
+# Paths are relative to the directory of this file.
+version: 0
+server:
+  dockerfile: Dockerfile
+  context: .
+  port: 8443
+  # Configuration, not a secret: the report names TLS_GROUPS, not its value.
+  env: TLS_GROUPS='X25519MLKEM768 / X25519:P-256'

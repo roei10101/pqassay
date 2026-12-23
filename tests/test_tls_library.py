@@ -237,6 +237,11 @@ class CryptoPolicyTest(unittest.TestCase):
         self.assertIn("would have given the default OpenSSL 3.5 client X25519, and it gave "
                       "prime256v1", hint)
         self.assertNotIn("update-crypto-policies", hint)
+        self.assertEqual(tls_library.interop_cause(found, "prime256v1"), "application-groups")
+        self.assertEqual(tls_library.interop_cause(found, "X25519"), "crypto-policy")
+        old = tls_library.SystemOpenSSL("libssl3", "3.0.15-1~deb12u1", "dpkg")
+        self.assertEqual(tls_library.interop_cause(old, "prime256v1"), "old-openssl")
+        self.assertEqual(tls_library.interop_cause(RHEL9_OPENSSL, "prime256v1"), "")
         # X25519, or nothing negotiated: the policy hint stays.
         for negotiated in ("X25519", "x25519", None):
             self.assertIn("RUN update-crypto-policies --set DEFAULT:PQ",

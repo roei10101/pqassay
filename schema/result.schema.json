@@ -286,6 +286,15 @@
                 ],
                 "description": "OpenSSL s_client probes only: bytes the client wrote during a successful handshake."
               },
+              "root_cause": {
+                "type": "string",
+                "enum": [
+                  "old-openssl",
+                  "crypto-policy",
+                  "application-groups"
+                ],
+                "description": "Failed <role>.interop checks only, when the application image's system OpenSSL explains or rules out a cause: old-openssl (it predates post-quantum key exchange), crypto-policy (the system crypto policy leaves ML-KEM out of OpenSSL's default groups), application-groups (that policy is in place, but the server's handshake shows the application sets its own group list, so changing the policy will not help)."
+              },
               "performance": {
                 "type": "object",
                 "description": "server.performance only: the budget from pqassay.yml and what was measured (handshake_bytes, median_ms, p95_ms, handshakes, group, classical_median_ms)."

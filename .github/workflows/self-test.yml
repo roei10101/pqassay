@@ -142,10 +142,10 @@ jobs:
     # Every example must produce exactly the result in tests/expected.json:
     # each broken example must be caught by the check it exists for. One job
     # per role, in parallel; each pulls only the peers its examples use.
-    # The TLS server role has by far the most examples (one per language and
-    # server), so the full run splits it into shards; alone it took about
-    # 9 minutes and was the critical path of the whole workflow. The matrix
-    # comes from tests/select_examples.py (FULL_MATRIX for a full run).
+    # The TLS server and client roles have by far the most examples (one
+    # per language and server), so the full run splits them into shards;
+    # the shard counts and the matrix come from tests/select_examples.py
+    # (SHARDS and FULL_MATRIX).
     needs: [changes, maven-repo]
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.scope != 'none' }}
     name: examples (${{ matrix.group }} ${{ matrix.shard }})
@@ -304,24 +304,44 @@ jobs:
           assert got == {("server.keyshare-preference", "warning")}, got
           print("SARIF ok:", got)
           PY
+          # Judge the analysis of this run's own commit, not an alert left
+          # by an earlier push: the alert keeps its number across pushes
+          # (one per check and file), and GitHub processes uploads
+          # asynchronously, sometimes minutes later.
           ref="refs/pull/${PR_NUMBER}/merge"
-          for attempt in $(seq 1 24); do
-            alerts=$(gh api -X GET "repos/${GITHUB_REPOSITORY}/code-scanning/alerts" \
-              -f ref="$ref" -f tool_name=pqassay -f per_page=100 2>/dev/null || true)
-            if echo "$alerts" | python3 -c '
-          import json, sys
-          alerts = json.load(sys.stdin)
-          hits = [a for a in alerts if a["rule"]["id"] == "server.keyshare-preference"
-                  and a["most_recent_instance"]["location"]["path"]
-                  == "examples/nginx-weak-flat-list/nginx.conf"
-                  and a["most_recent_instance"]["location"]["start_line"] == 28]
-          sys.exit(0 if hits else 1)' 2>/dev/null; then
-              echo "code scanning alert found on nginx.conf line 28"
-              exit 0
+          for attempt in $(seq 1 60); do
+            analyses=$(gh api -X GET "repos/${GITHUB_REPOSITORY}/code-scanning/analyses" \
+              -f ref="$ref" -f tool_name=pqassay -f per_page=20 2>/dev/null || echo '[]')
+            if echo "$analyses" | SHA="$GITHUB_SHA" python3 -c '
+          import json, os, sys
+          sys.exit(0 if any(a.get("commit_sha") == os.environ["SHA"]
+                            for a in json.load(sys.stdin)) else 1)' 2>/dev/null; then
+              processed=1
+              break
             fi
             sleep 5
           done
-          echo "no matching code scanning alert after 2 minutes"
+          if [ -z "${processed:-}" ]; then
+            echo "GitHub has not processed the upload for ${GITHUB_SHA} after 5 minutes" \
+                 "(no analysis for it on ${ref}), so the alert cannot be judged"
+            echo "$analyses" | head -c 2000
+            exit 1
+          fi
+          alerts=$(gh api -X GET "repos/${GITHUB_REPOSITORY}/code-scanning/alerts" \
+            -f ref="$ref" -f tool_name=pqassay -f per_page=100)
+          if echo "$alerts" | SHA="$GITHUB_SHA" python3 -c '
+          import json, os, sys
+          alerts = json.load(sys.stdin)
+          hits = [a for a in alerts if a["rule"]["id"] == "server.keyshare-preference"
+                  and a["most_recent_instance"]["commit_sha"] == os.environ["SHA"]
+                  and a["most_recent_instance"]["location"]["path"]
+                  == "examples/nginx-weak-flat-list/nginx.conf"
+                  and a["most_recent_instance"]["location"]["start_line"] == 28]
+          sys.exit(0 if hits else 1)'; then
+            echo "code scanning alert of ${GITHUB_SHA} found on nginx.conf line 28"
+            exit 0
+          fi
+          echo "the analysis of ${GITHUB_SHA} has no alert on nginx.conf line 28"
           echo "$alerts" | head -c 2000
           exit 1
 
