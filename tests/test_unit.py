@@ -438,6 +438,28 @@ class SecureModeConfigTest(unittest.TestCase):
         hints = pqassay.find_config_hints(self.pr / "app", self.pr.resolve())
         self.assertEqual(hints, ["app/real.conf:1: Groups = X25519MLKEM768"])
 
+    def test_key_exchange_hints_come_first(self):
+        # Code scanning puts every alert on the first hint: on the group
+        # list, not on "ssl_protocols TLSv1.3" a few lines above it.
+        root = Path(__file__).resolve().parent.parent
+        hints = pqassay.find_config_hints(root / "examples" / "nginx-weak-flat-list", root)
+        self.assertEqual(hints[0], "examples/nginx-weak-flat-list/nginx.conf:28: "
+                                   "ssl_ecdh_curve X25519MLKEM768:X25519:P-256;")
+        self.assertIn("examples/nginx-weak-flat-list/nginx.conf:23: ssl_protocols TLSv1.3;",
+                      hints)
+        self.assertEqual([pqassay.hint_rank(h) for h in hints], sorted(
+            pqassay.hint_rank(h) for h in hints))
+        self.assertEqual(pqassay.hint_rank(hints[-1]), 2)  # the comment on line 27
+        # A C #define is a setting, not a comment.
+        self.assertEqual(pqassay.hint_rank('a.c:1: #define TLS_GROUPS "X25519:P-256"'), 0)
+        # A file of only version settings still fills up to the limit.
+        (self.pr / "app" / "a.conf").write_text("ssl_protocols TLSv1.2;\n" * 3)
+        (self.pr / "app" / "b.conf").write_text("ssl_ecdh_curve X25519;\n")
+        hints = pqassay.find_config_hints(self.pr / "app", self.pr.resolve(), limit=3)
+        self.assertEqual(hints, ["app/b.conf:1: ssl_ecdh_curve X25519;",
+                                 "app/a.conf:1: ssl_protocols TLSv1.2;",
+                                 "app/a.conf:2: ssl_protocols TLSv1.2;"])
+
 
 def probe_outputs():
     """Real tls-probe output lines captured from the Go, rustls and Java peers."""

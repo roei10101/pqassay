@@ -1,1 +1,0 @@
-When the server port speaks SSH (the server greets with `SSH-2.0-...`), the error now says it is an SSH server and to check it with an `ssh-server:` section, instead of pointing at STARTTLS. For other plaintext protocols it quotes the server's first line.
