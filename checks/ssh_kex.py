@@ -232,6 +232,55 @@ def _missing_mlkem_advice(software: str | None, server_kex: list[str] | None = N
     return advice
 
 
+def _version(text: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in re.findall(r"\d+", text)[:3])
+
+
+def _go_client_advice(version: str) -> str:
+    return (f"The client is built on Go's golang.org/x/crypto/ssh, which offers {MLKEM_KEX} "
+            "first by default from v0.38.0 (with Go 1.24 or later). Upgrade "
+            "golang.org/x/crypto in go.mod; if the program sets Config.KeyExchanges, put "
+            f"{MLKEM_KEX} first there.")
+
+
+def _sshnet_client_advice(version: str) -> str:
+    if _version(version) < (2025,):
+        return (f"The client is SSH.NET {version}, and SSH.NET added {MLKEM_KEX} in 2025.0.0: "
+                "upgrade the SSH.NET package.")
+    return (f"The client is SSH.NET {version}, which implements {MLKEM_KEX}: if the program "
+            "changes ConnectionInfo.KeyExchangeAlgorithms, keep it there, first.")
+
+
+def _russh_client_advice(version: str) -> str:
+    if _version(version) < (0, 54, 6):
+        return (f"The client is russh {version}, and russh added {MLKEM_KEX} in 0.54.6 and "
+                "0.55: upgrade russh.")
+    return (f"The client is russh {version}, which has {MLKEM_KEX} behind its default "
+            "feature kex-mlkem: with default-features = false in Cargo.toml, add "
+            "\"kex-mlkem\" to its features.")
+
+
+def _paramiko_client_advice(version: str) -> str:
+    if _version(version) < (5, 1):
+        return (f"The client is paramiko {version}, and paramiko added {MLKEM_KEX} in 5.1.0: "
+                "upgrade paramiko, together with pyca/cryptography 48 or later.")
+    return (f"The client is paramiko {version}, which offers {MLKEM_KEX} only when the "
+            "installed pyca/cryptography implements ML-KEM (48 and later) and silently "
+            "leaves it out otherwise: upgrade cryptography.")
+
+
+# SSH client libraries by the software version they send, with advice that
+# names their own setting or the release that added the hybrid (verified
+# with the examples go-ssh-client-*, dotnet-ssh-client-*, rust-russh-client-*
+# and python-paramiko-client-*, and the paramiko 5.0.1/5.1.0 sources).
+SSH_CLIENT_LIBRARIES = (
+    (re.compile(r"^Go$"), _go_client_advice),
+    (re.compile(r"^Renci\.SshNet\.SshClient\.(\d[\d.]*)$"), _sshnet_client_advice),
+    (re.compile(r"^russh_(\d[\d.]*)$"), _russh_client_advice),
+    (re.compile(r"^paramiko_(\d[\d.]*)$"), _paramiko_client_advice),
+)
+
+
 def _missing_mlkem_client_advice(software: str | None, client_kex: list[str]) -> str:
     """What to do when the client does not offer the hybrid: an upgrade
     when its OpenSSH predates it, otherwise a setting (the client-side
@@ -244,6 +293,11 @@ def _missing_mlkem_client_advice(software: str | None, client_kex: list[str]) ->
                 f"added {MLKEM_KEX} in 9.9, so no setting adds it to this version. Upgrade "
                 "the OpenSSH client (Ubuntu 26.04 and Debian 13 ship versions that offer it "
                 "by default).")
+    for pattern, library_advice in SSH_CLIENT_LIBRARIES:
+        lm = pattern.match(shown)
+        if lm:
+            return (f"The client does not offer {MLKEM_KEX}. "
+                    + library_advice(lm.group(1) if lm.groups() else ""))
     advice = (f"The client does not offer {MLKEM_KEX}. Add it first to the client's key "
               "exchange list (KexAlgorithms, or the equivalent setting of your SSH library).")
     if old:
