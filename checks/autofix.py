@@ -615,6 +615,93 @@ def _haproxy(lines: list[str], i: int, path: Path,
     return i, i, [f"{m.group('pre')}{fixed}{m.group('post')}"], "HAProxy: " + explanation
 
 
+LIGHTTPD_GROUPS_RE = re.compile(
+    r'^(?P<pre>.*(?P<kq>["\'])(?:Curves|Groups)(?P=kq)\s*=>\s*)(?P<q>["\'])(?P<v>[^"\']+)(?P=q)'
+    r'(?P<post>.*)$')
+
+
+def _lighttpd(lines: list[str], i: int, path: Path,
+              prefer: str = HYBRID, flat: bool = False) -> Match | None:
+    """lighttpd mod_openssl: ssl.openssl.ssl-conf-cmd = ("Curves" => "...")
+    (or "Groups"), also inside a list of several commands or over several
+    lines. The command list goes to OpenSSL's SSL_CONF_cmd, so the value is
+    an OpenSSL group list."""
+    m = LIGHTTPD_GROUPS_RE.match(lines[i])
+    if not m:
+        return None
+    # Inside the parentheses of an ssl-conf-cmd setting, which may start
+    # on an earlier line.
+    before = "\n".join(lines[max(0, i - 20):i] + [m.group("pre")])
+    start = before.rfind("ssl-conf-cmd")
+    if start < 0:
+        return None
+    tail = before[start:]
+    if tail.count("(") <= tail.count(")"):
+        return None
+    fixed = fix_openssl_groups(m.group("v"), prefer=prefer, flat=flat)
+    if fixed is None:
+        return None
+    q = m.group("q")
+    return i, i, [f"{m.group('pre')}{q}{fixed}{q}{m.group('post')}"], \
+        "lighttpd mod_openssl: " + EXPLAIN_OPENSSL
+
+
+LIGHTTPD_ENGINE_RE = re.compile(r'^(?P<indent>\s*)ssl\.engine\s*=\s*"enable"\s*(?:#.*)?$')
+LIGHTTPD_GROUPS_KEY_RE = re.compile(r'["\'](?:Curves|Groups)["\']\s*=>')
+# The list lighttpd 1.4.82 and older set when none is configured
+# (mod_openssl_ssl_conf_curves): it replaces OpenSSL's default groups,
+# so even with OpenSSL 3.5 no post-quantum group is offered. lighttpd
+# 1.4.83 puts X25519MLKEM768 in front when built with OpenSSL 3.5.
+LIGHTTPD_DEFAULT_GROUPS = "X25519:P-256:P-384:X448"
+
+
+def _lighttpd_anchor(lines: list[str]) -> tuple[int, str, str] | None:
+    """Where to add a Curves command to a lighttpd config with TLS on: after
+    the first ssl-conf-cmd setting, with +=, or else after the ssl.engine
+    line, with =. lighttpd refuses a second = for the same setting, so the
+    new line must come after an existing one, not before it."""
+    engine = next((i for i, line in enumerate(lines) if LIGHTTPD_ENGINE_RE.match(line)), None)
+    if engine is None:
+        return None
+    for i, line in enumerate(lines):
+        m = re.match(r"^(\s*)ssl\.openssl\.ssl-conf-cmd\s*\+?=", line)
+        if not m:
+            continue
+        depth = 0
+        for j in range(i, min(len(lines), i + 50)):
+            code = lines[j].split("#", 1)[0]
+            depth += code.count("(") - code.count(")")
+            if depth <= 0:
+                return j, "+=", m.group(1)
+        return None  # no closing parenthesis found: leave it
+    return engine, "=", LIGHTTPD_ENGINE_RE.match(lines[engine]).group("indent")
+
+
+def _lighttpd_default(lines: list[str], i: int, path: Path,
+                      prefer: str = HYBRID, flat: bool = False) -> Match | None:
+    """lighttpd with TLS on (ssl.engine = "enable") and no Curves or Groups
+    command -> add one. Without it, lighttpd 1.4.82 and older (Ubuntu 26.04
+    ships 1.4.82) use their own classical list."""
+    if path.suffix != ".conf" or not (LIGHTTPD_ENGINE_RE.match(lines[i])
+                                      or "ssl-conf-cmd" in "".join(lines[max(0, i - 50):i + 1])):
+        return None
+    if any(LIGHTTPD_GROUPS_KEY_RE.search(line) for line in lines):
+        return None
+    anchor = _lighttpd_anchor(lines)
+    if anchor is None or anchor[0] != i:
+        return None
+    _, op, indent = anchor
+    fixed = fix_openssl_groups(LIGHTTPD_DEFAULT_GROUPS, prefer=prefer, flat=flat)
+    if fixed is None:
+        return None
+    return i, i, [lines[i], f'{indent}ssl.openssl.ssl-conf-cmd {op} ("Curves" => "{fixed}")'], (
+        "lighttpd mod_openssl: when no Curves or Groups command is set, lighttpd 1.4.82 and "
+        f"older use their own list, {LIGHTTPD_DEFAULT_GROUPS}, instead of OpenSSL's "
+        "defaults, so no post-quantum group is offered even with OpenSSL 3.5 (lighttpd "
+        "1.4.83 adds X25519MLKEM768). This sets the list explicitly: "
+        + EXPLAIN_OPENSSL[0].lower() + EXPLAIN_OPENSSL[1:])
+
+
 def _openssl_cnf(lines: list[str], i: int, path: Path,
                  prefer: str = HYBRID, flat: bool = False) -> Match | None:
     if path.suffix.lower() not in (".cnf", ".conf", ".cfg") or path.name == "nginx.conf":
@@ -1076,6 +1163,8 @@ TLS_TEMPLATES: dict[str, Template] = {
     "apache-sslopensslconfcmd": _apache,
     "apache-sslprotocol": _apache_ssl_protocol,
     "haproxy-curves": _haproxy,
+    "lighttpd-ssl-conf-cmd": _lighttpd,
+    "lighttpd-default-groups": _lighttpd_default,
     "openssl-cnf-groups": _openssl_cnf,
     "openssl-source-group-list": _source_list,
     "python-set-ecdh-curve": _python_set_ecdh_curve,
@@ -1107,6 +1196,7 @@ SSH_TEMPLATES: dict[str, Template] = {"openssh-kexalgorithms": _ssh_kex}
 OPENSSL_LIST_TEMPLATES = {"nginx-ssl-ecdh-curve", "nginx-ssl-conf-command",
                           "nginx-proxy-ssl-conf-command",
                           "apache-sslopensslconfcmd", "haproxy-curves", "openssl-cnf-groups",
+                          "lighttpd-ssl-conf-cmd", "lighttpd-default-groups",
                           "openssl-source-group-list", "python-set-ecdh-curve",
                           "postgres-ssl-groups", "postgres-ssl-groups-default",
                           "postgres-command-ssl-groups",

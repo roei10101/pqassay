@@ -1282,6 +1282,51 @@ class ForkCommentTest(unittest.TestCase):
 
 
 
+class LighttpdTemplatesTest(unittest.TestCase):
+    def changes(self, text, name="lighttpd.conf"):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / name
+            path.write_text(text)
+            return [(c.template, c.start_line, c.new) for c in
+                    autofix.find_changes_in_file(path, name, autofix.TLS_TEMPLATES)]
+
+    def test_explicit_curves_in_ssl_conf_cmd(self):
+        self.assertEqual(self.changes('ssl.openssl.ssl-conf-cmd = ("Curves" => "X25519:P-256")\n'),
+                         [("lighttpd-ssl-conf-cmd", 1, [
+                             'ssl.openssl.ssl-conf-cmd = ("Curves" => "X25519MLKEM768 / '
+                             'X25519:P-256")'])])
+        # Over several lines, next to other commands; "Groups" is the same.
+        self.assertEqual(self.changes('ssl.engine = "enable"\nssl.openssl.ssl-conf-cmd = (\n'
+                                      '  "MinProtocol" => "TLSv1.2",\n'
+                                      "  'Groups' => 'prime256v1',\n)\n"),
+                         [("lighttpd-ssl-conf-cmd", 4,
+                           ["  'Groups' => 'X25519MLKEM768 / X25519:prime256v1',"])])
+        # "Curves" => outside ssl-conf-cmd is something else.
+        self.assertEqual(self.changes('setenv.add-environment = ("Curves" => "X25519:P-256")\n'),
+                         [])
+
+    def test_no_curves_command_gets_one(self):
+        # lighttpd 1.4.82 (Ubuntu 26.04) sets X25519:P-256:P-384:X448 itself.
+        line = '("Curves" => "X25519MLKEM768 / X25519:P-256:P-384:X448")'
+        self.assertEqual(self.changes('server.port = 8443\nssl.engine = "enable"\n'),
+                         [("lighttpd-default-groups", 2, [
+                             'ssl.engine = "enable"', f"ssl.openssl.ssl-conf-cmd = {line}"])])
+        # After an existing ssl-conf-cmd, with +=: lighttpd refuses a second
+        # "=" for one setting, and a "=" after "+=" (checked with lighttpd
+        # 1.4.82 -tt).
+        self.assertEqual(self.changes('ssl.engine = "enable"\nssl.openssl.ssl-conf-cmd = (\n'
+                                      '  "MinProtocol" => "TLSv1.2" # TLS 1.2+ (old)\n)\n'
+                                      'server.port = 8443\n'),
+                         [("lighttpd-default-groups", 4,
+                           [")", f"ssl.openssl.ssl-conf-cmd += {line}"])])
+        # Inside a conditional block, indented like the ssl.engine line.
+        self.assertEqual(self.changes('$SERVER["socket"] == ":8443" {\n  ssl.engine = "enable"\n}\n'),
+                         [("lighttpd-default-groups", 2, [
+                             '  ssl.engine = "enable"', f"  ssl.openssl.ssl-conf-cmd = {line}"])])
+        self.assertEqual(self.changes('ssl.engine = "enable"\n', name="other.cfg"), [])
+        self.assertEqual(self.changes('ssl.engine = "disable"\n'), [])
+
+
 class HintsCoverFixesTest(unittest.TestCase):
     """The report's "where to look" lines (find_config_hints) must point at
     every setting a verified fix changes: when no fix is proposed or it
