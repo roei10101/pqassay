@@ -163,6 +163,10 @@
           "type": "boolean",
           "description": "Let the server write to its container's own file system instead of a read-only root (only /tmp writable). For stock images that cannot be changed; the report names it. The internal network, no-new-privileges and the limits still apply."
         },
+        "exec-tmp": {
+          "type": "boolean",
+          "description": "Mount the server's /tmp without noexec, so programs and shared libraries unpacked there can run (Java, Netty and JNA unpack native libraries to /tmp). For stock images that cannot be changed; the report names it."
+        },
         "cap-add": {
           "type": "string",
           "pattern": "^\\[?\\s*(?:(?:CAP_)?(?:AUDIT_WRITE|CHOWN|DAC_OVERRIDE|FOWNER|FSETID|KILL|NET_BIND_SERVICE|SETFCAP|SETGID|SETPCAP|SETUID|SYS_CHROOT)[\\s,]*)+\\]?$",

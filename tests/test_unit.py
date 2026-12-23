@@ -1283,6 +1283,30 @@ class SandboxExceptionTest(unittest.TestCase):
                          "writable container file system (writable-root); capabilities "
                          "CHOWN, SETGID, SETUID (cap-add)")
 
+    def test_exec_tmp_only_drops_noexec(self):
+        role = self.load("  exec-tmp: true\n").server
+        args = pqassay._hardened_run_args(role)
+        self.assertEqual(args[args.index("--tmpfs") + 1], "/tmp:exec")
+        self.assertIn("--read-only", args)
+        self.assertEqual(args[:2], ["--cap-drop", "ALL"])
+        default = pqassay._hardened_run_args(self.load("").server)
+        self.assertEqual(default[default.index("--tmpfs") + 1], "/tmp")
+        self.assertEqual(pqassay.sandbox_exceptions(role), "programs may run from /tmp (exec-tmp)")
+        with self.assertRaisesRegex(pqassay.ConfigError, "'server.exec-tmp' must be true or false"):
+            self.load("  exec-tmp: maybe\n")
+
+    def test_noexec_tmp_hint(self):
+        # PyInstaller one-file binary and Elasticsearch, recorded 2026-12-22.
+        for output in ("/usr/local/bin/tls-server: error while loading shared libraries: "
+                       "libz.so.1: failed to map segment from shared object",
+                       "java.lang.UnsatisfiedLinkError: /tmp/elasticsearch-1/jansi-2.4.0-a-"
+                       "libjansi.so: /tmp/elasticsearch-1/jansi-2.4.0-a-libjansi.so: failed "
+                       "to map segment from shared object"):
+            [hint] = pqassay.startup_hints(output, "1", False)
+            self.assertIn("'exec-tmp: true'", hint)
+        self.assertEqual(pqassay.startup_hints("java.lang.UnsatisfiedLinkError: no foo in "
+                                               "java.library.path", "1", False), [])
+
     def test_dangerous_or_unknown_values_are_refused(self):
         for extra, message in (("  cap-add: NET_RAW\n", "cannot be granted"),
                                ("  cap-add: SYS_ADMIN\n", "cannot be granted"),
@@ -1603,8 +1627,8 @@ class ConfigErrorMessageTest(unittest.TestCase):
     def test_suggests_the_closest_section_key(self):
         msg = self.load("version: 0\nserver:\n  prot: 4433\n")
         self.assertIn("unknown keys in 'server': 'prot' (did you mean 'port'?)", msg)
-        self.assertIn("Allowed: cap-add, client-certificate, context, dockerfile, image, "
-                      "max-handshake-bytes", msg)
+        self.assertIn("Allowed: cap-add, client-certificate, context, dockerfile, exec-tmp, "
+                      "image, max-handshake-bytes", msg)
 
     def test_client_has_no_port(self):
         msg = self.load("version: 0\nclient:\n  port: 4433\n")

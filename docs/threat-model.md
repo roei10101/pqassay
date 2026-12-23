@@ -39,10 +39,12 @@ pull request. They do not control the base branch.
   at all.
 - It runs with `--cap-drop ALL`, `no-new-privileges`, a read-only root file
   system with a small `/tmp`, and limits on processes and memory.
-  A `server:` section can lift two of these explicitly, for stock images
+  A `server:` section can lift three of these explicitly, for stock images
   that cannot be changed: `writable-root: true` (the container's own file
-  system becomes writable) and `cap-add` (named capabilities from Docker's
-  default set only, never `NET_RAW` or `MKNOD`). Both are in the
+  system becomes writable), `cap-add` (named capabilities from Docker's
+  default set only, never `NET_RAW` or `MKNOD`) and `exec-tmp: true`
+  (`/tmp` without `noexec`; the application can already run any program
+  in its image, so this adds running what it writes to `/tmp`). All are in the
   configuration file, which secure mode reads from the base branch, so
   there a pull request cannot grant them to itself. In simple mode a pull
   request can, as it can change anything else in the configuration; this
