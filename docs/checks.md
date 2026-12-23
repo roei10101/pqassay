@@ -558,7 +558,7 @@ upstream:                # the application behind it
   port: 9443             # port the application listens on in its container
   host: app              # name the proxy uses for it (default: app)
   path: /                # HTTP path to request (default: /)
-  # startup-timeout: 30
+  # startup-timeout: 60
 ```
 
 The upstream container starts first, with the same restrictions as the

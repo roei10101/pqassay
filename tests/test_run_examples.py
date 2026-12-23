@@ -81,6 +81,25 @@ class ShardTest(unittest.TestCase):
         self.assertIn("line 29", text)
         self.assertNotIn("line 19\n", text)
 
+    def test_fix_details_say_why_a_fix_was_not_verified(self):
+        # Found in CI: deno-broken-2.4.1 ended with fix=not-verified on a
+        # slow runner and the log did not say why.
+        fixes = {"status": "not-verified",
+                 "message": "the changed application could not be checked: the application "
+                            "did not accept TCP connections on port 8443 within 60 seconds",
+                 "verification": {"overall": "error", "seconds": 64, "checks": [
+                     {"id": "server.interop", "before": "fail", "after": "pass"},
+                     {"id": "server.downgrade", "before": "fail", "after": "warn"}]},
+                 "error_output": [f"line {i}" for i in range(15)]}
+        text = "\n".join(run_examples.fix_details(fixes))
+        self.assertIn("fix message: the changed application could not be checked", text)
+        self.assertIn("fix verification: overall error after 64s", text)
+        self.assertIn("server.downgrade: fail -> warn", text)
+        self.assertNotIn("server.interop", text)
+        self.assertIn("line 14", text)
+        self.assertNotIn("line 4\n", text)
+        self.assertEqual(run_examples.fix_details({"status": "verified"}), [])
+
     def test_duplicate_check_ids_are_reported_once_each(self):
         result = {"checks": [{"id": "server.interop"}, {"id": "server.policy-signature"},
                              {"id": "server.policy-signature"}, {"id": "server.interop"},
