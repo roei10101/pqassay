@@ -88,12 +88,35 @@ class SshClientChecksTest(unittest.TestCase):
 
     def test_client_advice_for_other_software_and_altered_versions(self):
         advice = ssh_kex._missing_mlkem_client_advice
-        other = advice("Go", ["curve25519-sha256"])
+        other = advice("AsyncSSH_2.10.0", ["curve25519-sha256"])
         self.assertIn("KexAlgorithms", other)
-        self.assertIn("The client reports Go: if its library has no such setting", other)
+        self.assertIn("The client reports AsyncSSH_2.10.0: if its library has no such "
+                      "setting", other)
         altered = advice("OpenSSH_9.6", ["sntrup761x25519-sha512", "curve25519-sha256"])
         self.assertIn("the version string was probably changed", altered)
         self.assertNotIn("Upgrade", advice(None, ["curve25519-sha256"]))
+
+    def test_client_libraries_get_their_own_advice(self):
+        # Software versions as the reference server logged them for the
+        # broken client examples (paramiko's from its transport.py).
+        advice = ssh_kex._missing_mlkem_client_advice
+        classic = ["curve25519-sha256"]
+        cases = {
+            "Go": "Upgrade golang.org/x/crypto in go.mod; if the program sets "
+                  "Config.KeyExchanges",
+            "Renci.SshNet.SshClient.2024.2.0": "SSH.NET added mlkem768x25519-sha256 in "
+                                               "2025.0.0: upgrade the SSH.NET package.",
+            "Renci.SshNet.SshClient.2026.0.1": "keep it there, first",
+            "russh_0.66.2": "add \"kex-mlkem\" to its features",
+            "russh_0.54.5": "russh added mlkem768x25519-sha256 in 0.54.6 and 0.55",
+            "paramiko_5.0.1": "paramiko added mlkem768x25519-sha256 in 5.1.0",
+            "paramiko_5.1.0": "upgrade cryptography",
+        }
+        for software, expected in cases.items():
+            with self.subTest(software=software):
+                text = advice(software, classic)
+                self.assertIn(expected, text)
+                self.assertNotIn("KexAlgorithms", text)
 
     def test_fallback(self):
         ok = probe("sshd-8.9-classic-ok.txt", peer="openssh-8.9")
