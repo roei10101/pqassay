@@ -234,11 +234,43 @@ a few minutes higher, as in the examples above (15), so the report is
 written before GitHub cancels the job. A typical run takes 2 to 6 minutes,
 most of it building the application's image.
 
+## Building one stage of a multi-stage Dockerfile
+
+*(unreleased)* A plain `docker build` makes the last stage of a Dockerfile.
+When that is not the image you ship, for example a last stage that exports
+files with `docker build --output` or runs tests, name the stage to check
+with `target:` (`docker build --target`). Every role that pqassay builds
+(`server`, `client`, `ssh-server`, `ssh-client`, `kat` and `upstream`)
+takes it:
+
+```yaml
+version: 0
+server:
+  dockerfile: Dockerfile
+  target: release       # FROM ... AS release
+  port: 8443
+```
+
+The name must be a stage of the Dockerfile (`FROM image AS release`). Docker
+compares stage names without regard to case, and so does pqassay. A name
+that is not a stage stops the run before anything is built, and the error
+lists the stages that exist. `target` cannot be combined with `image`.
+[Verified fixes](#verified-fixes) build the same stage, and they change only
+that stage and the stages before it, so a base image upgrade or a setting
+in a stage that is not built is never proposed. `pqassay init` writes a
+`target` only when the last stage exposes no port and the Dockerfile shows
+clearly which stage is the server: the only stage with an `EXPOSE` line, or
+the only one of them with a release-like name (`release`, `prod`,
+`production`, `runtime`, `final`, `server`, `app`). Otherwise it names the
+stages it found and leaves the choice to you. The example
+`examples/openssl-server-target` checks stage `release` of a Dockerfile
+whose last stage only exports a certificate.
+
 ## Testing a prebuilt image
 
 By default pqassay builds each role's image from `dockerfile` and `context`.
 If your image needs more than a plain `docker build` (a build system of its
-own, build arguments, a private base image, a monorepo target), build it in
+own, build arguments, a private base image), build it in
 an earlier step of the same job and name it with `image:` instead:
 
 ```yaml
