@@ -216,6 +216,23 @@ class PatchedNameCallersTest(unittest.TestCase):
                          [(1, "docker"), (2, "log"), (3, "MIRROR_SYNC_WAIT_S")])
 
 
+class NoImportOfPqassayTest(unittest.TestCase):
+    """pqassay.py is the entry point: it imports every other module in
+    checks/, so none of them may import it back. Such an import would be a
+    cycle (and, with pqassay.py run as a script, a second copy of it)."""
+
+    def test_no_module_in_checks_imports_pqassay(self):
+        problems = []
+        for path in sorted(SOURCE.parent.glob("*.py")):
+            if path == SOURCE:
+                continue
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if ((isinstance(node, ast.Import) and any(a.name == MODULE for a in node.names))
+                        or (isinstance(node, ast.ImportFrom) and node.module == MODULE)):
+                    problems.append(f"{path.name}:{node.lineno}")
+        self.assertEqual(problems, [])
+
+
 class ReexportTest(unittest.TestCase):
     """Modules split out of pqassay.py stay reachable as pqassay.<name>: the
     check modules (autofix, ssh_kex, ...) and the tests use that name."""

@@ -15,6 +15,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import cnsa_exclusive
 import dockerops
 import pq_chain
 import pq_probes
@@ -158,7 +159,6 @@ def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
     hand-built ClientHellos speak TLS from the first byte, so they are left
     out and the report's scope says so."""
     if role.exclusive:
-        import cnsa_exclusive  # imported here: it imports pqassay, which imports this module
         return cnsa_exclusive.probe(network, host, port, role, ref_image)
     profiles = server_peer_profiles(role) if profiles is None else profiles
     starttls = role.starttls

@@ -22,9 +22,6 @@ Only the Python standard library and the docker CLI are required.
 from __future__ import annotations
 
 import argparse
-import calendar
-import contextlib
-import difflib
 import functools
 import hashlib
 import json
@@ -40,75 +37,48 @@ import time
 import traceback
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, replace
 from pathlib import Path
 
-# Check modules (ssh_kex) import this module as "pqassay". When it runs as a
-# script it is "__main__"; registering it under its own name keeps a single
-# copy, so exceptions and data classes are shared.
-if __name__ == "__main__":
-    sys.modules.setdefault("pqassay", sys.modules[__name__])
+# The modules of the optional sections. Like every module in checks/, they
+# import the split modules below, never this one.
+import autofix
+import cnsa_exclusive
+import controls
+import dockerops
+import iac_lb
+import init_config
+import kat
+import ssh_kex
+import tls_library
 
-# The groups, peers, reference images, time limits and configuration-line
-# patterns live in pq_constants.py; every name is re-exported here.
-from pq_constants import *  # noqa: E402,F401,F403  (re-exported names)
-# ConfigError and InfraError live in pq_errors.py; pq_text.py makes untrusted
-# text safe for the report. Both are re-exported here too.
-from pq_errors import *  # noqa: E402,F401,F403  (re-exported names)
-from pq_text import *  # noqa: E402,F401,F403  (re-exported names)
-# Docker helpers. Call the ones that tests patch as dockerops.<name>.
-import dockerops  # noqa: E402
-from dockerops import *  # noqa: E402,F401,F403  (re-exported names)
-# pqassay.yml: data classes, parsing, validation and load_config.
-from pq_config import *  # noqa: E402,F401,F403  (re-exported names)
-# TLS probes and their parsers. Patch them, and set MTLS_CLIENT_DIR, as
-# pq_probes.<name>.
-import pq_probes  # noqa: E402
-from pq_probes import *  # noqa: E402,F401,F403  (re-exported names)
-# The report's configuration-line hints and the base-branch comparison.
-from pq_hints import *  # noqa: E402,F401,F403  (re-exported names)
-from pq_compare import *  # noqa: E402,F401,F403  (re-exported names)
-# CheckResult and the helpers every check module shares.
-from pq_result import *  # noqa: E402,F401,F403  (re-exported names)
-# STARTTLS upgrades and servers that answer with something other than TLS.
-from pq_starttls import *  # noqa: E402,F401,F403  (re-exported names)
-# Session resumption. Patch run_session_probe and check_session_keys as
-# pq_session.<name>.
-import pq_session  # noqa: E402
-from pq_session import *  # noqa: E402,F401,F403  (re-exported names)
-# The certificate chain check. Patch run_chain_probe as pq_chain.run_chain_probe.
-import pq_chain  # noqa: E402
-from pq_chain import *  # noqa: E402,F401,F403  (re-exported names)
-# The performance budget. Patch run_bench_probe as pq_perf.run_bench_probe.
-import pq_perf  # noqa: E402
-from pq_perf import *  # noqa: E402,F401,F403  (re-exported names)
-# Invalid hybrid key shares, both roles. Patch run_hybrid_share_probes as
-# pq_shares.run_hybrid_share_probes.
-import pq_shares  # noqa: E402
-from pq_shares import *  # noqa: E402,F401,F403  (re-exported names)
-# The server-role TLS checks.
-from pq_server_checks import *  # noqa: E402,F401,F403  (re-exported names)
-# The client-role TLS checks.
-from pq_client_checks import *  # noqa: E402,F401,F403  (re-exported names)
-# The peer matrix verdict, both roles.
-from pq_matrix import *  # noqa: E402,F401,F403  (re-exported names)
-# The application container's sandbox flags, readiness wait and start-up hints.
-from pq_sandbox import *  # noqa: E402,F401,F403  (re-exported names)
-# Reference servers and throwaway certificates for client-role probes. Patch
-# wait_for_listening_server and make_server_certificate as pq_refserver.<name>.
-import pq_refserver  # noqa: E402
-from pq_refserver import *  # noqa: E402,F401,F403  (re-exported names)
-# The reverse proxy checks (pqassay.yml upstream:).
-from pq_proxy import *  # noqa: E402,F401,F403  (re-exported names)
-# The server role: the application on its network, every server-role probe
-# and check, and live endpoints.
-from pq_server_role import *  # noqa: E402,F401,F403  (re-exported names)
-# The client role: the application's client against every reference server.
-from pq_client_role import *  # noqa: E402,F401,F403  (re-exported names)
-# HTTP/3 and gRPC client roles against Go reference servers.
-from pq_go_client import *  # noqa: E402,F401,F403  (re-exported names)
-# The Markdown report.
-from pq_report import *  # noqa: E402,F401,F403  (re-exported names)
+# Everything else lives in these modules, in dependency order, and is
+# re-exported here so that pqassay.<name> keeps working. Code and tests
+# that patch a name use the module that defines it (tests/test_patch_targets.py).
+from pq_constants import *  # noqa: F401,F403  groups, peers, images, time limits
+from pq_errors import *  # noqa: F401,F403  ConfigError, InfraError
+from pq_text import *  # noqa: F401,F403  untrusted text made safe for the report
+from dockerops import *  # noqa: F401,F403  the bounded docker call, builds, images
+from pq_config import *  # noqa: F401,F403  pqassay.yml
+from pq_probes import *  # noqa: F401,F403  TLS probes and their parsers
+from pq_hints import *  # noqa: F401,F403  configuration-line hints
+from pq_compare import *  # noqa: F401,F403  base-branch comparison
+from pq_result import *  # noqa: F401,F403  CheckResult, shared helpers
+from pq_starttls import *  # noqa: F401,F403  STARTTLS and not-TLS servers
+from pq_session import *  # noqa: F401,F403  session resumption
+from pq_chain import *  # noqa: F401,F403  certificate chain
+from pq_perf import *  # noqa: F401,F403  performance budget
+from pq_shares import *  # noqa: F401,F403  invalid hybrid key shares
+from pq_server_checks import *  # noqa: F401,F403  server-role TLS checks
+from pq_client_checks import *  # noqa: F401,F403  client-role TLS checks
+from pq_matrix import *  # noqa: F401,F403  peer matrix verdict
+from pq_sandbox import *  # noqa: F401,F403  application sandbox, start-up hints
+from pq_refserver import *  # noqa: F401,F403  reference servers, certificates
+from pq_proxy import *  # noqa: F401,F403  reverse proxy checks
+from pq_server_role import *  # noqa: F401,F403  server role, live endpoints
+from pq_client_role import *  # noqa: F401,F403  client role
+from pq_go_client import *  # noqa: F401,F403  HTTP/3 and gRPC client roles
+from pq_report import *  # noqa: F401,F403  the Markdown report
 
 
 # --------------------------------------------------------------------------
@@ -156,7 +126,6 @@ def explain_old_openssl(cfg: Config, app_images: dict[str, str],
     """Name the system OpenSSL of each TLS application image in the report,
     and point a failed interop check at it when it predates post-quantum
     key exchange (see tls_library.py)."""
-    import tls_library  # imported here: it imports this module
     for role_name, role in (("server", cfg.server), ("client", cfg.client)):
         if role is None:
             continue
@@ -187,7 +156,6 @@ def check_load_balancers(root: Path, source_root: Path, strict: bool) -> CheckRe
     gateway key exchange lists configured under root (iac_lb.py) must allow
     post-quantum key exchange. Read from the files only: nothing is deployed or
     contacted."""
-    import iac_lb  # imported here, like the other optional check modules
     listeners = iac_lb.scan(root)
     try:
         where = root.relative_to(source_root).as_posix() or "."
@@ -286,7 +254,6 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
     if cfg.server is not None or cfg.endpoint is not None or cfg.client is not None:
         # Prove that the clients and servers that judge the application
         # answer correctly on this machine first (ControlError otherwise).
-        import controls  # imported here: it imports this module
         if cfg.server is not None or cfg.endpoint is not None:
             control_summaries.append("server role: " + controls.run_controls(
                 ref_image, legacy_image, server_peer_profiles(cfg.server or cfg.endpoint)))
@@ -304,7 +271,6 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                                             app_images["client"], ref_image)
         roles.append("client")
     elif cfg.client is not None and cfg.client.exclusive:
-        import cnsa_exclusive  # imported here: it imports this module
         checks += cnsa_exclusive.run_client(ref_image, app_images["client"])
         roles.append("client")
     elif cfg.client is not None:
@@ -341,7 +307,6 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                          "clients only, no peer matrix or invalid key share probes")
     ssh_roles = []
     if cfg.ssh_server is not None or cfg.ssh_client is not None:
-        import ssh_kex  # imported here: it imports this module
         if cfg.ssh_server is not None:
             ssh_checks, ssh_log = ssh_kex.run_ssh_server_role(
                 cfg.ssh_server, ssh_images, app_images["ssh-server"], cfg.strict)
@@ -366,7 +331,6 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
         scope.append("AWS, Google Cloud, Azure Front Door and Kubernetes ingress load "
                      "balancer TLS policies in infrastructure code (not deployed)")
     if cfg.kat is not None:
-        import kat  # imported here: it imports this module
         kat_checks = kat.run_kat(app_images["kat"])
         checks += kat_checks
         environment["kat_vectors"] = kat.vectors_label(kat_checks)
@@ -619,7 +583,6 @@ def suggest_fixes(args: argparse.Namespace, cfg: Config, result: dict, run_tag: 
     The changed application is always built, also with --no-build (which
     only means the images of the unchanged application already exist); the
     reference images are the ones this run already used."""
-    import autofix  # imported here: it imports this module
     dockerops.log("looking for a verified configuration fix")
 
     def run_fixed(fixed_cfg: Config, suffix: str) -> dict:
@@ -645,7 +608,6 @@ def suggest_fixes(args: argparse.Namespace, cfg: Config, result: dict, run_tag: 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["init"]:
-        import init_config  # imported here: it imports this module
         return init_config.main(argv[1:])
     ap = argparse.ArgumentParser(
         description=__doc__.splitlines()[0],
