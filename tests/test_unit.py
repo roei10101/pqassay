@@ -37,6 +37,27 @@ class ParseSClientTest(unittest.TestCase):
         self.assertEqual(p.protocol, "TLSv1.3")
         self.assertEqual(p.group, "X25519MLKEM768")
 
+    def test_certificate_request_is_recorded(self):
+        # Real output against `s_server -verify 1` (OpenSSL 3.5, 2026-12-23).
+        p = probe_from_fixture("s_client-3.5-hybrid-certificate-request.txt")
+        self.assertTrue(p.handshake_ok)
+        self.assertEqual(p.group, "X25519MLKEM768")
+        self.assertTrue(p.client_certificate_requested)
+        # "No client certificate CA names sent" is printed without one too.
+        self.assertFalse(probe_from_fixture("s_client-3.5-hybrid-ok.txt")
+                         .client_certificate_requested)
+
+    def test_interop_notes_an_untested_client_certificate_request(self):
+        p = probe_from_fixture("s_client-3.5-hybrid-certificate-request.txt")
+        check = pqassay.check_interop(p)
+        self.assertEqual(check.status, "pass")
+        self.assertEqual(check.details, pqassay.CLIENT_CERTIFICATE_REQUESTED_NOTE)
+        self.assertIn("'client-certificate: required'", check.details)
+        # In mTLS mode the request is expected: no note.
+        self.assertEqual(pqassay.check_interop(p, mtls=True).details, "")
+        self.assertEqual(pqassay.check_interop(
+            probe_from_fixture("s_client-3.5-hybrid-ok.txt")).details, "")
+
     def test_classical_handshake_on_3_5(self):
         p = probe_from_fixture("s_client-3.5-classic-ok.txt")
         self.assertTrue(p.handshake_ok)
