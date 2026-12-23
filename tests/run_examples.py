@@ -186,6 +186,27 @@ def mismatch_details(result, want):
     return lines
 
 
+def fix_details(fixes: dict) -> list[str]:
+    """Why suggest-fixes ended with an unexpected status: its message, the
+    checks that were not "pass" after the change, and the end of the
+    changed application's output, so a red CI log shows why without
+    rerunning the example."""
+    lines = []
+    if fixes.get("message"):
+        lines.append(f"fix message: {fixes['message']}")
+    verification = fixes.get("verification") or {}
+    if verification:
+        lines.append(f"fix verification: overall {verification.get('overall')} "
+                     f"after {verification.get('seconds')}s")
+    for outcome in verification.get("checks", []):
+        if outcome.get("after") != "pass":
+            lines.append(f"  {outcome['id']}: {outcome.get('before')} -> {outcome.get('after')}")
+    if fixes.get("error_output"):
+        lines.append("changed application output:")
+        lines += [f"  {line}" for line in fixes["error_output"][-MISMATCH_APP_LINES:]]
+    return [f"     {line}" for line in lines]
+
+
 def junit_errors(text: str, result: dict) -> list[str]:
     """The JUnit report must parse and hold one test case per check (plus
     pqassay.run with an error for a run that could not run), with a
@@ -376,11 +397,13 @@ def main(argv=None):
                               if got_causes.get(cid) != cause]
             ok = proc.returncode == want["exit"] and got == want["checks"] and not schema_errors
             fix_note = ""
+            fix_mismatch = False
             if name in fix_expected:
                 fix_status = (result.get("fixes") or {}).get("status")
                 fix_note = f" fix={fix_status}"
                 if fix_status != fix_expected[name]:
                     ok = False
+                    fix_mismatch = True
                     fix_note += f" (expected {fix_expected[name]})"
             lines = [f"{'ok  ' if ok else 'FAIL'} {name} ({time.monotonic() - run_started:.0f}s): "
                      f"exit={proc.returncode}{fix_note} {got}"]
@@ -389,6 +412,8 @@ def main(argv=None):
                 lines += [f"     expected exit={want['exit']} {want['checks']}",
                           result.get("error", "")]
                 lines += mismatch_details(result, want["checks"])
+                if fix_mismatch:
+                    lines += fix_details(result.get("fixes") or {})
             say("\n".join(lines))
             return ok
 
