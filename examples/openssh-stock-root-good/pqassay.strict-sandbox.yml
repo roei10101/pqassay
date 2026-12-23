@@ -1,0 +1,7 @@
+# The same server without the exceptions: sshd starts but drops every
+# client before the key exchange, and the error names the capabilities.
+version: 0
+ssh-server:
+  dockerfile: Dockerfile
+  context: .
+  port: 22

@@ -1,1 +1,0 @@
-The root-cause note no longer blames a RHEL-family crypto policy when the server sets its own group list (for example MySQL 9.7 on Oracle Linux 9): when the default OpenSSL 3.5 client gets a different classical group than the policy's groups would give, the note says the policy is not what decides and that changing it alone will not help.

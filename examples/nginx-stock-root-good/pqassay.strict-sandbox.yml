@@ -1,0 +1,7 @@
+# The same server without the exceptions: the container cannot start, and
+# the error names writable-root as the way to allow it.
+version: 0
+server:
+  dockerfile: Dockerfile
+  context: .
+  port: 8443
