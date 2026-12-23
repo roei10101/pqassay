@@ -604,7 +604,7 @@ and so the result, comes before that. Examples: `proxy-good`,
 
 ### Load balancers in infrastructure code (optional)
 
-*(unreleased)* When TLS ends at a cloud load balancer, clients do their key
+When TLS ends at a cloud load balancer, clients do their key
 exchange with the load balancer, not with the application, so a migrated
 application behind it changes nothing for them. On AWS, an Application or
 Network Load Balancer offers the hybrid groups (`X25519MLKEM768`,
@@ -1001,7 +1001,7 @@ set in the application. Examples: `openssl-server-broken-rhel9-crypto-policy`
 and `openssl-server-good-rhel9-pq-subpolicy`.
 
 The policy is only the cause when the application uses OpenSSL's default
-groups. *(unreleased)* When the downgrade check's client (OpenSSL 3.5 with its
+groups. When the downgrade check's client (OpenSSL 3.5 with its
 default settings) gets a classical group other than the one the policy's
 groups would give, the application sets its own group list: the failure says
 so instead of naming the policy, the check's `probe.root_cause` is
