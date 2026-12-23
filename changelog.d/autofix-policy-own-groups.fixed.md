@@ -1,1 +1,0 @@
-Failed interop checks record what the application image's system OpenSSL says about the cause in `probe.root_cause` (`old-openssl`, `crypto-policy` or `application-groups`), and `--suggest-fixes` no longer proposes `update-crypto-policies --set DEFAULT:PQ` when the run shows the application sets its own group list. Example `openssl-server-broken-rhel9-own-groups`.

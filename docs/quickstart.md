@@ -34,7 +34,7 @@ server:
 You need Docker and Python 3.10 or later:
 
 ```sh
-git clone --depth 1 --branch v0.2.0 https://github.com/roei10101/pqassay /tmp/pqassay
+git clone --depth 1 --branch v0.3.0 https://github.com/roei10101/pqassay /tmp/pqassay
 python3 /tmp/pqassay/checks/pqassay.py --config pqassay.yml
 ```
 

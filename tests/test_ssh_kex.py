@@ -201,6 +201,46 @@ def go_probe(stdout, profile):
     return p
 
 
+class SshClientAppTest(unittest.TestCase):
+    """The SSH client role runs the application like the TLS client role:
+    its 30 s count from the container's start, not from `docker run`."""
+
+    def run_app(self, wait):
+        import subprocess
+        from unittest import mock
+        calls = []
+
+        def fake_docker(*args, **kwargs):
+            calls.append((args, kwargs.get("timeout")))
+            if args[0] == "wait":
+                if wait is None:
+                    raise pqassay.DockerTimeout("docker command timed out")
+                return subprocess.CompletedProcess(args, 0, f"{wait}\n", "")
+            if args[0] == "logs":
+                return subprocess.CompletedProcess(args, 0, "debug1: Connecting\n", "")
+            return subprocess.CompletedProcess(args, 0, "", "")
+        with mock.patch.object(pqassay, "docker", fake_docker):
+            result = ssh_kex.run_ssh_client_app("net", "pqassay-sshd-x-app", "img", Path("/k"))
+        return result, calls
+
+    def test_timeout_counts_from_the_start_and_keeps_the_output(self):
+        (code, output), calls = self.run_app(wait=None)
+        self.assertEqual(code, pqassay.APP_TIMED_OUT)
+        self.assertIn("debug1: Connecting", output)
+        self.assertRegex(output, r"did not exit within 30s \(its container took [0-9.]+s to start\)")
+        self.assertEqual([a[0] for a, _ in calls], ["create", "start", "wait", "logs", "rm"])
+        timeouts = {a[0]: t for a, t in calls}
+        self.assertEqual(timeouts["wait"], pqassay.PROBE_TIMEOUT_S)
+        self.assertEqual(timeouts["create"], pqassay.APP_START_TIMEOUT_S)
+        self.assertEqual(timeouts["start"], pqassay.APP_START_TIMEOUT_S)
+        self.assertEqual(calls[-1][0], ("rm", "--force", "pqassay-sshd-x-app"))
+
+    def test_exit_code_and_output(self):
+        (code, output), calls = self.run_app(wait=255)
+        self.assertEqual((code, output), (255, "debug1: Connecting\n"))
+        self.assertIn("--cap-drop", calls[0][0])
+
+
 class RestrictionStoppedConnectionsTest(unittest.TestCase):
     # Real output: Ubuntu 26.04's stock OpenSSH 10.2 started as root under
     # pqassay's restrictions (recorded 2026-12-22). sshd starts, then fails

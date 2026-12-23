@@ -1,4 +1,4 @@
-# GitHub Enterprise Server *(unreleased)*
+# GitHub Enterprise Server
 
 pqassay runs on GitHub Enterprise Server (GHES) as the same composite action
 as on github.com. A few steps of the action use GitHub features that GHES

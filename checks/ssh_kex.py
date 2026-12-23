@@ -475,10 +475,25 @@ def _load_relay_report(stdout: str, stderr: str, probe: SshProbe) -> dict | None
 # can only come from the user authentication phase or later.
 # plink's equivalents: the password prompt, or the list of methods the
 # server offers when it takes no password.
+# A server that lets anyone log in (soft-serve, for one) gets that far too:
+# plink then says "Access granted".
 DBCLIENT_AFTER_KEX_RE = re.compile(
     r"exited: (No auth methods could be used|Disconnect received|Exited normally)|"
-    r"'s password:|No supported authentication methods available|Server refused our key")
+    r"'s password:|No supported authentication methods available|Server refused our key|"
+    r"^Access granted$", re.M)
 DBCLIENT_EXIT_RE = re.compile(r"(?:exited|FATAL ERROR): (.+)$", re.M)
+
+
+def dbclient_ran_command(data: dict) -> bool:
+    """Whether dbclient ended because the server ran its command, which only
+    happens after the key exchange and a login (a server that lets anyone
+    in). dbclient then exits with the command's status and prints nothing of
+    its own, while every way it can fail ends with its "exited: <reason>"
+    line. Without this, a failing remote command ("true" does not exist on
+    every server) was taken for a failed key exchange."""
+    return (str(data.get("client_version", "")).startswith("SSH-2.0-dropbear")
+            and not data.get("error")
+            and not DBCLIENT_EXIT_RE.search(data.get("command_output") or ""))
 
 
 def fill_relay_client_probe(probe: SshProbe, stdout: str, stderr: str = "") -> None:
@@ -494,7 +509,8 @@ def fill_relay_client_probe(probe: SshProbe, stdout: str, stderr: str = "") -> N
     probe.raw_tail = output
     probe.group = negotiate_kex(client_kex, probe.server_kex)
     if (data.get("client_newkeys") and data.get("server_newkeys")
-            and (data.get("command_exit") == 0 or DBCLIENT_AFTER_KEX_RE.search(output))):
+            and (data.get("command_exit") == 0 or DBCLIENT_AFTER_KEX_RE.search(output)
+                 or dbclient_ran_command(data))):
         probe.handshake_ok = True
         probe.protocol = "SSH-2.0"
     else:
@@ -903,22 +919,45 @@ def _run_ssh_client_probe(network: str, name: str, image: str, server_args: list
 
 def run_ssh_client_app(network: str, app: str, app_image: str,
                        app_dir: Path) -> tuple[int, str]:
-    """Run the application once against the reference server; (exit code, output)."""
+    """Run the application once against the reference server; (exit code, output).
+
+    As in the TLS client role (core.run_client_app), the container is
+    created and started first and PROBE_TIMEOUT_S counts from the moment it
+    runs: creating it and attaching it to the probe's network is docker's
+    work, which takes many seconds on a busy machine (while images build,
+    for one). The container is always removed afterwards, also when the
+    application outlives its timeout.
+    """
+    core.docker("create", "--name", app, "--network", network, *core._hardened_run_args(),
+                "--env", f"PQASSAY_HOST={SSH_SERVER_HOST}",
+                "--env", f"PQASSAY_PORT={SSH_SERVER_PORT}",
+                "--env", f"PQASSAY_SSH_USER={SSH_SERVER_USER}",
+                "--env", "PQASSAY_SSH_KEY=/pqassay/id_ed25519",
+                "--env", "PQASSAY_KNOWN_HOSTS=/pqassay/known_hosts",
+                "--volume", f"{app_dir}:/pqassay:ro", app_image,
+                timeout=core.APP_START_TIMEOUT_S)
     try:
-        proc = core.docker("run", "--rm", "--name", app, "--network", network,
-                           *core._hardened_run_args(),
-                           "--env", f"PQASSAY_HOST={SSH_SERVER_HOST}",
-                           "--env", f"PQASSAY_PORT={SSH_SERVER_PORT}",
-                           "--env", f"PQASSAY_SSH_USER={SSH_SERVER_USER}",
-                           "--env", "PQASSAY_SSH_KEY=/pqassay/id_ed25519",
-                           "--env", "PQASSAY_KNOWN_HOSTS=/pqassay/known_hosts",
-                           "--volume", f"{app_dir}:/pqassay:ro", app_image,
-                           timeout=core.PROBE_TIMEOUT_S, check=False)
-        return proc.returncode, proc.stdout + proc.stderr
-    except core.InfraError:
-        # A timed-out `docker run` leaves the container running.
-        core.docker("rm", "--force", app, check=False)
-        return -1, f"the application did not exit within {core.PROBE_TIMEOUT_S}s"
+        started = time.monotonic()
+        start = core.docker("start", app, timeout=core.APP_START_TIMEOUT_S, check=False)
+        start_s = time.monotonic() - started
+        if start.returncode != 0:
+            # For example an entrypoint that does not exist: the
+            # application's problem, reported like a failed run.
+            return start.returncode, (start.stdout + start.stderr).strip()
+        try:
+            waited = core.docker("wait", app, timeout=core.PROBE_TIMEOUT_S)
+            exit_code = int(waited.stdout.strip())
+        except core.DockerTimeout:
+            exit_code = core.APP_TIMED_OUT
+        logs = core.docker("logs", app, check=False)
+        output = logs.stdout + logs.stderr
+        if exit_code == core.APP_TIMED_OUT:
+            output = (output.rstrip() + "\n[pqassay] the application did not exit within "
+                      f"{core.PROBE_TIMEOUT_S}s (its container took {start_s:.1f}s to "
+                      "start)").strip()
+        return exit_code, output
+    finally:
+        core.docker("rm", "--force", app, timeout=30, check=False)
 
 
 # The SSH client peer matrix: reference servers other than OpenSSH.

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import calendar
+import contextlib
 import difflib
 import functools
 import hashlib
@@ -302,6 +303,13 @@ CONFIG_HINT_PATTERNS = [
     r"\bssl_groups\b",
     # OpenLDAP slapd.conf / cn=config.
     r"\bTLSECName\b",
+    # Dovecot ssl_curve_list.
+    r"\bssl_curve_list\b",
+    # A quoted OpenSSL group list in any language, e.g. "X25519:P-256".
+    r'"[^"\n]*\b(?:X25519|X448|P-256|P-384|P-521|prime256v1|secp256r1|secp384r1)'
+    r'\s*[:/]\s*[A-Za-z]',
+    # Go's GODEBUG switch for its hybrid group.
+    r"\btlsmlkem\b",
     # Redis / Valkey redis.conf.
     r"^\s*tls-protocols\s",
     # Caddyfile "curves" subdirective and HAProxy "curves" bind option.
@@ -309,6 +317,21 @@ CONFIG_HINT_PATTERNS = [
     # SSH: OpenSSH/Dropbear config, Go x/crypto/ssh, libssh, paramiko, Apache MINA.
     r"KexAlgorithms", r"KeyExchanges", r"SSH_BIND_OPTIONS_KEY_EXCHANGE",
     r"SSH_OPTIONS_KEY_EXCHANGE", r"disabled_algorithms", r"setKeyExchangeFactories",
+]
+# Settings around the key exchange that a fix can change, listed after the
+# key-exchange lines above: the first hint is where code scanning puts every
+# alert, and "ssl_protocols TLSv1.3" next to a flat group list is not the
+# line to fix.
+CONTEXT_HINT_PATTERNS = [
+    # Settings that cap TLS below 1.3, where post-quantum key exchange
+    # cannot happen: nginx (also proxy_ssl_protocols), Apache, Go, Python
+    # and OpenSSL.
+    r"ssl_protocols\b", r"\bSSLProtocol\b", r"\bMaxVersion\b", r"\bmaximum_version\b",
+    r"set_max_proto_version", r"\bMaxProtocol\b",
+    # PostgreSQL turning ssl on (postgresql.conf "ssl = on", or "-c ssl=on" on
+    # its command line): without ssl_groups next to it, its default list
+    # leaves the hybrid out.
+    r"\bssl\s*=\s*['\"]?(?:on|true|yes|1)\b",
 ]
 # Files without a suffix that are worth searching.
 HINT_FILE_NAMES = {"Dockerfile", "sshd_config", "ssh_config", "Caddyfile"}
@@ -393,6 +416,10 @@ class RoleConfig:
     # libraries (Java, Netty and JNA unpack native libraries there).
     exec_tmp: bool = False
     cap_add: tuple[str, ...] = ()
+    # Server role only: environment variables for the application container
+    # (pqassay.yml "env"), as (name, value) pairs. Values are configuration,
+    # never secrets, and are never written to the report.
+    env: tuple[tuple[str, str], ...] = field(default=(), repr=False)
 
 
 @dataclass
@@ -610,7 +637,8 @@ def _load_role(base: Path, root: Path, name: str, section: object,
                       max_handshake_bytes=max_bytes, max_handshake_ms=max_ms,
                       starttls=starttls, image=image,
                       writable_root=writable_root_raw == "true", cap_add=cap_add,
-                      exec_tmp=_bool_key(section, name, "exec-tmp"))
+                      exec_tmp=_bool_key(section, name, "exec-tmp"),
+                      env=_load_env(name, section.get("env")))
 
 
 # Capabilities a server role may get back with "cap-add": the ones Docker
@@ -674,6 +702,69 @@ def role_sandboxes(cfg: "Config") -> dict[str, str]:
     roles = {"server": cfg.server, "ssh-server": cfg.ssh_server}
     return {key: sandbox_exceptions(roles[name]) for name, key, _ in SANDBOX_ROLES
             if roles[name] is not None and sandbox_exceptions(roles[name])}
+
+
+
+ENV_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _load_env(name: str, raw: object) -> tuple[tuple[str, str], ...]:
+    """pqassay.yml "env": NAME=value pairs separated by spaces, quoted like a
+    shell word where a value has spaces. Error messages name the variable,
+    never its value."""
+    if raw is None:
+        return ()
+    try:
+        words = shlex.split(str(raw))
+    except ValueError as exc:
+        raise ConfigError(f"'{name}.env' cannot be read as NAME=value pairs: {exc}") from None
+    pairs: dict[str, str] = {}
+    for word in words:
+        key, eq, value = word.partition("=")
+        if not eq or not ENV_NAME_RE.fullmatch(key):
+            shown = key if ENV_NAME_RE.fullmatch(key) else "an entry"
+            raise ConfigError(f"'{name}.env': {shown} is not NAME=value")
+        if key.upper().startswith("PQASSAY_"):
+            raise ConfigError(f"'{name}.env': {key} is reserved: pqassay sets the "
+                              "PQASSAY_ variables itself")
+        if key in pairs:
+            raise ConfigError(f"'{name}.env': {key} is set twice")
+        if "\n" in value or "\r" in value or "\0" in value:
+            raise ConfigError(f"'{name}.env': the value of {key} has a line break")
+        pairs[key] = value
+    if not pairs:
+        raise ConfigError(f"'{name}.env' names no variable")
+    return tuple(pairs.items())
+
+
+@contextlib.contextmanager
+def server_env_args(role: "RoleConfig"):
+    """docker run arguments that give the server its pqassay.yml env: an env
+    file rather than --env arguments, so that the values stay out of process
+    lists and logged command lines. The file is 0600 in a private directory,
+    removed on leaving the block, or by remove_live_resources when the run
+    deadline ends the process first."""
+    if not role.env:
+        yield []
+        return
+    directory = tempfile.mkdtemp(prefix="pqassay-env-")
+    with _LIVE_LOCK:
+        _LIVE_DIRS.add(directory)
+    try:
+        env_file = Path(directory) / "server.env"
+        fd = os.open(env_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write("".join(f"{key}={value}\n" for key, value in role.env))
+        yield ["--env-file", str(env_file)]
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
+        with _LIVE_LOCK:
+            _LIVE_DIRS.discard(directory)
+
+
+def env_summary(role: "RoleConfig") -> str:
+    """The variables a role sets, for reports: names only, never values."""
+    return ", ".join(key for key, _ in role.env) + " (values not shown)" if role.env else ""
 
 
 # A Docker image reference: [registry[:port]/]name[:tag][@sha256:digest].
@@ -801,7 +892,7 @@ def _load_profile(data: dict) -> str | None:
 ROLE_KEYS = {"server": {"dockerfile", "context", "image", "port", "require-group",
                         "require-signature", "startup-timeout", "client-certificate",
                         "quic-port", "max-handshake-bytes", "max-handshake-ms", "starttls",
-                        "writable-root", "cap-add", "exec-tmp"},
+                        "writable-root", "cap-add", "exec-tmp", "env"},
              "client": {"dockerfile", "context", "image", "require-group", "require-signature",
                         "client-certificate", "quic", "grpc"},
              "ssh-server": {"dockerfile", "context", "image", "port", "startup-timeout",
@@ -1072,6 +1163,9 @@ class DockerTimeout(InfraError):
 # yet, so that the run deadline (see main) can clean them up.
 _LIVE_RESOURCES: dict[str, set[str]] = {"container": set(), "network": set()}
 _LIVE_LOCK = threading.Lock()
+# Private directories (the server's env file) to delete as well: the
+# deadline ends the process with os._exit, which skips every finally.
+_LIVE_DIRS: set[str] = set()
 
 
 def _track_resources(args: tuple[str, ...]) -> None:
@@ -1087,10 +1181,14 @@ def _track_resources(args: tuple[str, ...]) -> None:
 
 
 def remove_live_resources() -> None:
-    """Best effort: remove the containers and networks still running."""
+    """Best effort: remove the containers and networks still running, and
+    the private directories still on disk."""
     with _LIVE_LOCK:
         containers = sorted(_LIVE_RESOURCES["container"])
         networks = sorted(_LIVE_RESOURCES["network"])
+        directories = sorted(_LIVE_DIRS)
+    for directory in directories:
+        shutil.rmtree(directory, ignore_errors=True)
     for kind, names, rm in (("container", containers, ["rm", "--force"]),
                             ("network", networks, ["network", "rm"])):
         if names:
@@ -3938,9 +4036,52 @@ def check_client_downgrade(p: Probe) -> CheckResult:
 # Source hints
 # --------------------------------------------------------------------------
 
+# A whole-line comment (#, //, /*, *, ;, --, %): it may name a group list
+# (an example in prose, a disabled setting) but is not the line to change.
+# C preprocessor lines ("#define TLS_GROUPS ...") are settings, not comments.
+COMMENT_LINE_RE = re.compile(r"\s*(?:#(?!\s*(?:define|undef|if|ifdef|ifndef|elif|else|endif|"
+                             r"include|pragma)\b)|//|/\*|\*|;|--|%)")
+
+
+def hint_rank(hint: str) -> int:
+    """Where a find_config_hints line sorts: 0 for a key-exchange setting,
+    1 for a setting around it, 2 for a comment."""
+    text = hint.split(": ", 1)[1] if ": " in hint else hint
+    if COMMENT_LINE_RE.match(text):
+        return 2
+    return 0 if re.search("|".join(CONFIG_HINT_PATTERNS), text) else 1
+
+
+PQASSAY_CONFIG_NAME_RE = re.compile(r"pqassay(?:\.[\w-]+)?\.ya?ml", re.I)
+
+
+def is_pqassay_config(path: Path, text: str) -> bool:
+    """Whether a file is a pqassay configuration, whatever its name (the
+    action's config input can name any file): a pqassay*.yml name, or YAML
+    that pqassay itself parses as version 0 with a section. Such a file is
+    not the application's configuration, and its server: env values must
+    stay out of reports."""
+    if PQASSAY_CONFIG_NAME_RE.fullmatch(path.name):
+        return True
+    if path.suffix.lower() not in (".yml", ".yaml"):
+        return False
+    try:
+        data = parse_config_text(text)
+    except ConfigError:
+        return False
+    return str(data.get("version")) == "0" and bool(set(data) & (TOP_LEVEL_KEYS - {"version"}))
+
+
 def find_config_hints(root: Path, source_root: Path, limit: int = 15) -> list[str]:
-    pattern = re.compile("|".join(CONFIG_HINT_PATTERNS))
+    """Configuration lines to look at, "path:line: text": key-exchange lines
+    (CONFIG_HINT_PATTERNS) first, then the settings around them
+    (CONTEXT_HINT_PATTERNS), then whole-line comments that mention either,
+    each in file order, at most limit."""
+    key_exchange = re.compile("|".join(CONFIG_HINT_PATTERNS))
+    context = re.compile("|".join(CONTEXT_HINT_PATTERNS))
     hints: list[str] = []
+    around: list[str] = []
+    comments: list[str] = []
     for path in sorted(root.rglob("*")):
         if len(hints) >= limit:
             break
@@ -3955,21 +4096,32 @@ def find_config_hints(root: Path, source_root: Path, limit: int = 15) -> list[st
         try:
             if path.stat().st_size > 512 * 1024:
                 continue
-            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
+        if is_pqassay_config(path, text):
+            continue
+        lines = text.splitlines()
+        # Paths relative to the repository root, as they appear in the pull
+        # request diff.
+        try:
+            rel = path.relative_to(source_root)
+        except ValueError:
+            rel = path.relative_to(root)
         for lineno, line in enumerate(lines, start=1):
-            if pattern.search(line):
-                # Paths relative to the repository root, as they appear in
-                # the pull request diff.
-                try:
-                    rel = path.relative_to(source_root)
-                except ValueError:
-                    rel = path.relative_to(root)
-                hints.append(f"{rel}:{lineno}: {line.strip()[:160]}")
+            if not (key_exchange.search(line) or context.search(line)):
+                continue
+            hint = f"{rel}:{lineno}: {line.strip()[:160]}"
+            if COMMENT_LINE_RE.match(line):
+                if len(comments) < limit:
+                    comments.append(hint)
+            elif key_exchange.search(line):
+                hints.append(hint)
                 if len(hints) >= limit:
                     break
-    return hints
+            elif len(around) < limit:
+                around.append(hint)
+    return (hints + around + comments)[:limit]
 
 
 # --------------------------------------------------------------------------
@@ -4199,45 +4351,48 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
         # Only these peers can present a client certificate; the others
         # would only show that the server asks for one.
         profiles = [prof for prof in profiles if prof.image in MTLS_PEER_IMAGES]
-    docker("network", "create", "--internal", network)
-    try:
-        if upstream is not None:
-            # The application behind the proxy starts first, so that the
-            # proxy can resolve and reach it when it starts.
-            docker("run", "--detach", "--name", behind, "--network", network,
-                   "--network-alias", upstream.host, *_hardened_run_args(), upstream_image,
-                   timeout=120)
+    # The server's env file exists only while its container may start.
+    with server_env_args(role) as env_args:
+        docker("network", "create", "--internal", network)
+        try:
+            if upstream is not None:
+                # The application behind the proxy starts first, so that the
+                # proxy can resolve and reach it when it starts.
+                docker("run", "--detach", "--name", behind, "--network", network,
+                       "--network-alias", upstream.host, *_hardened_run_args(),
+                       upstream_image, timeout=120)
+                started = time.monotonic()
+                wait_until_ready(network, ref_image, behind, upstream.host,
+                                 upstream.role.port, upstream.role.startup_timeout,
+                                 section="upstream")
+                log(f"server role: upstream ready after {time.monotonic() - started:.1f}s")
+            docker("run", "--detach", "--name", app, "--network", network,
+                   "--network-alias", host, *_hardened_run_args(role), *app_args, *env_args,
+                   app_image, timeout=120)
             started = time.monotonic()
-            wait_until_ready(network, ref_image, behind, upstream.host, upstream.role.port,
-                             upstream.role.startup_timeout, section="upstream")
-            log(f"server role: upstream ready after {time.monotonic() - started:.1f}s")
-        docker("run", "--detach", "--name", app, "--network", network,
-               "--network-alias", host, *_hardened_run_args(role), *app_args, app_image,
-               timeout=120)
-        started = time.monotonic()
-        wait_until_ready(network, ref_image, app, host, role.port, role.startup_timeout)
-        log(f"server role: application ready after {time.monotonic() - started:.1f}s")
-        checks = probe_tls_server(network, host, role.port, role, ref_image, legacy_image,
-                                  strict, profiles=profiles, mtls=mtls_tmp is not None)
-        if upstream is not None:
-            forwarding = run_forwarding_probe(network, ref_image, host, role.port,
-                                              upstream.path)
-        app_logs = docker("logs", "--tail", "50", app, check=False)
-        log_text = (app_logs.stdout + app_logs.stderr).strip()
-        if upstream is not None:
-            checks.append(check_proxy_forwarding(*forwarding, upstream,
-                                                 upstream_log_lines(log_text)))
-            behind_logs = docker("logs", "--tail", "30", behind, check=False)
-            log_text = "\n".join(filter(None, [
-                log_text, "--- upstream ---",
-                (behind_logs.stdout + behind_logs.stderr).strip()]))
-    finally:
-        docker("rm", "--force", app, *([behind] if upstream is not None else []),
-               check=False)
-        docker("network", "rm", network, check=False)
-        MTLS_CLIENT_DIR = None
-        if mtls_tmp is not None:
-            mtls_tmp.cleanup()
+            wait_until_ready(network, ref_image, app, host, role.port, role.startup_timeout)
+            log(f"server role: application ready after {time.monotonic() - started:.1f}s")
+            checks = probe_tls_server(network, host, role.port, role, ref_image, legacy_image,
+                                      strict, profiles=profiles, mtls=mtls_tmp is not None)
+            if upstream is not None:
+                forwarding = run_forwarding_probe(network, ref_image, host, role.port,
+                                                  upstream.path)
+            app_logs = docker("logs", "--tail", "50", app, check=False)
+            log_text = (app_logs.stdout + app_logs.stderr).strip()
+            if upstream is not None:
+                checks.append(check_proxy_forwarding(*forwarding, upstream,
+                                                     upstream_log_lines(log_text)))
+                behind_logs = docker("logs", "--tail", "30", behind, check=False)
+                log_text = "\n".join(filter(None, [
+                    log_text, "--- upstream ---",
+                    (behind_logs.stdout + behind_logs.stderr).strip()]))
+        finally:
+            docker("rm", "--force", app, *([behind] if upstream is not None else []),
+                   check=False)
+            docker("network", "rm", network, check=False)
+            MTLS_CLIENT_DIR = None
+            if mtls_tmp is not None:
+                mtls_tmp.cleanup()
     if upstream is not None:
         trace = run_proxy_upstream_probe(role, upstream, ref_image, app_image)
         checks.append(check_proxy_upstream_group(trace, upstream, strict))
@@ -4271,10 +4426,12 @@ def run_proxy_upstream_probe(role: RoleConfig, upstream: UpstreamConfig, ref_ima
                    "s_server", "-accept", str(upstream.role.port), "-www", "-trace",
                    "-cert", "/pqassay/cert.pem", "-key", "/pqassay/key.pem", timeout=60)
             wait_for_listening_server(reference)
-            docker("run", "--detach", "--name", proxy, "--network", network,
-                   "--network-alias", "app-under-test", *_hardened_run_args(role),
-                   proxy_image,
-                   timeout=120)
+            # The proxy gets its pqassay.yml env again (the docker CLI reads
+            # the file when the container is created).
+            with server_env_args(role) as env_args:
+                docker("run", "--detach", "--name", proxy, "--network", network,
+                       "--network-alias", "app-under-test", *_hardened_run_args(role),
+                       *env_args, proxy_image, timeout=120)
             wait_until_ready(network, ref_image, proxy, "app-under-test", role.port,
                              role.startup_timeout)
             run_forwarding_probe(network, ref_image, "app-under-test", role.port,
@@ -5490,6 +5647,8 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
     if app_sources:
         environment["app_images"] = app_sources
     environment.update(role_sandboxes(cfg))
+    if cfg.server is not None and cfg.server.env:
+        environment["server_env"] = env_summary(cfg.server)
     environment["pqassay"] = tool_version()
     explain_old_openssl(cfg, app_images, checks, environment)
 
@@ -5511,10 +5670,12 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
     contexts = sorted({r.context for r in (cfg.server, cfg.client, cfg.ssh_server,
                                            cfg.ssh_client, cfg.kat, upstream_role)
                        if r is not None and r.context is not None})
+    found = [find_config_hints(context, cfg.source_root) for context in contexts]
     hints: list[str] = []
-    for context in contexts:
-        hints += [h for h in find_config_hints(context, cfg.source_root)
-                  if h not in hints]
+    # Key-exchange lines of every context before the settings around them.
+    for h in sorted((h for per in found for h in per), key=hint_rank):
+        if h not in hints:
+            hints.append(h)
     return {
         "schema_version": RESULT_SCHEMA_VERSION,
         "tool": "pqassay",
@@ -5719,7 +5880,7 @@ def _kex_list(names: list) -> str:
 
 TOOL_REPOSITORY = "roei10101/pqassay"
 # Newest release; a test keeps it equal to the newest CHANGELOG version.
-TOOL_VERSION = "0.2.0"
+TOOL_VERSION = "0.3.0"
 # Version of the JSON result format (schema/result.schema.json). Bump only
 # when a field is removed or changes meaning.
 RESULT_SCHEMA_VERSION = 1
@@ -5968,7 +6129,8 @@ def render_markdown(result: dict) -> str:
               "server_sandbox": "Container restrictions lifted for the server by its "
                                 "configuration",
               "ssh_server_sandbox": "Container restrictions lifted for the SSH server by "
-                                    "its configuration"}
+                                    "its configuration",
+              "server_env": "Environment variables set for the server by pqassay.yml"}
     out += ["<details><summary>How this was tested</summary>", ""]
     for key, value in env.items():
         if key == "peers":
