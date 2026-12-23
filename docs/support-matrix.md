@@ -53,6 +53,7 @@ separately.
 | --- | --- | --- | --- | --- |
 | nginx | the system OpenSSL | nginx built with OpenSSL 3.5 (tested: Ubuntu 26.04 package) | `ssl_ecdh_curve X25519:prime256v1:secp384r1` | `nginx-*` |
 | Apache httpd | `mod_ssl` on the system OpenSSL | httpd built with OpenSSL 3.5 (tested: 2.4.71 on Debian 13, OpenSSL 3.5.9) | `SSLOpenSSLConfCmd Curves ...` | `php-apache-*` |
+| stunnel | the system OpenSSL | stunnel 5.76 with OpenSSL 3.5 (tested: 5.77, Ubuntu 26.04 package); its default `curves` list is flat (`X25519MLKEM768:X25519:...`), so a client whose first key share is X25519 gets X25519 (a key-share warning) | stunnel 5.75 or older; `curves = X25519:prime256v1` | `stunnel-*` |
 | HAProxy | the OpenSSL it is built with | `haproxy:3.2-trixie` (OpenSSL 3.5.9) with no `curves` setting | `ssl-default-bind-curves X25519:prime256v1:secp384r1` | `haproxy-*` |
 | Envoy | BoringSSL | Envoy 1.40; 1.34 to 1.39 default to `X25519` and `P-256` only | Envoy 1.39 or older; `ecdh_curves: [X25519, P-256]` | `envoy-*` |
 | Caddy | Go `crypto/tls`, with Caddy's own default curves | Caddy 2.10; 2.9 overrides Go's defaults and cannot name the hybrid | `curves x25519 secp256r1 secp384r1` | `caddy-*` |

@@ -319,6 +319,7 @@ on the command line). It knows these key exchange settings:
   and `proxy_ssl_conf_command Groups` and `proxy_ssl_protocols` for the proxied
   application
 - Apache: `SSLOpenSSLConfCmd Curves|Groups`, `SSLProtocol` without TLSv1.3
+- stunnel *(unreleased)*: `curves` (or the older `curve`) in a configuration with an `accept =` service
 - HAProxy: `ssl-default-bind-curves`, `curves` on a `bind` line, and
   `ssl-default-server-curves` or `curves` on a `server` line for its backends
 - `openssl.cnf`: `Groups =`
