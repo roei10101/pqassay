@@ -1023,6 +1023,18 @@ class ImageFixTest(InRepo):
                         self.assertIn(f"php:8.5-apache-trixie@{digest}", runs[-1][0])
                     if needs == "image":
                         self.assertNotIn("X25519MLKEM768", runs[-1][1])
+            # With time for one more run only, the upgrade alone is left out:
+            # the combined attempt verifies whenever it would, and a fix that
+            # needs both is not lost to the deadline.
+            needs = "both"
+            runs = []
+            left = [130.0, 90.0, 50.0, 10.0]
+            fixes = autofix.propose(cfg, result, run, resolve_digest=lambda ref: digest,
+                                    time_left=lambda: left[min(len(runs), 3)],
+                                    estimated_run_s=10.0)
+            self.assertEqual((fixes["status"], fixes["attempt"], len(runs)), ("verified", 3, 3))
+            self.assertEqual([c["template"] for c in fixes["changes"]],
+                             ["apache-sslopensslconfcmd", "image-debian-trixie"])
 
     def test_test_code_is_not_changed(self):
         # Found on ghostunnel (cbf8c6d): MaxVersion TLS 1.2 in a Go test file

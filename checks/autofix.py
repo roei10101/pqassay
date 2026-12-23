@@ -1627,7 +1627,14 @@ def propose(cfg: "pqassay.Config", result: dict, run_checks: RunChecks,
         return {"status": "none", "message": "pqassay found an image or library to upgrade "
                 "but " + "; ".join(dropped) + "."}
     fixes: dict = {}
-    for number, attempt in enumerate(attempts, start=1):
+    number = 0
+    for attempt in attempts:
+        if attempt is images and config and not _time_for_runs(time_left(), estimated_run_s, 2):
+            # Without time for both, only the combined attempt is run: it
+            # verifies whenever the upgrade alone would, and spending the
+            # last run on the upgrade alone could lose a fix that needs both.
+            continue
+        number += 1
         fixes = _try(cfg, result, attempt, run_checks, time_left, estimated_run_s)
         fixes["attempt"] = number
         if fixes["status"] in ("verified", "skipped"):
@@ -1643,6 +1650,12 @@ FLAT_NOTE = (" Written as one plain list: the version with group tuples did not 
 ERROR_OUTPUT_LINES = 15
 
 
+def _time_for_runs(left: float | None, estimated_run_s: float, runs: int) -> bool:
+    """Whether runs more verification runs fit in left seconds (None: no
+    deadline)."""
+    return left is None or left >= estimated_run_s * 1.2 * runs + SAFETY_MARGIN_S
+
+
 def _try(cfg: "pqassay.Config", result: dict, changes: list[Change], run_checks: RunChecks,
          time_left: Callable[[], float | None], estimated_run_s: float) -> dict:
     """Verify one set of changes."""
@@ -1651,7 +1664,7 @@ def _try(cfg: "pqassay.Config", result: dict, changes: list[Change], run_checks:
                           if k not in ("alternative", "lookup", "pending")} for c in changes],
              "patch": patch}
     left = time_left()
-    if left is not None and left < estimated_run_s * 1.2 + SAFETY_MARGIN_S:
+    if not _time_for_runs(left, estimated_run_s, 1):
         return {**entry, "status": "skipped",
                 "message": (f"not enough time left to verify the change ({left:.0f}s left, "
                             f"a run took {estimated_run_s:.0f}s); raise timeout-minutes.")}
