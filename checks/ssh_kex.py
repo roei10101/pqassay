@@ -1,7 +1,8 @@
 """SSH key exchange checks for the application as an SSH server or client.
 
 As a server, the application is started exactly like a TLS server (see
-pqassay.py) and real OpenSSH clients connect to it from reference images:
+pq_server_role.py and pq_sandbox.py) and real OpenSSH clients connect to it
+from reference images:
 
   * OpenSSH 10.2 (reference/openssh-10): mlkem768x25519-sha256 by default
   * OpenSSH 9.6 (reference/openssh-9.6): sntrup761x25519 by default, no ML-KEM
