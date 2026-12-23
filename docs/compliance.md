@@ -41,11 +41,11 @@ or as part of a run: `python3 checks/pqassay.py --evidence-out evidence/ --compl
 | `ietf` (`rfc`, `rfc10024`, `rfc10042`) | RFC 10024 (TLS 1.3 hybrids, August 2026); RFC 10042 (SSH hybrids, August 2026) | Anyone implementing these key exchanges |
 | `eu` (`eu-roadmap`, `nis`) | NIS Cooperation Group, Coordinated Implementation Roadmap for the Transition to PQC, v1.1 (June 2025) | EU Member States and operators of high- and medium-risk use cases |
 | `uk` (`ncsc`, `uk-ncsc`) | NCSC, Timelines for migration to post-quantum cryptography (March 2025) | UK organisations, in particular critical national infrastructure |
-| `vendors` (`vendor-questions`, `pq-vendor-questions`) | ASD's ACSC with CISA and NSA, Post-quantum questions to ask your vendors (November 2026 update) | Vendors answering customers' procurement and assurance questions |
+| `vendors` (`vendor-questions`, `pq-vendor-questions`) *(unreleased)* | ASD's ACSC with CISA and NSA, Post-quantum questions to ask your vendors (November 2026 update) | Vendors answering customers' procurement and assurance questions |
 
 ### Answering the vendor questions
 
-`vendors` maps the 31 questions of *Post-quantum questions to
+*(unreleased)* `vendors` maps the 31 questions of *Post-quantum questions to
 ask your vendors* (ASD's ACSC with CISA and NSA, updated November 2026) to
 what a run shows. The questions are for buyers to ask in procurement,
 contract renewals and vendor assurance, so a vendor can attach the report to

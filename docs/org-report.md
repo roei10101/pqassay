@@ -1,6 +1,6 @@
 # Organisation report
 
-Each pqassay run answers for one repository. A security team
+*(unreleased)* Each pqassay run answers for one repository. A security team
 that owns many repositories asks which of them have migrated, which fail,
 and which have not been checked lately. `checks/org_report.py` reads the
 evidence packs the action left in each repository and shows the newest
