@@ -78,6 +78,10 @@ class Candidate:
     notes: list[str] = field(default_factory=list)
     # The comment init writes next to the port.
     port_comment: str = "guessed from EXPOSE"
+    # The build stage to check when it is not the last one (pqassay.yml
+    # "target"), and the comment init writes next to it.
+    target: str | None = None
+    target_comment: str = ""
 
     @property
     def score(self) -> int:
@@ -248,13 +252,30 @@ class Exposed:
     labels: dict[int, str] = field(default_factory=dict)
 
 
-def exposed(text: str) -> Exposed:
+@dataclass
+class Stages:
+    last: Exposed                   # the last stage, what a plain build makes
+    named: dict[str, Exposed]       # each named stage (lower case)
+    # Named stages with an EXPOSE line of their own, in order.
+    exposing: list[str]
+
+
+def exposed(text: str, target: str | None = None) -> Exposed:
     """The ports the built image exposes: EXPOSE lines of the last stage
-    and of the earlier stages it is built FROM, with ARG and ENV variables
-    substituted as Docker does (ENV values carry over to a stage built
-    FROM another, ARG values do not; an ARG without a default inside a
-    stage takes the default of the same ARG before the first FROM)."""
+    (or of stage target) and of the earlier stages it is built FROM, with
+    ARG and ENV variables substituted as Docker does (ENV values carry over
+    to a stage built FROM another, ARG values do not; an ARG without a
+    default inside a stage takes the default of the same ARG before the
+    first FROM)."""
+    stages = stage_exposure(text)
+    return stages.named.get(target.lower(), Exposed()) if target else stages.last
+
+
+def stage_exposure(text: str) -> Stages:
+    """What exposed() reports, for every stage."""
     global_args: dict[str, str] = {}
+    exposing: list[str] = []
+    stage = ""
     stages: dict[str, tuple[dict[str, str], Exposed]] = {}
     env: dict[str, str] = {}          # this stage's ENV values
     args: dict[str, str] = {}         # this stage's ARG values
@@ -266,8 +287,9 @@ def exposed(text: str) -> Exposed:
             parent_env, parent = stages.get(base, ({}, Exposed()))
             env, args = dict(parent_env), {}
             current = Exposed(list(parent.ports), list(parent.unresolved), dict(parent.labels))
-            if len(words) >= 3 and words[1].lower() == "as":
-                stages[words[2].lower()] = (env, current)
+            stage = words[2].lower() if len(words) >= 3 and words[1].lower() == "as" else ""
+            if stage:
+                stages[stage] = (env, current)
             continue
         if current is None:
             if ins.keyword == "ARG":
@@ -292,6 +314,8 @@ def exposed(text: str) -> Exposed:
                 (env if ins.keyword == "ENV" else args)[name] = value
                 values = {**args, **env}
         elif ins.keyword == "EXPOSE":
+            if stage and stage not in exposing:
+                exposing.append(stage)
             label = " ".join(ins.comments)
             for token in ins.args.split():
                 resolved, missing = substitute(token, values)
@@ -305,7 +329,34 @@ def exposed(text: str) -> Exposed:
                         current.ports.append(port)
                         if label:
                             current.labels[port] = label
-    return current or Exposed()
+    return Stages(current or Exposed(), {n: ex for n, (_, ex) in stages.items()}, exposing)
+
+
+# Stage names that say "this is the image that ships".
+SHIPPING_STAGE_RE = re.compile(r"(?:release|prod|production|runtime|final|server|app)",
+                               re.IGNORECASE)
+
+
+def pick_stage(stages: Stages) -> tuple[str | None, str]:
+    """The stage to check when the last stage exposes no port, as (name,
+    reason), or (None, note) when the Dockerfile does not make it clear.
+    A Dockerfile whose last stage exports files or runs tests (uptime-kuma's
+    last stage uploads build artifacts; its server is the "release" stage)
+    builds an image with no server in it. Only a clear sign picks a stage:
+    the only stage with an EXPOSE line of its own, or the only one of those
+    with a release-like name."""
+    if stages.last.ports or stages.last.unresolved or not stages.exposing:
+        return None, ""
+    if len(stages.exposing) == 1:
+        return stages.exposing[0], (f"guessed: the last stage exposes no port; stage "
+                                    f"{stages.exposing[0]} is the only one that does")
+    listed = ", ".join(stages.exposing)
+    shipping = [n for n in stages.exposing if SHIPPING_STAGE_RE.fullmatch(n)]
+    if len(shipping) == 1:
+        return shipping[0], (f"guessed: the last stage exposes no port; of the stages that "
+                             f"do ({listed}), {shipping[0]} is named like the image that ships")
+    return None, (f"the last stage exposes no port, but stages {listed} do: set 'target:' "
+                  "to the stage of the image you ship")
 
 
 def _context_for(dockerfile: Path, text: str, root: Path) -> Path:
@@ -379,7 +430,9 @@ def inspect(dockerfile: Path, root: Path) -> Candidate | None:
         return None
     if not FROM_RE.search(text):
         return None
-    ex = exposed(text)
+    stages = stage_exposure(text)
+    target, target_note = pick_stage(stages)
+    ex = stages.named[target] if target else stages.last
     ports = ex.ports
     rel = dockerfile.relative_to(root)
     context = _context_for(dockerfile, text, root).relative_to(root)
@@ -406,7 +459,7 @@ def inspect(dockerfile: Path, root: Path) -> Candidate | None:
                               f"{program[1]} is assumed")
         if cand.port is None:
             _no_port(cand, ex, "SSH", 22)
-        return cand
+        return _with_stage(cand, target, target_note)
     ranked = sorted(ports, key=lambda p: TLS_PORTS.index(p) if p in TLS_PORTS else len(TLS_PORTS))
     cand = Candidate(rel, context, "server", ranked[0] if ranked else None)
     if cand.port is None:
@@ -424,6 +477,14 @@ def inspect(dockerfile: Path, root: Path) -> Candidate | None:
                 starttls = protocol
                 break
     cand.starttls = starttls
+    return _with_stage(cand, target, target_note)
+
+
+def _with_stage(cand: Candidate, target: str | None, note: str) -> Candidate:
+    if target:
+        cand.target, cand.target_comment = target, note
+    elif note:
+        cand.notes.append(note)
     return cand
 
 
@@ -487,6 +548,8 @@ def render(chosen: list[Candidate], others: list[Candidate],
         out.append(f"  dockerfile: {_yaml_path(cand.dockerfile)}")
         if cand.context != Path("."):
             out.append(f"  context: {_yaml_path(cand.context)}")
+        if cand.target:
+            out.append(f"  target: {cand.target}  # {cand.target_comment}")
         out.append(f"  port: {cand.port or default_port}  # {cand.port_comment}")
         if cand.starttls:
             out.append(f"  starttls: {cand.starttls}  # guessed: the server upgrades to TLS "
