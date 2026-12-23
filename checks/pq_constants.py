@@ -1,6 +1,7 @@
 """Constants shared by pqassay's checks: the post-quantum and classical
-groups, the reference peer images, the TLS peer matrices, the time limits
-and the patterns that find configuration lines.
+groups, the reference peer images, the TLS peer matrices, the time limits,
+the patterns that find configuration lines, and the name and port of the
+reference server that client-role applications connect to.
 
 Moved out of pqassay.py unchanged; pqassay.py re-exports every name, so
 `pqassay.HYBRID_GROUP` and the other names keep working. Nothing here is
@@ -39,6 +40,9 @@ __all__ = [
     "CONTEXT_HINT_PATTERNS",
     "HINT_FILE_NAMES",
     "HINT_FILE_SUFFIXES",
+    "SERVER_HOST",
+    "SERVER_PORT",
+    "APP_TIMED_OUT",
 ]
 
 HYBRID_GROUP = "X25519MLKEM768"
@@ -340,3 +344,11 @@ HINT_FILE_SUFFIXES = {
     ".conf", ".cnf", ".cfg", ".ini", ".ldif",
     ".yml", ".yaml", ".toml", ".json", ".sh", ".env",
 }
+
+# Name and port of the reference server that a client-role application
+# connects to, on the run's internal network.
+SERVER_HOST = "pqassay-server"
+SERVER_PORT = 4433
+# run_client_app's exit code for an application that was stopped because it
+# did not exit within PROBE_TIMEOUT_S.
+APP_TIMED_OUT = -1
