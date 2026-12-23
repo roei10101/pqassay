@@ -2120,7 +2120,8 @@ class StartupTimeoutTest(unittest.TestCase):
         from unittest import mock
 
         def fake_docker(*args, **kwargs):
-            return subprocess.CompletedProcess(args, 0, "true\n", "")
+            out = "" if args[0] == "logs" else "true\n"
+            return subprocess.CompletedProcess(args, 0, out, "")
         with mock.patch.object(pqassay, "docker", fake_docker):
             with self.assertRaises(pqassay.InfraError) as ctx:
                 pqassay.wait_until_ready("net", "img", "app", "host", 8443, timeout_s=0)
@@ -2128,6 +2129,32 @@ class StartupTimeoutTest(unittest.TestCase):
                          "the application did not accept TCP connections on port 8443 within "
                          "0 seconds; if it needs longer to start, raise 'startup-timeout' in "
                          "pqassay.yml")
+
+    def test_timeout_message_shows_attempts_and_the_still_running_output(self):
+        # Found in CI: MariaDB's first-run initialisation on a busy runner
+        # went past the deadline, and the error gave no clue whether the
+        # server was still starting or waiting on something else.
+        import subprocess
+        from unittest import mock
+        clock = iter(range(0, 100, 10))
+
+        def fake_docker(*args, **kwargs):
+            if args[0] == "inspect":
+                return subprocess.CompletedProcess(args, 0, "true 0 false\n", "")
+            if args[0] == "logs":
+                self.assertIn(str(pqassay.READY_TIMEOUT_LOG_LINES), args)
+                return subprocess.CompletedProcess(args, 0, "", "InnoDB: Initializing buffer pool\n")
+            return subprocess.CompletedProcess(args, 1, "", "")
+        with mock.patch.object(pqassay, "docker", fake_docker), \
+                mock.patch.object(pqassay.time, "monotonic", lambda: next(clock)), \
+                mock.patch.object(pqassay.time, "sleep", lambda s: None), \
+                self.assertRaises(pqassay.InfraError) as ctx:
+            pqassay.wait_until_ready("net", "img", "app", "host", 3306, 25)
+        first, _, rest = str(ctx.exception).partition("\n")
+        self.assertEqual(first, "the application did not accept TCP connections on port 3306 "
+                                "within 25 seconds (2 connection attempts); if it needs longer "
+                                "to start, raise 'startup-timeout' in pqassay.yml:")
+        self.assertEqual(rest, "InnoDB: Initializing buffer pool")
 
 
 class PolicyGroupTest(unittest.TestCase):
@@ -3075,6 +3102,9 @@ class StartupHintsTest(unittest.TestCase):
                 self.assertNotIn(path, hint)
                 self.assertNotIn("could not be started at all", hint)
                 self.assertIn("every Linux capability dropped", hint)
+
+    def test_default_wait_leaves_room_for_a_busy_runner(self):
+        self.assertGreaterEqual(pqassay.READY_TIMEOUT_S, 60)
 
     def test_out_of_memory(self):
         self.assertIn("512 MB", pqassay.startup_hints("", "137", True)[0])

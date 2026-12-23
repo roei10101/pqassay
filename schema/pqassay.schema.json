@@ -94,7 +94,7 @@
       "type": "integer",
       "minimum": 1,
       "maximum": 600,
-      "description": "Seconds to wait for the application to accept TCP connections on its port after the container starts. Default 30."
+      "description": "Seconds to wait for the application to accept TCP connections on its port after the container starts. Default 60."
     },
     "writableRoot": {
       "type": "boolean",

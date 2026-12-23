@@ -1,0 +1,1 @@
+The default `startup-timeout` is now 60 seconds instead of 30: a database's first-run initialisation on a busy shared runner could go past 30 seconds. A quick server loses no time, because the checks start as soon as the port accepts connections.
