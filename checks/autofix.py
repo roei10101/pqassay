@@ -928,6 +928,48 @@ def _dockerfile_crypto_policy_pq(lines: list[str], i: int, path: Path,
         "subpolicy adds the hybrid groups and keeps the classical ones for older clients.")
 
 
+# OpenJDK packages without post-quantum key exchange on the Ubuntu releases
+# that have OpenJDK 25.0.5 packages (24.04 and 26.04: openjdk-25 25.0.5.1,
+# checked 2026-12-23). JSSE offers X25519MLKEM768 by default from 25.0.5.
+OPENJDK_PACKAGE_RE = re.compile(r"\bopenjdk-(?:8|11|17|21|22|23|24)-(?P<kind>jdk|jre)"
+                                r"(?P<headless>-headless)?(?![\w.+-])")
+UBUNTU_OPENJDK_25_RE = re.compile(
+    r"^\s*FROM\s+(?:--\S+\s+)*(?:\S*/)?ubuntu:(?:24\.04|26\.04|noble|resolute)\b", re.IGNORECASE)
+
+
+def _dockerfile_openjdk_25(lines: list[str], i: int, path: Path,
+                           prefer: str = HYBRID) -> Match | None:
+    """An OpenJDK 21 (or older) package installed in the final stage of a
+    Dockerfile on Ubuntu 24.04 or 26.04 -> the openjdk-25 package of the
+    same kind. A Java server's TLS is JSSE, not the system OpenSSL, so a
+    base image upgrade cannot help: Ubuntu 26.04 installs Java 21 too."""
+    if path.name != "Dockerfile" and not path.name.endswith(".Dockerfile"):
+        return None
+    if not OPENJDK_PACKAGE_RE.search(lines[i]) or not _in_run(lines, i):
+        return None
+    stage = next((j for j in range(i, -1, -1) if DOCKERFILE_FROM_RE.match(lines[j])), None)
+    if stage is None or not UBUNTU_OPENJDK_25_RE.match(lines[stage]) or \
+            stage not in image_bump.runtime_stages(lines):
+        return None
+    new = OPENJDK_PACKAGE_RE.sub(lambda m: f"openjdk-25-{m.group('kind')}"
+                                           f"{m.group('headless') or ''}", lines[i])
+    return i, i, [new], (
+        "Java's TLS stack (JSSE) does not use the system OpenSSL. It offers X25519MLKEM768 "
+        "by default from JDK 25.0.5; JDK 21 and older have no post-quantum key exchange, "
+        "and no setting adds it. Ubuntu 24.04 and 26.04 package OpenJDK 25.0.5 as "
+        "openjdk-25; this installs it instead. Code compiled for an older Java runs on 25, "
+        "but check the application's own Java version requirements.")
+
+
+def _in_run(lines: list[str], i: int) -> bool:
+    """Whether Dockerfile line i belongs to a RUN instruction (it starts
+    one, or continues one with backslashes)."""
+    j = i
+    while j > 0 and lines[j - 1].rstrip().endswith("\\"):
+        j -= 1
+    return bool(re.match(r"^\s*RUN\s", lines[j], re.IGNORECASE))
+
+
 def _in_godebug(lines: list[str], i: int) -> bool:
     """Whether go.mod line i is a godebug directive or inside a godebug block."""
     if re.match(r"^\s*godebug\s+\S", lines[i]):
@@ -1091,6 +1133,7 @@ TLS_TEMPLATES: dict[str, Template] = {
     "go-mod-tlsmlkem": _go_mod_tlsmlkem,
     "dockerfile-godebug-tlsmlkem": _dockerfile_godebug,
     "dockerfile-crypto-policy-pq": _dockerfile_crypto_policy_pq,
+    "dockerfile-openjdk-25": _dockerfile_openjdk_25,
     "go-max-version": _go_max_version,
     "traefik-curve-preferences": _traefik,
     "java-named-groups": _java_named_groups,

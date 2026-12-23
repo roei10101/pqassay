@@ -1282,6 +1282,41 @@ class ForkCommentTest(unittest.TestCase):
 
 
 
+class OpenJdkPackageTemplateTest(unittest.TestCase):
+    def changes(self, text):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "Dockerfile"
+            path.write_text(text)
+            return [(c.start_line, c.new) for c in autofix.find_changes_in_file(
+                path, "Dockerfile", {"dockerfile-openjdk-25":
+                                     autofix.TLS_TEMPLATES["dockerfile-openjdk-25"]})]
+
+    def test_final_stage_on_ubuntu_24_04_or_26_04(self):
+        self.assertEqual(self.changes(
+            "FROM ubuntu:24.04\nRUN apt-get install -y openjdk-21-jdk-headless openssl\n"),
+            [(2, ["RUN apt-get install -y openjdk-25-jdk-headless openssl"])])
+        # A continuation line of RUN, a digest-pinned base behind a registry
+        # variable, and the jre package.
+        self.assertEqual(self.changes(
+            "FROM ${R}/ubuntu:26.04@sha256:ab AS run\nRUN apt-get update \\\n"
+            " && apt-get install -y \\\n    openjdk-17-jre maven\n"),
+            [(4, ["    openjdk-25-jre maven"])])
+
+    def test_left_alone(self):
+        for text in (
+                # A build stage whose output is copied onto another runtime.
+                "FROM ubuntu:24.04 AS build\nRUN apt-get install -y openjdk-21-jdk\n"
+                "FROM eclipse-temurin:25\nCOPY --from=build /x /x\n",
+                # Debian: no OpenJDK 25.0.5 package checked there.
+                "FROM debian:12\nRUN apt-get install -y openjdk-17-jre-headless\n",
+                # Not a RUN instruction.
+                "FROM ubuntu:24.04\n# RUN apt-get install openjdk-21-jdk\nLABEL x=openjdk-21-jdk\n",
+                # Already 25.
+                "FROM ubuntu:24.04\nRUN apt-get install -y openjdk-25-jre-headless\n"):
+            with self.subTest(text=text):
+                self.assertEqual(self.changes(text), [])
+
+
 class HintsCoverFixesTest(unittest.TestCase):
     """The report's "where to look" lines (find_config_hints) must point at
     every setting a verified fix changes: when no fix is proposed or it
@@ -1290,7 +1325,8 @@ class HintsCoverFixesTest(unittest.TestCase):
     # Fixes that change no existing setting line: they add a line, bump an
     # image, a toolchain or a dependency, or change a structure that a
     # one-line pattern cannot recognise.
-    NOT_A_SETTING_LINE = {"dockerfile-crypto-policy-pq", "envoy-upstream-tls13",
+    NOT_A_SETTING_LINE = {"dockerfile-crypto-policy-pq", "dockerfile-openjdk-25",
+                          "envoy-upstream-tls13",
                           "go-mod-tlsmlkem", "pip-cryptography",
                           "cargo-lock-aws-lc-rs", "cargo-rustls-aws-lc-rs",
                           "rust-rustls-aws-lc-rs-provider"}
