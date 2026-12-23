@@ -34,10 +34,15 @@ MAX_DOCKERFILE_BYTES = 256 * 1024
 # and 443 is checked on 443.
 # 1636/1389 and 6360/3890 are the unprivileged LDAPS/LDAP ports of the
 # Bitnami and osixia OpenLDAP images.
-TLS_PORTS = (443, 8443, 4443, 9443, 5671, 6380, 6379, 5432, 3306, 636, 1636, 6360, 389, 1389,
+# 4433 is the default of `openssl s_server`; 50051 is the usual gRPC port.
+TLS_PORTS = (443, 8443, 4443, 4433, 9443, 50051, 5671, 6380, 6379, 5432, 3306, 636, 1636, 6360, 389, 1389,
              3890, 3389, 27017,
              993, 995, 8883, 9093, 5223, 6443, 2376, 7000, 587, 143, 25, 1587, 1143)
 SSH_PORTS = (22, 2222, 2022)
+# Ports that usually serve plain HTTP: a Dockerfile that exposes only one of
+# them most likely sets its TLS listener with a flag or a variable
+# (traefik/whoami: EXPOSE 80, TLS from --port/--cert/--key).
+PLAIN_HTTP_PORTS = (80, 8080, 8000, 3000, 5000)
 # Protocols that upgrade to TLS inside their own protocol, by port or by
 # the image or program the Dockerfile uses.
 STARTTLS_BY_PORT = {5432: "postgres", 3306: "mysql", 389: "ldap", 1389: "ldap", 3890: "ldap",
@@ -347,6 +352,23 @@ def _no_port_note(ex: Exposed, what: str, assumed: int) -> str:
     return f"no EXPOSE line names the {what} port: {assumed} is assumed"
 
 
+def _not_a_tls_port(cand: Candidate, ports: list[int]) -> None:
+    """EXPOSE names no usual TLS port: say so loudly, because a run on a
+    plain port fails with "not a TLS port" and the real listener is often
+    set by a command-line flag or an environment variable."""
+    listed = ", ".join(map(str, ports))
+    plain = cand.port in PLAIN_HTTP_PORTS
+    cand.port_comment = ("guessed: usually plain HTTP" if plain else
+                         "guessed: not a usual TLS port") + \
+        "; set the port your TLS listener uses"
+    cand.notes.append(
+        f"EXPOSE lists {listed}, and none is a usual TLS port"
+        + (f" ({cand.port} usually serves plain HTTP)" if plain else "")
+        + f": {cand.port} is written, but set the port the TLS listener uses. If a "
+          "command-line flag or an environment variable sets it, add it under 'command:' "
+          "or 'env:' in the server section (docs/usage.md).")
+
+
 def inspect(dockerfile: Path, root: Path) -> Candidate | None:
     try:
         if dockerfile.stat().st_size > MAX_DOCKERFILE_BYTES:
@@ -388,6 +410,8 @@ def inspect(dockerfile: Path, root: Path) -> Candidate | None:
     cand = Candidate(rel, context, "server", ranked[0] if ranked else None)
     if cand.port is None:
         _no_port(cand, ex, "TLS", 8443)
+    elif cand.port not in TLS_PORTS:
+        _not_a_tls_port(cand, ports)
     elif len(ports) > 1:
         cand.notes.append(f"EXPOSE lists {', '.join(map(str, ports))}; "
                           f"{cand.port} was picked as the TLS port")
