@@ -150,6 +150,13 @@ class PatchTargetTest(unittest.TestCase):
         self.assertNotIn("run_probe", reexported)
 
 
+def module_names(module: str) -> set[str]:
+    """Every top-level name a split module binds, exported or not."""
+    defined, _ = _bound_names(ast.parse((SOURCE.parent / f"{module}.py")
+                                        .read_text(encoding="utf-8")).body)
+    return defined
+
+
 def split_modules() -> list[str]:
     """The modules pqassay.py star-imports: the parts split out of it."""
     return [node.module for node in ast.parse(SOURCE.read_text(encoding="utf-8")).body
@@ -187,6 +194,17 @@ class PatchedNameCallersTest(unittest.TestCase):
                     if name in patched:
                         problems.append(f"{path.name}:{node.lineno}: {name} is patched as "
                                         f"{module}.{name} in tests: call it as {module}.{name}")
+        self.assertEqual(problems, [])
+
+    def test_pqassay_never_rebinds_a_split_module_name(self):
+        # `global MTLS_CLIENT_DIR; MTLS_CLIENT_DIR = d` in pqassay.py would
+        # change pqassay's copy only; the code in pq_probes reads its own.
+        moved = {name for module in split_modules() for name in module_names(module)}
+        problems = []
+        for node in ast.walk(ast.parse(SOURCE.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Global):
+                problems += [f"pqassay.py:{node.lineno}: global {name}"
+                             for name in node.names if name in moved]
         self.assertEqual(problems, [])
 
     def test_finds_patches_of_any_module(self):

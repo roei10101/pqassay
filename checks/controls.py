@@ -36,6 +36,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import dockerops
+import pq_probes
 import pqassay as q
 
 # The two control servers: s_server -groups for each.
@@ -179,10 +180,10 @@ def run_controls(ref_image: str, legacy_image: str,
                 done = []
                 for label, _, how, expected in items:
                     if how[0] == "openssl":
-                        probe = q.run_probe(network, images[how[1]], how[1], host,
-                                            CONTROL_PORT, how[2])
+                        probe = pq_probes.run_probe(network, images[how[1]], how[1], host,
+                                                    CONTROL_PORT, how[2])
                     else:
-                        probe = q.run_peer_probe(network, how[1], host, CONTROL_PORT)
+                        probe = pq_probes.run_peer_probe(network, how[1], host, CONTROL_PORT)
                     done.append(Control(label, server, expected, probe))
                 return done
 
@@ -293,8 +294,8 @@ def _control_one_server(server: ClientRoleServer, images: dict[str, str],
         controls = []
         before = dockerops.docker("logs", name, check=False)
         for label, image_key, args in CONTROL_CLIENTS:
-            seen_by_client = q.run_probe(network, images[image_key], image_key,
-                                         q.SERVER_HOST, q.SERVER_PORT, args)
+            seen_by_client = pq_probes.run_probe(network, images[image_key], image_key,
+                                                 q.SERVER_HOST, q.SERVER_PORT, args)
             after = dockerops.docker("logs", name, check=False)
             seen_by_server = _server_view(server, _new_part(after.stdout, before.stdout),
                                           _new_part(after.stderr, before.stderr))
