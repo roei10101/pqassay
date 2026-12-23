@@ -17,6 +17,7 @@ from pq_result import (GO_MLDSA_CHAIN_NOTE, MLDSA_PEER_SUPPORT, CheckResult, _is
                        _is_pq, _other_pq_groups_note, policy_offer)
 
 __all__ = [
+    "CLIENT_CERTIFICATE_REQUESTED_NOTE",
     "check_interop",
     "check_fallback",
     "check_downgrade",
@@ -41,7 +42,17 @@ __all__ = [
 ]
 
 
-def check_interop(p: Probe) -> CheckResult:
+# The server asked for a client certificate, but pqassay was not told to
+# test mutual TLS (found with ghostunnel, which requires one by default).
+CLIENT_CERTIFICATE_REQUESTED_NOTE = (
+    "The server asked for a client certificate (it sent a CertificateRequest), and these "
+    "checks presented none. In TLS 1.3 the key exchange is complete before that, so the "
+    "key exchange results stand, but how the server handles client certificates was not "
+    "tested. For a server pqassay starts, 'client-certificate: required' in the server: "
+    "section tests mutual TLS (docs/usage.md).")
+
+
+def check_interop(p: Probe, mtls: bool = False) -> CheckResult:
     title = "Server: Interoperability with OpenSSL 3.5 (hybrid only)"
     if not p.handshake_ok:
         status, summary = "fail", f"Handshake failed when the client offered only {HYBRID_GROUP}."
@@ -61,6 +72,8 @@ def check_interop(p: Probe) -> CheckResult:
     else:
         status, summary = "pass", f"TLS 1.3 handshake completed with {HYBRID_GROUP}."
         details = ""
+    if p.client_certificate_requested and not mtls:
+        details = (details + " " + CLIENT_CERTIFICATE_REQUESTED_NOTE).strip()
     return CheckResult("server.interop", title, status, summary, details, asdict(p))
 
 
