@@ -674,6 +674,33 @@ class ProposeTest(InRepo):
         self.assertNotIn("TLS library", report)
         self.assertIn("not verified as a fix; do not apply blindly", report)
 
+    def test_the_report_names_the_kind_of_change_tried(self):
+        # Found with lighttpd on Ubuntu 24.04: only the image upgrade was
+        # found (no lighttpd template), it did not help because the
+        # configuration listed classical curves, and the report said the
+        # cause was probably a TLS library without post-quantum support.
+        def change(template):
+            return {"path": "Dockerfile", "start_line": 1, "template": template}
+        def report(templates):
+            return "\n".join(autofix.render({
+                "status": "not-verified", "changes": [change(t) for t in templates],
+                "patch": "--- a/x\n+++ b/x\n",
+                "verification": {"overall": "fail", "checks": [
+                    {"id": "server.interop", "before": "fail", "after": "fail"}]}}))
+        upgraded = report(["image-ubuntu-26.04"])
+        self.assertIn("pqassay tried a base image upgrade, but", upgraded)
+        self.assertIn("lists the key exchange groups or curves without a post-quantum one",
+                      upgraded)
+        self.assertNotIn("TLS library without post-quantum support", upgraded)
+        self.assertIn("pqassay tried a library upgrade, but",
+                      report([sorted(dep_bump.TEMPLATES)[0]]))
+        self.assertIn("pqassay tried a configuration change, but",
+                      report(["nginx-ssl-ecdh-curve"]))
+        self.assertIn("TLS library without post-quantum support",
+                      report(["nginx-ssl-ecdh-curve"]))
+        self.assertIn("pqassay tried a configuration change together with an upgrade, but",
+                      report(["nginx-ssl-ecdh-curve", "image-ubuntu-26.04"]))
+
     def test_flat_list_is_the_second_attempt(self):
         seen = []
 
