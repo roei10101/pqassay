@@ -14,6 +14,7 @@ import time
 import uuid
 
 import dockerops
+import pq_text
 from dockerops import DockerTimeout
 from pq_constants import MAX_STARTUP_TIMEOUT_S, READY_ATTEMPT_TIMEOUT_S, READY_TIMEOUT_S
 from pq_errors import InfraError
@@ -25,12 +26,14 @@ __all__ = [
     "EXEC_PATH",
     "EXEC_NOT_PERMITTED_RE",
     "NOEXEC_TMP_RE",
+    "POSTGRES_SOCKET_RE",
     "ROOT_IMAGE_NOTE",
     "SWITCH_USER_RE",
     "SSHD_PRIVSEP_RE",
     "CAPABILITY_HINTS",
     "SANDBOX_SECTIONS",
     "_lift",
+    "runs_as_root",
     "startup_hints",
     "wait_until_ready",
     "READY_TIMEOUT_LOG_LINES",
@@ -55,6 +58,15 @@ EXEC_NOT_PERMITTED_RE = re.compile(rf"\bexec {EXEC_PATH}: operation not permitte
 # error, and Java's when it unpacks native libraries to java.io.tmpdir.
 NOEXEC_TMP_RE = re.compile(r"failed to map segment from shared object"
                            r"|UnsatisfiedLinkError[^\n]*/tmp/", re.I)
+# The official postgres image keeps its socket and lock file in
+# /var/run/postgresql, read-only here, and its entrypoint's psql looks for
+# the socket there even when unix_socket_directories points elsewhere
+# (PGHOST does not change that). Verified with postgres:18 (18.7): first
+# 'could not create lock file "/var/run/postgresql/.s.PGSQL.5432.lock":
+# Read-only file system', then, with the socket in /tmp, 'connection to
+# server on socket "/var/run/postgresql/.s.PGSQL.5432" failed'. A symlink
+# to /tmp in the image fixes both.
+POSTGRES_SOCKET_RE = re.compile(r'/(?:var/)?run/postgresql/\.s\.PGSQL\.\d+')
 # What a typical distribution image that starts as root and switches its
 # workers to another user needs (verified with Ubuntu 26.04's nginx).
 ROOT_IMAGE_NOTE = ("Images that start as root and switch to another user usually need "
@@ -94,13 +106,24 @@ def _lift(section: str, setting: str) -> str:
             "image has to change.")
 
 
+def runs_as_root(user: str | None) -> bool:
+    """Does a container with this Config.User run as root? None means unknown,
+    which is treated as root (the advice for root then still applies)."""
+    if user is None:
+        return True
+    name = user.strip().partition(":")[0]
+    return name in ("", "root", "0")
+
+
 def startup_hints(output: str, exit_code: str, oom_killed: bool,
-                  section: str = "server", fallback: bool = True) -> list[str]:
+                  section: str = "server", fallback: bool = True,
+                  user: str | None = None) -> list[str]:
     """Why a container that exits during start-up may have been stopped by
     pqassay's restrictions rather than by a bug, so the report says what to
     change instead of leaving users to guess. section is the pqassay.yml
     section the container belongs to; fallback=False leaves out the general
-    note for an output that names no restriction."""
+    note for an output that names no restriction. user is the container's
+    Config.User (the image's USER), when known."""
     hints = []
     # The general note on root images does not fit OpenSSH, whose exact
     # needs the capability hint already names.
@@ -115,7 +138,16 @@ def startup_hints(output: str, exit_code: str, oom_killed: bool,
                      "only writable place, is mounted noexec. Load it from the image instead "
                      "(extract it at build time and point the loader at it). "
                      + _lift(section, "set 'exec-tmp: true'"))
-    if READ_ONLY_RE.search(output):
+    if POSTGRES_SOCKET_RE.search(output):
+        hints.append("PostgreSQL's socket directory /var/run/postgresql is read-only here, "
+                     "and the official image's entrypoint looks for the socket there even "
+                     "when unix_socket_directories points elsewhere. In the Dockerfile, "
+                     "replace it with a link to /tmp and keep the data in /tmp too: "
+                     "'RUN rm -rf /var/run/postgresql && ln -s /tmp /var/run/postgresql' "
+                     "and 'ENV PGDATA=/tmp/pgdata'. "
+                     + _lift(section, "'writable-root: true' allows writes to the "
+                                      "container's own file system; set it"))
+    elif READ_ONLY_RE.search(output):
         hints.append("the root file system is read-only; only /tmp is writable. Point "
                      "pid, cache and temporary files to /tmp (for nginx: pid, "
                      "client_body_temp_path and the other *_temp_path directives). "
@@ -145,6 +177,19 @@ def startup_hints(output: str, exit_code: str, oom_killed: bool,
                      + _lift(section, "grant only what it needs, e.g. 'cap-add: "
                                       f"{' '.join(caps or ['CHOWN', 'SETGID', 'SETUID'])}',")
                      + root_note)
+    elif PERMISSION_DENIED_RE.search(output) and not runs_as_root(user):
+        # Found with ghostunnel: a key file owned by root with mode 0600,
+        # read by USER 65534. A non-root user has no capabilities under a
+        # plain `docker run` either, and a write to the read-only root
+        # reports "Read-only file system", so this is the image's own file
+        # permissions, not one of pqassay's restrictions.
+        shown = pq_text._clean_line(user or "")[:40]
+        hints.append(f"a file could not be opened (permission denied). The image runs as "
+                     f"user {shown} (USER in the Dockerfile), so this is most likely the "
+                     "image's own file permissions, not one of pqassay's restrictions: the "
+                     "same failure happens with a plain `docker run`. Make the files the "
+                     "server reads (keys and certificates, for example) readable by that "
+                     "user, for example with COPY --chown or chmod in the Dockerfile.")
     elif PERMISSION_DENIED_RE.search(output):
         hints.append("a file could not be opened (permission denied). If the server runs as "
                      "root, it lacks DAC_OVERRIDE, which lets root use files owned by other "
@@ -173,13 +218,14 @@ def wait_until_ready(network: str, probe_image: str, app: str, host: str, port: 
     attempts = 0
     while time.monotonic() < deadline:
         state = dockerops.docker("inspect", "--format", "{{.State.Running}} {{.State.ExitCode}} "
-                                 "{{.State.OOMKilled}}", app, check=False)
+                                 "{{.State.OOMKilled}} {{.Config.User}}", app, check=False)
         running, _, rest = state.stdout.strip().partition(" ")
         if running != "true":
             logs = dockerops.docker("logs", "--tail", "30", app, check=False)
             output = (logs.stdout + logs.stderr).strip()
-            exit_code, _, oom = rest.partition(" ")
-            hints = startup_hints(output, exit_code, oom == "true", section)
+            exit_code, _, rest = rest.partition(" ")
+            oom, _, user = rest.partition(" ")
+            hints = startup_hints(output, exit_code, oom == "true", section, user=user)
             raise InfraError(f"the application container exited during start-up "
                              f"(exit code {exit_code or 'unknown'}):\n{output}"
                              + "".join(f"\n\nHint: {hint}" for hint in hints))
