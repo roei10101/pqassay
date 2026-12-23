@@ -65,6 +65,9 @@ from pq_config import *  # noqa: E402,F401,F403  (re-exported names)
 # pq_probes.<name>.
 import pq_probes  # noqa: E402
 from pq_probes import *  # noqa: E402,F401,F403  (re-exported names)
+# The report's configuration-line hints and the base-branch comparison.
+from pq_hints import *  # noqa: E402,F401,F403  (re-exported names)
+from pq_compare import *  # noqa: E402,F401,F403  (re-exported names)
 
 
 # --------------------------------------------------------------------------
@@ -2038,97 +2041,6 @@ def check_client_downgrade(p: Probe) -> CheckResult:
     return CheckResult("client.downgrade", title, status, summary, details, asdict(p))
 
 
-# --------------------------------------------------------------------------
-# Source hints
-# --------------------------------------------------------------------------
-
-# A whole-line comment (#, //, /*, *, ;, --, %): it may name a group list
-# (an example in prose, a disabled setting) but is not the line to change.
-# C preprocessor lines ("#define TLS_GROUPS ...") are settings, not comments.
-COMMENT_LINE_RE = re.compile(r"\s*(?:#(?!\s*(?:define|undef|if|ifdef|ifndef|elif|else|endif|"
-                             r"include|pragma)\b)|//|/\*|\*|;|--|%)")
-
-
-def hint_rank(hint: str) -> int:
-    """Where a find_config_hints line sorts: 0 for a key-exchange setting,
-    1 for a setting around it, 2 for a comment."""
-    text = hint.split(": ", 1)[1] if ": " in hint else hint
-    if COMMENT_LINE_RE.match(text):
-        return 2
-    return 0 if re.search("|".join(CONFIG_HINT_PATTERNS), text) else 1
-
-
-PQASSAY_CONFIG_NAME_RE = re.compile(r"pqassay(?:\.[\w-]+)?\.ya?ml", re.I)
-
-
-def is_pqassay_config(path: Path, text: str) -> bool:
-    """Whether a file is a pqassay configuration, whatever its name (the
-    action's config input can name any file): a pqassay*.yml name, or YAML
-    that pqassay itself parses as version 0 with a section. Such a file is
-    not the application's configuration, and its server: env values must
-    stay out of reports."""
-    if PQASSAY_CONFIG_NAME_RE.fullmatch(path.name):
-        return True
-    if path.suffix.lower() not in (".yml", ".yaml"):
-        return False
-    try:
-        data = parse_config_text(text)
-    except ConfigError:
-        return False
-    return str(data.get("version")) == "0" and bool(set(data) & (TOP_LEVEL_KEYS - {"version"}))
-
-
-def find_config_hints(root: Path, source_root: Path, limit: int = 15) -> list[str]:
-    """Configuration lines to look at, "path:line: text": key-exchange lines
-    (CONFIG_HINT_PATTERNS) first, then the settings around them
-    (CONTEXT_HINT_PATTERNS), then whole-line comments that mention either,
-    each in file order, at most limit."""
-    key_exchange = re.compile("|".join(CONFIG_HINT_PATTERNS))
-    context = re.compile("|".join(CONTEXT_HINT_PATTERNS))
-    hints: list[str] = []
-    around: list[str] = []
-    comments: list[str] = []
-    for path in sorted(root.rglob("*")):
-        if len(hints) >= limit:
-            break
-        # Never follow symlinks: in secure mode the tree comes from the pull
-        # request and a link could point at files of the runner.
-        if path.is_symlink() or not path.is_file() or ".git" in path.parts:
-            continue
-        if any(parent.is_symlink() for parent in path.parents if _inside(parent, root)):
-            continue
-        if path.suffix.lower() not in HINT_FILE_SUFFIXES and path.name not in HINT_FILE_NAMES:
-            continue
-        try:
-            if path.stat().st_size > 512 * 1024:
-                continue
-            text = path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-        if is_pqassay_config(path, text):
-            continue
-        lines = text.splitlines()
-        # Paths relative to the repository root, as they appear in the pull
-        # request diff.
-        try:
-            rel = path.relative_to(source_root)
-        except ValueError:
-            rel = path.relative_to(root)
-        for lineno, line in enumerate(lines, start=1):
-            if not (key_exchange.search(line) or context.search(line)):
-                continue
-            hint = f"{rel}:{lineno}: {line.strip()[:160]}"
-            if COMMENT_LINE_RE.match(line):
-                if len(comments) < limit:
-                    comments.append(hint)
-            elif key_exchange.search(line):
-                hints.append(hint)
-                if len(hints) >= limit:
-                    break
-            elif len(around) < limit:
-                around.append(hint)
-    return (hints + around + comments)[:limit]
-
 
 # --------------------------------------------------------------------------
 # Orchestration
@@ -3737,96 +3649,6 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
         **({"policy": policy} if policy else {}),
     }
 
-
-# --------------------------------------------------------------------------
-# Base-branch comparison
-# --------------------------------------------------------------------------
-
-FAILING = {"fail"}
-
-
-def compare_results(head: dict, base: dict) -> dict:
-    """Classify each head check against the same check on the base branch.
-
-    change is one of: "new-failure" (failing now, not failing on the base),
-    "fixed" (failing on the base, not failing now), "still-failing",
-    "unchanged" (not failing on either side), or "new-check" (no such
-    check on the base, e.g. a role that the base configuration lacks).
-    """
-    if base.get("overall") == "error":
-        return {"base_overall": "error", "error": base.get("error", "unknown error"),
-                "changes": {}, "counts": {}}
-    base_status = {c["id"]: c["status"] for c in base.get("checks", [])}
-    base_probe = {c["id"]: c.get("probe") for c in base.get("checks", [])}
-    changes: dict[str, dict] = {}
-    counts: dict[str, int] = {}
-    for check in head.get("checks", []):
-        before = base_status.get(check["id"])
-        now_failing = check["status"] in FAILING
-        if before is None:
-            change = "new-check"
-        elif now_failing and before not in FAILING:
-            change = "new-failure"
-        elif not now_failing and before in FAILING:
-            change = "fixed"
-        elif now_failing:
-            change = "still-failing"
-        else:
-            change = "unchanged"
-        entry = {"base": before, "change": change}
-        group_change = _group_change(base_probe.get(check["id"]), check.get("probe"))
-        if group_change:
-            entry.update(group_change)
-            kind = group_change["group_change"]
-            counts[kind] = counts.get(kind, 0) + 1
-        changes[check["id"]] = entry
-        counts[change] = counts.get(change, 0) + 1
-    comparison = {"base_overall": base.get("overall"), "changes": changes, "counts": counts}
-    size = _handshake_size_change(base_probe.get("server.downgrade"),
-                                  next((c.get("probe") for c in head.get("checks", [])
-                                        if c["id"] == "server.downgrade"), None))
-    if size:
-        comparison["handshake_bytes"] = size
-    return comparison
-
-
-def _handshake_size_change(before: dict | None, now: dict | None) -> dict | None:
-    """The server's handshake size (OpenSSL 3.5 default client) on the base
-    branch and now, when it changed by at least 10% and 500 bytes."""
-    b = (before or {}).get("handshake_bytes_read")
-    n = (now or {}).get("handshake_bytes_read")
-    if not isinstance(b, int) or not isinstance(n, int):
-        return None
-    if abs(n - b) < max(500, b // 10):
-        return None
-    return {"base": b, "now": n}
-
-
-def is_post_quantum_name(name: str | None) -> bool:
-    """True for a TLS group or SSH key exchange method with ML-KEM or NTRU Prime."""
-    return bool(name) and any(k in name.lower() for k in ("mlkem", "sntrup"))
-
-
-def _group_change(before: dict | None, now: dict | None) -> dict | None:
-    """How the negotiated group (or SSH method) of one peer changed, if it did.
-
-    Only handshakes that completed on both sides count: a handshake that
-    stopped working is already a status change. "now-classical" is the
-    regression a reviewer must see even where every check still passes;
-    "now-post-quantum" is what a migration is for.
-    """
-    if not before or not now or not before.get("handshake_ok") or not now.get("handshake_ok"):
-        return None
-    was, is_ = before.get("group"), now.get("group")
-    if not was or not is_ or was == is_:
-        return None
-    if is_post_quantum_name(was) and not is_post_quantum_name(is_):
-        kind = "now-classical"
-    elif is_post_quantum_name(is_) and not is_post_quantum_name(was):
-        kind = "now-post-quantum"
-    else:
-        kind = "group-changed"
-    return {"group_change": kind, "base_group": was, "head_group": is_}
 
 
 # --------------------------------------------------------------------------
