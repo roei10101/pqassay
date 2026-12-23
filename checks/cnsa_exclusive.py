@@ -25,6 +25,7 @@ from pathlib import Path
 
 import dockerops
 import pq_probes
+import pq_session
 import pqassay as q
 
 GROUP = "MLKEM1024"
@@ -79,8 +80,8 @@ def probe(network: str, host: str, port: int, role, ref_image: str) -> list[q.Ch
     checks = [check_interop(cnsa)]
     checks += [check_refusal(spec, p, cnsa) for spec, p in zip(REFUSALS, refusals)]
     if cnsa.handshake_ok:
-        session, conns = q.run_session_probe(network, ref_image, host, port, role.starttls,
-                                             tuple(PROFILE_ARGS))
+        session, conns = pq_session.run_session_probe(network, ref_image, host, port, role.starttls,
+                                                      tuple(PROFILE_ARGS))
         checks.append(check_resumption(session, conns))
     return checks
 
