@@ -30,6 +30,23 @@ def probe_from_fixture(name, peer="reference", args=()):
     return p
 
 
+class SystemOpenSSLNoteTest(unittest.TestCase):
+    def render(self, environment):
+        return pqassay.render_markdown({
+            "overall": "pass", "scope": "MVP 0", "strict": False, "checks": [],
+            "environment": environment, "config_hints": []})
+
+    def test_note_follows_the_system_openssl_line(self):
+        # Found on Caddy (Go) on Alpine: the line showed OpenSSL 3.5.9, which
+        # Caddy does not use.
+        report = self.render({"server_app_openssl": "OpenSSL 3.5.9 (apk libssl3 3.5.9-r0)"})
+        line = "- System OpenSSL in the application image (server): OpenSSL 3.5.9"
+        self.assertIn(line, report)
+        self.assertLess(report.index(line), report.index(pqassay.SYSTEM_OPENSSL_NOTE))
+        self.assertEqual(report.count(pqassay.SYSTEM_OPENSSL_NOTE), 1)
+        self.assertNotIn(pqassay.SYSTEM_OPENSSL_NOTE, self.render({"pqassay": "0.3.0"}))
+
+
 class ParseSClientTest(unittest.TestCase):
     def test_hybrid_handshake(self):
         p = probe_from_fixture("s_client-3.5-hybrid-ok.txt")
