@@ -539,6 +539,14 @@ def _openssl_max_proto_version(lines: list[str], i: int, path: Path,
     m = OPENSSL_MAX_PROTO_RE.match(lines[i])
     if not m:
         return None
+    # A branch of a conditional expression sets one version picked by the
+    # configuration, not a fixed cap: haproxy's ssl_sock.c has one setter
+    # per 'ssl-min-ver'/'ssl-max-ver' value ("c == SET_MAX ? ..._max_...(v)
+    # : ..._min_...(v)"), and rewriting them made every configured version
+    # mean TLS 1.3. (A minimum and a maximum of TLS 1.2 in a row is a real
+    # cap: examples/broken-tls12-only.)
+    if re.search(r"\?|^\s*:", m.group("pre")):
+        return None
     return i, i, [f"{m.group('pre')}TLS1_3_VERSION{m.group('post')}"], (
         "OpenSSL: post-quantum key exchange needs TLS 1.3, and this caps the connection at "
         "an older version. Allow TLS 1.3; the minimum version still lets TLS 1.2 clients in.")
