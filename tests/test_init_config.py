@@ -167,17 +167,127 @@ class InitTest(unittest.TestCase):
     def test_dockerfile_names_real_repositories_use(self):
         names = ["Dockerfile", "dockerfile", "Dockerfile.alpine", "dockerfile.dev",
                  "debian-base.dockerfile", "app.Dockerfile", "Containerfile",
-                 "Containerfile.fedora", "web.containerfile"]
+                 "Containerfile.fedora", "web.containerfile",
+                 # ghostunnel names its variants Dockerfile-debian,
+                 # Dockerfile-alpine and Dockerfile-distroless.
+                 "Dockerfile-debian", "Containerfile-ubi9"]
         for name in names:
             self.assertTrue(init_config.is_dockerfile_name(name), name)
-        for name in ("Dockerfile-old", "dockerfiles", "README.dockerfile.md", ".dockerignore",
-                     "docker-compose.yml", "Containerfile~"):
+        for name in ("Dockerfile-old", "Dockerfile.bak", "Dockerfile.orig", "old.dockerfile",
+                     "Dockerfile-", "Dockerfile.", "dockerfiles", "README.dockerfile.md",
+                     ".dockerignore", "docker-compose.yml", "Containerfile~",
+                     "Dockerfile.swp"):
             self.assertFalse(init_config.is_dockerfile_name(name), name)
         root = self.repo({"docker/dockerfile": "FROM node:24\nCOPY server /app\nEXPOSE 3001\n",
                           "server/main.js": ""})
         [cand] = init_config.scan(root)
         self.assertEqual((cand.dockerfile.as_posix(), cand.context.as_posix(), cand.port),
                          ("docker/dockerfile", ".", 3001))
+
+    def test_expose_with_variables(self):
+        # docker-http-https-echo: ENV HTTP_PORT=8080 HTTPS_PORT=8443, then
+        # EXPOSE $HTTP_PORT $HTTPS_PORT. init used to say "no EXPOSE line".
+        root = self.repo({"Dockerfile": "FROM node:26-alpine AS build\n"
+                                        "FROM node:26-alpine AS final\n"
+                                        "ENV HTTP_PORT=8080 HTTPS_PORT=8443\n"
+                                        "EXPOSE $HTTP_PORT $HTTPS_PORT\n"})
+        [cand] = init_config.scan(root)
+        self.assertEqual((cand.port, cand.port_comment), (8443, "guessed from EXPOSE"))
+        self.assertEqual(cand.notes, ["EXPOSE lists 8080, 8443; 8443 was picked as the TLS port"])
+
+    def test_variables_follow_docker_rules(self):
+        ex = init_config.exposed(
+            "# syntax=docker/dockerfile:1\n"
+            "ARG TLS_PORT=9443\n"
+            "FROM debian:13 AS base\n"
+            "ARG TLS_PORT\n"                       # takes the global default
+            "ENV LEGACY 4443\n"                    # old ENV form
+            "ENV A=${TLS_PORT} \\\n"
+            "    # a comment inside a continuation\n"
+            "    B=\"443\"\n"
+            "EXPOSE ${A}/tcp $LEGACY ${UNSET:-8443} ${B:+5671} $B\n"
+            "FROM base\n"                          # ENV carries over, ARG does not
+            "EXPOSE ${A} $TLS_PORT\n")
+        self.assertEqual(ex.ports, [9443, 4443, 8443, 5671, 443])
+        self.assertEqual(ex.unresolved, ["$TLS_PORT"])
+
+    def test_heredoc_bodies_are_not_instructions(self):
+        ex = init_config.exposed("FROM debian:13\n"
+                                 "RUN <<EOF\nFROM scratch\nEXPOSE 1\nEOF\n"
+                                 "COPY <<-'CONF' /etc/app.conf\n\tEXPOSE 2\n\tCONF\n"
+                                 "EXPOSE 8443\n")
+        self.assertEqual(ex.ports, [8443])
+
+    def test_what_is_not_a_heredoc_hides_nothing(self):
+        # A here-string, "<<" inside a word or a quoted string, a "<<" in an
+        # instruction that takes no heredoc, and one that never ends: the
+        # EXPOSE line after them still counts.
+        for line in ("RUN grep x <<<hello", 'RUN echo "a<<b"', "ENV X=<<Y",
+                     "RUN cat <<NEVER_ENDS"):
+            with self.subTest(line=line):
+                ex = init_config.exposed(f"FROM debian:13\n{line}\nEXPOSE 8443\n")
+                self.assertEqual(ex.ports, [8443])
+
+    def test_a_value_built_from_an_unknown_variable_is_unknown(self):
+        ex = init_config.exposed("FROM debian:13\nENV PORT=${BASE}43\nEXPOSE $PORT\n")
+        self.assertEqual((ex.ports, ex.unresolved), ([], ["$PORT"]))
+
+    def test_ssh_program_default_port_when_expose_names_other_ports(self):
+        # SFTPGo exposing only its web admin port: its SSH port is the
+        # default, not 22.
+        [cand] = init_config.scan(self.repo({"Dockerfile": "FROM drakkan/sftpgo:v2.8\n"
+                                                           "EXPOSE 8080\n"}))
+        self.assertEqual((cand.role, cand.port), ("ssh-server", 2022))
+        self.assertEqual(cand.notes, ["EXPOSE does not name it: SFTPGo's default SSH port "
+                                      "2022 is assumed"])
+
+    def test_only_the_stages_of_the_built_image_count(self):
+        ex = init_config.exposed("FROM golang:1.27 AS build\nEXPOSE 6060\n"
+                                 "FROM debian:13\nEXPOSE 8443\n")
+        self.assertEqual(ex.ports, [8443])
+
+    def test_unknown_variable_is_named(self):
+        root = self.repo({"Dockerfile": "FROM nginx\nEXPOSE $PORT\n"})
+        code, out, _ = run_init([str(root)])
+        self.assertEqual(code, 0)
+        self.assertIn("EXPOSE names $PORT, which the Dockerfile gives no value", out)
+        self.assertIn("port: 8443  # guessed: EXPOSE uses a variable with no value here",
+                      (root / "pqassay.yml").read_text())
+
+    def test_ssh_servers_that_are_not_sshd(self):
+        # Soft Serve (charmbracelet/soft-serve): "# SSH" above EXPOSE 23231;
+        # the other ports are HTTP, stats and git.
+        soft = self.repo({"Dockerfile": "FROM alpine:latest\n"
+                                        "# Expose ports\n# SSH\nEXPOSE 23231/tcp\n"
+                                        "# HTTP\nEXPOSE 23232/tcp\n# Git\nEXPOSE 9418/tcp\n"
+                                        'ENTRYPOINT [ "/usr/local/bin/soft", "serve" ]\n'})
+        [cand] = init_config.scan(soft)
+        self.assertEqual((cand.role, cand.port, cand.notes), ("ssh-server", 23231, []))
+        self.assertEqual(cand.port_comment, "guessed from EXPOSE and the comment above it")
+        # SFTPGo (drakkan/sftpgo): no EXPOSE line; listens on 2022.
+        sftpgo = self.repo({"Dockerfile": "FROM golang:1.27-trixie AS builder\n"
+                                          "FROM debian:trixie-slim\n"
+                                          'CMD ["sftpgo", "serve"]\n'})
+        [cand] = init_config.scan(sftpgo)
+        self.assertEqual((cand.role, cand.port), ("ssh-server", 2022))
+        self.assertEqual(cand.notes, ["no EXPOSE line: SFTPGo's default SSH port 2022 is assumed"])
+        code, _, _ = run_init([str(sftpgo)])
+        self.assertEqual(code, 0)
+        self.assertEqual(pqassay.load_config(sftpgo / "pqassay.yml").ssh_server.port, 2022)
+        # Built FROM the published image, with the port it exposes.
+        [cand] = init_config.scan(self.repo({"Dockerfile": "FROM drakkan/sftpgo:v2.8\n"
+                                                           "EXPOSE 8080 2022\n"}))
+        self.assertEqual((cand.role, cand.port), ("ssh-server", 2022))
+
+    def test_ssh_label_over_several_ports(self):
+        [cand] = init_config.scan(self.repo({"Dockerfile": "FROM debian:13\n"
+                                                           "# HTTPS and SSH\nEXPOSE 443 22\n"}))
+        self.assertEqual((cand.role, cand.port), ("ssh-server", 22))
+        # A label needs the word: "sshkeys" or an SSH client install is not one.
+        [cand] = init_config.scan(self.repo({"Dockerfile": "FROM debian:13\n"
+                                                           "RUN apt-get install openssh-client\n"
+                                                           "# sshkeys volume\nEXPOSE 8443\n"}))
+        self.assertEqual((cand.role, cand.port), ("server", 8443))
 
     def test_unprivileged_ldap_ports(self):
         # Bitnami's OpenLDAP image exposes 1389 and 1636, osixia's 3890 and
