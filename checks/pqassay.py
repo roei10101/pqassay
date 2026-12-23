@@ -68,29 +68,13 @@ from pq_probes import *  # noqa: E402,F401,F403  (re-exported names)
 # The report's configuration-line hints and the base-branch comparison.
 from pq_hints import *  # noqa: E402,F401,F403  (re-exported names)
 from pq_compare import *  # noqa: E402,F401,F403  (re-exported names)
+# CheckResult and the helpers every check module shares.
+from pq_result import *  # noqa: E402,F401,F403  (re-exported names)
 
 
 # --------------------------------------------------------------------------
 # Checks
 # --------------------------------------------------------------------------
-
-@dataclass
-class CheckResult:
-    id: str              # "<role>.<check>", e.g. "server.interop"
-    title: str
-    status: str          # pass | fail | warn
-    summary: str
-    details: str
-    probe: dict
-
-
-def _is_hybrid(group: str | None) -> bool:
-    return group == HYBRID_GROUP
-
-
-def _is_pq(group: str | None) -> bool:
-    return bool(group) and "MLKEM" in group.upper()
-
 
 def check_interop(p: Probe) -> CheckResult:
     title = "Server: Interoperability with OpenSSL 3.5 (hybrid only)"
@@ -147,10 +131,6 @@ def _other_pq_groups_note(groups: list[str], role: str = "server") -> str:
             f"None of the reference {peers} {peer_verb}s pure ML-KEM by default. "
             f"Offer {HYBRID_GROUP} as well (first, unless a policy requires pure ML-KEM).")
     return " ".join(notes)
-
-
-def _join(items: list[str]) -> str:
-    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
 
 
 def check_fallback(p: Probe) -> CheckResult:
@@ -592,35 +572,8 @@ def check_mldsa_client_auth(p: Probe, baseline: Probe, strict: bool = False) -> 
                    "setting (nginx: ssl_conf_command) that leaves ML-DSA out, or a TLS library "
                    "older than OpenSSL 3.5." + severity)
     return CheckResult("server.mldsa-client-auth", title, status, summary, details, asdict(p))
-# NIST security categories (FIPS 203 section 8, FIPS 204 section 4) of the
-# post-quantum parameter sets, for the parameter level in every result.
-MLKEM_CATEGORIES = {"512": 1, "768": 3, "1024": 5}
-MLDSA_CATEGORIES = {"44": 2, "65": 3, "87": 5}
-MLKEM_NAME_RE = re.compile(r"mlkem(512|768|1024)", re.IGNORECASE)
-MLDSA_NAME_RE = re.compile(r"ml-?dsa-?(44|65|87)", re.IGNORECASE)
 
 
-def parameter_level(probe: dict) -> str | None:
-    """The post-quantum parameter sets a completed handshake used, e.g.
-    "ML-KEM-768 (NIST category 3), ML-DSA-65 (NIST category 3)", or
-    "classical key exchange (X25519)". None when there was no handshake."""
-    if probe.get("role") == "kat" or not probe.get("handshake_ok"):
-        return None
-    group = probe.get("group")
-    if not group:
-        return None
-    parts = []
-    kem = MLKEM_NAME_RE.search(group)
-    if kem:
-        parts.append(f"ML-KEM-{kem.group(1)} (NIST category {MLKEM_CATEGORIES[kem.group(1)]})")
-    elif "sntrup761" in group:
-        parts.append("sntrup761 (not a NIST parameter set)")
-    else:
-        parts.append(f"classical key exchange ({group})")
-    dsa = MLDSA_NAME_RE.search(probe.get("signature") or "")
-    if dsa:
-        parts.append(f"ML-DSA-{dsa.group(1)} (NIST category {MLDSA_CATEGORIES[dsa.group(1)]})")
-    return ", ".join(parts)
 # Prints every certificate the server sends to a client without ML-DSA, the
 # way a browser sees the chain today, as `openssl x509 -text` without the hex
 # dumps. Arguments: host, port, then extra s_client arguments.
