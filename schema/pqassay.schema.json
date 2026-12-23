@@ -181,6 +181,10 @@
         "env": {
           "type": "string",
           "description": "Environment variables for the server container, as NAME=value pairs separated by spaces (quote a value that has spaces), e.g. 'MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1 TLS_GROUPS=X25519MLKEM768:X25519'. Values are literal text from this file: never put a real secret here. The report names the variables, never the values. Names starting with PQASSAY_ are reserved."
+        },
+        "command": {
+          "type": "string",
+          "description": "The server container's command, replacing the image's CMD (its ENTRYPOINT stays), e.g. 'redis-server --port 0 --tls-port 6380 --tls-cert-file /tls/cert.pem --tls-key-file /tls/key.pem'. Split like shell words (quotes group words), but no shell runs it and nothing is expanded. The report shows only the program and the number of arguments. Literal text from this file: never put a real secret here."
         }
       }
     },

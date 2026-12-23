@@ -1372,17 +1372,18 @@ class SandboxExceptionTest(unittest.TestCase):
         import evidence
         result = {"overall": "pass", "checks": [], "scope": "test", "strict": False,
                   "environment": {"server_sandbox": "capabilities CHOWN (cap-add)"}}
-        self.assertIn("- Container restrictions lifted for the server by pqassay.yml: "
+        self.assertIn("- Container restrictions lifted for the server by its configuration: "
                       "capabilities CHOWN (cap-add)", pqassay.render_markdown(result))
         text = evidence.render_evidence(result, cbom.build_cbom(result, "x"), {}, {})
-        self.assertIn("Restrictions lifted for the server by pqassay.yml: capabilities CHOWN",
+        self.assertIn("Restrictions lifted for the server by its configuration: capabilities CHOWN",
                       text)
         result["environment"] = {"ssh_server_sandbox": "writable container file system "
                                                        "(writable-root)"}
-        self.assertIn("- Container restrictions lifted for the SSH server by pqassay.yml: "
+        self.assertIn("- Container restrictions lifted for the SSH server by its configuration: "
                       "writable container file system", pqassay.render_markdown(result))
         text = evidence.render_evidence(result, cbom.build_cbom(result, "x"), {}, {})
-        self.assertIn("Restrictions lifted for the SSH server by pqassay.yml: writable", text)
+        self.assertIn("Restrictions lifted for the SSH server by its configuration: "
+                      "writable", text)
 
     def test_an_error_report_still_names_them(self):
         # The server can fail, or the run can stop, after it started with
@@ -1409,7 +1410,7 @@ class SandboxExceptionTest(unittest.TestCase):
         lifted = ("writable container file system (writable-root); capabilities SETUID "
                   "(cap-add)")
         self.assertEqual(result["environment"], {"server_sandbox": lifted})
-        self.assertIn(f"Container restrictions lifted for the server by pqassay.yml: {lifted}.",
+        self.assertIn(f"Container restrictions lifted for the server by its configuration: {lifted}.",
                       stdout.getvalue())
 
     def test_an_error_without_exceptions_has_no_environment(self):
@@ -1448,6 +1449,102 @@ class SandboxExceptionTest(unittest.TestCase):
         proxy_run = runs[-1]
         self.assertIn("SETUID", proxy_run)
         self.assertNotIn("--read-only", proxy_run)
+
+
+class ServerCommandTest(unittest.TestCase):
+    """server.command: run an image with its own entrypoint and other arguments."""
+
+    def load(self, extra):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "pqassay.yml"
+            path.write_text("version: 0\nserver:\n  image: redis:8\n  port: 6380\n" + extra)
+            return pqassay.load_config(path)
+
+    def test_words_are_split_without_a_shell(self):
+        role = self.load("  command: redis-server --port 0 --tls-port 6380 "
+                         "--tls-ciphersuites 'TLS_AES_256_GCM_SHA384' --dir $HOME\n").server
+        self.assertEqual(role.command, ("redis-server", "--port", "0", "--tls-port", "6380",
+                                        "--tls-ciphersuites", "TLS_AES_256_GCM_SHA384",
+                                        "--dir", "$HOME"))  # nothing is expanded
+        self.assertEqual(pqassay.command_summary(role),
+                         "redis-server and 8 more arguments (not shown)")
+        self.assertEqual(self.load("").server.command, ())
+        self.assertEqual(pqassay.command_summary(self.load("").server), "")
+
+    def test_summary_never_shows_arguments(self):
+        for line, want in (
+                ("  command: /usr/local/bin/redis-server\n", "redis-server"),
+                ("  command: -c ssl=on -c password=hunter2\n",
+                 "4 arguments for the image's entrypoint (not shown)"),
+                ("  command: 'hunter2 x' y\n",
+                 "2 arguments for the image's entrypoint (not shown)")):
+            with self.subTest(line=line):
+                summary = pqassay.command_summary(self.load(line).server)
+                self.assertEqual(summary, want)
+                self.assertNotIn("hunter2", summary)
+
+    def test_errors_never_show_the_text(self):
+        for line, message in (("  command: 'hunter2\n", "cannot be split"),
+                              ("  command: ''\n", "is empty"),
+                              ("  command: " + "a " * 201 + "\n", "more than 200 arguments")):
+            with self.subTest(line=line[:30]):
+                with self.assertRaises(pqassay.ConfigError) as ctx:
+                    self.load(line)
+                self.assertIn(message, str(ctx.exception))
+                self.assertNotIn("hunter2", str(ctx.exception))
+        with self.assertRaisesRegex(pqassay.ConfigError, "unknown keys in 'client'"):
+            import tempfile
+            with tempfile.TemporaryDirectory() as d:
+                path = Path(d) / "pqassay.yml"
+                path.write_text("version: 0\nclient:\n  image: app:1\n  command: x\n")
+                pqassay.load_config(path)
+
+    def test_dockers_own_error_leaves_the_command_out(self):
+        # Docker 29 quotes the program it could not start (recorded
+        # 2026-12-22 with an option as the first word and no entrypoint).
+        from unittest import mock
+        role = self.load("  command: --requirepass hunter2pass --port 0\n").server
+
+        def docker(*args, **kwargs):
+            if args[0] == "run":
+                raise pqassay.InfraError(
+                    'docker run failed:\ndocker: Error response from daemon: failed to create '
+                    'task for container: ... exec: "--requirepass": executable file not found '
+                    'in $PATH')
+            return mock.Mock(stdout="", stderr="")
+
+        with mock.patch.object(pqassay, "docker", docker), \
+                self.assertRaises(pqassay.InfraError) as ctx:
+            pqassay.run_server_role(role, "ref", "legacy", "app", False)
+        self.assertNotIn("requirepass", str(ctx.exception))
+        self.assertIn('exec: "<command argument>": executable file not found',
+                      str(ctx.exception))
+
+    def test_arguments_follow_the_image_and_stay_out_of_reprs_and_reports(self):
+        import subprocess
+        from unittest import mock
+        role = self.load("  command: redis-server --requirepass hunter2\n").server
+        self.assertNotIn("hunter2", repr(role))
+        seen = {}
+
+        def fake_docker(*args, **kwargs):
+            if args[:1] == ("run",):
+                seen["args"] = args
+                raise pqassay.InfraError("stop here")
+            return subprocess.CompletedProcess(args, 0, "", "")
+        with mock.patch.object(pqassay, "docker", fake_docker), \
+                self.assertRaises(pqassay.InfraError):
+            pqassay.run_server_role(role, "ref", "legacy", "app", False)
+        args = list(seen["args"])
+        self.assertEqual(args[args.index("app"):], ["app", "redis-server", "--requirepass",
+                                                     "hunter2"])
+        result = {"overall": "pass", "checks": [], "scope": "test", "strict": False,
+                  "environment": {"server_command": pqassay.command_summary(role)}}
+        markdown = pqassay.render_markdown(result)
+        self.assertIn("- Server command set by pqassay.yml: redis-server and 2 more "
+                      "arguments (not shown)", markdown)
+        self.assertNotIn("hunter2", markdown)
 
 
 class ServerEnvTest(unittest.TestCase):
@@ -1646,6 +1743,33 @@ class ImageCommandLineTest(unittest.TestCase):
             "checks/pqassay.py --image ghcr.io/acme/db:1 --port 5432 --starttls postgres"),
             result["reproduce"])
 
+    def test_sandbox_exceptions_from_the_command_line(self):
+        code, result, cfg = self.run_main(["--image", "redis:7.4", "--port", "6380",
+                                           "--writable-root", "--cap-add", "setuid,CAP_SETGID",
+                                           "--exec-tmp"])
+        self.assertEqual(code, 0)
+        self.assertEqual((cfg.server.writable_root, cfg.server.cap_add, cfg.server.exec_tmp),
+                         (True, ("SETGID", "SETUID"), True))
+        self.assertEqual(pqassay._hardened_run_args(cfg.server).count("--cap-add"), 2)
+        self.assertTrue(result["reproduce"].endswith(
+            "--image redis:7.4 --port 6380 --writable-root --cap-add setuid,CAP_SETGID "
+            "--exec-tmp"), result["reproduce"])
+        # Without them the image runs with every restriction.
+        code, result, cfg = self.run_main(["--image", "redis:8", "--port", "6380"])
+        self.assertEqual(pqassay.sandbox_exceptions(cfg.server), "")
+        for argv, message in (
+                (["--image", "app:1", "--port", "443", "--cap-add", "NET_RAW"],
+                 "--cap-add: 'NET_RAW' cannot be granted"),
+                (["--image", "app:1", "--port", "443", "--cap-add", ","],
+                 "--cap-add names no capability"),
+                (["--writable-root"], "go with --image"),
+                (["--cap-add", "CHOWN"], "go with --image"),
+                (["--exec-tmp"], "go with --image")):
+            with self.subTest(argv=argv):
+                code, result, cfg = self.run_main(argv)
+                self.assertEqual(code, 2)
+                self.assertIn(message, result["error"])
+
     def test_wrong_combinations_are_configuration_errors(self):
         for argv, message in (
                 (["--image", "app:1"], "--image needs --port"),
@@ -1829,8 +1953,8 @@ class ConfigErrorMessageTest(unittest.TestCase):
     def test_suggests_the_closest_section_key(self):
         msg = self.load("version: 0\nserver:\n  prot: 4433\n")
         self.assertIn("unknown keys in 'server': 'prot' (did you mean 'port'?)", msg)
-        self.assertIn("Allowed: cap-add, client-certificate, context, dockerfile, env, exec-tmp, "
-                      "image, max-handshake-bytes", msg)
+        self.assertIn("Allowed: cap-add, client-certificate, command, context, dockerfile, env, "
+                      "exec-tmp, image, max-handshake-bytes", msg)
 
     def test_client_has_no_port(self):
         msg = self.load("version: 0\nclient:\n  port: 4433\n")
@@ -1894,6 +2018,49 @@ class ConfigTest(unittest.TestCase):
             path.write_text("version: 1\nserver:\n  port: 1\n")
             with self.assertRaises(pqassay.ConfigError):
                 pqassay.load_config(path)
+
+class MissingProbeImageTest(unittest.TestCase):
+    def test_missing_probe_image_is_an_infrastructure_error(self):
+        # Real docker 29 output when a peer image is missing (recorded
+        # 2026-12-22): the SSH peer rows used to fail as "Key exchange failed".
+        stderr = ("Unable to find image 'pqassay/ssh:go-ssh' locally\n"
+                  "docker: Error response from daemon: pull access denied for pqassay/ssh, "
+                  "repository does not exist or may require 'docker login'\n\n"
+                  "Run 'docker run --help' for more information\n")
+        import subprocess
+        from unittest import mock
+        proc = subprocess.CompletedProcess([], 125, "", stderr)
+        why = pqassay.missing_image_error(proc)
+        self.assertIn("the probe image pqassay/ssh:go-ssh is not available (docker: "
+                      "Error response from daemon: pull access denied", why)
+        self.assertIn("says nothing about the application", why)
+        with mock.patch.object(pqassay, "docker", return_value=proc):
+            with self.assertRaisesRegex(pqassay.InfraError, "pqassay/ssh:go-ssh"):
+                pqassay.docker_run_probe("pqassay/ssh:go-ssh", timeout=5)
+        # A peer or application that exits 125 itself, or a docker error
+        # about something else, is not a missing image.
+        for code, err in ((125, "some other daemon error"), (1, stderr)):
+            self.assertIsNone(pqassay.missing_image_error(
+                subprocess.CompletedProcess([], code, "", err)))
+        self.assertEqual(pqassay.missing_image_error(subprocess.CompletedProcess(
+            [], 125, "", "Error response from daemon: No such image: ref:1\n"))[:28],
+            "the probe image ref:1 is not")
+        # Docker prints "Unable to find image" before every pull; when the
+        # pull worked and something else failed, the image is not missing
+        # (recorded with Docker 29).
+        pulled = ("Unable to find image 'ubuntu:26.04' locally\n26.04: Pulling from "
+                  "library/ubuntu\nStatus: Downloaded newer image for ubuntu:26.04\n"
+                  "docker: Error response from daemon: failed to set up container "
+                  "networking: network pqassay-x not found\n")
+        self.assertIsNone(pqassay.missing_image_error(
+            subprocess.CompletedProcess([], 125, "", pulled)))
+        # A registry that cannot be reached: the image cannot be had either.
+        offline = ("Unable to find image 'pqassay/peer:rustls' locally\n"
+                   "docker: Error response from daemon: Get \"https://registry-1.docker.io/"
+                   "v2/\": dial tcp: lookup registry-1.docker.io: no such host\n")
+        self.assertIn("pqassay/peer:rustls is not available",
+                      pqassay.missing_image_error(
+                          subprocess.CompletedProcess([], 125, "", offline)))
 
 
 if __name__ == "__main__":
@@ -3280,8 +3447,13 @@ class StartTlsTest(unittest.TestCase):
         def must_not_run(*args, **kwargs):
             raise AssertionError("a TLS-only probe ran over STARTTLS")
 
+        def fake_chain(network, image, host, port, starttls=None):
+            calls.append(["chain", starttls])
+            return probe_from_fixture("s_client-3.5-hybrid-ok.txt")
+
         with mock.patch.object(pqassay, "run_probe", fake_probe), \
                 mock.patch.object(pqassay, "run_session_probe", fake_session), \
+                mock.patch.object(pqassay, "run_chain_probe", fake_chain), \
                 mock.patch.object(pqassay, "check_session_keys",
                                   lambda *a: pqassay.CheckResult("server.session-keys", "", "pass",
                                                                  "", "", {})), \
@@ -3289,11 +3461,12 @@ class StartTlsTest(unittest.TestCase):
                 mock.patch.object(pqassay, "run_hybrid_share_probes", must_not_run):
             checks = pqassay.probe_tls_server("net", "app", 5432, cfg.server, "ref", "legacy",
                                               strict=False)
-        probes = [c for c in calls if c[0] != "session"]
+        probes = [c for c in calls if c[0] not in ("session", "chain")]
         self.assertEqual(len(probes), 6)
         for args in probes:
             self.assertEqual(args[:2], ["-starttls", "postgres"], args)
         self.assertIn(["session", "postgres"], calls)
+        self.assertIn(["chain", "postgres"], calls)
         self.assertFalse([c.id for c in checks
                           if ".peer." in c.id or c.id == "server.hybrid-share-validation"])
 

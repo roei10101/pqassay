@@ -1,0 +1,8 @@
+# pqassay configuration (format version 0).
+# PostgreSQL negotiates TLS inside its own protocol (SSLRequest), so the
+# checks upgrade each connection first.
+version: 0
+server:
+  dockerfile: Dockerfile
+  port: 5432
+  starttls: postgres

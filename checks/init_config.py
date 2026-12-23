@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import shlex
 import sys
 import uuid
 from dataclasses import dataclass, field
@@ -48,7 +49,15 @@ STARTTLS_BY_WORD = (("postgres", re.compile(r"\bpostgres(?:ql)?\b", re.I)),
 SCHEMA_URL = ("https://raw.githubusercontent.com/roei10101/pqassay/main/"
               "schema/pqassay.schema.json")
 SSHD_RE = re.compile(r"\bsshd\b|\bopenssh-server\b|\bdropbear\b", re.I)
-EXPOSE_RE = re.compile(r"^\s*EXPOSE\s+(.+)$", re.I | re.M)
+# A comment such as "# SSH" or "# SFTP" right above an EXPOSE line marks
+# its ports as SSH (Soft Serve: "# SSH" above EXPOSE 23231/tcp).
+SSH_LABEL_RE = re.compile(r"\b(?:ssh|sftp)\b", re.I)
+# SSH servers that are not sshd, found by the image or the program the
+# Dockerfile starts, with the port they listen on by default.
+SSH_SERVER_PROGRAMS = (
+    ("SFTPGo", re.compile(r"\bsftpgo\b", re.I), 2022),          # sftpgo.json sftpd.bindings
+    ("Soft Serve", re.compile(r"\bsoft-serve\b|\bsoft\b\W+\bserve\b", re.I), 23231),
+)
 FROM_RE = re.compile(r"^\s*FROM\s+(?:--\S+\s+)*(\S+)", re.I | re.M)
 COPY_RE = re.compile(r"^\s*(?:COPY|ADD)\s+(?P<args>.+)$", re.I | re.M)
 
@@ -61,6 +70,8 @@ class Candidate:
     port: int | None
     starttls: str | None = None
     notes: list[str] = field(default_factory=list)
+    # The comment init writes next to the port.
+    port_comment: str = "guessed from EXPOSE"
 
     @property
     def score(self) -> int:
@@ -71,13 +82,27 @@ class Candidate:
         return 100 - ports.index(self.port) if self.port in ports else 10
 
 
+# Variants that are copies kept aside, not files anyone builds.
+BACKUP_VARIANTS = {"old", "bak", "backup", "orig", "save", "tmp", "swp"}
+
+
 def is_dockerfile_name(name: str) -> bool:
-    """Dockerfile, dockerfile, Dockerfile.<variant>, <variant>.dockerfile, and
-    Podman's Containerfile, in any case: real repositories use all of them
-    (pqassay.yml names the file, so the name need not be the default)."""
+    """Dockerfile, dockerfile, Dockerfile.<variant>, Dockerfile-<variant>,
+    <variant>.dockerfile, and Podman's Containerfile, in any case: real
+    repositories use all of them (pqassay.yml names the file, so the name
+    need not be the default). Backup copies (Dockerfile.old, Dockerfile-bak)
+    are left out."""
     lower = name.lower()
-    return any(lower == base or lower.startswith(base + ".") or lower.endswith("." + base)
-               for base in ("dockerfile", "containerfile"))
+    for base in ("dockerfile", "containerfile"):
+        if lower == base:
+            return True
+        if lower.endswith("." + base):
+            return lower[:-len(base) - 1] not in BACKUP_VARIANTS
+        if lower.startswith((base + ".", base + "-")):
+            variant = lower[len(base) + 1:]
+            return re.fullmatch(r"[a-z0-9][a-z0-9._-]*", variant) is not None \
+                and variant not in BACKUP_VARIANTS
+    return False
 
 
 def find_dockerfiles(root: Path) -> list[Path]:
@@ -103,14 +128,178 @@ def find_dockerfiles(root: Path) -> list[Path]:
     return found
 
 
-def exposed_ports(text: str) -> list[int]:
-    ports = []
-    for line in EXPOSE_RE.findall(text):
-        for token in line.split():
-            m = re.fullmatch(r"(\d{1,5})(?:/tcp)?", token, re.I)
-            if m and 0 < int(m.group(1)) < 65536 and int(m.group(1)) not in ports:
-                ports.append(int(m.group(1)))
-    return ports
+@dataclass
+class Instruction:
+    keyword: str                # upper case: FROM, ENV, EXPOSE, ...
+    args: str                   # continuation lines joined
+    comments: list[str]         # the comment lines right above it
+
+
+def instructions(text: str, read_heredocs: bool = True) -> list[Instruction]:
+    """The Dockerfile's instructions, with continuation lines joined and
+    each one's comment block (comment lines directly above it, no blank
+    line between). Heredoc bodies (RUN <<EOF ... EOF) are skipped; parser
+    directives are read as comments, which is all init needs."""
+    out: list[Instruction] = []
+    comments: list[str] = []
+    pending: list[str] = []
+    heredocs: list[str] = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if heredocs:
+            if (raw if not raw.startswith("\t") else raw.lstrip("\t")) == heredocs[0]:
+                heredocs.pop(0)
+            continue
+        if pending:
+            if not line or line.startswith("#"):
+                continue            # Docker drops these inside a continuation
+            if line.endswith("\\"):
+                pending.append(line[:-1].strip())
+                continue
+            pending.append(line)
+            line = " ".join(pending)
+            pending = []
+        elif not line:
+            comments = []
+            continue
+        elif line.startswith("#"):
+            comments.append(line.lstrip("#").strip())
+            continue
+        elif line.endswith("\\"):
+            pending = [line[:-1].strip()]
+            continue
+        keyword, _, args = line.partition(" ")
+        out.append(Instruction(keyword.upper(), args.strip(), comments))
+        comments = []
+        if read_heredocs and keyword.upper() in HEREDOC_KEYWORDS:
+            heredocs = HEREDOC_RE.findall(args)
+    if pending:
+        keyword, _, args = " ".join(pending).partition(" ")
+        out.append(Instruction(keyword.upper(), args.strip(), comments))
+    if heredocs:
+        # A heredoc that never ends was not one (a "<<" Docker does not
+        # read as a heredoc): read the file again without skipping, rather
+        # than lose every instruction after it.
+        return instructions(text, read_heredocs=False)
+    return out
+
+
+# Only RUN, COPY and ADD take heredocs, and only as a word of their own:
+# not a shell here-string (<<<word) or "<<" inside a word.
+HEREDOC_KEYWORDS = {"RUN", "COPY", "ADD"}
+HEREDOC_RE = re.compile(r"(?:^|(?<=\s))<<-?[\"']?([A-Za-z_][A-Za-z0-9_]*)[\"']?")
+VARIABLE_RE = re.compile(r"\$(?:\{(?P<braced>[A-Za-z_][A-Za-z0-9_]*)"
+                         r"(?:(?P<op>:?[-+])(?P<word>[^}]*))?\}|(?P<bare>[A-Za-z_][A-Za-z0-9_]*))")
+
+
+def substitute(text: str, variables: dict[str, str]) -> tuple[str, list[str]]:
+    """Docker's variable substitution ($X, ${X}, ${X:-word}, ${X:+word}) with
+    the ARG and ENV values known at that point; returns the text and the
+    names that had no value."""
+    missing: list[str] = []
+
+    def one(m: re.Match) -> str:
+        name = m.group("braced") or m.group("bare")
+        op, word = m.group("op"), m.group("word") or ""
+        value = variables.get(name)
+        if op in (":-", "-"):
+            unset = value is None or (op == ":-" and value == "")
+            return word if unset else value
+        if op in (":+", "+"):
+            set_ = value is not None and (op == "+" or value != "")
+            return word if set_ else ""
+        if value is None:
+            missing.append(name)
+            return m.group(0)
+        return value
+
+    return VARIABLE_RE.sub(one, text), missing
+
+
+def _assignments(args: str, keyword: str) -> list[tuple[str, str | None]]:
+    """name/value pairs of an ENV or ARG line (ENV's old 'ENV NAME value'
+    form included); an ARG without a default has the value None."""
+    try:
+        tokens = shlex.split(args, posix=True)
+    except ValueError:
+        return []
+    if keyword == "ENV" and tokens and "=" not in tokens[0]:
+        return [(tokens[0], args.split(None, 1)[1].strip() if len(tokens) > 1 else "")]
+    pairs = []
+    for token in tokens:
+        name, eq, value = token.partition("=")
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+            pairs.append((name, value if eq else None))
+    return pairs
+
+
+@dataclass
+class Exposed:
+    ports: list[int] = field(default_factory=list)
+    # EXPOSE arguments whose variables have no value in the Dockerfile.
+    unresolved: list[str] = field(default_factory=list)
+    # The comment block above the EXPOSE line, by port.
+    labels: dict[int, str] = field(default_factory=dict)
+
+
+def exposed(text: str) -> Exposed:
+    """The ports the built image exposes: EXPOSE lines of the last stage
+    and of the earlier stages it is built FROM, with ARG and ENV variables
+    substituted as Docker does (ENV values carry over to a stage built
+    FROM another, ARG values do not; an ARG without a default inside a
+    stage takes the default of the same ARG before the first FROM)."""
+    global_args: dict[str, str] = {}
+    stages: dict[str, tuple[dict[str, str], Exposed]] = {}
+    env: dict[str, str] = {}          # this stage's ENV values
+    args: dict[str, str] = {}         # this stage's ARG values
+    current: Exposed | None = None
+    for ins in instructions(text):
+        if ins.keyword == "FROM":
+            words = [w for w in ins.args.split() if not w.startswith("--")]
+            base = words[0].lower() if words else ""
+            parent_env, parent = stages.get(base, ({}, Exposed()))
+            env, args = dict(parent_env), {}
+            current = Exposed(list(parent.ports), list(parent.unresolved), dict(parent.labels))
+            if len(words) >= 3 and words[1].lower() == "as":
+                stages[words[2].lower()] = (env, current)
+            continue
+        if current is None:
+            if ins.keyword == "ARG":
+                global_args.update((n, v) for n, v in _assignments(ins.args, "ARG")
+                                   if v is not None)
+            continue
+        # ENV wins over an ARG of the same name.
+        values = {**args, **env}
+        if ins.keyword in ("ARG", "ENV"):
+            for name, value in _assignments(ins.args, ins.keyword):
+                if value is None:
+                    value = global_args.get(name)
+                    if value is None:
+                        continue
+                else:
+                    value, unset = substitute(value, values)
+                    if unset:
+                        # Built from a variable with no value here: unknown.
+                        (env if ins.keyword == "ENV" else args).pop(name, None)
+                        values = {**args, **env}
+                        continue
+                (env if ins.keyword == "ENV" else args)[name] = value
+                values = {**args, **env}
+        elif ins.keyword == "EXPOSE":
+            label = " ".join(ins.comments)
+            for token in ins.args.split():
+                resolved, missing = substitute(token, values)
+                if missing:
+                    current.unresolved.append(token)
+                    continue
+                for word in resolved.split():
+                    m = re.fullmatch(r"(\d{1,5})(?:/tcp)?", word, re.I)
+                    port = int(m.group(1)) if m else 0
+                    if 0 < port < 65536 and port not in current.ports:
+                        current.ports.append(port)
+                        if label:
+                            current.labels[port] = label
+    return current or Exposed()
 
 
 def _context_for(dockerfile: Path, text: str, root: Path) -> Path:
@@ -132,6 +321,32 @@ def _context_for(dockerfile: Path, text: str, root: Path) -> Path:
     return here
 
 
+def ssh_server_program(text: str) -> tuple[str, int] | None:
+    """The SSH server (name, default port) that the Dockerfile's images or
+    start command name, from SSH_SERVER_PROGRAMS."""
+    started = " ".join(i.args for i in instructions(text)
+                       if i.keyword in ("FROM", "CMD", "ENTRYPOINT"))
+    for name, word, port in SSH_SERVER_PROGRAMS:
+        if word.search(started):
+            return name, port
+    return None
+
+
+def _no_port(cand: Candidate, ex: Exposed, what: str, assumed: int) -> None:
+    cand.notes.append(_no_port_note(ex, what, assumed))
+    cand.port_comment = ("guessed: EXPOSE uses a variable with no value here"
+                         if ex.unresolved else "guessed: no EXPOSE line") \
+        + "; set the port the server listens on"
+
+
+def _no_port_note(ex: Exposed, what: str, assumed: int) -> str:
+    if ex.unresolved:
+        return (f"EXPOSE names {', '.join(ex.unresolved)}, which the Dockerfile gives no "
+                f"value (a --build-arg or the base image sets it): {assumed} is assumed "
+                f"for the {what} port")
+    return f"no EXPOSE line names the {what} port: {assumed} is assumed"
+
+
 def inspect(dockerfile: Path, root: Path) -> Candidate | None:
     try:
         if dockerfile.stat().st_size > MAX_DOCKERFILE_BYTES:
@@ -141,21 +356,38 @@ def inspect(dockerfile: Path, root: Path) -> Candidate | None:
         return None
     if not FROM_RE.search(text):
         return None
-    ports = exposed_ports(text)
+    ex = exposed(text)
+    ports = ex.ports
     rel = dockerfile.relative_to(root)
     context = _context_for(dockerfile, text, root).relative_to(root)
     ssh_only_ports = bool(ports) and all(p in SSH_PORTS for p in ports)
-    if ssh_only_ports or (SSHD_RE.search(text) and (not ports or any(p in SSH_PORTS
-                                                                      for p in ports))):
-        ssh_ports = [p for p in ports if p in SSH_PORTS]
-        cand = Candidate(rel, context, "ssh-server", ssh_ports[0] if ssh_ports else None)
+    # A comment over several ports ("HTTPS and SSH") cannot say which is
+    # which: a usual SSH port goes first.
+    labelled = sorted((p for p in ports if SSH_LABEL_RE.search(ex.labels.get(p, ""))),
+                      key=lambda p: p not in SSH_PORTS)
+    program = ssh_server_program(text)
+    if ssh_only_ports or labelled or program or (
+            SSHD_RE.search(text) and (not ports or any(p in SSH_PORTS for p in ports))):
+        cand = Candidate(rel, context, "ssh-server", None)
+        known = [p for p in ports if p in SSH_PORTS or (program and p == program[1])]
+        if labelled:
+            cand.port, cand.port_comment = labelled[0], \
+                "guessed from EXPOSE and the comment above it"
+        elif known:
+            cand.port = known[0]
+        elif program:
+            cand.port = program[1]
+            where = "no EXPOSE line" if not ports else "EXPOSE does not name it"
+            cand.port_comment = f"guessed: {program[0]}'s default SSH port ({where})"
+            cand.notes.append(f"{where}: {program[0]}'s default SSH port "
+                              f"{program[1]} is assumed")
         if cand.port is None:
-            cand.notes.append("no EXPOSE line names the SSH port: 22 is assumed")
+            _no_port(cand, ex, "SSH", 22)
         return cand
     ranked = sorted(ports, key=lambda p: TLS_PORTS.index(p) if p in TLS_PORTS else len(TLS_PORTS))
     cand = Candidate(rel, context, "server", ranked[0] if ranked else None)
     if cand.port is None:
-        cand.notes.append("no EXPOSE line names the TLS port: 8443 is assumed")
+        _no_port(cand, ex, "TLS", 8443)
     elif len(ports) > 1:
         cand.notes.append(f"EXPOSE lists {', '.join(map(str, ports))}; "
                           f"{cand.port} was picked as the TLS port")
@@ -230,9 +462,7 @@ def render(chosen: list[Candidate], others: list[Candidate],
         out.append(f"  dockerfile: {_yaml_path(cand.dockerfile)}")
         if cand.context != Path("."):
             out.append(f"  context: {_yaml_path(cand.context)}")
-        port_note = ("guessed from EXPOSE" if cand.port is not None
-                     else "guessed: no EXPOSE line; set the port the server listens on")
-        out.append(f"  port: {cand.port or default_port}  # {port_note}")
+        out.append(f"  port: {cand.port or default_port}  # {cand.port_comment}")
         if cand.starttls:
             out.append(f"  starttls: {cand.starttls}  # guessed: the server upgrades to TLS "
                        "inside its protocol")
