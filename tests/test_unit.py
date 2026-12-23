@@ -3476,6 +3476,30 @@ class StartTlsTest(unittest.TestCase):
         self.assertIn('it sent "INFO ??server_id?:?N1?,?tls_required?:true?"', why)
         self.assertIn("'starttls:'", why)
 
+    def test_plain_http_port(self):
+        # Found on real software: traefik/whoami serves plain HTTP until
+        # --cert/--key are given. It sends nothing unprompted, and answers a
+        # plain request with "HTTP/1.0 200 OK" (verified in a full run).
+        probe = probe_from_fixture("s_client-3.5-not-tls-nats.txt")
+        why = pqassay.not_tls_reply(8080, [probe, probe], "", "HTTP/1.0 200 OK")
+        self.assertIn("the server on port 8080 serves plain HTTP, not TLS", why)
+        self.assertIn('a plain HTTP request with "HTTP/1.0 200 OK"', why)
+        self.assertIn("'command:' or 'env:'", why)
+        self.assertNotIn("starttls", why)
+        # A server that greets first is named by its greeting instead.
+        why = pqassay.not_tls_reply(4443, [probe], "INFO {}", "HTTP/1.0 200 OK")
+        self.assertIn('it sent "INFO {}"', why)
+
+    def test_http_reply_keeps_only_status_lines(self):
+        import subprocess
+        from unittest import mock
+        for out, expected in (("HTTP/1.1 400 Bad Request\r\nServer: x\r\n", "HTTP/1.1 400 Bad Request"),
+                              ("", ""), ("garbage\n", "")):
+            proc = subprocess.CompletedProcess([], 0, out, "")
+            with self.subTest(out=out), \
+                    mock.patch.object(pqassay.dockerops, "docker_run_probe", lambda *a, **k: proc):
+                self.assertEqual(pqassay.http_reply("net", "ref", "host", 80), expected)
+
     def test_ssh_server_on_a_tls_port(self):
         # Found on real software: `pqassay init` set up soft-serve's SSH
         # port (23231) as a TLS server, and the error then pointed at
