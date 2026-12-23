@@ -49,313 +49,16 @@ from pathlib import Path
 if __name__ == "__main__":
     sys.modules.setdefault("pqassay", sys.modules[__name__])
 
-HYBRID_GROUP = "X25519MLKEM768"
-# Other post-quantum groups OpenSSL 3.5 implements. When the application does
-# not accept HYBRID_GROUP, pqassay tries each of these to explain why.
-OTHER_HYBRID_GROUPS = ("SecP256r1MLKEM768", "SecP384r1MLKEM1024")
-PURE_MLKEM_GROUPS = ("MLKEM768", "MLKEM1024")
-# Groups a policy may require (pqassay.yml "require-group"). HYBRID_GROUP is
-# checked anyway; the others are what policies such as CNSA 2.0 (ML-KEM-1024)
-# or a FIPS-only stack (NIST curves) ask for.
-POLICY_GROUPS = (HYBRID_GROUP, *OTHER_HYBRID_GROUPS, *PURE_MLKEM_GROUPS)
-# Handshake signatures a policy may require (pqassay.yml "require-signature"),
-# by their TLS 1.3 SignatureScheme names (draft-ietf-tls-mldsa), which are
-# also OpenSSL's names. CNSA 2.0 asks for ML-DSA-87.
-POLICY_SIGNATURES = ("mldsa44", "mldsa65", "mldsa87")
-# TLS 1.3 signature algorithms without ML-DSA, for the certificate fallback
-# probe: an OpenSSL 3.5 client that cannot verify ML-DSA signatures.
-CLASSICAL_SIGALGS = ":".join((
-    "ECDSA+SHA256", "ECDSA+SHA384", "ECDSA+SHA512", "ed25519", "ed448",
-    "rsa_pss_rsae_sha256", "rsa_pss_rsae_sha384", "rsa_pss_rsae_sha512",
-    "rsa_pss_pss_sha256", "rsa_pss_pss_sha384", "rsa_pss_pss_sha512",
-    "RSA+SHA256", "RSA+SHA384", "RSA+SHA512",
-))
-# Groups a TLS stack may legitimately use for a classical fallback.
-CLASSICAL_GROUPS = {
-    "X25519", "X448", "secp256r1", "prime256v1", "P-256", "secp384r1",
-    "P-384", "secp521r1", "P-521", "ffdhe2048", "ffdhe3072", "ffdhe4096",
-    "ffdhe6144", "ffdhe8192", "brainpoolP256r1tls13", "brainpoolP384r1tls13",
-    "brainpoolP512r1tls13",
-}
-REPO_ROOT = Path(__file__).resolve().parent.parent
-REPORT_MARKER = "<!-- pqassay-report -->"
-# Prebuilt reference images, published by .github/workflows/publish-reference.yml.
-# The tag is derived from the build directory's content, so a pulled image
-# always matches the Dockerfile in this checkout; if no such tag exists, the image is
-# built locally instead.
-REFERENCE_REGISTRY = "ghcr.io/roei10101/pqassay"
-
-
-@dataclass(frozen=True)
-class ReferenceImage:
-    """A reference peer image: built from reference/<directory>, optionally
-    from one named stage (target) of a multi-stage Dockerfile."""
-
-    directory: str
-    target: str | None = None
-
-    @property
-    def name(self) -> str:
-        """Image name in the registry (the target, or else the directory)."""
-        return self.target or self.directory
-
-
-REFERENCE_IMAGES = {
-    "reference": ReferenceImage("openssl-3.5"),
-    "legacy": ReferenceImage("legacy"),
-    # Peer matrix: TLS stacks other than OpenSSL, each wrapped in a small
-    # "tls-probe" program that prints one JSON line per handshake.
-    "go-tls": ReferenceImage("go-tls"),
-    "rustls": ReferenceImage("rustls"),
-    "java27": ReferenceImage("java", "java27"),
-    "java21": ReferenceImage("java", "java21"),
-    "boringssl": ReferenceImage("boringssl"),
-    "openssl-4.1": ReferenceImage("openssl-4.1"),
-    # QUIC (HTTP/3): quic-go, used only when pqassay.yml sets quic-port.
-    "quic-go": ReferenceImage("quic-go"),
-    # gRPC client role (pqassay.yml client "grpc: true"): grpc-go server.
-    "grpc-go": ReferenceImage("grpc-go"),
-    # SSH: OpenSSH clients (and, for the SSH client role, servers).
-    "openssh-10": ReferenceImage("openssh-10"),
-    "openssh-9.6": ReferenceImage("openssh-9.6"),
-    "openssh-8.9": ReferenceImage("openssh-8.9"),
-    "go-ssh": ReferenceImage("go-ssh"),
-    "dropbear-2025": ReferenceImage("ssh-relay", "dropbear-2025"),
-    "dropbear-2020": ReferenceImage("ssh-relay", "dropbear-2020"),
-    "putty-0.83": ReferenceImage("ssh-relay", "putty-0.83"),
-    "libssh-0.12": ReferenceImage("libssh", "libssh-0.12"),
-    "libssh-0.11": ReferenceImage("libssh", "libssh-0.11"),
-}
-SSH_PEER_NAMES = ("openssh-10", "openssh-9.6", "openssh-8.9", "go-ssh", "dropbear-2025",
-                  "dropbear-2020", "putty-0.83", "libssh-0.12", "libssh-0.11")
-# Local tag prefix for the peer matrix images ("pqassay/peer:go-tls", ...).
-PEER_IMAGE_PREFIX = "pqassay/peer:"
-
-
-@dataclass(frozen=True)
-class PeerProfile:
-    """One peer of the matrix: a TLS stack and how it is configured.
-
-    In SERVER_PEER_PROFILES the peer is a client and the application is the
-    server; in CLIENT_PEER_PROFILES the peer is a server. expects is what a
-    correctly migrated application must end up with against this peer:
-    "hybrid" (the peer supports X25519MLKEM768, so it must be used) or
-    "classical" (the peer has no post-quantum support, so the application
-    must still connect, over TLS 1.3 with a classical group).
-    """
-
-    id: str
-    image: str                   # key in REFERENCE_IMAGES
-    label: str
-    expects: str                 # "hybrid" or "classical"
-    why: str                     # why this client is in the matrix
-    args: tuple[str, ...] = ()
-    env: tuple[str, ...] = ()    # KEY=VALUE pairs for the peer container
-
-
-# The server-role peer matrix. A single reference client cannot soundly
-# gate a migration: TLS stacks differ in the groups they implement, the key
-# shares they send first and how they handle a HelloRetryRequest. Each
-# profile below is here because it behaves differently from the OpenSSL
-# peers in at least one of these ways.
-SERVER_PEER_PROFILES = [
-    PeerProfile(
-        id="go-default", image="go-tls", expects="hybrid",
-        label="Go crypto/tls client, default settings",
-        why="Go has offered X25519MLKEM768 by default since Go 1.24; much server-to-server "
-            "and API traffic is Go."),
-    PeerProfile(
-        id="go-classical", image="go-tls", expects="classical",
-        label="Go crypto/tls client without PQC (GODEBUG=tlsmlkem=0)",
-        env=("GODEBUG=tlsmlkem=0",),
-        why="A Go program that has not migrated. Go implements only X25519, P-256, P-384 "
-            "and P-521, and its first key share is P-384."),
-    PeerProfile(
-        id="go-nist-only", image="go-tls", expects="classical",
-        label="Go crypto/tls client with NIST curves only (P-256, P-384)",
-        args=("-groups", "secp256r1:secp384r1"),
-        why="Clients in FIPS mode and many embedded and hardware TLS stacks offer only NIST "
-            "curves: X25519 was not approved for FIPS 140 before SP 800-186 (2023), and "
-            "many validated modules still lack it. A server whose only classical group is "
-            "X25519 locks them out."),
-    PeerProfile(
-        id="go-split-clienthello", image="go-tls", expects="hybrid",
-        label="Go crypto/tls client, ClientHello in two TCP segments",
-        args=("-split-first-write", "200"),
-        why="A hybrid ClientHello is about 1.5 KB (1.8 KB from Chrome), so on real networks "
-            "it often arrives in two TCP segments. Servers, proxies and SNI routers that "
-            "expect the whole ClientHello from one read drop these clients (tldr.fail). "
-            "This client sends its first 200 bytes, pauses 200 ms, then sends the rest."),
-    PeerProfile(
-        id="rustls-default", image="rustls", expects="hybrid",
-        label="rustls client, default settings (aws-lc-rs)",
-        why="rustls sends a key share for X25519MLKEM768 only, so a server without the "
-            "hybrid group must complete a HelloRetryRequest."),
-    PeerProfile(
-        id="rustls-classical", image="rustls", expects="classical",
-        label="rustls client without PQC (X25519, P-256, P-384)",
-        args=("-groups", "X25519:secp256r1:secp384r1"),
-        why="A rustls program that has not migrated. rustls implements no X448 or "
-            "finite-field (ffdhe) groups."),
-    PeerProfile(
-        id="java27-default", image="java27", expects="hybrid",
-        label="Java 27 client, default settings",
-        why="Java 27 offers X25519MLKEM768 first by default (JEP 527)."),
-    PeerProfile(
-        id="java21-default", image="java21", expects="classical",
-        label="Java 21 LTS client (no PQC)",
-        why="Java 21 is the most widely deployed JDK and has no post-quantum TLS groups."),
-    PeerProfile(
-        id="boringssl-default", image="boringssl", expects="hybrid",
-        label="BoringSSL client, default settings (as in Chrome)",
-        why="BoringSSL is the TLS library of Chrome and Android. It sends key shares for "
-            "X25519MLKEM768 and X25519."),
-    PeerProfile(
-        id="boringssl-classical", image="boringssl", expects="classical",
-        label="BoringSSL client without PQC (X25519, P-256, P-384)",
-        args=("-groups", "X25519:P-256:P-384"),
-        why="BoringSSL's groups before post-quantum key exchange, as used by browsers that "
-            "have not enabled it. BoringSSL implements no X448 or ffdhe groups."),
-    PeerProfile(
-        id="openssl41-default", image="openssl-4.1", expects="hybrid",
-        label="OpenSSL 4.1 client, default settings",
-        why="The newest OpenSSL series, built from the upstream release. The main reference "
-            "stays on the 3.5 LTS; this client checks the application against defaults that "
-            "will reach distributions and runtimes next."),
-]
-
-# The client-role peer matrix: the same TLS stacks as servers. They differ in
-# whose preference wins and in when they send a HelloRetryRequest, which
-# exercises paths of the application's TLS client that the OpenSSL servers
-# do not.
-CLIENT_PEER_PROFILES = [
-    PeerProfile(
-        id="go-default", image="go-tls", expects="hybrid",
-        label="Go crypto/tls server, default settings",
-        why="A Go server prefers X25519MLKEM768 over the client's order and asks for it "
-            "with a HelloRetryRequest if the client sent no hybrid key share."),
-    PeerProfile(
-        id="go-classical", image="go-tls", expects="classical",
-        label="Go crypto/tls server without PQC (GODEBUG=tlsmlkem=0)",
-        env=("GODEBUG=tlsmlkem=0",),
-        why="A Go server that has not migrated. It implements only X25519, P-256, P-384 "
-            "and P-521."),
-    PeerProfile(
-        id="rustls-default", image="rustls", expects="hybrid",
-        label="rustls server, default settings (aws-lc-rs)",
-        why="rustls servers follow their own order (X25519MLKEM768, P-384, X25519, P-256) "
-            "and use a HelloRetryRequest to get it."),
-    PeerProfile(
-        id="rustls-classical", image="rustls", expects="classical",
-        label="rustls server without PQC (X25519, P-256, P-384)",
-        args=("-groups", "X25519:secp256r1:secp384r1"),
-        why="A rustls server that has not migrated. rustls implements no X448 or "
-            "finite-field (ffdhe) groups."),
-    PeerProfile(
-        id="java27-default", image="java27", expects="hybrid",
-        label="Java 27 server, default settings",
-        why="A Java 27 server supports X25519MLKEM768 (JEP 527) and follows the client's "
-            "order of groups."),
-    PeerProfile(
-        id="java21-default", image="java21", expects="classical",
-        label="Java 21 LTS server (no PQC)",
-        why="Java 21 is the most widely deployed JDK and has no post-quantum TLS groups."),
-    PeerProfile(
-        id="boringssl-default", image="boringssl", expects="hybrid",
-        label="BoringSSL server, default settings",
-        why="BoringSSL servers (Google front ends, Cloudflare and others use it) prefer "
-            "X25519MLKEM768 and ask for it with a HelloRetryRequest."),
-    PeerProfile(
-        id="boringssl-classical", image="boringssl", expects="classical",
-        label="BoringSSL server without PQC (X25519, P-256, P-384)",
-        args=("-groups", "X25519:P-256:P-384"),
-        why="A BoringSSL server that has not migrated. BoringSSL implements no X448 or "
-            "ffdhe groups."),
-    PeerProfile(
-        id="openssl41-default", image="openssl-4.1", expects="hybrid",
-        label="OpenSSL 4.1 server, default settings",
-        why="The newest OpenSSL series, built from the upstream release. Like OpenSSL 3.5 it "
-            "puts X25519MLKEM768 in its own preference tuple and asks for it with a "
-            "HelloRetryRequest if the client sent no hybrid key share."),
-]
-PROBE_TIMEOUT_S = 30
-# Default wait for a server to accept TCP connections (pqassay.yml
-# "startup-timeout"). 30 s was too short on a busy shared runner: a MariaDB
-# first-run initialisation, plus a container start for every readiness
-# attempt, went past it while a large image built on the same machine. The
-# checks start as soon as the port accepts connections, so a quick server
-# loses nothing; only a server that never listens is reported later.
-READY_TIMEOUT_S = 60
-# One readiness attempt (a TCP connection from a throwaway container).
-READY_ATTEMPT_TIMEOUT_S = 20
-# Upper bound for pqassay.yml "startup-timeout": long enough for a JVM or a
-# server that loads data on start, short enough that a server that never
-# listens still fails within the job's time.
-MAX_STARTUP_TIMEOUT_S = 600
-
-# Source patterns that usually configure TLS key exchange groups or SSH key
-# exchange methods. Used only to point the reader at likely relevant lines;
-# never to decide pass/fail.
-CONFIG_HINT_PATTERNS = [
-    r"set1_groups", r"set1_curves", r"set_groups", r"Groups\s*=",
-    r"supportedGroupsTLS13\s*=",
-    r"Curves\s*=", r"-groups\b", r"-curves\b", r"ssl_ecdh_curve",
-    r"ssl_conf_command\s+Groups", r"[Cc]urvePreferences", r"ecdh_curve", r"ecdhCurve",
-    r"SSLOpenSSLConfCmd\s+(Groups|Curves)", r"SSL_OP_CIPHER_SERVER_PREFERENCE",
-    r"ServerPreference", r"\bTLS_GROUPS\b",
-    # Erlang/OTP ssl (Elixir, Erlang): TLS 1.3 groups and TLS 1.2 curves.
-    r"supported_groups", r"\beccs\b",
-    # PostgreSQL 18+ postgresql.conf.
-    r"\bssl_groups\b",
-    # OpenLDAP slapd.conf / cn=config.
-    r"\bTLSECName\b",
-    # Dovecot ssl_curve_list.
-    r"\bssl_curve_list\b",
-    # A quoted OpenSSL group list in any language, e.g. "X25519:P-256".
-    r'"[^"\n]*\b(?:X25519|X448|P-256|P-384|P-521|prime256v1|secp256r1|secp384r1)'
-    r'\s*[:/]\s*[A-Za-z]',
-    # Go's GODEBUG switch for its hybrid group.
-    r"\btlsmlkem\b",
-    # Redis / Valkey redis.conf.
-    r"^\s*tls-protocols\s",
-    # Caddyfile "curves" subdirective and HAProxy "curves" bind option.
-    r"^\s*curves\s", r"\scurves\s+[A-Za-z]",
-    # SSH: OpenSSH/Dropbear config, Go x/crypto/ssh, libssh, paramiko, Apache MINA.
-    r"KexAlgorithms", r"KeyExchanges", r"SSH_BIND_OPTIONS_KEY_EXCHANGE",
-    r"SSH_OPTIONS_KEY_EXCHANGE", r"disabled_algorithms", r"setKeyExchangeFactories",
-]
-# Settings around the key exchange that a fix can change, listed after the
-# key-exchange lines above: the first hint is where code scanning puts every
-# alert, and "ssl_protocols TLSv1.3" next to a flat group list is not the
-# line to fix.
-CONTEXT_HINT_PATTERNS = [
-    # Settings that cap TLS below 1.3, where post-quantum key exchange
-    # cannot happen: nginx (also proxy_ssl_protocols), Apache, Go, Python
-    # and OpenSSL.
-    r"ssl_protocols\b", r"\bSSLProtocol\b", r"\bMaxVersion\b", r"\bmaximum_version\b",
-    r"set_max_proto_version", r"\bMaxProtocol\b",
-    # PostgreSQL turning ssl on (postgresql.conf "ssl = on", or "-c ssl=on" on
-    # its command line): without ssl_groups next to it, its default list
-    # leaves the hybrid out.
-    r"\bssl\s*=\s*['\"]?(?:on|true|yes|1)\b",
-]
-# Files without a suffix that are worth searching.
-HINT_FILE_NAMES = {"Dockerfile", "sshd_config", "ssh_config", "Caddyfile"}
-HINT_FILE_SUFFIXES = {
-    ".c", ".h", ".cc", ".cpp", ".hpp", ".go", ".rs", ".py", ".java", ".kt",
-    ".js", ".mjs", ".cjs", ".ts", ".rb", ".php", ".cs", ".ex", ".exs", ".erl",
-    ".pl", ".pm", ".hs",
-    ".conf", ".cnf", ".cfg", ".ini", ".ldif",
-    ".yml", ".yaml", ".toml", ".json", ".sh", ".env",
-}
-
-
-class ConfigError(Exception):
-    """The user's pqassay.yml is missing or invalid."""
-
-
-class InfraError(Exception):
-    """pqassay itself could not run (docker, build, app start-up...)."""
+# The groups, peers, reference images, time limits and configuration-line
+# patterns live in pq_constants.py; every name is re-exported here.
+from pq_constants import *  # noqa: E402,F401,F403  (re-exported names)
+# ConfigError and InfraError live in pq_errors.py; pq_text.py makes untrusted
+# text safe for the report. Both are re-exported here too.
+from pq_errors import *  # noqa: E402,F401,F403  (re-exported names)
+from pq_text import *  # noqa: E402,F401,F403  (re-exported names)
+# Docker helpers. Call the ones that tests patch as dockerops.<name>.
+import dockerops  # noqa: E402
+from dockerops import *  # noqa: E402,F401,F403  (re-exported names)
 
 
 # --------------------------------------------------------------------------
@@ -1205,505 +908,6 @@ def _load_load_balancers(base: Path, root: Path, section: object) -> Path:
 
 
 # --------------------------------------------------------------------------
-# Docker helpers
-# --------------------------------------------------------------------------
-
-# Every docker call is bounded, so nothing the application does can keep a
-# job running indefinitely; calls that need longer pass their own timeout.
-DOCKER_DEFAULT_TIMEOUT_S = 300
-# One docker build (base image pulls included). The slowest example builds
-# take about six minutes on a GitHub-hosted runner.
-BUILD_TIMEOUT_S = 900
-# Lines of a timed-out command's output to keep in the error, so that it
-# shows where the command stopped.
-TIMEOUT_TAIL_LINES = 40
-
-
-class DockerTimeout(InfraError):
-    """A docker command ran past its timeout. output is the end of what it
-    wrote until then (see TIMEOUT_TAIL_LINES)."""
-
-    def __init__(self, message: str, output: str = "") -> None:
-        super().__init__(message)
-        self.output = output
-
-
-# Named containers and networks this process created and has not removed
-# yet, so that the run deadline (see main) can clean them up.
-_LIVE_RESOURCES: dict[str, set[str]] = {"container": set(), "network": set()}
-_LIVE_LOCK = threading.Lock()
-# Private directories (the server's env file) to delete as well: the
-# deadline ends the process with os._exit, which skips every finally.
-_LIVE_DIRS: set[str] = set()
-
-
-def _track_resources(args: tuple[str, ...]) -> None:
-    with _LIVE_LOCK:
-        if args[:1] == ("run",) and "--name" in args:
-            _LIVE_RESOURCES["container"].add(args[args.index("--name") + 1])
-        elif args[:2] == ("network", "create"):
-            _LIVE_RESOURCES["network"].add(args[-1])
-        elif args[:2] == ("rm", "--force"):
-            _LIVE_RESOURCES["container"].difference_update(args[2:])
-        elif args[:2] == ("network", "rm"):
-            _LIVE_RESOURCES["network"].difference_update(args[2:])
-
-
-def remove_live_resources() -> None:
-    """Best effort: remove the containers and networks still running, and
-    the private directories still on disk."""
-    with _LIVE_LOCK:
-        containers = sorted(_LIVE_RESOURCES["container"])
-        networks = sorted(_LIVE_RESOURCES["network"])
-        directories = sorted(_LIVE_DIRS)
-    for directory in directories:
-        shutil.rmtree(directory, ignore_errors=True)
-    for kind, names, rm in (("container", containers, ["rm", "--force"]),
-                            ("network", networks, ["network", "rm"])):
-        if names:
-            try:
-                subprocess.run(["docker", *rm, *names], capture_output=True, timeout=60)
-            except (OSError, subprocess.TimeoutExpired):
-                log(f"could not remove {kind}s {', '.join(names)}")
-
-
-def docker(*args: str, timeout: float | None = None, check: bool = True,
-           stdin: str | None = None) -> subprocess.CompletedProcess:
-    _track_resources(args)
-    cmd = ["docker", *args]
-    if timeout is None:
-        timeout = DOCKER_DEFAULT_TIMEOUT_S
-    try:
-        proc = subprocess.run(cmd, input=stdin, capture_output=True, text=True,
-                              timeout=timeout)
-    except FileNotFoundError:
-        raise InfraError("the docker CLI is not installed") from None
-    except subprocess.TimeoutExpired as exc:
-        message = f"docker command timed out after {timeout:g}s: {' '.join(cmd[:4])} ..."
-        tail = _partial_output_tail(exc)
-        if tail:
-            message += "\nlast output before the timeout:\n" + tail
-        raise DockerTimeout(message, tail) from exc
-    if check and proc.returncode != 0:
-        tail = (proc.stderr + proc.stdout).strip().splitlines()[-60:]
-        raise InfraError(f"docker {args[0]} failed:\n" + "\n".join(tail))
-    return proc
-
-
-def check_docker() -> None:
-    """Fail early, with a message that says what to fix, when Docker cannot
-    be used: no CLI, or a daemon that is not running or not reachable.
-    Without this the first build fails with "docker build failed" and the
-    daemon's connection error, which reads like a problem with the
-    application's Dockerfile."""
-    try:
-        proc = subprocess.run(["docker", "version", "--format", "{{.Server.Version}}"],
-                              capture_output=True, text=True, timeout=30)
-    except FileNotFoundError:
-        raise InfraError("Docker is not installed: pqassay needs the docker CLI and a "
-                         "running Docker daemon (GitHub's Ubuntu runners have both)") from None
-    except subprocess.TimeoutExpired:
-        raise InfraError("the Docker daemon did not answer within 30 seconds") from None
-    if proc.returncode != 0 or not proc.stdout.strip():
-        detail = (proc.stderr.strip().splitlines() or ["no output"])[-1]
-        raise InfraError("cannot reach the Docker daemon; start Docker (or check "
-                         f"DOCKER_HOST and your permissions) and run again: {detail}")
-    if os.environ.get("PQASSAY_RUNNER_IMAGE"):
-        check_runner_mounts()
-
-
-RUNNER_COMMAND = ("docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "
-                  "-v /tmp/pqassay:/tmp/pqassay -v \"$PWD:/work\" IMAGE --config pqassay.yml")
-
-
-# Kernel file systems a container gets from its runtime: a path on one of
-# them never comes from the host's disk.
-PSEUDO_FILESYSTEMS = {"proc", "sysfs", "devpts", "devtmpfs", "mqueue", "cgroup", "cgroup2",
-                      "securityfs", "debugfs", "tracefs", "pstore", "bpf", "hugetlbfs",
-                      "binfmt_misc", "configfs", "fusectl", "nsfs"}
-# Directories the runtime fills itself (/dev and /dev/shm are tmpfs).
-RUNTIME_DIRECTORIES = {"/proc", "/sys", "/dev"}
-
-
-def _mount_points(mountinfo: str) -> set[str]:
-    """Mount points listed in /proc/self/mountinfo (field 5; octal escapes
-    such as \\040 for a space are decoded), other than the container's root
-    file system and kernel file systems (type after the " - " separator)."""
-    points = set()
-    for line in mountinfo.splitlines():
-        fields = line.split()
-        if len(fields) <= 4:
-            continue
-        # Fields 0-5 are fixed, optional fields follow, then "-" and the type.
-        fstype = fields[fields.index("-", 6) + 1] if "-" in fields[6:-1] else ""
-        point = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), fields[4])
-        if (point != "/" and fstype not in PSEUDO_FILESYSTEMS
-                and not _is_mounted(point, RUNTIME_DIRECTORIES)):
-            points.add(point)
-    return points
-
-
-def _is_mounted(path: str, points: set[str]) -> bool:
-    """Whether path is a mount point or inside one. GitLab's Docker executor,
-    for example, mounts one /builds volume and runs the job in
-    /builds/<group>/<project>."""
-    return any(path == point or path.startswith(point.rstrip("/") + "/") for point in points)
-
-
-def check_runner_mounts(mountinfo_path: str = "/proc/self/mountinfo") -> None:
-    """In the pqassay container image (Dockerfile at the repository root),
-    the host's Docker daemon runs the test containers and resolves every
-    --volume path on the host. pqassay mounts temporary directories, so
-    TMPDIR must be a directory mounted from the host at the same path, and
-    the checked-out code must be mounted at the working directory. Without
-    this the first mounted container sees an empty directory and fails
-    with an error that points at the wrong place."""
-    # TMPDIR as set, not tempfile.gettempdir(): that falls back to /tmp
-    # when TMPDIR does not exist, which is the mistake being reported.
-    tmp = os.path.realpath(os.environ.get("TMPDIR") or tempfile.gettempdir())
-    try:
-        points = _mount_points(Path(mountinfo_path).read_text(encoding="utf-8"))
-    except OSError:
-        return  # not Linux /proc: nothing to check
-    missing = [what for what, path in (("TMPDIR " + tmp, tmp), ("the working directory "
-                                       + os.getcwd(), os.path.realpath(os.getcwd())))
-               if not _is_mounted(path, points)]
-    if missing:
-        raise InfraError("pqassay runs in its container image, but "
-                         + " and ".join(f"{what} is not mounted from the host"
-                                        for what in missing)
-                         + ". Run it as: " + RUNNER_COMMAND)
-
-
-def _partial_output_tail(exc: subprocess.TimeoutExpired) -> str:
-    """The last TIMEOUT_TAIL_LINES lines a timed-out command wrote, stderr
-    first (docker build writes its progress there)."""
-    parts = []
-    for stream in (exc.stderr, exc.stdout):
-        if isinstance(stream, bytes):
-            stream = stream.decode(errors="replace")
-        if stream:
-            parts.append(stream)
-    return "\n".join("\n".join(parts).strip().splitlines()[-TIMEOUT_TAIL_LINES:])
-
-
-PROBE_ATTEMPTS = 2
-
-
-# Docker's own messages (exit code 125: the container never started) when the
-# image of a probe is neither local nor pullable: the daemon's error itself
-# must say so. "Unable to find image ... locally" alone is not enough: Docker
-# prints it before every pull, also one that succeeds and is followed by an
-# unrelated error (a missing network, a refused limit).
-MISSING_IMAGE_ERROR_RE = re.compile(
-    r"Error response from daemon: (?:pull access denied for (?P<denied>\S+?),"
-    r"|No such image: (?P<nosuch>\S+)"
-    r"|manifest (?:for (?P<manifest>\S+) not found|unknown)"
-    r"|(?:Get|Head) \"https?://)")
-UNABLE_TO_FIND_RE = re.compile(r"Unable to find image '([^']+)' locally")
-
-
-def missing_image_error(proc: subprocess.CompletedProcess) -> str | None:
-    """The infrastructure error for a probe container whose image is
-    missing, or None. Without this the probe counted as a failed handshake,
-    and the report blamed the application for a peer that never ran."""
-    stderr = proc.stderr or ""
-    if proc.returncode != 125:
-        return None
-    m = MISSING_IMAGE_ERROR_RE.search(stderr)
-    if not m:
-        return None
-    local = UNABLE_TO_FIND_RE.search(stderr)
-    image = ((local.group(1) if local else None) or m.group("nosuch") or m.group("manifest")
-             or m.group("denied") or "of a peer")
-    detail = _clean_line(next(line for line in stderr.splitlines()
-                              if "Error response from daemon" in line))
-    detail = detail.removeprefix("docker: ")
-    return (f"the probe image {image} is not available (docker: {detail}), so a peer "
-            "could not run; this says nothing about the application. pqassay prepares "
-            "its reference and peer images before the checks, so the image was left out "
-            "or removed since (for example by pruning Docker's cache during the run): "
-            "build or pull it, then run pqassay again.")
-
-
-def docker_run_probe(*args: str, timeout: float, stdin: str | None = None
-                     ) -> subprocess.CompletedProcess:
-    """`docker run --rm ARGS` for one probe container, retried once if it
-    times out. On shared CI runners a single handshake occasionally stalls
-    for the whole timeout (seen with a cold JVM under load); a second
-    attempt tells such a stall from an application that always hangs, which
-    still ends in DockerTimeout. The container gets a name so that a
-    timed-out one is removed instead of left running."""
-    for attempt in range(1, PROBE_ATTEMPTS + 1):
-        name = f"pqassay-probe-{uuid.uuid4().hex[:12]}"
-        try:
-            proc = docker("run", "--rm", "--name", name, *args, timeout=timeout,
-                          check=False, stdin=stdin)
-            # --rm removed it; stop tracking it for the run-deadline cleanup.
-            with _LIVE_LOCK:
-                _LIVE_RESOURCES["container"].discard(name)
-            missing = missing_image_error(proc)
-            if missing:
-                raise InfraError(missing)
-            return proc
-        except DockerTimeout:
-            docker("rm", "--force", name, timeout=30, check=False)
-            if attempt == PROBE_ATTEMPTS:
-                raise
-            log(f"a probe did not finish within {timeout:.0f}s; retrying it once")
-    raise AssertionError("unreachable")
-
-def log(message: str) -> None:
-    """Progress output for CI logs; the report itself goes to stdout."""
-    print(f"[pqassay] {message}", file=sys.stderr, flush=True)
-
-
-# Registries that serve the Docker official images under the same digests.
-# Dockerfiles that declare ARG PQASSAY_BASE_REGISTRY get the next one when a
-# registry refuses or rate-limits the pull; digest pins keep the result
-# identical.
-BASE_REGISTRIES = ["mirror.gcr.io/library", "public.ecr.aws/docker/library",
-                   "docker.io/library"]
-REGISTRY_ERROR_RE = re.compile(
-    r"toomanyrequests|429 Too Many Requests|failed to resolve source metadata|"
-    r"failed to authorize|failed to fetch oauth token|unexpected status code|"
-    r"i/o timeout|TLS handshake timeout|connection reset", re.I)
-
-
-# apt fails with these while a distribution mirror is being updated; the
-# same build usually works half a minute later. Acquire::Retries does not
-# cover them, and they also hit the user's own Dockerfiles.
-MIRROR_SYNC_RE = re.compile(
-    r"Mirror sync in progress|Hash Sum mismatch|File has unexpected size", re.I)
-MIRROR_SYNC_RETRIES = 2
-MIRROR_SYNC_WAIT_S = 30
-
-# A build step killed by SIGSEGV (exit code 139). Compilers and package
-# managers occasionally crash on a loaded CI runner (swift-package crashed in
-# libdispatch while two Swift images built side by side); a real build error
-# exits with its own code. One retry tells the two apart.
-BUILD_CRASH_RE = re.compile(r"did not complete successfully: exit code: 139\b")
-BUILD_CRASH_RETRIES = 1
-
-
-def build_image(tag: str, context: Path, dockerfile: Path | None = None,
-                target: str | None = None, build_args: dict[str, str] | None = None,
-                build_contexts: dict[str, Path] | None = None) -> None:
-    """docker build, retrying on registry errors, package mirror syncs and a
-    crashed build step. build_contexts are named contexts (docker build
-    --build-context NAME=DIR); one with a stage's name replaces that stage."""
-    sync_retries = crash_retries = 0
-    while True:
-        try:
-            return _build_image_once(tag, context, dockerfile, target, build_args,
-                                     build_contexts)
-        except InfraError as exc:
-            if MIRROR_SYNC_RE.search(str(exc)) and sync_retries < MIRROR_SYNC_RETRIES:
-                sync_retries += 1
-                log(f"a package mirror was mid-sync while building {tag}; retrying in "
-                    f"{MIRROR_SYNC_WAIT_S}s ({sync_retries + 1}/{MIRROR_SYNC_RETRIES + 1})")
-                time.sleep(MIRROR_SYNC_WAIT_S)
-            elif BUILD_CRASH_RE.search(str(exc)) and crash_retries < BUILD_CRASH_RETRIES:
-                crash_retries += 1
-                log(f"a build step crashed (SIGSEGV) while building {tag}; retrying once")
-            else:
-                raise
-
-
-def _build_image_once(tag: str, context: Path, dockerfile: Path | None,
-                      target: str | None, build_args: dict[str, str] | None = None,
-                      build_contexts: dict[str, Path] | None = None) -> None:
-    """docker build, retrying with another base registry on registry errors."""
-    started = time.monotonic()
-    log(f"building {tag} from {context}")
-    attempts = BASE_REGISTRIES + BASE_REGISTRIES[:1]
-    for attempt, registry in enumerate(attempts, start=1):
-        args = ["build", "--progress=plain", "--tag", tag,
-                "--build-arg", f"PQASSAY_BASE_REGISTRY={registry}"]
-        if dockerfile is not None:
-            args += ["--file", str(dockerfile)]
-        if target is not None:
-            args += ["--target", target]
-        for key, value in (build_args or {}).items():
-            args += ["--build-arg", f"{key}={value}"]
-        for name, path in (build_contexts or {}).items():
-            args += ["--build-context", f"{name}={path}"]
-        args.append(str(context))
-        try:
-            proc = docker(*args, timeout=BUILD_TIMEOUT_S)
-        except InfraError as exc:
-            if attempt == len(attempts) or not REGISTRY_ERROR_RE.search(str(exc)):
-                raise
-            log(f"registry error with {registry}; retrying with "
-                f"{attempts[attempt]} (attempt {attempt + 1}/{len(attempts)})")
-            time.sleep(5 * attempt)
-            continue
-        elapsed = time.monotonic() - started
-        log(f"built {tag} in {elapsed:.1f}s")
-        if elapsed >= SLOW_BUILD_S:
-            for seconds, step in slowest_build_steps(proc.stderr + proc.stdout):
-                log(f"  {seconds:7.1f}s  {step}")
-        return
-
-
-def use_prebuilt_image(tag: str, image: str, allow_pull: bool) -> None:
-    """Make a prebuilt application image (pqassay.yml "image") available
-    under tag: from the local Docker daemon, or pulled from its registry."""
-    if docker("image", "inspect", "--format", "{{.Id}}", image, timeout=60,
-              check=False).returncode != 0:
-        if not allow_pull:
-            raise InfraError(f"the image {image} is not on this Docker daemon (and pulling "
-                             "is turned off)")
-        log(f"pulling {image}")
-        pulled = docker("pull", "--quiet", image, timeout=600, check=False)
-        if pulled.returncode != 0:
-            raise InfraError(f"the image {image} is not on this Docker daemon and could not "
-                             f"be pulled: {(pulled.stderr or pulled.stdout).strip()[-500:]}")
-    docker("tag", image, tag, timeout=60)
-    proc = docker("image", "inspect", "--format", "{{.Id}} {{json .RepoDigests}}", image,
-                  timeout=60)
-    image_id, _, digests = proc.stdout.strip().partition(" ")
-    log(f"using the prebuilt image {image} ({image_id[:19]})")
-    APP_IMAGE_SOURCES[image] = prebuilt_image_source(image, image_id, digests)
-
-
-# What each prebuilt application image of this run was, by its reference in
-# pqassay.yml: see prebuilt_image_source. Reported under "How this was tested".
-APP_IMAGE_SOURCES: dict[str, str] = {}
-
-
-def _repository(image: str) -> str:
-    """The repository of an image reference, without tag or digest, and
-    without the Docker Hub prefixes Docker leaves out of RepoDigests:
-    "registry:5000/team/app:1.2@sha256:..." -> "registry:5000/team/app",
-    "docker.io/library/nginx:1.29" -> "nginx"."""
-    name = image.split("@", 1)[0]
-    slash = name.rfind("/")
-    colon = name.rfind(":")
-    if colon > slash:
-        name = name[:colon]
-    for prefix in ("docker.io/", "index.docker.io/"):
-        if name.startswith(prefix):
-            name = name[len(prefix):]
-    if name.startswith("library/") and name.count("/") == 1:
-        name = name[len("library/"):]
-    return name
-
-
-def prebuilt_image_source(image: str, image_id: str, repo_digests: str) -> str:
-    """How the report names a prebuilt application image: the digest Docker
-    records for the same repository (repository@sha256:...), which for a
-    pulled image is the reference to pull exactly what was tested, otherwise
-    the reference with the local image ID (the classic image store records
-    no digest for an image built on the runner; the containerd store does)."""
-    try:
-        digests = json.loads(repo_digests) or []
-    except json.JSONDecodeError:
-        digests = []
-    repository = _repository(image)
-    for digest in digests:
-        if isinstance(digest, str) and _repository(digest) == repository:
-            return digest
-    return f"{image} (image ID {image_id})" if image_id else image
-
-
-# A build at least this slow logs its slowest steps, so that a slow CI run
-# shows whether the time went to a base image pull, a package download or
-# the build itself.
-SLOW_BUILD_S = 120
-SLOW_BUILD_STEPS = 3
-BUILD_STEP_RE = re.compile(r"^#(\d+) (\[.*)$")
-BUILD_DONE_RE = re.compile(r"^#(\d+) DONE (\d+(?:\.\d+)?)s$")
-
-
-def slowest_build_steps(progress: str, count: int = SLOW_BUILD_STEPS) -> list[tuple[float, str]]:
-    """The slowest steps of a `docker build --progress=plain` log, as
-    (seconds, step) pairs, slowest first. A step is named by its first line,
-    e.g. "[build 4/6] RUN mvn -q -B dependency:go-offline" (cut at 100
-    characters); base image pulls are steps too."""
-    names: dict[str, str] = {}
-    done: dict[str, float] = {}
-    for line in progress.splitlines():
-        line = line.strip()
-        if m := BUILD_STEP_RE.match(line):
-            names.setdefault(m.group(1), m.group(2)[:100])
-        elif m := BUILD_DONE_RE.match(line):
-            done[m.group(1)] = float(m.group(2))
-    steps = sorted(((secs, names[n]) for n, secs in done.items() if n in names),
-                   key=lambda step: -step[0])
-    return steps[:count]
-
-
-def reference_image_tag(name: str) -> str:
-    """Registry reference for a prebuilt reference image, e.g.
-    ghcr.io/roei10101/pqassay/openssl-3.5:<16 hex digits>. The tag is a hash of
-    every file in the image's build directory, names included, so images built
-    from different targets of one directory share a tag but not a name."""
-    image = REFERENCE_IMAGES[name]
-    root = REPO_ROOT / "reference" / image.directory
-    digest = hashlib.sha256()
-    for path in sorted(p for p in root.rglob("*") if p.is_file()):
-        digest.update(path.relative_to(root).as_posix().encode() + b"\0")
-        digest.update(path.read_bytes() + b"\0")
-    return f"{REFERENCE_REGISTRY}/{image.name}:{digest.hexdigest()[:16]}"
-
-
-# Where each reference image of this run came from, by REFERENCE_IMAGES key:
-# "<registry image>@sha256:..." when pulled, or the build directory when
-# built locally. Reported under "How this was tested".
-REFERENCE_SOURCES: dict[str, str] = {}
-
-
-def pulled_digest(remote: str) -> str | None:
-    """The registry digest reference (name@sha256:...) of a pulled image."""
-    proc = docker("image", "inspect", "--format", "{{json .RepoDigests}}", remote,
-                  timeout=60, check=False)
-    try:
-        digests = json.loads(proc.stdout) if proc.returncode == 0 else []
-    except json.JSONDecodeError:
-        return None
-    name = remote.rsplit(":", 1)[0]
-    return next((d for d in digests or [] if d.startswith(name + "@sha256:")), None)
-
-
-def ensure_reference_image(name: str, local_tag: str, allow_pull: bool) -> None:
-    """Pull the prebuilt image for this exact Dockerfile, or build it locally."""
-    image = REFERENCE_IMAGES[name]
-    if allow_pull:
-        remote = reference_image_tag(name)
-        started = time.monotonic()
-        pulled = docker("pull", "--quiet", remote, timeout=300, check=False)
-        if pulled.returncode == 0:
-            docker("tag", remote, local_tag)
-            log(f"pulled {remote} in {time.monotonic() - started:.1f}s")
-            REFERENCE_SOURCES[name] = pulled_digest(remote) or remote
-            return
-        log(f"no prebuilt image {remote}; building it")
-    build_image(local_tag, REPO_ROOT / "reference" / image.directory, target=image.target)
-    REFERENCE_SOURCES[name] = "built locally from reference/" + image.directory + (
-        f" (target {image.target})" if image.target else "")
-
-
-# Image label naming the upstream release tag a reference image was built
-# from (reference/openssl-3.5); images from distribution packages have none.
-UPSTREAM_TAG_LABEL = "io.pqassay.upstream-tag"
-
-
-def openssl_version(image: str) -> str:
-    """`openssl version` of an image, e.g. "OpenSSL 3.5.10 1 Dec 2026", plus
-    the upstream tag it was built from when the image carries one."""
-    proc = docker("run", "--rm", "--network", "none", image, "version", timeout=60)
-    version = proc.stdout.strip()
-    inspect = docker("image", "inspect", "--format",
-                     f'{{{{index .Config.Labels "{UPSTREAM_TAG_LABEL}"}}}}', image,
-                     timeout=60, check=False)
-    tag = inspect.stdout.strip() if inspect.returncode == 0 else ""
-    if tag and tag != "<no value>":
-        version += f" (built from upstream tag {tag})"
-    return version
-
-
-# --------------------------------------------------------------------------
 # Probes
 # --------------------------------------------------------------------------
 
@@ -1903,7 +1107,7 @@ def run_probe(network: str, image: str, peer: str, host: str, port: int,
     probe = Probe(peer=peer, peer_args=client_args)
     s_client = ["-connect", f"{host}:{port}", "-servername", host, *client_args]
     if MTLS_CLIENT_DIR is None:
-        proc = docker_run_probe(
+        proc = dockerops.docker_run_probe(
             "-i", "--network", network, "--cap-drop", "ALL",
             "--security-opt", "no-new-privileges", image, "s_client", *s_client,
             timeout=PROBE_TIMEOUT_S, stdin="",
@@ -1913,7 +1117,7 @@ def run_probe(network: str, image: str, peer: str, host: str, port: int,
     volume, cert_args = _mtls_identity_args(identity)
     script = [MTLS_HTTP_SCRIPT, "mtls-probe", host] if http_request \
         else [MTLS_S_CLIENT_SCRIPT, "mtls-probe"]
-    proc = docker_run_probe(
+    proc = dockerops.docker_run_probe(
         "--network", network, "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
         *volume, "--entrypoint", "bash", image, "-c", *script,
         *s_client, *cert_args, timeout=PROBE_TIMEOUT_S,
@@ -2025,7 +1229,7 @@ def run_quic_probe(network: str, image: str, host: str, port: int,
                    client_args: list[str]) -> Probe:
     """One QUIC handshake (HTTP/3 ALPN) from OpenSSL 3.5 to the application."""
     probe = Probe(peer="reference-quic", peer_args=["-quic", *client_args])
-    proc = docker_run_probe(
+    proc = dockerops.docker_run_probe(
         "--network", network, "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
         "--entrypoint", "bash", image, "-c", QUIC_S_CLIENT_SCRIPT, "quic-probe",
         "-connect", f"{host}:{port}", "-servername", host, "-alpn", QUIC_ALPN, *client_args,
@@ -2077,7 +1281,7 @@ def run_peer_probe(network: str, profile: PeerProfile, host: str, port: int) -> 
     # The peers take -client-cert/-client-key where s_client takes -cert/-key.
     cert_args = [a.replace("-cert", "-client-cert").replace("-key", "-client-key")
                  if a.startswith("-") else a for a in cert_args]
-    proc = docker_run_probe(
+    proc = dockerops.docker_run_probe(
         "--network", network, "--cap-drop", "ALL",
         "--security-opt", "no-new-privileges", "--read-only", "--tmpfs", "/tmp",
         *env_args, *volume, peer_image_tag(profile.image),
@@ -2957,12 +2161,12 @@ def run_chain_probe(network: str, ref_image: str, host: str, port: int,
     probe.peer_desc = ("OpenSSL 3.5 `s_client -showcerts` with classical signature "
                        "algorithms only, like today's browsers")
     volume, cert_args = _mtls_identity_args("classical")
-    proc = docker_run_probe("--network", network, "--cap-drop", "ALL",
-                            "--security-opt", "no-new-privileges", "--read-only",
-                            "--tmpfs", "/tmp", *volume, "--entrypoint", "bash", ref_image,
-                            "-c", CHAIN_SCRIPT, "chain-probe", host, str(port),
-                            *tls, "-sigalgs", CLASSICAL_SIGALGS, *cert_args,
-                            timeout=PROBE_TIMEOUT_S)
+    proc = dockerops.docker_run_probe("--network", network, "--cap-drop", "ALL",
+                                      "--security-opt", "no-new-privileges", "--read-only",
+                                      "--tmpfs", "/tmp", *volume, "--entrypoint", "bash", ref_image,
+                                      "-c", CHAIN_SCRIPT, "chain-probe", host, str(port),
+                                      *tls, "-sigalgs", CLASSICAL_SIGALGS, *cert_args,
+                                      timeout=PROBE_TIMEOUT_S)
     probe.chain, s_client = parse_chain_output(proc.stdout + "\n" + proc.stderr)
     parse_s_client(s_client, probe)
     return probe
@@ -3299,11 +2503,11 @@ def run_hybrid_share_probes(network: str, host: str, port: int) -> tuple[Probe, 
     shares (reference/go-tls/hybridshare.go). Returns the probe for the
     report and the parsed answer per mode."""
     def one(mode: str) -> tuple[str, dict, str]:
-        proc = docker_run_probe("--network", network, "--cap-drop", "ALL",
-                                "--security-opt", "no-new-privileges", "--read-only",
-                                peer_image_tag("go-tls"), "-connect", f"{host}:{port}",
-                                "-servername", host, "-hybrid-share", mode,
-                                timeout=PROBE_TIMEOUT_S)
+        proc = dockerops.docker_run_probe("--network", network, "--cap-drop", "ALL",
+                                          "--security-opt", "no-new-privileges", "--read-only",
+                                          peer_image_tag("go-tls"), "-connect", f"{host}:{port}",
+                                          "-servername", host, "-hybrid-share", mode,
+                                          timeout=PROBE_TIMEOUT_S)
         out = proc.stdout + proc.stderr
         line = next((ln for ln in reversed(out.splitlines()) if ln.startswith("{")), "")
         try:
@@ -3335,11 +2539,11 @@ def run_bench_probe(network: str, host: str, port: int, groups: str | None = Non
     """BENCH_HANDSHAKES full handshakes from the Go peer (reference/go-tls/
     bench.go): median and p95 time, group and byte counts, as a dict."""
     extra = ["-groups", groups] if groups else []
-    proc = docker_run_probe("--network", network, "--cap-drop", "ALL",
-                            "--security-opt", "no-new-privileges", "--read-only",
-                            peer_image_tag("go-tls"), "-connect", f"{host}:{port}",
-                            "-servername", host, "-bench", str(BENCH_HANDSHAKES), *extra,
-                            timeout=PROBE_TIMEOUT_S + BENCH_HANDSHAKES)
+    proc = dockerops.docker_run_probe("--network", network, "--cap-drop", "ALL",
+                                      "--security-opt", "no-new-privileges", "--read-only",
+                                      peer_image_tag("go-tls"), "-connect", f"{host}:{port}",
+                                      "-servername", host, "-bench", str(BENCH_HANDSHAKES), *extra,
+                                      timeout=PROBE_TIMEOUT_S + BENCH_HANDSHAKES)
     out = proc.stdout + proc.stderr
     line = next((ln for ln in reversed(out.splitlines()) if ln.startswith("{")), "")
     try:
@@ -3623,10 +2827,10 @@ def server_greeting(network: str, ref_image: str, host: str, port: int) -> str:
     quote, or "" when it sends nothing (it waits for the client, as TLS and
     HTTP servers do) or cannot be reached."""
     try:
-        proc = docker_run_probe("--network", network, "--cap-drop", "ALL",
-                                "--security-opt", "no-new-privileges", "--read-only",
-                                "--entrypoint", "bash", ref_image, "-c", GREETING_SCRIPT,
-                                host, str(port), timeout=PROBE_TIMEOUT_S)
+        proc = dockerops.docker_run_probe("--network", network, "--cap-drop", "ALL",
+                                          "--security-opt", "no-new-privileges", "--read-only",
+                                          "--entrypoint", "bash", ref_image, "-c", GREETING_SCRIPT,
+                                          host, str(port), timeout=PROBE_TIMEOUT_S)
     except InfraError:
         return ""
     return quote_greeting(proc.stdout)
@@ -3671,12 +2875,12 @@ def run_session_probe(network: str, ref_image: str, host: str, port: int,
     groups, cipher suite and signatures of the exclusive CNSA 2.0 profile)."""
     # In mTLS mode both connections present the classical client certificate.
     volume, cert_args = _mtls_identity_args("classical")
-    proc = docker_run_probe("--network", network, "--cap-drop", "ALL",
-                            "--security-opt", "no-new-privileges", "--read-only",
-                            "--tmpfs", "/tmp", *volume, "--entrypoint", "bash", ref_image,
-                            "-c", SESSION_SCRIPT, "session-probe", host, str(port),
-                            *starttls_args(starttls), *cert_args, *client_args,
-                            timeout=PROBE_TIMEOUT_S)
+    proc = dockerops.docker_run_probe("--network", network, "--cap-drop", "ALL",
+                                      "--security-opt", "no-new-privileges", "--read-only",
+                                      "--tmpfs", "/tmp", *volume, "--entrypoint", "bash", ref_image,
+                                      "-c", SESSION_SCRIPT, "session-probe", host, str(port),
+                                      *starttls_args(starttls), *cert_args, *client_args,
+                                      timeout=PROBE_TIMEOUT_S)
     out = proc.stdout + "\n" + proc.stderr
     first, _, second = out.partition(SESSION_MARKER)
     probe = Probe(peer="reference", peer_args=["-sess_out", "then", "-sess_in", "-allow_no_dhe_kex",
@@ -4512,11 +3716,11 @@ def wait_until_ready(network: str, probe_image: str, app: str, host: str, port: 
     deadline = time.monotonic() + timeout_s
     attempts = 0
     while time.monotonic() < deadline:
-        state = docker("inspect", "--format", "{{.State.Running}} {{.State.ExitCode}} "
-                       "{{.State.OOMKilled}}", app, check=False)
+        state = dockerops.docker("inspect", "--format", "{{.State.Running}} {{.State.ExitCode}} "
+                                 "{{.State.OOMKilled}}", app, check=False)
         running, _, rest = state.stdout.strip().partition(" ")
         if running != "true":
-            logs = docker("logs", "--tail", "30", app, check=False)
+            logs = dockerops.docker("logs", "--tail", "30", app, check=False)
             output = (logs.stdout + logs.stderr).strip()
             exit_code, _, oom = rest.partition(" ")
             hints = startup_hints(output, exit_code, oom == "true", section)
@@ -4526,16 +3730,16 @@ def wait_until_ready(network: str, probe_image: str, app: str, host: str, port: 
         name = f"pqassay-ready-{uuid.uuid4().hex[:12]}"
         attempts += 1
         try:
-            proc = docker("run", "--rm", "--name", name, "--network", network,
-                          "--entrypoint", "bash", probe_image,
-                          "-c", f"exec 3<>/dev/tcp/{host}/{port}",
-                          timeout=READY_ATTEMPT_TIMEOUT_S, check=False)
+            proc = dockerops.docker("run", "--rm", "--name", name, "--network", network,
+                                    "--entrypoint", "bash", probe_image,
+                                    "-c", f"exec 3<>/dev/tcp/{host}/{port}",
+                                    timeout=READY_ATTEMPT_TIMEOUT_S, check=False)
         except DockerTimeout:
             # One attempt can stall on a loaded runner (a slow container
             # start, or a connection attempt the application does not answer
             # yet). That means "not ready yet", like a refused connection:
             # remove the attempt and try again until the deadline.
-            docker("rm", "--force", name, timeout=30, check=False)
+            dockerops.docker("rm", "--force", name, timeout=30, check=False)
             continue
         if proc.returncode == 0:
             return
@@ -4545,7 +3749,7 @@ def wait_until_ready(network: str, probe_image: str, app: str, host: str, port: 
     # The container still runs: its own output says whether it was still
     # starting (a database initialising, for example) or waits on something
     # else, such as a different port or a missing setting.
-    logs = docker("logs", "--tail", str(READY_TIMEOUT_LOG_LINES), app, check=False)
+    logs = dockerops.docker("logs", "--tail", str(READY_TIMEOUT_LOG_LINES), app, check=False)
     output = (logs.stdout + logs.stderr).strip()
     tried = f" ({attempts} connection attempt{'s' if attempts != 1 else ''})" if attempts else ""
     raise InfraError(f"the application did not accept TCP connections on port {port} "
@@ -4617,44 +3821,45 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
         profiles = [prof for prof in profiles if prof.image in MTLS_PEER_IMAGES]
     # The server's env file exists only while its container may start.
     with server_env_args(role) as env_args:
-        docker("network", "create", "--internal", network)
+        dockerops.docker("network", "create", "--internal", network)
         try:
             if upstream is not None:
                 # The application behind the proxy starts first, so that the
                 # proxy can resolve and reach it when it starts.
-                docker("run", "--detach", "--name", behind, "--network", network,
-                       "--network-alias", upstream.host, *_hardened_run_args(),
-                       upstream_image, timeout=120)
+                dockerops.docker("run", "--detach", "--name", behind, "--network", network,
+                                 "--network-alias", upstream.host, *_hardened_run_args(),
+                                 upstream_image, timeout=120)
                 started = time.monotonic()
                 wait_until_ready(network, ref_image, behind, upstream.host,
                                  upstream.role.port, upstream.role.startup_timeout,
                                  section="upstream")
-                log(f"server role: upstream ready after {time.monotonic() - started:.1f}s")
+                dockerops.log("server role: upstream ready after "
+                              f"{time.monotonic() - started:.1f}s")
             with command_kept_out(role):
-                docker("run", "--detach", "--name", app, "--network", network,
-                       "--network-alias", host, *_hardened_run_args(role), *app_args, *env_args,
-                       app_image, *role.command, timeout=120)
+                dockerops.docker("run", "--detach", "--name", app, "--network", network,
+                                 "--network-alias", host, *_hardened_run_args(role), *app_args,
+                                 *env_args, app_image, *role.command, timeout=120)
             started = time.monotonic()
             wait_until_ready(network, ref_image, app, host, role.port, role.startup_timeout)
-            log(f"server role: application ready after {time.monotonic() - started:.1f}s")
+            dockerops.log(f"server role: application ready after {time.monotonic() - started:.1f}s")
             checks = probe_tls_server(network, host, role.port, role, ref_image, legacy_image,
                                       strict, profiles=profiles, mtls=mtls_tmp is not None)
             if upstream is not None:
                 forwarding = run_forwarding_probe(network, ref_image, host, role.port,
                                                   upstream.path)
-            app_logs = docker("logs", "--tail", "50", app, check=False)
+            app_logs = dockerops.docker("logs", "--tail", "50", app, check=False)
             log_text = (app_logs.stdout + app_logs.stderr).strip()
             if upstream is not None:
                 checks.append(check_proxy_forwarding(*forwarding, upstream,
                                                      upstream_log_lines(log_text)))
-                behind_logs = docker("logs", "--tail", "30", behind, check=False)
+                behind_logs = dockerops.docker("logs", "--tail", "30", behind, check=False)
                 log_text = "\n".join(filter(None, [
                     log_text, "--- upstream ---",
                     (behind_logs.stdout + behind_logs.stderr).strip()]))
         finally:
-            docker("rm", "--force", app, *([behind] if upstream is not None else []),
-                   check=False)
-            docker("network", "rm", network, check=False)
+            dockerops.docker("rm", "--force", app, *([behind] if upstream is not None else []),
+                             check=False)
+            dockerops.docker("network", "rm", network, check=False)
             MTLS_CLIENT_DIR = None
             if mtls_tmp is not None:
                 mtls_tmp.cleanup()
@@ -4680,32 +3885,32 @@ def run_proxy_upstream_probe(role: RoleConfig, upstream: UpstreamConfig, ref_ima
         server_dir.mkdir()
         ca_dir.mkdir()
         make_server_certificate(ref_image, server_dir, ca_dir, host=upstream.host)
-        docker("network", "create", "--internal", network)
+        dockerops.docker("network", "create", "--internal", network)
         try:
-            docker("run", "--detach", "--name", reference, "--network", network,
-                   "--network-alias", upstream.host, "--cap-drop", "ALL",
-                   "--security-opt", "no-new-privileges",
-                   "--volume", f"{server_dir}:/pqassay:ro",
-                   # Unbuffered, so the whole trace reaches the logs.
-                   "--entrypoint", "stdbuf", ref_image, "-o0", "-e0", "openssl",
-                   "s_server", "-accept", str(upstream.role.port), "-www", "-trace",
-                   "-cert", "/pqassay/cert.pem", "-key", "/pqassay/key.pem", timeout=60)
+            dockerops.docker("run", "--detach", "--name", reference, "--network", network,
+                             "--network-alias", upstream.host, "--cap-drop", "ALL",
+                             "--security-opt", "no-new-privileges",
+                             "--volume", f"{server_dir}:/pqassay:ro",
+                             # Unbuffered, so the whole trace reaches the logs.
+                             "--entrypoint", "stdbuf", ref_image, "-o0", "-e0", "openssl",
+                             "s_server", "-accept", str(upstream.role.port), "-www", "-trace",
+                             "-cert", "/pqassay/cert.pem", "-key", "/pqassay/key.pem", timeout=60)
             wait_for_listening_server(reference)
             # The proxy gets its pqassay.yml env again (the docker CLI reads
             # the file when the container is created).
             with server_env_args(role) as env_args, command_kept_out(role):
-                docker("run", "--detach", "--name", proxy, "--network", network,
-                       "--network-alias", "app-under-test", *_hardened_run_args(role),
-                       *env_args, proxy_image, *role.command, timeout=120)
+                dockerops.docker("run", "--detach", "--name", proxy, "--network", network,
+                                 "--network-alias", "app-under-test", *_hardened_run_args(role),
+                                 *env_args, proxy_image, *role.command, timeout=120)
             wait_until_ready(network, ref_image, proxy, "app-under-test", role.port,
                              role.startup_timeout)
             run_forwarding_probe(network, ref_image, "app-under-test", role.port,
                                  upstream.path)
-            logs = docker("logs", reference, check=False)
+            logs = dockerops.docker("logs", reference, check=False)
             return logs.stdout + logs.stderr
         finally:
-            docker("rm", "--force", proxy, reference, check=False)
-            docker("network", "rm", network, check=False)
+            dockerops.docker("rm", "--force", proxy, reference, check=False)
+            dockerops.docker("network", "rm", network, check=False)
 
 
 def check_proxy_upstream_group(trace: str, upstream: UpstreamConfig,
@@ -4798,7 +4003,7 @@ def run_forwarding_probe(network: str, ref_image: str, host: str, port: int,
     # In mTLS mode the proxy asks for a client certificate: present the
     # classical one, as a real client of the migrated proxy would.
     volume, cert_args = _mtls_identity_args("classical")
-    proc = docker_run_probe(
+    proc = dockerops.docker_run_probe(
         "-i", "--network", network, "--cap-drop", "ALL",
         "--security-opt", "no-new-privileges", *volume, ref_image,
         "s_client", "-connect", f"{host}:{port}", "-servername", host,
@@ -4974,7 +4179,7 @@ def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
         quic_peers = [run_peer_probe(network, prof, host, role.quic_port)
                       for prof in quic_profiles]
     chain = run_chain_probe(network, ref_image, host, port, starttls)
-    log(f"server role: OpenSSL probes finished in {time.monotonic() - started:.1f}s")
+    dockerops.log(f"server role: OpenSSL probes finished in {time.monotonic() - started:.1f}s")
     # Invalid hybrid shares only mean something for a server that accepts
     # the hybrid group at all.
     share_check = (run_hybrid_share_probes(network, host, port)
@@ -4987,13 +4192,14 @@ def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
         peer_probes = list(pool.map(
             lambda prof: run_peer_probe(network, prof, host, port), profiles))
     if profiles:
-        log(f"server role: peer matrix finished in {time.monotonic() - started:.1f}s")
+        dockerops.log(f"server role: peer matrix finished in {time.monotonic() - started:.1f}s")
     # Timed after everything else, so no other probe competes for the CPU.
     timing = (None, None)
     if role.max_handshake_ms is not None:
         started = time.monotonic()
         timing = measure_handshake_time(network, host, port, role.max_handshake_ms)
-        log(f"server role: handshake timing finished in {time.monotonic() - started:.1f}s")
+        dockerops.log("server role: handshake timing finished in "
+                      f"{time.monotonic() - started:.1f}s")
     has_hybrid = interop.handshake_ok
     checks = [check_interop(interop), check_fallback(fallback),
               check_downgrade(downgrade, has_hybrid),
@@ -5053,7 +4259,7 @@ def run_endpoint(endpoint: EndpointConfig, ref_image: str, legacy_image: str,
     attack to the endpoint's firewall.
     """
     network = f"pqassay-endpoint-{uuid.uuid4().hex[:12]}"
-    docker("network", "create", network)
+    dockerops.docker("network", "create", network)
     try:
         first = run_probe(network, ref_image, "reference", endpoint.host, endpoint.port, [])
         if not first.handshake_ok:
@@ -5065,7 +4271,7 @@ def run_endpoint(endpoint: EndpointConfig, ref_image: str, legacy_image: str,
         return probe_tls_server(network, endpoint.host, endpoint.port, endpoint, ref_image,
                                 legacy_image, strict, invalid_shares=False)
     finally:
-        docker("network", "rm", network, check=False)
+        dockerops.docker("network", "rm", network, check=False)
 
 
 SERVER_HOST = "pqassay-server"
@@ -5078,10 +4284,10 @@ def wait_for_listening_server(name: str) -> None:
     """
     deadline = time.monotonic() + READY_TIMEOUT_S
     while time.monotonic() < deadline:
-        logs = docker("logs", name, check=False)
+        logs = dockerops.docker("logs", name, check=False)
         if "ACCEPT" in logs.stdout + logs.stderr:
             return
-        state = docker("inspect", "--format", "{{.State.Running}}", name, check=False)
+        state = dockerops.docker("inspect", "--format", "{{.State.Running}}", name, check=False)
         if state.stdout.strip() != "true":
             raise InfraError("the reference server exited during start-up:\n"
                              + (logs.stdout + logs.stderr).strip()[-2000:])
@@ -5110,33 +4316,33 @@ def run_client_app(network: str, app_image: str, ca_dir: Path) -> tuple[int, str
     docker CLI does not stop its container).
     """
     name = f"pqassay-app-{uuid.uuid4().hex[:12]}"
-    docker("create", "--name", name, "--network", network, *_hardened_run_args(),
-           "--env", f"PQASSAY_HOST={SERVER_HOST}",
-           "--env", f"PQASSAY_PORT={SERVER_PORT}",
-           "--env", "PQASSAY_CA_FILE=/pqassay/ca.pem",
-           *_client_identity_env(ca_dir),
-           "--volume", f"{ca_dir}:/pqassay:ro", app_image, timeout=APP_START_TIMEOUT_S)
+    dockerops.docker("create", "--name", name, "--network", network, *_hardened_run_args(),
+                     "--env", f"PQASSAY_HOST={SERVER_HOST}",
+                     "--env", f"PQASSAY_PORT={SERVER_PORT}",
+                     "--env", "PQASSAY_CA_FILE=/pqassay/ca.pem",
+                     *_client_identity_env(ca_dir),
+                     "--volume", f"{ca_dir}:/pqassay:ro", app_image, timeout=APP_START_TIMEOUT_S)
     try:
         started = time.monotonic()
-        start = docker("start", name, timeout=APP_START_TIMEOUT_S, check=False)
+        start = dockerops.docker("start", name, timeout=APP_START_TIMEOUT_S, check=False)
         start_s = time.monotonic() - started
         if start.returncode != 0:
             # For example an entrypoint that does not exist: the
             # application's problem, reported like a failed run.
             return start.returncode, (start.stdout + start.stderr).strip()
         try:
-            waited = docker("wait", name, timeout=PROBE_TIMEOUT_S)
+            waited = dockerops.docker("wait", name, timeout=PROBE_TIMEOUT_S)
             exit_code = int(waited.stdout.strip())
         except DockerTimeout:
             exit_code = APP_TIMED_OUT
-        logs = docker("logs", name, check=False)
+        logs = dockerops.docker("logs", name, check=False)
         output = logs.stdout + logs.stderr
         if exit_code == APP_TIMED_OUT:
             output = (output.rstrip() + "\n[pqassay] the application did not exit within "
                       f"{PROBE_TIMEOUT_S}s (its container took {start_s:.1f}s to start)").strip()
         return exit_code, output
     finally:
-        docker("rm", "--force", name, timeout=30, check=False)
+        dockerops.docker("rm", "--force", name, timeout=30, check=False)
 
 
 def _client_identity_env(ca_dir: Path) -> list[str]:
@@ -5160,13 +4366,13 @@ def run_client_probe(peer_image: str, peer: str, server_args: list[str],
     probe = Probe(peer=peer, peer_args=server_args, role="client")
     run_id = uuid.uuid4().hex[:12]
     network, name = f"pqassay-{run_id}", f"pqassay-server-{run_id}"
-    docker("network", "create", "--internal", network)
+    dockerops.docker("network", "create", "--internal", network)
     try:
         return _run_client_probe_on(network, name, probe, peer_image, server_args,
                                     app_image, server_dir, ca_dir)
     finally:
-        docker("rm", "--force", name, check=False)
-        docker("network", "rm", network, check=False)
+        dockerops.docker("rm", "--force", name, check=False)
+        dockerops.docker("network", "rm", network, check=False)
 
 
 def start_openssl_trace_server(network: str, name: str, peer_image: str,
@@ -5174,16 +4380,16 @@ def start_openssl_trace_server(network: str, name: str, peer_image: str,
     """Start the OpenSSL reference server of a client-role probe (s_server
     with -trace, so that the offered and negotiated groups can be read from
     its logs) and wait until it listens."""
-    docker("run", "--detach", "--name", name, "--network", network,
-           "--network-alias", SERVER_HOST, "--cap-drop", "ALL",
-           "--security-opt", "no-new-privileges",
-           "--volume", f"{server_dir}:/pqassay:ro",
-           # s_server writes its trace through stdio; without stdbuf the end of
-           # the handshake stays in the buffer and never reaches the logs.
-           "--entrypoint", "stdbuf", peer_image, "-o0", "-e0", "openssl",
-           "s_server", "-accept", str(SERVER_PORT), "-www", "-trace",
-           "-cert", "/pqassay/cert.pem", "-key", "/pqassay/key.pem", *server_args,
-           timeout=60)
+    dockerops.docker("run", "--detach", "--name", name, "--network", network,
+                     "--network-alias", SERVER_HOST, "--cap-drop", "ALL",
+                     "--security-opt", "no-new-privileges",
+                     "--volume", f"{server_dir}:/pqassay:ro",
+                     # s_server writes its trace through stdio; without stdbuf the end of
+                     # the handshake stays in the buffer and never reaches the logs.
+                     "--entrypoint", "stdbuf", peer_image, "-o0", "-e0", "openssl",
+                     "s_server", "-accept", str(SERVER_PORT), "-www", "-trace",
+                     "-cert", "/pqassay/cert.pem", "-key", "/pqassay/key.pem", *server_args,
+                     timeout=60)
     wait_for_listening_server(name)
 
 
@@ -5192,7 +4398,7 @@ def _run_client_probe_on(network: str, name: str, probe: Probe, peer_image: str,
                          ca_dir: Path) -> Probe:
     start_openssl_trace_server(network, name, peer_image, server_args, server_dir)
     app_exit, app_output = run_client_app(network, app_image, ca_dir)
-    trace = docker("logs", name, check=False)
+    trace = dockerops.docker("logs", name, check=False)
     fill_client_probe(probe, trace.stdout + trace.stderr, app_exit, app_output)
     return probe
 
@@ -5232,13 +4438,13 @@ def start_peer_server(network: str, name: str, profile: PeerProfile, server_dir:
     """Start the peer matrix server of a client-role probe (it prints one
     JSON line per connection) and wait until it listens."""
     env_args = [arg for pair in profile.env for arg in ("--env", pair)]
-    docker("run", "--detach", "--name", name, "--network", network,
-           "--network-alias", SERVER_HOST, "--cap-drop", "ALL",
-           "--security-opt", "no-new-privileges", "--read-only", "--tmpfs", "/tmp",
-           "--volume", f"{server_dir}:/pqassay:ro", *env_args,
-           peer_image_tag(profile.image), "-accept", str(SERVER_PORT),
-           "-cert", "/pqassay/cert.pem", "-key", "/pqassay/key.pem", *profile.args,
-           timeout=60)
+    dockerops.docker("run", "--detach", "--name", name, "--network", network,
+                     "--network-alias", SERVER_HOST, "--cap-drop", "ALL",
+                     "--security-opt", "no-new-privileges", "--read-only", "--tmpfs", "/tmp",
+                     "--volume", f"{server_dir}:/pqassay:ro", *env_args,
+                     peer_image_tag(profile.image), "-accept", str(SERVER_PORT),
+                     "-cert", "/pqassay/cert.pem", "-key", "/pqassay/key.pem", *profile.args,
+                     timeout=60)
     wait_for_listening_server(name)
 
 
@@ -5253,15 +4459,15 @@ def run_client_peer_probe(profile: PeerProfile, app_image: str,
     probe.peer_desc = f"{profile.label} (`{settings}`)"
     run_id = uuid.uuid4().hex[:12]
     network, name = f"pqassay-{run_id}", f"pqassay-server-{run_id}"
-    docker("network", "create", "--internal", network)
+    dockerops.docker("network", "create", "--internal", network)
     try:
         start_peer_server(network, name, profile, server_dir)
         app_exit, app_output = run_client_app(network, app_image, ca_dir)
-        output = docker("logs", name, check=False)
+        output = dockerops.docker("logs", name, check=False)
         fill_client_peer_probe(probe, output.stdout + output.stderr, app_exit, app_output)
     finally:
-        docker("rm", "--force", name, check=False)
-        docker("network", "rm", network, check=False)
+        dockerops.docker("rm", "--force", name, check=False)
+        dockerops.docker("network", "rm", network, check=False)
     return probe
 
 
@@ -5272,21 +4478,21 @@ def run_client_share_probe(mode: str, app_image: str, ca_dir: Path) -> tuple[str
     answers for any later ones, app exit, output)."""
     run_id = uuid.uuid4().hex[:12]
     network, name = f"pqassay-{run_id}", f"pqassay-server-{run_id}"
-    docker("network", "create", "--internal", network)
+    dockerops.docker("network", "create", "--internal", network)
     try:
-        docker("run", "--detach", "--name", name, "--network", network,
-               "--network-alias", SERVER_HOST, "--cap-drop", "ALL",
-               "--security-opt", "no-new-privileges", "--read-only",
-               peer_image_tag("go-tls"), "-accept", str(SERVER_PORT), "-hybrid-share", mode,
-               timeout=60)
+        dockerops.docker("run", "--detach", "--name", name, "--network", network,
+                         "--network-alias", SERVER_HOST, "--cap-drop", "ALL",
+                         "--security-opt", "no-new-privileges", "--read-only",
+                         peer_image_tag("go-tls"), "-accept", str(SERVER_PORT),
+                         "-hybrid-share", mode, timeout=60)
         wait_for_listening_server(name)
         # The handshake never reaches the certificate, but the application
         # gets the same CA file as in every other probe.
         app_exit, app_output = run_client_app(network, app_image, ca_dir)
-        output = docker("logs", name, check=False)
+        output = dockerops.docker("logs", name, check=False)
     finally:
-        docker("rm", "--force", name, check=False)
-        docker("network", "rm", network, check=False)
+        dockerops.docker("rm", "--force", name, check=False)
+        dockerops.docker("network", "rm", network, check=False)
     connections = []
     for line in output.stdout.splitlines():
         if line.startswith("{"):
@@ -5323,21 +4529,21 @@ def make_server_certificate(ref_image: str, server_dir: Path, ca_dir: Path,
         # The CA key stays out of every container but these two.
         run_as = ["run", "--rm", "--network", "none", "--user", f"{os.getuid()}:{os.getgid()}",
                   "--volume", f"{tmp}:/ca", "--volume", f"{server_dir}:/out", ref_image]
-        docker(*run_as, "req", "-x509", "-newkey", *key,
-               "-nodes", "-keyout", "/ca/ca-key.pem", "-out", "/ca/ca.pem", "-days", "2",
-               "-subj", "/CN=pqassay throwaway test CA",
-               # Python 3.13+ verifies with VERIFY_X509_STRICT by default,
-               # which rejects a CA certificate without a key usage
-               # extension ("CA cert does not include key usage extension").
-               "-addext", "basicConstraints=critical,CA:TRUE",
-               "-addext", "keyUsage=critical,keyCertSign,cRLSign", timeout=60)
-        docker(*run_as, "req", "-x509", "-CA", "/ca/ca.pem", "-CAkey", "/ca/ca-key.pem",
-               "-newkey", *key, "-nodes",
-               "-keyout", "/out/key.pem", "-out", "/out/cert.pem", "-days", "2",
-               "-subj", f"/CN={host}", "-addext", f"subjectAltName=DNS:{host}",
-               "-addext", "basicConstraints=critical,CA:FALSE",
-               "-addext", "keyUsage=critical,digitalSignature",
-               "-addext", "extendedKeyUsage=serverAuth", timeout=60)
+        dockerops.docker(*run_as, "req", "-x509", "-newkey", *key,
+                         "-nodes", "-keyout", "/ca/ca-key.pem", "-out", "/ca/ca.pem", "-days", "2",
+                         "-subj", "/CN=pqassay throwaway test CA",
+                         # Python 3.13+ verifies with VERIFY_X509_STRICT by default,
+                         # which rejects a CA certificate without a key usage
+                         # extension ("CA cert does not include key usage extension").
+                         "-addext", "basicConstraints=critical,CA:TRUE",
+                         "-addext", "keyUsage=critical,keyCertSign,cRLSign", timeout=60)
+        dockerops.docker(*run_as, "req", "-x509", "-CA", "/ca/ca.pem",
+                         "-CAkey", "/ca/ca-key.pem", "-newkey", *key, "-nodes",
+                         "-keyout", "/out/key.pem", "-out", "/out/cert.pem", "-days", "2",
+                         "-subj", f"/CN={host}", "-addext", f"subjectAltName=DNS:{host}",
+                         "-addext", "basicConstraints=critical,CA:FALSE",
+                         "-addext", "keyUsage=critical,digitalSignature",
+                         "-addext", "extendedKeyUsage=serverAuth", timeout=60)
         (ca_dir / "ca.pem").write_bytes((Path(tmp) / "ca.pem").read_bytes())
     (server_dir / "key.pem").chmod(0o644)  # read by the peer containers' own users
 
@@ -5368,15 +4574,15 @@ def make_client_certificates(ref_image: str, client_dir: Path, app_dir: Path) ->
             run_as = ["run", "--rm", "--network", "none",
                       "--user", f"{os.getuid()}:{os.getgid()}",
                       "--volume", f"{tmp}:/ca", "--volume", f"{out}:/out", ref_image]
-            docker(*run_as, "req", "-x509", "-newkey", *key, "-nodes",
-                   "-keyout", "/ca/ca-key.pem", "-out", "/ca/ca.pem", "-days", "2",
-                   "-subj", f"/CN=pqassay throwaway client CA ({identity})", timeout=60)
-            docker(*run_as, "req", "-x509", "-CA", "/ca/ca.pem", "-CAkey", "/ca/ca-key.pem",
-                   "-newkey", *key, "-nodes",
-                   "-keyout", "/out/key.pem", "-out", "/out/cert.pem", "-days", "2",
-                   "-subj", f"/CN=pqassay test client ({identity})",
-                   "-addext", "basicConstraints=critical,CA:FALSE",
-                   "-addext", "extendedKeyUsage=clientAuth", timeout=60)
+            dockerops.docker(*run_as, "req", "-x509", "-newkey", *key, "-nodes",
+                             "-keyout", "/ca/ca-key.pem", "-out", "/ca/ca.pem", "-days", "2",
+                             "-subj", f"/CN=pqassay throwaway client CA ({identity})", timeout=60)
+            dockerops.docker(*run_as, "req", "-x509", "-CA", "/ca/ca.pem",
+                             "-CAkey", "/ca/ca-key.pem", "-newkey", *key, "-nodes",
+                             "-keyout", "/out/key.pem", "-out", "/out/cert.pem", "-days", "2",
+                             "-subj", f"/CN=pqassay test client ({identity})",
+                             "-addext", "basicConstraints=critical,CA:FALSE",
+                             "-addext", "extendedKeyUsage=clientAuth", timeout=60)
             cas.append((Path(tmp) / "ca.pem").read_bytes())
         (app_dir / f"client-ca-{identity}.pem").write_bytes(cas[-1])
         (out / "key.pem").chmod(0o644)  # read by the probe containers' own users
@@ -5452,20 +4658,20 @@ def run_client_role(ref_image: str, legacy_image: str, app_image: str,
             mldsa_auth.peer_desc = ("OpenSSL 3.5 `s_server` that requires a client certificate "
                                     "from an ML-DSA-65 CA; the application gets an ML-DSA-65 "
                                     "certificate")
-        log(f"client role: OpenSSL probes finished in {time.monotonic() - started:.1f}s")
+        dockerops.log(f"client role: OpenSSL probes finished in {time.monotonic() - started:.1f}s")
         started = time.monotonic()
         with ThreadPoolExecutor(max_workers=4) as pool:
             peer_probes = list(pool.map(
                 lambda prof: run_client_peer_probe(prof, app_image, server_dir, ca_dir),
                 CLIENT_PEER_PROFILES))
-        log(f"client role: peer matrix finished in {time.monotonic() - started:.1f}s")
+        dockerops.log(f"client role: peer matrix finished in {time.monotonic() - started:.1f}s")
         started = time.monotonic()
         share_modes = CLIENT_SHARE_MODES + CLIENT_MIDDLEBOX_MODES
         with ThreadPoolExecutor(max_workers=len(share_modes)) as pool:
             share_runs = list(pool.map(lambda m: run_client_share_probe(m, app_image, ca_dir),
                                        share_modes))
-        log("client role: hybrid share and middlebox probes finished in "
-            f"{time.monotonic() - started:.1f}s")
+        dockerops.log("client role: hybrid share and middlebox probes finished in "
+                      f"{time.monotonic() - started:.1f}s")
         signature_probe = None
         if require_signature:
             # Its own CA, of the required ML-DSA parameter set: the
@@ -5566,20 +4772,20 @@ def run_go_server_client_probe(kind: str, app_image: str, groups: str | None,
                                      if groups else ", default settings")
     run_id = uuid.uuid4().hex[:12]
     network, name = f"pqassay-{run_id}", f"pqassay-server-{run_id}"
-    docker("network", "create", "--internal", network)
+    dockerops.docker("network", "create", "--internal", network)
     try:
-        docker("run", "--detach", "--name", name, "--network", network,
-               "--network-alias", SERVER_HOST, "--cap-drop", "ALL",
-               "--security-opt", "no-new-privileges", "--read-only",
-               "--volume", f"{server_dir}:/pqassay:ro", peer_image_tag(image),
-               "-accept", str(SERVER_PORT), "-cert", "/pqassay/cert.pem",
-               "-key", "/pqassay/key.pem", *args, timeout=60)
+        dockerops.docker("run", "--detach", "--name", name, "--network", network,
+                         "--network-alias", SERVER_HOST, "--cap-drop", "ALL",
+                         "--security-opt", "no-new-privileges", "--read-only",
+                         "--volume", f"{server_dir}:/pqassay:ro", peer_image_tag(image),
+                         "-accept", str(SERVER_PORT), "-cert", "/pqassay/cert.pem",
+                         "-key", "/pqassay/key.pem", *args, timeout=60)
         wait_for_listening_server(name)
         app_exit, app_output = run_client_app(network, app_image, ca_dir)
-        logs = docker("logs", name, check=False)
+        logs = dockerops.docker("logs", name, check=False)
     finally:
-        docker("rm", "--force", name, check=False)
-        docker("network", "rm", network, check=False)
+        dockerops.docker("rm", "--force", name, check=False)
+        dockerops.docker("network", "rm", network, check=False)
     probe.app_exit = app_exit
     probe.app_output = "\n".join(app_output.strip().splitlines()[-25:])
     results = []
@@ -5653,7 +4859,7 @@ def run_go_server_client_role(kind: str, app_image: str, ref_image: str) -> list
             probes = list(pool.map(
                 lambda c: run_go_server_client_probe(kind, app_image, c[1], server_dir, ca_dir),
                 GO_SERVER_PROBES))
-        log(f"client role: {kind} probes finished in {time.monotonic() - started:.1f}s")
+        dockerops.log(f"client role: {kind} probes finished in {time.monotonic() - started:.1f}s")
     return [check_go_server_client(kind, check, p)
             for (check, _), p in zip(GO_SERVER_PROBES, probes)]
 
@@ -5806,7 +5012,7 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
         # mostly wait on the network, so they run side by side. The
         # application builds start first: they usually take the longest.
         tasks = []
-        build_app = functools.partial(build_image, build_contexts=build_contexts)
+        build_app = functools.partial(dockerops.build_image, build_contexts=build_contexts)
         for role_name, role in (("server", cfg.server), ("client", cfg.client),
                                 ("ssh-server", cfg.ssh_server),
                                 ("ssh-client", cfg.ssh_client), ("kat", cfg.kat)):
@@ -6129,36 +5335,8 @@ def _size_note(comparison: dict) -> str:
             "bytes (OpenSSL 3.5 client, default settings).")
 
 
-# Text from the application under test (its output, build log and source
-# lines) is untrusted. It only ever goes into fenced code blocks, with a
-# fence longer than any backtick run in the text so it cannot close the
-# block early and inject Markdown, HTML or links into the comment. Terminal
-# escape sequences and other control characters are removed, and lines are
-# capped so one long line cannot push the comment past GitHub's size limit.
-_ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-_]")
-_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
-MAX_LINE_CHARS = 400
-MAX_BLOCK_LINES = 60
-
-
-def _clean_line(line: str) -> str:
-    line = _CONTROL_RE.sub("", _ANSI_RE.sub("", line.rstrip("\r")))
-    if len(line) > MAX_LINE_CHARS:
-        line = line[:MAX_LINE_CHARS] + " [line truncated]"
-    return line
-
-
-def code_block(lines) -> list[str]:
-    """A fenced code block that untrusted text cannot break out of."""
-    if isinstance(lines, str):
-        lines = lines.splitlines()
-    lines = [_clean_line(str(l)) for l in lines]
-    if len(lines) > MAX_BLOCK_LINES:
-        # Logs end with the part that matters, so keep the tail.
-        lines = [f"[{len(lines) - MAX_BLOCK_LINES} earlier lines omitted]"] + lines[-MAX_BLOCK_LINES:]
-    longest = max((len(run) for l in lines for run in re.findall(r"`+", l)), default=0)
-    fence = "`" * max(3, longest + 1)
-    return [fence, *lines, fence]
+# code_block and _clean_line, which make the application's text safe for the
+# report, live in pq_text.py.
 
 
 def _kex_list(names: list) -> str:
@@ -6463,7 +5641,7 @@ def render_markdown(result: dict) -> str:
 def run_base_checks(args: argparse.Namespace, run_tag: str) -> dict:
     """Run the same checks on the base checkout. Never raises: a base branch
     that cannot be checked only disables the comparison."""
-    log("running the checks on the base branch for comparison")
+    dockerops.log("running the checks on the base branch for comparison")
     try:
         base_cfg = load_config(args.config)
         return run_checks(base_cfg, args.ref_image, args.legacy_image,
@@ -6472,7 +5650,7 @@ def run_base_checks(args: argparse.Namespace, run_tag: str) -> dict:
                           ssh_images=ssh_peer_images(args.ssh_image_prefix),
                           build_contexts=dict(args.build_contexts))
     except (ConfigError, InfraError) as exc:
-        log(f"base branch checks could not run: {str(exc).splitlines()[0]}")
+        dockerops.log(f"base branch checks could not run: {str(exc).splitlines()[0]}")
         return {"overall": "error", "error": str(exc)}
 
 
@@ -6524,7 +5702,7 @@ def cargo_lock(pending: dict, edits: list[tuple[int, str]]) -> list[str] | None:
                 lines[line_no - 1] = new
             manifest.write_text("\n".join(lines) + "\n", encoding="utf-8")
         except (OSError, UnicodeDecodeError, IndexError, shutil.Error) as exc:
-            log(f"fix: could not prepare the crate for cargo: {exc}")
+            dockerops.log(f"fix: could not prepare the crate for cargo: {exc}")
             return None
         for image in pending.get("images", []):
             cmd = ["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}",
@@ -6534,11 +5712,11 @@ def cargo_lock(pending: dict, edits: list[tuple[int, str]]) -> list[str] | None:
             try:
                 proc = subprocess.run(cmd, capture_output=True, timeout=CARGO_LOCK_TIMEOUT_S)
             except (OSError, subprocess.TimeoutExpired) as exc:
-                log(f"fix: cargo in {image} did not finish: {exc}")
+                dockerops.log(f"fix: cargo in {image} did not finish: {exc}")
                 continue
             if proc.returncode != 0:
                 last = proc.stderr.decode("utf-8", "replace").strip().splitlines()[-1:] or [""]
-                log(f"fix: cargo in {image} failed: {last[0][:300]}")
+                dockerops.log(f"fix: cargo in {image} failed: {last[0][:300]}")
                 continue
             try:
                 return (work / "Cargo.lock").read_text(encoding="utf-8").splitlines()
@@ -6578,7 +5756,7 @@ def suggest_fixes(args: argparse.Namespace, cfg: Config, result: dict, run_tag: 
     only means the images of the unchanged application already exist); the
     reference images are the ones this run already used."""
     import autofix  # imported here: it imports this module
-    log("looking for a verified configuration fix")
+    dockerops.log("looking for a verified configuration fix")
 
     def run_fixed(fixed_cfg: Config, suffix: str) -> dict:
         return run_checks(fixed_cfg, args.ref_image, args.legacy_image,
@@ -6596,7 +5774,7 @@ def suggest_fixes(args: argparse.Namespace, cfg: Config, result: dict, run_tag: 
     fixes = autofix.propose(cfg, result, run_fixed, time_left, head_run_s,
                             resolve_digest=image_digest, resolve_pypi=dep_bump.newest_release,
                             resolve_cargo_lock=cargo_lock)
-    log(f"fix: {fixes['status']}")
+    dockerops.log(f"fix: {fixes['status']}")
     return fixes
 
 
@@ -6790,7 +5968,7 @@ def main(argv: list[str] | None = None) -> int:
             raise ConfigError("--no-build with an upstream: section requires "
                               "--upstream-app-image")
         if any((cfg.server, cfg.client, cfg.ssh_server, cfg.ssh_client, cfg.kat, cfg.endpoint)):
-            check_docker()  # a load-balancers: section alone reads files only
+            dockerops.check_docker()  # a load-balancers: section alone reads files only
         result = run_checks(cfg, args.ref_image, args.legacy_image,
                             {"server": server_image, "client": client_image,
                              "ssh-server": ssh_image, "ssh-client": ssh_client_image,
@@ -6824,7 +6002,7 @@ def main(argv: list[str] | None = None) -> int:
         # instead of ending without a result, so the pull request still
         # gets a report and the log keeps the traceback for the bug report.
         traceback.print_exc()
-        remove_live_resources()
+        dockerops.remove_live_resources()
         result = {"schema_version": RESULT_SCHEMA_VERSION, "tool": "pqassay",
                   "overall": "error", "scope": "", "checks": [],
                   "error": (f"internal error: {type(exc).__name__}: {exc}. This is a bug "
@@ -6918,8 +6096,8 @@ def _deadline_reached(args: argparse.Namespace) -> None:
     """
     if not _OUTPUT_LOCK.acquire(blocking=False):
         return  # the run finished and is writing its own report
-    log(f"the run exceeded --timeout-minutes {args.timeout_minutes:g}; stopping")
-    remove_live_resources()
+    dockerops.log(f"the run exceeded --timeout-minutes {args.timeout_minutes:g}; stopping")
+    dockerops.remove_live_resources()
     result = {"schema_version": RESULT_SCHEMA_VERSION, "tool": "pqassay",
               "overall": "error", "scope": "", "checks": [],
               "error": (f"error: the run did not finish within {args.timeout_minutes:g} "

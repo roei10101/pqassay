@@ -23,6 +23,7 @@ import uuid
 from dataclasses import asdict
 from pathlib import Path
 
+import dockerops
 import pqassay as q
 
 GROUP = "MLKEM1024"
@@ -237,15 +238,15 @@ def run_client(ref_image: str, app_image: str) -> list[q.CheckResult]:
                        "TLS_AES_256_GCM_SHA384 and an ML-DSA-87 certificate chain")
         run_id = uuid.uuid4().hex[:12]
         network, name = f"pqassay-{run_id}", f"pqassay-server-{run_id}"
-        q.docker("network", "create", "--internal", network)
+        dockerops.docker("network", "create", "--internal", network)
         try:
             q.start_openssl_trace_server(network, name, ref_image, CLIENT_SERVER_ARGS,
                                          server_dir)
             app_exit, app_output = q.run_client_app(network, app_image, ca_dir)
-            logs = q.docker("logs", name, check=False)
+            logs = dockerops.docker("logs", name, check=False)
         finally:
-            q.docker("rm", "--force", name, check=False)
-            q.docker("network", "rm", network, check=False)
+            dockerops.docker("rm", "--force", name, check=False)
+            dockerops.docker("network", "rm", network, check=False)
     trace = logs.stdout + logs.stderr
     q.fill_client_probe(p, trace, app_exit, app_output)
     return client_checks(p, parse_client_hello(trace))
