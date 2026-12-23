@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 
+import autofix
 from pq_config import PROFILES, SANDBOX_ROLES
 from pq_constants import HYBRID_GROUP, REPORT_MARKER
 from pq_result import _is_hybrid, _is_pq
@@ -259,7 +260,6 @@ def render_markdown(result: dict) -> str:
         out += code_block(result["config_hints"])
         out += [""]
     if problems:
-        import autofix  # imported here: it imports this module
         out += autofix.render(result.get("fixes"))
 
     out += _handshake_size_section(result["checks"])
