@@ -1,0 +1,1 @@
+The SSH client role now counts the application's 30-second limit from the moment its container runs, as the TLS client role does, so a busy Docker daemon that is slow to create the container no longer fails a check with "the application did not exit within 30s". When the application does time out, the report keeps what it printed and how long its container took to start.

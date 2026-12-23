@@ -850,22 +850,45 @@ def _run_ssh_client_probe(network: str, name: str, image: str, server_args: list
 
 def run_ssh_client_app(network: str, app: str, app_image: str,
                        app_dir: Path) -> tuple[int, str]:
-    """Run the application once against the reference server; (exit code, output)."""
+    """Run the application once against the reference server; (exit code, output).
+
+    As in the TLS client role (core.run_client_app), the container is
+    created and started first and PROBE_TIMEOUT_S counts from the moment it
+    runs: creating it and attaching it to the probe's network is docker's
+    work, which takes many seconds on a busy machine (while images build,
+    for one). The container is always removed afterwards, also when the
+    application outlives its timeout.
+    """
+    core.docker("create", "--name", app, "--network", network, *core._hardened_run_args(),
+                "--env", f"PQASSAY_HOST={SSH_SERVER_HOST}",
+                "--env", f"PQASSAY_PORT={SSH_SERVER_PORT}",
+                "--env", f"PQASSAY_SSH_USER={SSH_SERVER_USER}",
+                "--env", "PQASSAY_SSH_KEY=/pqassay/id_ed25519",
+                "--env", "PQASSAY_KNOWN_HOSTS=/pqassay/known_hosts",
+                "--volume", f"{app_dir}:/pqassay:ro", app_image,
+                timeout=core.APP_START_TIMEOUT_S)
     try:
-        proc = core.docker("run", "--rm", "--name", app, "--network", network,
-                           *core._hardened_run_args(),
-                           "--env", f"PQASSAY_HOST={SSH_SERVER_HOST}",
-                           "--env", f"PQASSAY_PORT={SSH_SERVER_PORT}",
-                           "--env", f"PQASSAY_SSH_USER={SSH_SERVER_USER}",
-                           "--env", "PQASSAY_SSH_KEY=/pqassay/id_ed25519",
-                           "--env", "PQASSAY_KNOWN_HOSTS=/pqassay/known_hosts",
-                           "--volume", f"{app_dir}:/pqassay:ro", app_image,
-                           timeout=core.PROBE_TIMEOUT_S, check=False)
-        return proc.returncode, proc.stdout + proc.stderr
-    except core.InfraError:
-        # A timed-out `docker run` leaves the container running.
-        core.docker("rm", "--force", app, check=False)
-        return -1, f"the application did not exit within {core.PROBE_TIMEOUT_S}s"
+        started = time.monotonic()
+        start = core.docker("start", app, timeout=core.APP_START_TIMEOUT_S, check=False)
+        start_s = time.monotonic() - started
+        if start.returncode != 0:
+            # For example an entrypoint that does not exist: the
+            # application's problem, reported like a failed run.
+            return start.returncode, (start.stdout + start.stderr).strip()
+        try:
+            waited = core.docker("wait", app, timeout=core.PROBE_TIMEOUT_S)
+            exit_code = int(waited.stdout.strip())
+        except core.DockerTimeout:
+            exit_code = core.APP_TIMED_OUT
+        logs = core.docker("logs", app, check=False)
+        output = logs.stdout + logs.stderr
+        if exit_code == core.APP_TIMED_OUT:
+            output = (output.rstrip() + "\n[pqassay] the application did not exit within "
+                      f"{core.PROBE_TIMEOUT_S}s (its container took {start_s:.1f}s to "
+                      "start)").strip()
+        return exit_code, output
+    finally:
+        core.docker("rm", "--force", app, timeout=30, check=False)
 
 
 # The SSH client peer matrix: reference servers other than OpenSSH.
