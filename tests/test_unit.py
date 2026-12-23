@@ -1895,6 +1895,49 @@ class ConfigTest(unittest.TestCase):
             with self.assertRaises(pqassay.ConfigError):
                 pqassay.load_config(path)
 
+class MissingProbeImageTest(unittest.TestCase):
+    def test_missing_probe_image_is_an_infrastructure_error(self):
+        # Real docker 29 output when a peer image is missing (recorded
+        # 2026-12-22): the SSH peer rows used to fail as "Key exchange failed".
+        stderr = ("Unable to find image 'pqassay/ssh:go-ssh' locally\n"
+                  "docker: Error response from daemon: pull access denied for pqassay/ssh, "
+                  "repository does not exist or may require 'docker login'\n\n"
+                  "Run 'docker run --help' for more information\n")
+        import subprocess
+        from unittest import mock
+        proc = subprocess.CompletedProcess([], 125, "", stderr)
+        why = pqassay.missing_image_error(proc)
+        self.assertIn("the probe image pqassay/ssh:go-ssh is not available (docker: "
+                      "Error response from daemon: pull access denied", why)
+        self.assertIn("says nothing about the application", why)
+        with mock.patch.object(pqassay, "docker", return_value=proc):
+            with self.assertRaisesRegex(pqassay.InfraError, "pqassay/ssh:go-ssh"):
+                pqassay.docker_run_probe("pqassay/ssh:go-ssh", timeout=5)
+        # A peer or application that exits 125 itself, or a docker error
+        # about something else, is not a missing image.
+        for code, err in ((125, "some other daemon error"), (1, stderr)):
+            self.assertIsNone(pqassay.missing_image_error(
+                subprocess.CompletedProcess([], code, "", err)))
+        self.assertEqual(pqassay.missing_image_error(subprocess.CompletedProcess(
+            [], 125, "", "Error response from daemon: No such image: ref:1\n"))[:28],
+            "the probe image ref:1 is not")
+        # Docker prints "Unable to find image" before every pull; when the
+        # pull worked and something else failed, the image is not missing
+        # (recorded with Docker 29).
+        pulled = ("Unable to find image 'ubuntu:26.04' locally\n26.04: Pulling from "
+                  "library/ubuntu\nStatus: Downloaded newer image for ubuntu:26.04\n"
+                  "docker: Error response from daemon: failed to set up container "
+                  "networking: network pqassay-x not found\n")
+        self.assertIsNone(pqassay.missing_image_error(
+            subprocess.CompletedProcess([], 125, "", pulled)))
+        # A registry that cannot be reached: the image cannot be had either.
+        offline = ("Unable to find image 'pqassay/peer:rustls' locally\n"
+                   "docker: Error response from daemon: Get \"https://registry-1.docker.io/"
+                   "v2/\": dial tcp: lookup registry-1.docker.io: no such host\n")
+        self.assertIn("pqassay/peer:rustls is not available",
+                      pqassay.missing_image_error(
+                          subprocess.CompletedProcess([], 125, "", offline)))
+
 
 if __name__ == "__main__":
     unittest.main()
@@ -3280,8 +3323,13 @@ class StartTlsTest(unittest.TestCase):
         def must_not_run(*args, **kwargs):
             raise AssertionError("a TLS-only probe ran over STARTTLS")
 
+        def fake_chain(network, image, host, port, starttls=None):
+            calls.append(["chain", starttls])
+            return probe_from_fixture("s_client-3.5-hybrid-ok.txt")
+
         with mock.patch.object(pqassay, "run_probe", fake_probe), \
                 mock.patch.object(pqassay, "run_session_probe", fake_session), \
+                mock.patch.object(pqassay, "run_chain_probe", fake_chain), \
                 mock.patch.object(pqassay, "check_session_keys",
                                   lambda *a: pqassay.CheckResult("server.session-keys", "", "pass",
                                                                  "", "", {})), \
@@ -3289,11 +3337,12 @@ class StartTlsTest(unittest.TestCase):
                 mock.patch.object(pqassay, "run_hybrid_share_probes", must_not_run):
             checks = pqassay.probe_tls_server("net", "app", 5432, cfg.server, "ref", "legacy",
                                               strict=False)
-        probes = [c for c in calls if c[0] != "session"]
+        probes = [c for c in calls if c[0] not in ("session", "chain")]
         self.assertEqual(len(probes), 6)
         for args in probes:
             self.assertEqual(args[:2], ["-starttls", "postgres"], args)
         self.assertIn(["session", "postgres"], calls)
+        self.assertIn(["chain", "postgres"], calls)
         self.assertFalse([c.id for c in checks
                           if ".peer." in c.id or c.id == "server.hybrid-share-validation"])
 

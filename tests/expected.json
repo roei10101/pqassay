@@ -219,6 +219,7 @@
   "postgres-good": {"exit": 0, "checks": {"server.interop": "pass", "server.fallback": "pass", "server.downgrade": "pass", "server.keyshare-preference": "pass", "server.session-keys": "pass"}},
   "postgres-broken-groups": {"exit": 1, "checks": {"server.interop": "fail", "server.fallback": "pass", "server.downgrade": "fail", "server.keyshare-preference": "warn"}},
   "postgres-broken-default-groups": {"exit": 1, "checks": {"server.interop": "fail", "server.fallback": "pass", "server.downgrade": "fail", "server.keyshare-preference": "warn"}},
+  "postgres-broken-default-groups-cmd": {"exit": 1, "checks": {"server.interop": "fail", "server.fallback": "pass", "server.downgrade": "fail", "server.keyshare-preference": "warn"}},
   "postgres-broken-17": {"exit": 1, "checks": {"server.interop": "fail", "server.fallback": "pass", "server.downgrade": "fail", "server.keyshare-preference": "warn"}},
   "mysql-good": {"exit": 0, "checks": {"server.interop": "pass", "server.fallback": "pass", "server.downgrade": "pass", "server.keyshare-preference": "pass", "server.session-keys": "pass"}},
   "mysql-broken-97": {"exit": 1, "checks": {"server.interop": "fail", "server.fallback": "pass", "server.downgrade": "fail", "server.keyshare-preference": "warn"}},
