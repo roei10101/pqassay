@@ -800,6 +800,22 @@ class BuildTargetConfigTest(unittest.TestCase):
             "  from alpine:3.23 AS run\nFROM build\n# FROM x AS commented\n"),
             ["build", "run"])
 
+    def test_stage_names_as_docker_reads_them(self):
+        # A FROM split over continuation lines, tabs, a byte order mark and
+        # a heredoc body that only looks like a FROM line.
+        for text, expected in (
+                ("FROM --platform=$BUILDPLATFORM golang:1.27 \\\n    AS build\n"
+                 "FROM build AS run\n", ["build", "run"]),
+                ("FROM\tubuntu:26.04\tAS\trelease\n", ["release"]),
+                ("\ufeffFROM ubuntu:26.04 AS release\n", ["release"]),
+                ("FROM ubuntu:26.04 AS a\nRUN <<EOF\nFROM fake AS b\nEOF\n", ["a"])):
+            with self.subTest(text=text):
+                self.assertEqual(pqassay.dockerfile_stages(text), expected)
+        # A valid stage is never rejected because of how its FROM is written.
+        self.assertEqual(self.load("  port: 8443\n  target: build\n",
+                                   "FROM --platform=$BUILDPLATFORM ubuntu:26.04 \\\n"
+                                   "    AS build\nFROM scratch\n").server.target, "build")
+
 
 class SlowBuildStepsTest(unittest.TestCase):
     def test_slowest_steps_named_by_their_first_line(self):

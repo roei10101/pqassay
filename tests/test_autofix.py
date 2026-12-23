@@ -941,6 +941,11 @@ class ImageBumpTest(unittest.TestCase):
         self.assertEqual(image_bump.up_to_stage(lines, "Release"), lines[:2])
         self.assertEqual(image_bump.up_to_stage(lines, "debug"), lines)
         self.assertEqual(image_bump.up_to_stage(lines, None), lines)
+        # Docker's reading of the file decides where a stage ends: not a
+        # FROM line inside a heredoc, and a FROM split over two lines counts.
+        heredoc = ["FROM ubuntu:24.04 AS release", "RUN <<EOF", "FROM x AS fake", "EOF",
+                   "RUN make", "FROM ubuntu:24.04 \\", "    AS tests", "RUN make check"]
+        self.assertEqual(image_bump.up_to_stage(heredoc, "release"), heredoc[:5])
         self.assertEqual([i for i, *_ in image_bump.find_upgrades(
             image_bump.up_to_stage(lines, "release"))], [0])
         # Without a target the last stage (FROM release) is built: the

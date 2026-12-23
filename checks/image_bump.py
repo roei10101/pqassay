@@ -19,6 +19,8 @@ import re
 from dataclasses import dataclass
 from typing import Callable
 
+import pq_dockerfile
+
 DIGEST_PLACEHOLDER = "sha256:<new digest>"
 DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
 FROM_RE = re.compile(
@@ -337,16 +339,10 @@ def up_to_stage(lines: list[str], target: str | None) -> list[str]:
     All the lines when target is None or names no stage."""
     if target is None:
         return lines
-    start = None
-    for i, line in enumerate(lines):
-        m = FROM_RE.match(line)
-        if not m:
-            continue
-        if start is not None:
-            return lines[:i]
-        alias = m.group("post").split()
-        if len(alias) == 2 and alias[1].lower() == target.lower():
-            start = i
+    found = pq_dockerfile.stages("\n".join(lines))
+    for stage, following in zip(found, found[1:]):
+        if stage.name == target.lower():
+            return lines[:following.line]
     return lines
 
 

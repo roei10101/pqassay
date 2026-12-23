@@ -22,6 +22,7 @@ from pathlib import Path
 
 import iac_lb
 from pq_config import _inside, load_config
+from pq_dockerfile import instructions
 from pq_errors import ConfigError
 
 # Directories that hold dependencies or build output, not the application's
@@ -138,66 +139,6 @@ def find_dockerfiles(root: Path) -> list[Path]:
     return found
 
 
-@dataclass
-class Instruction:
-    keyword: str                # upper case: FROM, ENV, EXPOSE, ...
-    args: str                   # continuation lines joined
-    comments: list[str]         # the comment lines right above it
-
-
-def instructions(text: str, read_heredocs: bool = True) -> list[Instruction]:
-    """The Dockerfile's instructions, with continuation lines joined and
-    each one's comment block (comment lines directly above it, no blank
-    line between). Heredoc bodies (RUN <<EOF ... EOF) are skipped; parser
-    directives are read as comments, which is all init needs."""
-    out: list[Instruction] = []
-    comments: list[str] = []
-    pending: list[str] = []
-    heredocs: list[str] = []
-    for raw in text.splitlines():
-        line = raw.strip()
-        if heredocs:
-            if (raw if not raw.startswith("\t") else raw.lstrip("\t")) == heredocs[0]:
-                heredocs.pop(0)
-            continue
-        if pending:
-            if not line or line.startswith("#"):
-                continue            # Docker drops these inside a continuation
-            if line.endswith("\\"):
-                pending.append(line[:-1].strip())
-                continue
-            pending.append(line)
-            line = " ".join(pending)
-            pending = []
-        elif not line:
-            comments = []
-            continue
-        elif line.startswith("#"):
-            comments.append(line.lstrip("#").strip())
-            continue
-        elif line.endswith("\\"):
-            pending = [line[:-1].strip()]
-            continue
-        keyword, _, args = line.partition(" ")
-        out.append(Instruction(keyword.upper(), args.strip(), comments))
-        comments = []
-        if read_heredocs and keyword.upper() in HEREDOC_KEYWORDS:
-            heredocs = HEREDOC_RE.findall(args)
-    if pending:
-        keyword, _, args = " ".join(pending).partition(" ")
-        out.append(Instruction(keyword.upper(), args.strip(), comments))
-    if heredocs:
-        # A heredoc that never ends was not one (a "<<" Docker does not
-        # read as a heredoc): read the file again without skipping, rather
-        # than lose every instruction after it.
-        return instructions(text, read_heredocs=False)
-    return out
-
-
-# Only RUN, COPY and ADD take heredocs, and only as a word of their own:
-# not a shell here-string (<<<word) or "<<" inside a word.
-HEREDOC_KEYWORDS = {"RUN", "COPY", "ADD"}
-HEREDOC_RE = re.compile(r"(?:^|(?<=\s))<<-?[\"']?([A-Za-z_][A-Za-z0-9_]*)[\"']?")
 VARIABLE_RE = re.compile(r"\$(?:\{(?P<braced>[A-Za-z_][A-Za-z0-9_]*)"
                          r"(?:(?P<op>:?[-+])(?P<word>[^}]*))?\}|(?P<bare>[A-Za-z_][A-Za-z0-9_]*))")
 

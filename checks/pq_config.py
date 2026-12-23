@@ -20,6 +20,7 @@ from pathlib import Path
 from dockerops import _LIVE_DIRS, _LIVE_LOCK
 from pq_constants import (HYBRID_GROUP, MAX_STARTUP_TIMEOUT_S, POLICY_GROUPS,
                           POLICY_SIGNATURES, READY_TIMEOUT_S)
+import pq_dockerfile
 from pq_errors import ConfigError, InfraError
 
 __all__ = [
@@ -49,7 +50,6 @@ __all__ = [
     "env_summary",
     "IMAGE_RE",
     "STAGE_NAME_RE",
-    "NAMED_STAGE_RE",
     "dockerfile_stages",
     "_load_target",
     "_load_build",
@@ -565,15 +565,12 @@ IMAGE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/:@-]{0,511}")
 
 # A stage name as Docker accepts it in "FROM image AS name".
 STAGE_NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9_.-]*")
-# "FROM [--platform=...] image AS name", the start of a named stage.
-NAMED_STAGE_RE = re.compile(r"^\s*FROM\s+(?:--\S+\s+)*\S+\s+AS\s+(\S+)\s*$",
-                            re.IGNORECASE | re.MULTILINE)
 
 
 def dockerfile_stages(text: str) -> list[str]:
     """The names of a Dockerfile's named stages, in order, lower case
     (Docker compares stage names without regard to case)."""
-    return [name.lower() for name in NAMED_STAGE_RE.findall(text)]
+    return [stage.name for stage in pq_dockerfile.stages(text) if stage.name]
 
 
 def _load_target(name: str, target: object, dockerfile: Path) -> str | None:
