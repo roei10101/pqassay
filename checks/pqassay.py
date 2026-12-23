@@ -52,14 +52,10 @@ if __name__ == "__main__":
 # The groups, peers, reference images, time limits and configuration-line
 # patterns live in pq_constants.py; every name is re-exported here.
 from pq_constants import *  # noqa: E402,F401,F403  (re-exported names)
-
-
-class ConfigError(Exception):
-    """The user's pqassay.yml is missing or invalid."""
-
-
-class InfraError(Exception):
-    """pqassay itself could not run (docker, build, app start-up...)."""
+# ConfigError and InfraError live in pq_errors.py; pq_text.py makes untrusted
+# text safe for the report. Both are re-exported here too.
+from pq_errors import *  # noqa: E402,F401,F403  (re-exported names)
+from pq_text import *  # noqa: E402,F401,F403  (re-exported names)
 
 
 # --------------------------------------------------------------------------
@@ -5833,36 +5829,8 @@ def _size_note(comparison: dict) -> str:
             "bytes (OpenSSL 3.5 client, default settings).")
 
 
-# Text from the application under test (its output, build log and source
-# lines) is untrusted. It only ever goes into fenced code blocks, with a
-# fence longer than any backtick run in the text so it cannot close the
-# block early and inject Markdown, HTML or links into the comment. Terminal
-# escape sequences and other control characters are removed, and lines are
-# capped so one long line cannot push the comment past GitHub's size limit.
-_ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-_]")
-_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
-MAX_LINE_CHARS = 400
-MAX_BLOCK_LINES = 60
-
-
-def _clean_line(line: str) -> str:
-    line = _CONTROL_RE.sub("", _ANSI_RE.sub("", line.rstrip("\r")))
-    if len(line) > MAX_LINE_CHARS:
-        line = line[:MAX_LINE_CHARS] + " [line truncated]"
-    return line
-
-
-def code_block(lines) -> list[str]:
-    """A fenced code block that untrusted text cannot break out of."""
-    if isinstance(lines, str):
-        lines = lines.splitlines()
-    lines = [_clean_line(str(l)) for l in lines]
-    if len(lines) > MAX_BLOCK_LINES:
-        # Logs end with the part that matters, so keep the tail.
-        lines = [f"[{len(lines) - MAX_BLOCK_LINES} earlier lines omitted]"] + lines[-MAX_BLOCK_LINES:]
-    longest = max((len(run) for l in lines for run in re.findall(r"`+", l)), default=0)
-    fence = "`" * max(3, longest + 1)
-    return [fence, *lines, fence]
+# code_block and _clean_line, which make the application's text safe for the
+# report, live in pq_text.py.
 
 
 def _kex_list(names: list) -> str:
