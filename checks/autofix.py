@@ -677,6 +677,38 @@ def _lighttpd_anchor(lines: list[str]) -> tuple[int, str, str] | None:
     return engine, "=", LIGHTTPD_ENGINE_RE.match(lines[engine]).group("indent")
 
 
+# How many other .conf files _lighttpd_conf_cmd_elsewhere reads at most.
+LIGHTTPD_INCLUDE_SCAN_LIMIT = 300
+
+
+# Directories that hold lighttpd's included files, next to lighttpd.conf.
+LIGHTTPD_INCLUDE_DIRS = {"conf.d", "conf-enabled", "conf-available"}
+
+
+def _lighttpd_conf_cmd_elsewhere(path: Path) -> bool:
+    """Whether another .conf file of the same lighttpd configuration (under
+    path's directory; for a file in conf.d/ or conf-enabled/, under the
+    directory of lighttpd.conf above it) sets ssl.openssl.ssl-conf-cmd. A
+    Curves command added here could then replace a list set on purpose
+    there, or repeat an = that lighttpd refuses; that file's own Curves
+    line is fixed by lighttpd-ssl-conf-cmd."""
+    base = path.parent.parent if path.parent.name in LIGHTTPD_INCLUDE_DIRS else path.parent
+    seen = 0
+    for other in sorted(base.rglob("*.conf")):
+        if other == path or other.is_symlink() or not other.is_file():
+            continue
+        seen += 1
+        if seen > LIGHTTPD_INCLUDE_SCAN_LIMIT:
+            return True     # too many to read: do not guess
+        try:
+            if other.stat().st_size <= 512 * 1024 and \
+                    "ssl.openssl.ssl-conf-cmd" in other.read_text(errors="replace"):
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def _lighttpd_default(lines: list[str], i: int, path: Path,
                       prefer: str = HYBRID, flat: bool = False) -> Match | None:
     """lighttpd with TLS on (ssl.engine = "enable") and no Curves or Groups
@@ -688,6 +720,8 @@ def _lighttpd_default(lines: list[str], i: int, path: Path,
     if any(LIGHTTPD_GROUPS_KEY_RE.search(line) for line in lines):
         return None
     anchor = _lighttpd_anchor(lines)
+    if anchor is not None and anchor[0] == i and _lighttpd_conf_cmd_elsewhere(path):
+        return None
     if anchor is None or anchor[0] != i:
         return None
     _, op, indent = anchor
