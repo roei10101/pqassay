@@ -488,8 +488,27 @@ application offers `psk_ke`. With default settings, the OpenSSL 3.5 and
 `psk_dhe_ke` alone (Go, without a session cache, sends no PSK modes at
 all). OpenSSL adds `psk_ke` with
 `SSL_OP_ALLOW_NO_DHE_KEX` or `Options = AllowNoDHEKEX` in `openssl.cnf`
-(example: `client-weak-psk-ke`). Reuse of the client's own key shares
-across connections is not checked: the application connects once per probe.
+(example: `client-weak-psk-ke`).
+
+`client.key-shares` covers the client's own key shares. The reference
+servers record a fingerprint of every key in the application's key shares
+(the ML-KEM encapsulation key and the ECDH key separately). A client-role
+run starts the application eight or more times, each a new process, and the
+middlebox personas can see several connections from one process when the
+application retries. The same key in two separate runs means fixed keys or
+a broken random source, and fails. The same key in two connections of one
+run means ephemeral keys cached inside the process; it warns, and fails
+with `strict: true`. Two shares of one ClientHello may share a key (the
+hybrid and the X25519 share, which the hybrid design allows), so those are
+not compared. The check is reported only when a key repeats. Most
+applications connect once per run, so reuse inside one process is
+observed only when the application retries; a run without a repeated key
+proves fresh keys across runs, not inside a long-lived process. The
+result says which of the two was observed (example:
+`go-client-broken-seeded-rand`). Because the check is reported only when a
+key repeats, "How this was tested" always says what was compared: how many
+connections from how many runs, whether reuse inside one process was
+observable, or that no key shares were recorded at all.
 
 ### Performance budget (optional)
 

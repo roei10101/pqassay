@@ -481,9 +481,11 @@
       "requirement": "An ephemeral key pair is used for only one key establishment and destroyed as soon as possible after use.",
       "evidence": [
         {"type": "check", "checks": ["server.session-keys"], "strength": "partial",
-         "note": "The server's ephemeral X25519 share differs between two connections and resumption keeps a key exchange. The ML-KEM side of the server is an encapsulation, fresh by construction; reuse of the client's ML-KEM key pair is not checked."}
+         "note": "The server's ephemeral X25519 share differs between two connections and resumption keeps a key exchange. The ML-KEM side of the server is an encapsulation, fresh by construction."},
+        {"type": "check", "checks": ["client.key-shares"], "strength": "partial",
+         "note": "Client role: reported only when the application sent the same ML-KEM or ECDH key twice, across separate runs or in two connections of one run, so it can show the requirement failed but never evidence it."}
       ],
-      "how_to_test": "Configure the server role; the check runs when interoperability passes."
+      "how_to_test": "Configure the server role; the check runs when interoperability passes. In the client role, client.key-shares appears only when a key repeats."
     },
     {
       "id": "nist.classical-sunset",

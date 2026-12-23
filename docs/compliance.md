@@ -142,7 +142,7 @@ Coverage is the strongest evidence a run can give: `direct`, `partial`,
 | `nist.keygen` | FIPS 203, FIPS 203 sections 6.1 and 7.1 (ML-KEM.KeyGen) | direct | `kat.mlkem1024-keygen`, `kat.mlkem512-keygen`, `kat.mlkem768-keygen` |
 | `nist.parameter-strength` | NIST IR 8547, NIST IR 8547 section 4.1.2, Table 5; SP 800-227 section 3.1 | direct | `client.downgrade`, `client.interop`, `client.policy-group`, `server.downgrade`, `server.interop`, `server.policy-group`, `ssh-client.downgrade`, `ssh-client.interop`, `ssh-server.downgrade`, `ssh-server.interop` |
 | `nist.hybrid-combiner` | NIST IR 8547, NIST IR 8547 section 3.2.1; SP 800-227 section 4.6.2 | partial | `client.interop`, `server.interop`, `ssh-client.interop`, `ssh-server.interop` |
-| `nist.ephemeral-keys` | SP 800-227, SP 800-227 section 4.2 | partial | `server.session-keys` |
+| `nist.ephemeral-keys` | SP 800-227, SP 800-227 section 4.2 | partial | `client.key-shares`, `server.session-keys` |
 | `nist.classical-sunset` | NIST IR 8547, NIST IR 8547 section 4.1.2, Table 4 | context | `client.fallback`, `server.fallback`, `ssh-client.fallback`, `ssh-server.fallback` |
 | `nist.fips140-validation` | NIST IR 8547, NIST IR 8547 section 4.1.2 | not covered | Module validation is done by accredited labs under CMVP. pqassay neither performs nor checks it. |
 | `ietf.tls-hybrid-interop` | RFC 10024, RFC 10024 sections 4 and 7.1 | direct | `client.interop`, `client.peer.*-default`, `server.interop`, `server.peer.*-default`, `server.peer.go-split-clienthello` |

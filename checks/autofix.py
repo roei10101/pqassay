@@ -1182,8 +1182,8 @@ def find_changes_in_file(path: Path, rel: str, templates: dict[str, Template],
 # (profile: cnsa2-exclusive) are here too: every template adds the hybrid
 # group and a classical fallback, which an exclusive server must not have.
 NOT_KEY_EXCHANGE = {"cert-fallback", "certificate-chain", "policy-signature", "cipher-suite",
-                    "performance", "session-keys", "psk-modes", "client-certificate",
-                    "client-certificate-required",
+                    "performance", "session-keys", "psk-modes", "key-shares",
+                    "client-certificate", "client-certificate-required",
                     "mldsa-client-auth", "exclusive-interop", "exclusive-key-exchange",
                     "exclusive-cipher-suite", "exclusive-signature", "exclusive-tls13",
                     "exclusive-resumption"}

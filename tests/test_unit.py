@@ -107,6 +107,11 @@ class ParseServerTraceTest(unittest.TestCase):
                          [{"group": "X25519MLKEM768", "tls13": True, "completed": True,
                            "offered": ["X25519", "X25519MLKEM768"], "client_tls13": True,
                            "psk_modes": ["psk_dhe_ke"],
+                           # Both ClientHellos: X25519 first, then the hybrid
+                           # share the HelloRetryRequest asked for.
+                           "client_shares": ["X25519 04bf953cb39f40b5",
+                                             "ML-KEM-768 687f957132d0a0a7",
+                                             "X25519 1549740845e6f902"],
                            # From the server's CertificateVerify.
                            "signature": "ecdsa_secp256r1_sha256",
                            "hello_retry_request": True}])
@@ -128,6 +133,10 @@ class ParseServerTraceTest(unittest.TestCase):
                            "offered": ["X25519MLKEM768", "X25519", "secp256r1", "X448",
                                        "secp384r1", "secp521r1", "ffdhe2048", "ffdhe3072"],
                            "client_tls13": True, "psk_modes": ["psk_dhe_ke"],
+                           # OpenSSL 3.0 names the hybrid group "UNKNOWN (4588)".
+                           "client_shares": ["ML-KEM-768 20e054b53c5485c1",
+                                             "X25519 a57c5b3128cd9164",
+                                             "X25519 b931dd1d6c695c7d"],
                            "signature": "ecdsa_secp256r1_sha256"}])
 
     def test_p384_on_3_0_is_a_known_classical_group(self):
@@ -178,7 +187,9 @@ class ParseServerTraceTest(unittest.TestCase):
         self.assertEqual(self.parse("s_server-3.0-no-shared-group.txt"),
                          [{"group": None, "tls13": False, "completed": False,
                            "offered": ["X25519MLKEM768"], "client_tls13": True,
-                           "psk_modes": ["psk_dhe_ke"]}])
+                           "psk_modes": ["psk_dhe_ke"],
+                           "client_shares": ["ML-KEM-768 7ab6fb98545453bf",
+                                             "X25519 e8b01256a3f7e01d"]}])
 
     def test_client_offering_a_nist_curve_hybrid_is_explained(self):
         # A real OpenSSL 3.5 client with -groups SecP256r1MLKEM768:X25519:P-256
@@ -3859,3 +3870,62 @@ class InternalErrorTest(unittest.TestCase):
                         result["error"])
         self.assertIn("Traceback", stderr.getvalue())
         cleanup.assert_called_once_with()
+
+
+class ClientKeySharesTest(unittest.TestCase):
+    """client.key-shares: the same key in two runs or two connections."""
+
+    def test_fingerprints_split_the_hybrid_share(self):
+        mlkem, x25519 = "11" * 1184, "22" * 32
+        fps = pqassay.share_fingerprints("X25519MLKEM768", mlkem + x25519)
+        self.assertEqual([f.split(" ")[0] for f in fps], ["ML-KEM-768", "X25519"])
+        # The X25519 half fingerprints like a standalone X25519 share.
+        self.assertEqual(fps[1], pqassay.share_fingerprints("X25519", x25519)[0])
+        # An unexpected length is fingerprinted whole, under the group name.
+        self.assertEqual(pqassay.share_fingerprints("X25519MLKEM768", "33" * 10)[0][:15],
+                         "X25519MLKEM768 ")
+        self.assertEqual(pqassay.share_fingerprints("X25519", "zz"), [])
+
+    def test_fresh_keys_report_nothing(self):
+        runs = [("a", [["ML-KEM-768 1", "X25519 2"]]), ("b", [["ML-KEM-768 3", "X25519 4"]])]
+        self.assertIsNone(pqassay.check_client_key_shares(runs))
+        # One connection only: nothing to compare.
+        self.assertIsNone(pqassay.check_client_key_shares(runs[:1]))
+        # The hybrid and the X25519 share of one ClientHello may share a key.
+        self.assertIsNone(pqassay.check_client_key_shares([("a", [["X25519 2", "X25519 2"]])]))
+
+    def test_the_report_says_what_was_compared(self):
+        # client.key-shares appears only when a key repeats, so "How this
+        # was tested" says what the comparison covered, also when nothing
+        # was recorded (which would otherwise look like a clean result).
+        once = [("interop", [["ML-KEM-768 1", "X25519 2"]]),
+                ("downgrade", [["ML-KEM-768 3", "X25519 4"]])]
+        self.assertEqual(pqassay.key_share_coverage(once),
+                         "2 connections from 2 separate runs compared for repeated keys; the "
+                         "application connected once per run, so reuse inside one long-lived "
+                         "process was not observable")
+        retried = once + [("middlebox-reset", [["X25519 5"], ["X25519 6"]])]
+        self.assertIn("4 connections from 3 separate runs", pqassay.key_share_coverage(retried))
+        self.assertIn("observable in 1 of them", pqassay.key_share_coverage(retried))
+        self.assertTrue(pqassay.key_share_coverage([("a", [])]).startswith("not compared"))
+        result = {"overall": "pass", "checks": [], "scope": "t", "strict": False,
+                  "environment": {"client_key_shares": "2 connections ..."}}
+        self.assertIn("- Client key shares: 2 connections ...", pqassay.render_markdown(result))
+
+    def test_same_key_in_separate_runs_fails(self):
+        runs = [("interop", [["ML-KEM-768 1", "X25519 2"]]),
+                ("downgrade", [["ML-KEM-768 3", "X25519 2"]])]
+        c = pqassay.check_client_key_shares(runs)
+        self.assertEqual((c.id, c.status), ("client.key-shares", "fail"))
+        self.assertIn("same X25519 key in separate runs", c.summary)
+        self.assertIn("interop, downgrade", c.details)
+        self.assertIn("2 connections from 2 separate runs", c.details)
+        self.assertEqual(c.probe["errors"], ["repeated key: X25519 2"])
+
+    def test_same_key_in_one_run_warns_or_fails_with_strict(self):
+        runs = [("middlebox-reset", [["ML-KEM-768 1", "X25519 2"], ["ML-KEM-768 1", "X25519 5"]]),
+                ("interop", [["ML-KEM-768 3", "X25519 4"]])]
+        c = pqassay.check_client_key_shares(runs)
+        self.assertEqual(c.status, "warn")
+        self.assertIn("reused the same ML-KEM-768 key in two connections of one run", c.summary)
+        self.assertEqual(pqassay.check_client_key_shares(runs, strict=True).status, "fail")

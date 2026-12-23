@@ -1743,6 +1743,10 @@ class Probe:
     # application's first ClientHello (psk_key_exchange_modes), e.g.
     # ["psk_dhe_ke"]; None if it sent no such extension.
     psk_modes: list[str] | None = None
+    # Client role, OpenSSL servers only: fingerprints of the keys in the
+    # application's key shares (share_fingerprints), one list per handshake
+    # the server saw in this run of the application.
+    client_shares: list[list[str]] = field(default_factory=list)
     # OpenSSL peers only: the server's handshake signature, e.g. "mldsa65" or
     # "ecdsa_secp256r1_sha256" (server role: as s_client reports it; client
     # role: the reference server's CertificateVerify).
@@ -2095,6 +2099,40 @@ PQ_GROUP_CODEPOINTS = {
     512: "MLKEM512", 513: "MLKEM768", 514: "MLKEM1024",
     4587: "SecP256r1MLKEM768", 4588: "X25519MLKEM768", 4589: "SecP384r1MLKEM1024",
 }
+# Layout of a client's key share per group: (component, bytes) in order. The
+# hybrids concatenate the ML-KEM encapsulation key and the ECDH share in the
+# order of draft-ietf-tls-ecdhe-mlkem (RFC 10024), section 4.1.
+CLIENT_SHARE_LAYOUT = {
+    "X25519MLKEM768": (("ML-KEM-768", 1184), ("X25519", 32)),
+    "SecP256r1MLKEM768": (("P-256", 65), ("ML-KEM-768", 1184)),
+    "SecP384r1MLKEM1024": (("P-384", 97), ("ML-KEM-1024", 1568)),
+    "MLKEM512": (("ML-KEM-512", 800),), "MLKEM768": (("ML-KEM-768", 1184),),
+    "MLKEM1024": (("ML-KEM-1024", 1568),),
+    "X25519": (("X25519", 32),), "X448": (("X448", 56),),
+    "secp256r1": (("P-256", 65),), "secp384r1": (("P-384", 97),),
+    "secp521r1": (("P-521", 133),),
+}
+
+
+def share_fingerprints(group: str, share_hex: str) -> list[str]:
+    """Short fingerprints of the key components in one client key share,
+    e.g. ["ML-KEM-768 3f9a…", "X25519 c41d…"]: the first 16 hex digits of
+    the SHA-256 of each component. A share of unexpected length is
+    fingerprinted whole, under the group's name."""
+    try:
+        raw = bytes.fromhex(share_hex)
+    except ValueError:
+        return []
+    layout = CLIENT_SHARE_LAYOUT.get(group)
+    if not layout or sum(n for _, n in layout) != len(raw):
+        layout = ((group, len(raw)),)
+    out, offset = [], 0
+    for name, n in layout:
+        out.append(f"{name} {hashlib.sha256(raw[offset:offset + n]).hexdigest()[:16]}")
+        offset += n
+    return out
+
+
 RECORD_RE = re.compile(r"^(Sent|Received) (?:TLS )?Record")
 MESSAGE_RE = re.compile(r"^\s{4}(\w+), Length=")
 
@@ -2116,12 +2154,13 @@ def parse_server_trace(trace: str) -> list[dict]:
     handshakes: list[dict] = []
     direction = None
     message = None
-    in_groups = in_versions = in_psk = False
+    in_groups = in_versions = in_psk = in_shares = False
+    share_group = None
     for line in trace.splitlines():
         m = RECORD_RE.match(line)
         if m:
             direction, message, in_groups, in_versions = m.group(1), None, False, False
-            in_psk = False
+            in_psk = in_shares = False
             continue
         if direction == "Received" and message == "ClientHello" and handshakes:
             if "extension_type=" in line:
@@ -2134,7 +2173,24 @@ def parse_server_trace(trace: str) -> list[dict]:
                           and "psk_modes" not in handshakes[-1])
                 if in_psk:
                     handshakes[-1]["psk_modes"] = []
+                in_shares = "extension_type=key_share(51)" in line
                 continue
+            if in_shares:
+                m = re.match(r"^\s+NamedGroup: (.+?) \((\d+)\)\s*$", line)
+                if m:
+                    name = m.group(1).strip()
+                    if name == "UNKNOWN":
+                        name = PQ_GROUP_CODEPOINTS.get(int(m.group(2)), name)
+                    share_group = TRACE_GROUP_NAMES.get(name, name)
+                    continue
+                m = re.match(r"^\s+key_exchange:\s+\(len=\d+\): ([0-9A-Fa-f]+)\s*$", line)
+                if m and share_group:
+                    # Every key in the handshake's ClientHellos (both, after
+                    # a HelloRetryRequest), as fingerprints.
+                    handshakes[-1].setdefault("client_shares", []).extend(
+                        share_fingerprints(share_group, m.group(1)))
+                    share_group = None
+                    continue
             m = re.match(r"^\s+(psk_(?:dhe_)?ke) \(\d+\)\s*$", line)
             if in_psk and m:
                 handshakes[-1]["psk_modes"].append(m.group(1))
@@ -2228,6 +2284,7 @@ def fill_client_probe(probe: Probe, trace: str, app_exit: int, app_output: str) 
     if handshakes:
         probe.offered_groups = handshakes[0]["offered"]
         probe.psk_modes = handshakes[0].get("psk_modes")
+        probe.client_shares = [h["client_shares"] for h in handshakes if h.get("client_shares")]
         first = handshakes[0]
         if "client_signature" in first:
             probe.client_auth = first["client_signature"]
@@ -4099,6 +4156,92 @@ def check_client_psk_modes(p: Probe, strict: bool = False) -> CheckResult | None
     return CheckResult("client.psk-modes", title, status, summary, details, asdict(probe))
 
 
+def check_client_key_shares(runs: list[tuple[str, list[list[str]]]],
+                            strict: bool = False) -> CheckResult | None:
+    """The application must use a new key for every key share.
+
+    runs holds one entry per run of the application (a fresh process):
+    (the reference server it met, the key fingerprints of each connection
+    the server saw, see share_fingerprints). The same key in two runs means
+    a fixed key or a broken random source: a failure. The same key in two
+    connections of one run is reuse inside the process: a warning (a
+    failure with strict). Keys repeated inside one connection (an X25519
+    key shared by the hybrid and the X25519 share, which the hybrid design
+    allows) do not count. None when no key was seen twice: most
+    applications connect once per run, so reuse inside a process can only
+    show when they retry, and a pass would claim more than was observed."""
+    seen: dict[str, list[tuple[int, int]]] = {}
+    for r, (_, conns) in enumerate(runs):
+        for c, keys in enumerate(conns):
+            for key in set(keys):
+                seen.setdefault(key, []).append((r, c))
+    across = sorted(k for k, where in seen.items() if len({r for r, _ in where}) > 1)
+    within = sorted(k for k, where in seen.items()
+                    if k not in across and len(where) > 1)
+    if not across and not within:
+        return None
+    title = "Client: New key for every key share"
+    hellos = sum(len(conns) for _, conns in runs)
+    observed = (f"pqassay saw {hellos} connections from {len(runs)} separate runs of the "
+                "application.")
+    parts, advice = [], []
+    if across:
+        names = sorted({k.split(" ")[0] for k in across})
+        runs_with = [runs[r][0] for r in sorted({r for k in across for r, _ in seen[k]})]
+        noun = "keys" if len(names) > 1 else "key"
+        parts.append(f"sent the same {' and '.join(names)} {noun} in separate runs of the "
+                     "application")
+        advice.append(
+            f"The same {' and '.join(names)} key appeared in the ClientHellos of separate "
+            f"runs of the application, each a new process ({', '.join(runs_with)}). Its key "
+            "shares are therefore fixed or come from a broken random source, not from a "
+            "fresh ephemeral key: anyone who learns that key can compute that part of the "
+            "shared secret of every connection. An ephemeral key pair must be used for only "
+            "one key establishment (NIST SP 800-227, section 4.2). Check the random source "
+            "of the TLS "
+            "library: a fixed or seeded tls.Config.Rand (Go honours one only with "
+            "GODEBUG=cryptocustomrand=1), a custom RNG, or a device or image that starts "
+            "without entropy.")
+    if within:
+        names = sorted({k.split(" ")[0] for k in within})
+        parts.append(f"reused the same {' and '.join(names)} key in two connections of one "
+                     "run")
+        advice.append(
+            f"Inside one run, two connections carried the same {' and '.join(names)} key: "
+            "the application or its TLS library caches ephemeral keys between connections. "
+            "That weakens forward secrecy and makes the connections linkable; generate a new "
+            "key share for every handshake.")
+    status = "fail" if across or strict else "warn"
+    summary = "The application " + " and ".join(parts) + "."
+    severity = ("" if across else
+                " This repository sets 'strict: true', so it is a failure." if strict else
+                " It is a warning; set 'strict: true' in pqassay.yml to fail on it.")
+    details = " ".join(advice) + " " + observed + severity
+    probe = Probe(peer="key-shares", peer_args=[], role="client",
+                  errors=[f"repeated key: {k}" for k in across + within][:6])
+    probe.peer_desc = "every reference server of this run that recorded the key shares"
+    return CheckResult("client.key-shares", title, status, summary, details, asdict(probe))
+
+
+def key_share_coverage(runs: list[tuple[str, list[list[str]]]]) -> str:
+    """What the key share comparison could observe in this run, for "How
+    this was tested": client.key-shares is reported only when a key repeats,
+    so without this line a reader could not tell a clean comparison from
+    one that saw no key shares at all."""
+    runs = [r for r in runs if r[1]]
+    if not runs:
+        return ("not compared: no reference server recorded the application's key shares, "
+                "so key reuse was not checked")
+    hellos = sum(len(conns) for _, conns in runs)
+    retried = sum(len(conns) > 1 for _, conns in runs)
+    inside = (f"reuse inside one process was observable in {retried} of them, where the "
+              "application connected more than once" if retried else
+              "the application connected once per run, so reuse inside one long-lived "
+              "process was not observable")
+    return (f"{hellos} connections from {len(runs)} separate runs compared for repeated keys; "
+            f"{inside}")
+
+
 def check_client_downgrade(p: Probe) -> CheckResult:
     title = "Client: prefers the hybrid group when the server supports both"
     common = _client_outcome(p)
@@ -5156,6 +5299,7 @@ def run_client_share_probe(mode: str, app_image: str, ca_dir: Path) -> tuple[str
     # application's retries, which check_client_classical_retry judges.
     data = dict(connections[0]) if connections else {}
     data["retries"] = [c.get("response", "") for c in connections[1:]]
+    data["retry_key_shares"] = [c.get("key_shares") or [] for c in connections[1:]]
     return mode, data, app_exit, (output.stdout + output.stderr).strip()
 
 
@@ -5255,7 +5399,8 @@ def run_client_role(ref_image: str, legacy_image: str, app_image: str,
                     require_signature: str | None = None,
                     client_certificate: bool = False,
                     require_signature_source: str = "require-signature",
-                    require_cipher_suite: str | None = None
+                    require_cipher_suite: str | None = None,
+                    environment: dict | None = None
                     ) -> list[CheckResult]:
     with tempfile.TemporaryDirectory(prefix="pqassay-") as tmp:
         server_dir, ca_dir = Path(tmp) / "server", Path(tmp) / "ca"
@@ -5357,6 +5502,18 @@ def run_client_role(ref_image: str, legacy_image: str, app_image: str,
     if mldsa_auth is not None:
         checks += [check_client_certificate(downgrade),
                    check_client_mldsa_auth(mldsa_auth, downgrade, strict)]
+    key_runs = [(p.peer_desc or p.peer, p.client_shares)
+                for p in (*probes, mldsa_auth, signature_probe, cipher_probe)
+                if p is not None and p.client_shares]
+    key_runs += [(f"go-hybrid-share {mode}",
+                  [k for k in [data.get("key_shares") or [], *data.get("retry_key_shares", [])]
+                   if k])
+                 for mode, data in share_answers.items()]
+    key_check = check_client_key_shares([r for r in key_runs if r[1]], strict)
+    if environment is not None:
+        environment["client_key_shares"] = key_share_coverage(key_runs)
+    if key_check is not None:
+        checks.append(key_check)
     psk_check = check_client_psk_modes(downgrade, strict)
     if psk_check is not None:
         checks.append(psk_check)
@@ -5676,6 +5833,8 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
     app_log = ""
     roles = []
     control_summaries = []
+    # What a role could observe, for "How this was tested".
+    role_environment: dict = {}
     if cfg.server is not None or cfg.endpoint is not None or cfg.client is not None:
         # Prove that the clients and servers that judge the application
         # answer correctly on this machine first (ControlError otherwise).
@@ -5707,7 +5866,8 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                                   cfg.client.require_signature,
                                   cfg.client.client_certificate,
                                   cfg.client.require_signature_source,
-                                  cfg.client.require_cipher_suite)
+                                  cfg.client.require_cipher_suite,
+                                  environment=role_environment)
         roles.append("client")
     scope = []
     if cfg.endpoint is not None:
@@ -5777,6 +5937,7 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
         environment["server_env"] = env_summary(cfg.server)
     if cfg.server is not None and cfg.server.command:
         environment["server_command"] = command_summary(cfg.server)
+    environment.update(role_environment)
     environment["pqassay"] = tool_version()
     explain_old_openssl(cfg, app_images, checks, environment)
 
@@ -6261,7 +6422,8 @@ def render_markdown(result: dict) -> str:
               "server_env": "Environment variables set for the server by pqassay.yml",
               "server_command": "Server command set by pqassay.yml",
               "server_app_gnutls": "GnuTLS in the application image (server)",
-              "client_app_gnutls": "GnuTLS in the application image (client)"}
+              "client_app_gnutls": "GnuTLS in the application image (client)",
+              "client_key_shares": "Client key shares"}
     out += ["<details><summary>How this was tested</summary>", ""]
     for key, value in env.items():
         if key == "peers":

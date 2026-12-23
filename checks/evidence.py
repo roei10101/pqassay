@@ -170,6 +170,8 @@ def render_evidence(result: dict, cbom_doc: dict | None, run: dict,
                        f"{_cell(env['server_env'])}")
         if env.get("server_command"):
             out.append(f"- Server command set by pqassay.yml: {_cell(env['server_command'])}")
+        if env.get("client_key_shares"):
+            out.append(f"- Client key shares: {_cell(env['client_key_shares'])}")
         peers = {**env.get("peers", {}), **env.get("ssh_peers", {})}
         for check_id, version in sorted(peers.items()):
             out.append(f"- `{check_id}`: {_cell(version)}")

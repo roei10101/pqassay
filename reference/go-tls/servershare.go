@@ -56,7 +56,9 @@ import (
 	"crypto/ecdh"
 	"crypto/mlkem"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -69,12 +71,16 @@ import (
 )
 
 type serverShareResult struct {
-	Peer      string `json:"peer"`
-	Share     string `json:"share"`
-	Response  string `json:"response"`
-	Alert     string `json:"alert,omitempty"`
-	ElapsedMS int64  `json:"elapsed_ms"`
-	Error     string `json:"error,omitempty"`
+	Peer     string `json:"peer"`
+	Share    string `json:"share"`
+	Response string `json:"response"`
+	Alert    string `json:"alert,omitempty"`
+	// Fingerprints of the keys in the client's X25519MLKEM768 share, in
+	// pqassay's format: "ML-KEM-768 <hex>", "X25519 <hex>", each the first
+	// 16 hex digits of the key's SHA-256.
+	KeyShares []string `json:"key_shares,omitempty"`
+	ElapsedMS int64    `json:"elapsed_ms"`
+	Error     string   `json:"error,omitempty"`
 }
 
 const (
@@ -296,6 +302,7 @@ func handleServerShare(conn net.Conn, mode string, timeout time.Duration) server
 		res.Response = "no_hybrid_share"
 		return res
 	}
+	res.KeyShares = shareFingerprints(info.share)
 	switch mode {
 	case "middlebox-reset":
 		// SO_LINGER 0 makes Close send a RST instead of a FIN.
@@ -347,4 +354,19 @@ func serveServerShare(port int, mode string, timeout time.Duration) error {
 		out, _ := json.Marshal(res)
 		fmt.Println(string(out))
 	}
+}
+
+// shareFingerprints splits an X25519MLKEM768 key share into its ML-KEM-768
+// encapsulation key and X25519 public key and fingerprints each, so that
+// pqassay can see a client reuse either key between connections.
+func shareFingerprints(share []byte) []string {
+	fp := func(name string, b []byte) string {
+		sum := sha256.Sum256(b)
+		return name + " " + hex.EncodeToString(sum[:8])
+	}
+	if len(share) != mlkem.EncapsulationKeySize768+32 {
+		return []string{fp("X25519MLKEM768", share)}
+	}
+	return []string{fp("ML-KEM-768", share[:mlkem.EncapsulationKeySize768]),
+		fp("X25519", share[mlkem.EncapsulationKeySize768:])}
 }
