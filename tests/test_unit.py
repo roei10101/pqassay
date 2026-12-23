@@ -17,6 +17,7 @@ import pq_chain  # noqa: E402
 import pq_perf  # noqa: E402
 import pq_probes  # noqa: E402
 import pq_session  # noqa: E402
+import pq_shares  # noqa: E402
 import pqassay  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -3504,7 +3505,7 @@ class StartTlsTest(unittest.TestCase):
                                   lambda *a: pqassay.CheckResult("server.session-keys", "", "pass",
                                                                  "", "", {})), \
                 mock.patch.object(pq_probes, "run_peer_probe", must_not_run), \
-                mock.patch.object(pqassay, "run_hybrid_share_probes", must_not_run):
+                mock.patch.object(pq_shares, "run_hybrid_share_probes", must_not_run):
             checks = pqassay.probe_tls_server("net", "app", 5432, cfg.server, "ref", "legacy",
                                               strict=False)
         probes = [c for c in calls if c[0] not in ("session", "chain")]
