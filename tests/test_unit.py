@@ -449,6 +449,28 @@ class SecureModeConfigTest(unittest.TestCase):
         hints = pqassay.find_config_hints(self.pr / "app", self.pr.resolve())
         self.assertEqual(hints, ["app/real.conf:1: Groups = X25519MLKEM768"])
 
+    def test_key_exchange_hints_come_first(self):
+        # Code scanning puts every alert on the first hint: on the group
+        # list, not on "ssl_protocols TLSv1.3" a few lines above it.
+        root = Path(__file__).resolve().parent.parent
+        hints = pqassay.find_config_hints(root / "examples" / "nginx-weak-flat-list", root)
+        self.assertEqual(hints[0], "examples/nginx-weak-flat-list/nginx.conf:28: "
+                                   "ssl_ecdh_curve X25519MLKEM768:X25519:P-256;")
+        self.assertIn("examples/nginx-weak-flat-list/nginx.conf:23: ssl_protocols TLSv1.3;",
+                      hints)
+        self.assertEqual([pqassay.hint_rank(h) for h in hints], sorted(
+            pqassay.hint_rank(h) for h in hints))
+        self.assertEqual(pqassay.hint_rank(hints[-1]), 2)  # the comment on line 27
+        # A C #define is a setting, not a comment.
+        self.assertEqual(pqassay.hint_rank('a.c:1: #define TLS_GROUPS "X25519:P-256"'), 0)
+        # A file of only version settings still fills up to the limit.
+        (self.pr / "app" / "a.conf").write_text("ssl_protocols TLSv1.2;\n" * 3)
+        (self.pr / "app" / "b.conf").write_text("ssl_ecdh_curve X25519;\n")
+        hints = pqassay.find_config_hints(self.pr / "app", self.pr.resolve(), limit=3)
+        self.assertEqual(hints, ["app/b.conf:1: ssl_ecdh_curve X25519;",
+                                 "app/a.conf:1: ssl_protocols TLSv1.2;",
+                                 "app/a.conf:2: ssl_protocols TLSv1.2;"])
+
 
 def probe_outputs():
     """Real tls-probe output lines captured from the Go, rustls and Java peers."""
@@ -1261,6 +1283,337 @@ class ConfigSchemaTest(unittest.TestCase):
             self.assertNotEqual(self.validate(data, self.schema), [], data)
 
 
+class SandboxExceptionTest(unittest.TestCase):
+    """writable-root and cap-add: explicit, narrow exceptions for server images."""
+
+    def load(self, extra):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "pqassay.yml"
+            path.write_text("version: 0\nserver:\n  image: nginx:1.29\n  port: 443\n" + extra)
+            return pqassay.load_config(path)
+
+    def test_default_is_unchanged(self):
+        role = self.load("").server
+        self.assertEqual((role.writable_root, role.cap_add), (False, ()))
+        self.assertEqual(pqassay._hardened_run_args(role), pqassay._hardened_run_args())
+        args = pqassay._hardened_run_args()
+        self.assertIn("--read-only", args)
+        self.assertEqual(args[:2], ["--cap-drop", "ALL"])
+        self.assertNotIn("--cap-add", args)
+        self.assertEqual(pqassay.sandbox_exceptions(role), "")
+
+    def test_exceptions_are_parsed_and_applied(self):
+        role = self.load("  writable-root: true\n  cap-add: setuid, CAP_SETGID CHOWN chown\n").server
+        self.assertEqual((role.writable_root, role.cap_add), (True, ("CHOWN", "SETGID", "SETUID")))
+        args = pqassay._hardened_run_args(role)
+        self.assertNotIn("--read-only", args)
+        self.assertEqual([args[i + 1] for i, a in enumerate(args) if a == "--cap-add"],
+                         ["CHOWN", "SETGID", "SETUID"])
+        for kept in ("no-new-privileges", "--pids-limit", "--memory", "/tmp"):
+            self.assertIn(kept, args)
+        self.assertEqual(pqassay.sandbox_exceptions(role),
+                         "writable container file system (writable-root); capabilities "
+                         "CHOWN, SETGID, SETUID (cap-add)")
+
+    def test_exec_tmp_only_drops_noexec(self):
+        role = self.load("  exec-tmp: true\n").server
+        args = pqassay._hardened_run_args(role)
+        self.assertEqual(args[args.index("--tmpfs") + 1], "/tmp:exec")
+        self.assertIn("--read-only", args)
+        self.assertEqual(args[:2], ["--cap-drop", "ALL"])
+        default = pqassay._hardened_run_args(self.load("").server)
+        self.assertEqual(default[default.index("--tmpfs") + 1], "/tmp")
+        self.assertEqual(pqassay.sandbox_exceptions(role), "programs may run from /tmp (exec-tmp)")
+        with self.assertRaisesRegex(pqassay.ConfigError, "'server.exec-tmp' must be true or false"):
+            self.load("  exec-tmp: maybe\n")
+
+    def test_noexec_tmp_hint(self):
+        # PyInstaller one-file binary and Elasticsearch, recorded 2026-12-22.
+        for output in ("/usr/local/bin/tls-server: error while loading shared libraries: "
+                       "libz.so.1: failed to map segment from shared object",
+                       "java.lang.UnsatisfiedLinkError: /tmp/elasticsearch-1/jansi-2.4.0-a-"
+                       "libjansi.so: /tmp/elasticsearch-1/jansi-2.4.0-a-libjansi.so: failed "
+                       "to map segment from shared object"):
+            [hint] = pqassay.startup_hints(output, "1", False)
+            self.assertIn("'exec-tmp: true'", hint)
+        [hint] = pqassay.startup_hints("java.lang.UnsatisfiedLinkError: no foo in "
+                                       "java.library.path", "1", False)
+        self.assertNotIn("could not be loaded", hint)
+
+    def test_dangerous_or_unknown_values_are_refused(self):
+        for extra, message in (("  cap-add: NET_RAW\n", "cannot be granted"),
+                               ("  cap-add: SYS_ADMIN\n", "cannot be granted"),
+                               ("  cap-add: ALL\n", "cannot be granted"),
+                               ("  cap-add: ,\n", "names no capability"),
+                               ("  writable-root: yes\n", "must be true or false")):
+            with self.assertRaisesRegex(pqassay.ConfigError, message, msg=extra):
+                self.load(extra)
+
+    def test_only_the_server_roles_accept_them(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "pqassay.yml"
+            path.write_text("version: 0\nclient:\n  image: app:1\n  writable-root: true\n")
+            with self.assertRaisesRegex(pqassay.ConfigError, "unknown keys in 'client'"):
+                pqassay.load_config(path)
+            for section in ("ssh-client", "kat"):
+                path.write_text(f"version: 0\n{section}:\n  image: app:1\n  cap-add: CHOWN\n")
+                with self.assertRaisesRegex(pqassay.ConfigError, f"unknown keys in '{section}'"):
+                    pqassay.load_config(path)
+            # The SSH server takes the same keys, with the same checks.
+            path.write_text("version: 0\nssh-server:\n  image: sftpgo:2\n  port: 2022\n"
+                            "  writable-root: true\n  cap-add: chown, setuid\n")
+            cfg = pqassay.load_config(path)
+            self.assertEqual((cfg.ssh_server.writable_root, cfg.ssh_server.cap_add),
+                             (True, ("CHOWN", "SETUID")))
+            self.assertEqual(pqassay.role_sandboxes(cfg), {"ssh_server_sandbox": (
+                "writable container file system (writable-root); capabilities CHOWN, SETUID "
+                "(cap-add)")})
+            args = pqassay._hardened_run_args(cfg.ssh_server)
+            self.assertNotIn("--read-only", args)
+            self.assertEqual(args[args.index("--cap-add") + 1], "CHOWN")
+            path.write_text("version: 0\nssh-server:\n  image: sftpgo:2\n  port: 2022\n"
+                            "  cap-add: NET_RAW\n")
+            with self.assertRaisesRegex(pqassay.ConfigError, "'ssh-server.cap-add'"):
+                pqassay.load_config(path)
+
+    def test_report_and_evidence_name_them(self):
+        import cbom
+        import evidence
+        result = {"overall": "pass", "checks": [], "scope": "test", "strict": False,
+                  "environment": {"server_sandbox": "capabilities CHOWN (cap-add)"}}
+        self.assertIn("- Container restrictions lifted for the server by pqassay.yml: "
+                      "capabilities CHOWN (cap-add)", pqassay.render_markdown(result))
+        text = evidence.render_evidence(result, cbom.build_cbom(result, "x"), {}, {})
+        self.assertIn("Restrictions lifted for the server by pqassay.yml: capabilities CHOWN",
+                      text)
+        result["environment"] = {"ssh_server_sandbox": "writable container file system "
+                                                       "(writable-root)"}
+        self.assertIn("- Container restrictions lifted for the SSH server by pqassay.yml: "
+                      "writable container file system", pqassay.render_markdown(result))
+        text = evidence.render_evidence(result, cbom.build_cbom(result, "x"), {}, {})
+        self.assertIn("Restrictions lifted for the SSH server by pqassay.yml: writable", text)
+
+    def test_an_error_report_still_names_them(self):
+        # The server can fail, or the run can stop, after it started with
+        # the exceptions; the report must not hide them then.
+        import contextlib
+        import io
+        import tempfile
+        from unittest import mock
+
+        def server_fails(*args, **kwargs):
+            raise pqassay.InfraError("the server stopped during start-up")
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(pqassay, "check_docker"), \
+                mock.patch.object(pqassay, "run_checks", server_fails), \
+                contextlib.redirect_stdout(io.StringIO()) as stdout:
+            config = Path(tmp) / "pqassay.yml"
+            config.write_text("version: 0\nserver:\n  image: nginx:1.29\n  port: 443\n"
+                              "  writable-root: true\n  cap-add: SETUID\n")
+            out = Path(tmp) / "result.json"
+            code = pqassay.main(["--config", str(config), "--json-out", str(out)])
+            result = json.loads(out.read_text())
+        self.assertEqual((code, result["overall"]), (2, "error"))
+        lifted = ("writable container file system (writable-root); capabilities SETUID "
+                  "(cap-add)")
+        self.assertEqual(result["environment"], {"server_sandbox": lifted})
+        self.assertIn(f"Container restrictions lifted for the server by pqassay.yml: {lifted}.",
+                      stdout.getvalue())
+
+    def test_an_error_without_exceptions_has_no_environment(self):
+        import argparse
+        import contextlib
+        import io
+        result = {"overall": "error", "error": "x", "checks": [], "scope": ""}
+        args = argparse.Namespace(config=Path("pqassay.yml"), json_out=None, markdown_out=None,
+                                  cbom_out=None, evidence_out=None, sarif_out=None,
+                                  junit_out=None, server_sandbox="")
+        with contextlib.redirect_stdout(io.StringIO()) as stdout:
+            pqassay.write_outputs(args, result)
+        self.assertNotIn("environment", result)
+        self.assertNotIn("restrictions lifted", stdout.getvalue())
+
+    def test_the_proxy_upstream_rerun_keeps_them(self):
+        # The proxy is started a second time for server.proxy-upstream-group;
+        # a stock proxy image that needs the exceptions must get them again.
+        from unittest import mock
+        role = self.load("  writable-root: true\n  cap-add: SETUID\n").server
+        runs = []
+
+        def docker(*args, **kwargs):
+            if args[0] == "run":
+                runs.append(args)
+            if args[0] == "run" and "app-under-test" in args:
+                raise pqassay.InfraError("stop here")
+            return ""
+
+        upstream = mock.Mock(host="app", role=mock.Mock(port=8443))
+        with mock.patch.object(pqassay, "docker", docker), \
+                mock.patch.object(pqassay, "make_server_certificate"), \
+                mock.patch.object(pqassay, "wait_for_listening_server"):
+            with self.assertRaises(pqassay.InfraError):
+                pqassay.run_proxy_upstream_probe(role, upstream, "ref", "proxy")
+        proxy_run = runs[-1]
+        self.assertIn("SETUID", proxy_run)
+        self.assertNotIn("--read-only", proxy_run)
+
+
+class ServerEnvTest(unittest.TestCase):
+    """server.env: variables for images configured through the environment."""
+
+    def load(self, env_line):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "pqassay.yml"
+            path.write_text("version: 0\nserver:\n  image: mariadb:11.8\n  port: 3306\n"
+                            + env_line)
+            return pqassay.load_config(path)
+
+    def test_pairs_are_parsed_with_shell_quoting(self):
+        role = self.load("  env: A=1 GROUPS='X25519MLKEM768 / X25519' EMPTY=\n").server
+        self.assertEqual(role.env, (("A", "1"), ("GROUPS", "X25519MLKEM768 / X25519"),
+                                    ("EMPTY", "")))
+        self.assertEqual(pqassay.env_summary(role), "A, GROUPS, EMPTY (values not shown)")
+        self.assertEqual(self.load("").server.env, ())
+        self.assertEqual(pqassay.env_summary(self.load("").server), "")
+
+    def test_errors_never_show_values(self):
+        for line, message in (("  env: TOKEN\n", "TOKEN is not NAME=value"),
+                              ("  env: 1BAD=hunter2\n", "an entry is not NAME=value"),
+                              ("  env: PQASSAY_HOST=hunter2\n", "reserved"),
+                              ("  env: A=hunter2 A=hunter2\n", "A is set twice"),
+                              ("  env: A='hunter2\n", "cannot be read"),
+                              ("  env: ''\n", "names no variable")):
+            with self.subTest(line=line):
+                with self.assertRaises(pqassay.ConfigError) as ctx:
+                    self.load(line)
+                self.assertIn(message, str(ctx.exception))
+                self.assertNotIn("hunter2", str(ctx.exception))
+
+    def test_values_reach_the_container_through_a_private_env_file(self):
+        from unittest import mock
+        role = self.load("  env: SECRETISH=hunter2 B=2\n").server
+        seen = {}
+
+        def fake_docker(*args, **kwargs):
+            if args[:1] == ("run",):
+                path = Path(args[args.index("--env-file") + 1])
+                seen["file"] = path.read_text()
+                seen["mode"] = path.stat().st_mode & 0o777
+                seen["args"] = args
+                raise pqassay.InfraError("stop here")
+            return subprocess.CompletedProcess(args, 0, "", "")
+        import subprocess
+        with mock.patch.object(pqassay, "docker", fake_docker), \
+                self.assertRaises(pqassay.InfraError):
+            pqassay.run_server_role(role, "ref", "legacy", "app", False)
+        self.assertEqual(seen["file"], "SECRETISH=hunter2\nB=2\n")
+        self.assertEqual(seen["mode"], 0o600)
+        self.assertFalse(any("hunter2" in a for a in seen["args"]))
+        self.assertFalse(Path(seen["args"][seen["args"].index("--env-file") + 1]).exists())
+
+    def test_config_hints_skip_pqassay_configuration_files(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "pqassay.yml").write_text("server:\n  env: TLS_GROUPS=X25519:P-256\n")
+            (root / "pqassay.broken.yml").write_text("  env: TLS_GROUPS=X25519:P-256\n")
+            (root / "nginx.conf").write_text("ssl_ecdh_curve X25519:P-256;\n")
+            hints = pqassay.find_config_hints(root, root)
+        self.assertEqual(hints, ["nginx.conf:1: ssl_ecdh_curve X25519:P-256;"])
+
+    def test_any_pqassay_configuration_is_skipped_whatever_its_name(self):
+        # The action's config input can name any file; hints and fix
+        # proposals must not quote its env values either.
+        import tempfile
+        import autofix
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "ci").mkdir()
+            (root / "ci" / "tls-check.yml").write_text(
+                "version: 0\nserver:\n  image: app:1\n  port: 443\n"
+                "  env: TLS_GROUPS=X25519:P-256\n")
+            (root / "app.yml").write_text("tls:\n  supported_groups: X25519:P-256\n")
+            hints = pqassay.find_config_hints(root, root)
+            files = [p.relative_to(root).as_posix() for p in autofix._source_files(root)]
+        self.assertEqual(hints, ["app.yml:2: supported_groups: X25519:P-256"])
+        self.assertEqual(files, ["app.yml"])
+
+    def test_values_are_not_in_the_role_repr(self):
+        role = self.load("  env: A=hunter2\n").server
+        self.assertNotIn("hunter2", repr(role))
+        self.assertNotIn("hunter2", repr(pqassay.Config(server=role, client=None)))
+
+    def test_the_env_file_is_removed_when_the_network_cannot_be_created(self):
+        from unittest import mock
+        role = self.load("  env: A=hunter2\n").server
+        made = []
+        real_mkdtemp = pqassay.tempfile.mkdtemp
+
+        def mkdtemp(**kwargs):
+            made.append(real_mkdtemp(**kwargs))
+            return made[-1]
+
+        def docker(*args, **kwargs):
+            if args[:2] == ("network", "create"):
+                raise pqassay.InfraError("no network")
+            return mock.Mock(stdout="", stderr="")
+
+        with mock.patch.object(pqassay, "docker", docker), \
+                mock.patch.object(pqassay.tempfile, "mkdtemp", mkdtemp), \
+                self.assertRaises(pqassay.InfraError):
+            pqassay.run_server_role(role, "ref", "legacy", "app", False)
+        self.assertEqual(len(made), 1)
+        self.assertFalse(Path(made[0]).exists())
+
+    def test_the_run_deadline_removes_the_env_file(self):
+        # The deadline ends the process with os._exit, which skips finally
+        # blocks; remove_live_resources must delete the file itself.
+        from unittest import mock
+        role = self.load("  env: A=hunter2\n").server
+        with mock.patch.object(pqassay.subprocess, "run"):
+            with pqassay.server_env_args(role) as args:
+                path = Path(args[1])
+                self.assertTrue(path.exists())
+                pqassay.remove_live_resources()
+                self.assertFalse(path.parent.exists())
+        self.assertEqual(pqassay._LIVE_DIRS, set())
+
+    def test_the_proxy_upstream_rerun_gets_the_env_again(self):
+        from unittest import mock
+        role = self.load("  env: A=hunter2\n").server
+        seen = {}
+
+        def docker(*args, **kwargs):
+            if args[0] == "run" and "app-under-test" in args:
+                path = Path(args[args.index("--env-file") + 1])
+                seen["file"], seen["path"] = path.read_text(), path
+                raise pqassay.InfraError("stop here")
+            return mock.Mock(stdout="", stderr="")
+
+        upstream = mock.Mock(host="app", role=mock.Mock(port=8443))
+        with mock.patch.object(pqassay, "docker", docker), \
+                mock.patch.object(pqassay, "make_server_certificate"), \
+                mock.patch.object(pqassay, "wait_for_listening_server"), \
+                self.assertRaises(pqassay.InfraError):
+            pqassay.run_proxy_upstream_probe(role, upstream, "ref", "proxy")
+        self.assertEqual(seen["file"], "A=hunter2\n")
+        self.assertFalse(seen["path"].exists())
+
+    def test_report_and_evidence_name_variables_only(self):
+        import cbom
+        import evidence
+        result = {"overall": "pass", "checks": [], "scope": "test", "strict": False,
+                  "environment": {"server_env": "A, B (values not shown)"}}
+        self.assertIn("- Environment variables set for the server by pqassay.yml: A, B "
+                      "(values not shown)", pqassay.render_markdown(result))
+        self.assertIn("Environment variables set for the server by pqassay.yml: A, B",
+                      evidence.render_evidence(result, cbom.build_cbom(result, "x"), {}, {}))
+
+
 class ImageCommandLineTest(unittest.TestCase):
     """--image REF --port N: the server checks against an image, no pqassay.yml."""
 
@@ -1487,7 +1840,8 @@ class ConfigErrorMessageTest(unittest.TestCase):
     def test_suggests_the_closest_section_key(self):
         msg = self.load("version: 0\nserver:\n  prot: 4433\n")
         self.assertIn("unknown keys in 'server': 'prot' (did you mean 'port'?)", msg)
-        self.assertIn("Allowed: client-certificate, context, dockerfile, image, max-handshake-bytes", msg)
+        self.assertIn("Allowed: cap-add, client-certificate, context, dockerfile, env, exec-tmp, "
+                      "image, max-handshake-bytes", msg)
 
     def test_client_has_no_port(self):
         msg = self.load("version: 0\nclient:\n  port: 4433\n")
@@ -2499,6 +2853,61 @@ class StartupHintsTest(unittest.TestCase):
         hints = pqassay.startup_hints(self.NGINX_NO_CAPS, "1", False)
         self.assertEqual(len(hints), 1)
         self.assertIn("capability dropped", hints[0])
+        self.assertIn("'cap-add: CHOWN'", hints[0])
+
+    def test_hints_name_the_narrowest_exception(self):
+        self.assertIn("'writable-root: true'",
+                      pqassay.startup_hints(self.NGINX_READ_ONLY, "1", False)[0])
+        # linuxserver images (s6-overlay), recorded 2026-12-22.
+        [hint] = pqassay.startup_hints("chown: changing ownership of '/app': Operation not "
+                                       "permitted", "1", False)
+        self.assertIn("'cap-add: CHOWN'", hint)
+        [hint] = pqassay.startup_hints('nginx: [emerg] setgid(101) failed (1: Operation not '
+                                       'permitted)\nsetuid(101) failed', "1", False)
+        self.assertIn("'cap-add: SETGID SETUID'", hint)
+        # redis:7.4 (Debian 12): its entrypoint switches to the redis user
+        # with setpriv, which names one call; switching needs both.
+        for call in ("setresuid", "setresgid"):
+            [hint] = pqassay.startup_hints(f"setpriv: {call} failed: Operation not permitted",
+                                           "127", False)
+            self.assertIn("'cap-add: SETGID SETUID'", hint, call)
+        [hint] = pqassay.startup_hints("bind: Operation not permitted", "1", False)
+        self.assertIn("'cap-add: CHOWN SETGID SETUID'", hint)
+        # Ubuntu 26.04 nginx as root with CHOWN, SETGID and SETUID granted.
+        [hint] = pqassay.startup_hints('[emerg] 1#1: open() "/var/log/nginx/error.log" failed '
+                                       '(13: Permission denied)', "1", False)
+        self.assertIn("DAC_OVERRIDE", hint)
+        self.assertIn("'cap-add: CHOWN DAC_OVERRIDE SETGID SETUID'", hint)
+
+    def test_program_with_file_capabilities(self):
+        # Found on real software: smallstep/step-ca 0.31.0 runs as user step,
+        # but its binary carries cap_net_bind_service (setcap in the
+        # Dockerfile), so it cannot be executed with every capability
+        # dropped. The hint used to say to run as an unprivileged user.
+        for output, program in (
+                ("/entrypoint.sh: line 111: /usr/local/bin/step-ca: Operation not permitted",
+                 "/usr/local/bin/step-ca"),
+                ("exec /usr/local/bin/step-ca: operation not permitted",
+                 "/usr/local/bin/step-ca")):
+            with self.subTest(output=output):
+                [hint] = pqassay.startup_hints(output, "126", False)
+                self.assertIn(f"{program} could not be started at all", hint)
+                self.assertIn("file capabilities", hint)
+                self.assertIn("'cap-add: NET_BIND_SERVICE'", hint)
+                self.assertNotIn("USER in the Dockerfile", hint)
+                [hint] = pqassay.startup_hints(output, "126", False, "upstream")
+                self.assertNotIn("cap-add", hint)
+
+    def test_program_name_is_only_quoted_when_plain(self):
+        # The path comes from the image: one with markup or a workflow
+        # command in it gets the general hint, which quotes nothing.
+        for path in ("/bin/`id`", "/bin/<b>x</b>", "/bin/x::error::y", "/bin/a\x1b[31m"):
+            with self.subTest(path=path):
+                [hint] = pqassay.startup_hints(f"exec {path}: operation not permitted",
+                                               "126", False)
+                self.assertNotIn(path, hint)
+                self.assertNotIn("could not be started at all", hint)
+                self.assertIn("every Linux capability dropped", hint)
 
     def test_out_of_memory(self):
         self.assertIn("512 MB", pqassay.startup_hints("", "137", True)[0])
@@ -2520,8 +2929,44 @@ class StartupHintsTest(unittest.TestCase):
         self.assertIn("Read-only file system", text)
         self.assertIn("Hint: the root file system is read-only", text)
 
-    def test_an_ordinary_crash_gets_no_hint(self):
-        self.assertEqual(pqassay.startup_hints("panic: config file not found", "2", False), [])
+    def test_an_unexplained_exit_names_the_restrictions(self):
+        # Found on real software: SFTPGo 2.8 (drakkan/sftpgo 46c8379) creates
+        # its SQLite database in /var/lib/sftpgo and, under the read-only
+        # root, only logs "unable to open database file: no such file or
+        # directory". No pattern matched, so the report gave no hint at all.
+        sftpgo = ('{"level":"error","sender":"service","message":"error initializing data '
+                  'provider: unable to open database file: no such file or directory"}')
+        [hint] = pqassay.startup_hints(sftpgo, "1", False)
+        self.assertIn("if the image starts with a plain `docker run`", hint)
+        self.assertIn("the root file system is read-only", hint)
+        self.assertIn("'writable-root: true' first", hint)
+        self.assertIn("in the server: section", hint)
+        # Only when nothing more specific matched.
+        [hint] = pqassay.startup_hints(self.NGINX_READ_ONLY, "1", False)
+        self.assertNotIn("plain `docker run`", hint)
+
+    def test_ssh_server_hints_name_its_own_section(self):
+        # SFTPGo 2.8 under the read-only root (drakkan/sftpgo 46c8379).
+        [hint] = pqassay.startup_hints("unable to open database file: no such file or "
+                                       "directory", "1", False, "ssh-server")
+        self.assertIn("'writable-root: true' first", hint)
+        self.assertIn("in the ssh-server: section", hint)
+        [hint] = pqassay.startup_hints(self.NGINX_READ_ONLY, "1", False, "ssh-server")
+        self.assertIn("in the ssh-server: section", hint)
+
+    def test_sections_without_exceptions_are_not_told_to_use_them(self):
+        # upstream: has no writable-root, cap-add or exec-tmp: pqassay.yml
+        # refuses them there.
+        for section in ("upstream",):
+            for output in (self.NGINX_READ_ONLY, self.NGINX_NO_CAPS, "Permission denied",
+                           "failed to map segment from shared object", "panic"):
+                with self.subTest(section=section, output=output):
+                    [hint] = pqassay.startup_hints(output, "1", False, section)
+                    self.assertNotIn("writable-root", hint)
+                    self.assertNotIn("cap-add", hint)
+                    self.assertNotIn("exec-tmp", hint)
+                    self.assertIn("no setting that lifts this", hint.replace("these", "this"))
+                    self.assertIn(f"the {section}: section", hint)
 
 
 class DockerPreflightTest(unittest.TestCase):
@@ -2735,6 +3180,51 @@ class StartTlsTest(unittest.TestCase):
         why = pqassay.starttls_refusal("postgres", [ssl_off])
         self.assertIn("ssl = on", why)
         self.assertNotIn("s_client:", why)
+
+    def test_port_that_does_not_speak_tls(self):
+        # Real s_client 3.5 output: NATS 2 with a tls block, which sends its
+        # plaintext INFO line before any TLS (recorded 2026-12-22). Every
+        # check used to fail, with advice about the server's group list.
+        nats = probe_from_fixture("s_client-3.5-not-tls-nats.txt")
+        self.assertFalse(nats.handshake_ok)
+        why = pqassay.not_tls_reply(4443, [nats, nats])
+        self.assertIn("server on port 4443 answered the TLS ClientHello with data that is "
+                      "not TLS", why)
+        self.assertIn("'starttls:'", why)
+        self.assertIn("'handshake_first: true'", why)
+        # One probe that failed for another reason, or got a handshake: the
+        # port speaks TLS, so the checks report on it as usual.
+        for other in ("s_client-3.0-handshake-failure.txt", "s_client-3.5-hybrid-ok.txt"):
+            self.assertIsNone(pqassay.not_tls_reply(4443, [nats, probe_from_fixture(other)]),
+                              other)
+        self.assertIsNone(pqassay.not_tls_reply(4443, []))
+        # With what NATS sends unprompted, the report quotes it.
+        why = pqassay.not_tls_reply(4443, [nats], pqassay.quote_greeting(
+            'INFO {"server_id":"N1","tls_required":true}\r\n'))
+        self.assertIn('it sent "INFO ??server_id?:?N1?,?tls_required?:true?"', why)
+        self.assertIn("'starttls:'", why)
+
+    def test_ssh_server_on_a_tls_port(self):
+        # Found on real software: `pqassay init` set up soft-serve's SSH
+        # port (23231) as a TLS server, and the error then pointed at
+        # STARTTLS and NATS instead of the 'ssh-server:' section. OpenSSL
+        # fails on the SSH banner just as on NATS's INFO line.
+        probe = probe_from_fixture("s_client-3.5-not-tls-nats.txt")
+        why = pqassay.not_tls_reply(23231, [probe, probe],
+                                    pqassay.quote_greeting("SSH-2.0-Go\r\n"))
+        self.assertIn("the server on port 23231 is an SSH server, not a TLS server: it "
+                      "greeted with \"SSH-2.0-Go\"", why)
+        self.assertIn("'ssh-server:' section", why)
+        self.assertNotIn("starttls", why)
+
+    def test_quoted_greeting_is_one_safe_short_line(self):
+        self.assertEqual(pqassay.quote_greeting(""), "")
+        self.assertEqual(pqassay.quote_greeting("\n\n"), "")
+        self.assertEqual(pqassay.quote_greeting("220 mail ESMTP\r\nsecond line\r\n"),
+                         "220 mail ESMTP")
+        self.assertEqual(pqassay.quote_greeting("SSH-2.0-x `rm` <b>\x1b[31m\n"),
+                         "SSH-2.0-x ?rm? ?b???31m")
+        self.assertEqual(len(pqassay.quote_greeting("A" * 500)), pqassay.GREETING_MAX_CHARS)
 
     def test_refused_ldap_starttls(self):
         # Real s_client 3.5 output: OpenLDAP 2.6 without a certificate.

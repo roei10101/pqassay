@@ -325,11 +325,22 @@ def ignores_policy(found: SystemOpenSSL, negotiated: str | None) -> bool:
     return expected is not None and "mlkem" not in group and group != expected
 
 
+def interop_cause(found: SystemOpenSSL, negotiated: str | None = None) -> str:
+    """What the system OpenSSL says about a failed interop check:
+    "old-openssl" (it predates post-quantum key exchange), "crypto-policy"
+    (the system crypto policy leaves ML-KEM out of the default groups),
+    "application-groups" (that policy is in place, but the server's handshake
+    shows it sets its own group list), or "" (nothing found)."""
+    if found.policy_blocks_pq:
+        return "application-groups" if ignores_policy(found, negotiated) else "crypto-policy"
+    return "old-openssl" if found.has_pq is False else ""
+
+
 def interop_hint(found: SystemOpenSSL, negotiated: str | None = None) -> str:
     """Root cause note for a failed interop check, or "" when the system
     OpenSSL is new enough (then the cause is elsewhere). negotiated is the
     group the default OpenSSL 3.5 client got (the downgrade check)."""
-    if found.policy_blocks_pq and ignores_policy(found, negotiated):
+    if interop_cause(found, negotiated) == "application-groups":
         return (f"The application image ships {found.describe()}, but that policy is not "
                 f"what decides here: with the policy's default groups the server would "
                 f"have given the default OpenSSL 3.5 client "

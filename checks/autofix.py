@@ -1008,7 +1008,12 @@ def _source_files(root: Path, extra: Callable[[Path], bool] = lambda path: False
         try:
             if path.stat().st_size > 512 * 1024:
                 continue
+            text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
+            continue
+        # pqassay's own configuration: changing it is not a fix of the
+        # application, and a diff would quote its server: env values.
+        if pqassay.is_pqassay_config(path, text):
             continue
         yield path
 
@@ -1077,11 +1082,27 @@ def failing_kinds(result: dict) -> set[str]:
     return kinds
 
 
+def application_sets_groups(result: dict, role_name: str) -> bool:
+    """Whether the run showed that the role's application sets its own group
+    list despite a crypto policy without ML-KEM (tls_library.interop_cause):
+    then changing the policy cannot fix it."""
+    return any(c.get("id") == f"{role_name}.interop"
+               and c.get("probe", {}).get("root_cause") == "application-groups"
+               for c in result.get("checks", []))
+
+
 def find_changes(cfg: "pqassay.Config", result: dict) -> list[Change]:
     kinds = failing_kinds(result)
     roles = []
     if "tls" in kinds:
-        roles += [(r, TLS_TEMPLATES) for r in (cfg.server, cfg.client) if r is not None]
+        for name, role in (("server", cfg.server), ("client", cfg.client)):
+            if role is None:
+                continue
+            templates = TLS_TEMPLATES
+            if application_sets_groups(result, name):
+                templates = {k: v for k, v in templates.items()
+                             if k != "dockerfile-crypto-policy-pq"}
+            roles.append((role, templates))
     if "ssh" in kinds:
         roles += [(r, SSH_TEMPLATES) for r in (cfg.ssh_server, cfg.ssh_client) if r is not None]
     # A prebuilt image (image:) has no source in the checkout to change.

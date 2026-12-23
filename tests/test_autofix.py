@@ -47,13 +47,25 @@ class InRepo(unittest.TestCase):
 
 
 class ExampleChangesTest(InRepo):
+    def test_no_crypto_policy_change_when_the_application_sets_its_groups(self):
+        # The run found the policy is not what decides (tls_library.
+        # interop_cause): the crypto-policy change could not fix it.
+        key = "openssl-server-broken-rhel9-own-groups"
+        checks = EXAMPLES[key]["checks"]
+        self.assertEqual([c["template"] for c in changes_for(key, checks)],
+                         ["dockerfile-crypto-policy-pq"])
+        self.assertEqual(changes_for(key, checks, {"server.interop": "application-groups"}), [])
+        self.assertEqual(changes_for(key, checks, {"server.interop": "crypto-policy"}),
+                         changes_for(key, checks))
+
     def test_every_failing_example_gets_exactly_the_expected_change(self):
         for key, want in EXAMPLES.items():
             if want["exit"] != 1:
                 continue
             with self.subTest(example=key):
                 self.assertEqual(
-                    changes_for(key, want["checks"]), EXPECTED["changes"].get(key, []),
+                    changes_for(key, want["checks"], want.get("root_causes")),
+                    EXPECTED["changes"].get(key, []),
                     "tests/autofix_expected.json does not match the fix pqassay proposes "
                     "for this example; run python3 tests/update_autofix_expected.py "
                     "and review the diff")
@@ -1240,6 +1252,34 @@ class ForkCommentTest(unittest.TestCase):
         result["fixes"]["status"] = "bogus"
         self.assertIsNone(fork_comment.fix_status(result))
 
+
+
+class HintsCoverFixesTest(unittest.TestCase):
+    """The report's "where to look" lines (find_config_hints) must point at
+    every setting a verified fix changes: when no fix is proposed or it
+    cannot be verified, those lines are all the reader gets."""
+
+    # Fixes that change no existing setting line: they add a line, bump an
+    # image, a toolchain or a dependency, or change a structure that a
+    # one-line pattern cannot recognise.
+    NOT_A_SETTING_LINE = {"dockerfile-crypto-policy-pq", "envoy-upstream-tls13",
+                          "go-mod-tlsmlkem", "pip-cryptography",
+                          "cargo-lock-aws-lc-rs", "cargo-rustls-aws-lc-rs",
+                          "rust-rustls-aws-lc-rs-provider"}
+
+    def test_every_changed_setting_is_hinted(self):
+        missing = []
+        for example, changes in EXPECTED["changes"].items():
+            root = ROOT / "examples" / example.split("/")[0]
+            hinted = {h.split(": ", 1)[0]
+                      for h in pqassay.find_config_hints(root, ROOT, limit=500)}
+            for change in changes:
+                template = change["template"]
+                if template in self.NOT_A_SETTING_LINE or template.startswith("image-"):
+                    continue
+                if f"{change['path']}:{change['line']}" not in hinted:
+                    missing.append(f"{example}: {template} {change['path']}:{change['line']}")
+        self.assertEqual(missing, [])
 
 if __name__ == "__main__":
     unittest.main()

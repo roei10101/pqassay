@@ -10,6 +10,200 @@ change; `tools/changelog.py release` moves them here when a version is cut.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-23
+
+Not yet run on real instances: the GitHub Enterprise Server support follows GitHub's
+documentation and is checked by the workflow tests only, and the GitLab CI job was run
+in a local copy of GitLab's Docker executor layout only. Neither has run on a GHES
+instance or on GitLab.com; docs/ghes.md and docs/gitlab.md say what was verified.
+
+### Added
+
+- The report, the JSON result (`environment.app_images`) and the evidence pack name the prebuilt application image (`image:`) that was tested: the digest Docker records for its repository, otherwise the reference with its local image ID.
+- Verified fix for AlmaLinux 9 and Rocky Linux 9 images: after the final
+  `FROM`, `RUN update-crypto-policies --set DEFAULT:PQ` adds the ML-KEM
+  hybrid groups that the system crypto policy `DEFAULT` leaves out of
+  OpenSSL 3.5's default groups.
+- Verified fix for `ubuntu` 20.04, 22.04 and 24.04 base images (OpenSSL 3.0
+  or older, OpenSSH without ML-KEM): the `FROM` line moves to Ubuntu 26.04
+  LTS (OpenSSL 3.5, OpenSSH 10.2), pinned to its digest. This fixes TLS and
+  SSH applications that use the system libraries.
+- Verified fix for PostgreSQL 18 servers that leave `ssl_groups` unset: its
+  default, `X25519:prime256v1`, replaces OpenSSL's defaults and leaves the
+  hybrid group out, so pqassay adds
+  `ssl_groups = 'X25519MLKEM768 / X25519:prime256v1'` after `ssl = on`.
+  New example `postgres-broken-default-groups`.
+- Client role: `client.psk-modes` warns (fails with `strict: true`) when the
+  application offers TLS 1.3 session resumption without a key exchange
+  (`psk_ke`), which lets a server resume with neither `X25519MLKEM768` nor
+  forward secrecy. Reported only when `psk_ke` is offered. Example:
+  `client-weak-psk-ke`.
+- `profile: cnsa2` now checks the cipher suite in the client role too:
+  `client.cipher-suite` passes only if the application connects to a server
+  that accepts only `TLS_AES_256_GCM_SHA384` (CNSA 2.0 TLS profile, section
+  7.1). The CNSA 2.0 compliance row `cnsa2.tls-aes256` counts it as direct
+  evidence. Examples: `client-cnsa2-good`, `client-cnsa2-broken-cipher`.
+- `profile: cnsa2-exclusive` now also covers the client role: the application
+  must connect to a server that accepts only TLS 1.3, ML-KEM-1024,
+  TLS_AES_256_GCM_SHA384 and an ML-DSA-87 certificate chain, and five more
+  `client.exclusive-*` checks read its ClientHello, which must offer nothing
+  else (groups, cipher suites, signature algorithms, versions, and
+  `psk_dhe_ke` only). A ClientHello without one of the lists (a TLS 1.2
+  client) fails them. New examples `client-cnsa2-exclusive-good` and
+  `client-cnsa2-exclusive-broken-sigalgs`.
+- `profile: cnsa2-exclusive` checks a server or monitored endpoint that talks
+  only to CNSA 2.0 clients, as CNSA 2.0 requires of web servers by 2033. A
+  client offering only TLS 1.3, ML-KEM-1024, TLS_AES_256_GCM_SHA384 and
+  ML-DSA-87 must connect with exactly those. Clients that leave out any one of
+  them, and TLS 1.2 clients, must be refused, and resumed sessions must run a
+  new key exchange (no `psk_ke`). These six `server.exclusive-*`
+  checks replace the fallback checks and the peer matrix in this mode. The
+  compliance report now evidences `cnsa2.web-exclusive-2033`. New examples
+  `nginx-cnsa2-exclusive-good`, `nginx-cnsa2-exclusive-broken-tls12`,
+  `nginx-cnsa2-exclusive-broken-psk-ke` and
+  `nginx-cnsa2-good/pqassay.exclusive.yml`.
+- Compliance framework `vendors`: the 31 questions of "Post-quantum questions
+  to ask your vendors" (ASD's ACSC with CISA and NSA, November 2026), each
+  mapped to the evidence a run gives or marked as needing other evidence, so a
+  vendor can attach the report to its answers. A source checked later than the
+  rest of the mapping now shows its own date in the report.
+- Valkey example `valkey-broken-bookworm`: the bookworm variant of the
+  official Valkey 8 image runs on OpenSSL 3.0, so the checks fail it, and
+  the verified fix moves it to the trixie variant (OpenSSL 3.5).
+- Verified fixes for Dovecot's `ssl_curve_list` without a hybrid group (puts
+  `X25519MLKEM768` first in its own tuple). Examples `imap-broken-curve-list`
+  and `smtp-broken-curve-list`.
+- GitHub Enterprise Server support: on GHES the action skips the steps the server cannot run (`comment: artifact`, the evidence pack upload and signing, which need `actions/upload-artifact` v4 or later and artifact attestations) instead of failing, warns about each one, and `docs/ghes.md` explains what an instance needs and how to upload the evidence pack with `actions/upload-artifact` v3.2.2.
+- GitLab CI guide: a job that runs pqassay from its container image with a
+  Docker-in-Docker service, and shows failed checks in the merge request's
+  test report (`docs/gitlab.md`).
+- `load-balancer.tls-policy` also reads Azure Front Door custom domains in ARM
+  templates, Bicep and Terraform (`azapi_resource`, `azurerm_cdn_frontdoor_custom_domain`)
+  and fails a `Custom` TLS key exchange policy (`serverTlsGroupPolicy`) that
+  lists no hybrid group. The default `Standard` policy passes.
+- `load-balancer.tls-policy` also reads Google Cloud SSL policies in Terraform
+  (`google_compute_ssl_policy`, `google_compute_region_ssl_policy`) and fails
+  one that sets `post_quantum_key_exchange = "DEFERRED"`, which keeps
+  `X25519MLKEM768` off until October 2027. Examples `lb-gcp-good` and
+  `lb-gcp-broken-deferred`.
+- `load-balancer.tls-policy` also reads explicit key exchange lists of
+  Kubernetes ingress controllers and gateways (ingress-nginx `ssl-ecdh-curve`,
+  Envoy Gateway `ClientTrafficPolicy` `tls.ecdhCurves`, Traefik
+  `curvePreferences`, Istio `meshConfig.tlsDefaults.ecdhCurves`) and fails a
+  list without an ML-KEM group, or one that a TLS 1.2 maximum makes useless
+  (ingress-nginx `ssl-protocols` without TLSv1.3, Traefik
+  `maxVersion: VersionTLS12`, Envoy Gateway `tls.maxVersion: "1.2"`, Istio
+  Gateway `maxProtocolVersion: TLSV1_2`). Example `lb-kubernetes-broken-tls12`.
+- Check `load-balancer.tls-policy` (`load-balancers:` in `pqassay.yml`): reads
+  AWS Application and Network Load Balancer listeners from Terraform,
+  CloudFormation and AWS Load Balancer Controller manifests and fails a listener
+  without a post-quantum (`-PQ-`) security policy, including one that sets none
+  and so gets `ELBSecurityPolicy-2016-08`. It also finds listeners in the
+  `listeners` map of the `terraform-aws-modules/alb` module, HTTPS Ingresses
+  that use certificate discovery, and listeners whose protocol is a variable
+  but that have a certificate; an `IngressClassParams` `spec.sslPolicy`
+  overrides the `ssl-policy` annotation of the Ingresses of its class.
+  Examples `lb-aws-*`.
+- `--image IMAGE --port N [--starttls PROTOCOL]` checks the TLS server in a prebuilt image without a `pqassay.yml`, for example a vendor's image; the report's reproduce command repeats the same arguments.
+- `pqassay init` adds a `load-balancers:` section when the repository holds
+  AWS or Google Cloud load balancer TLS settings in Terraform, CloudFormation
+  or Kubernetes files (the deepest directory that holds all of them), and
+  works for repositories with only such files and no Dockerfile.
+- `pqassay.py init` writes a first `pqassay.yml` from the repository's
+  Dockerfiles: the server's Dockerfile and build context, its TLS or SSH
+  port from `EXPOSE`, and `starttls:` for PostgreSQL, MySQL and LDAP
+  servers, each guess marked with a comment. It builds and runs nothing,
+  validates the file like a run would, and does not overwrite an existing
+  file without `--force`. It finds lowercase `dockerfile`, `*.dockerfile`
+  and Podman `Containerfile` files, and knows the unprivileged LDAP ports of
+  the Bitnami (1389, 1636) and osixia (3890, 6360) OpenLDAP images,
+  preferring LDAPS.
+- `--junit-out` writes a JUnit XML test report, one test case per check (a
+  failed check is a failure, a run that ended in an error is one errored test
+  case), for GitLab, Jenkins and other CI systems that read JUnit.
+- A container image of pqassay (Dockerfile at the repository root) runs the
+  checks with Docker only, without Python or a clone: it drives the host's
+  Docker daemon through its socket. pqassay stops with the exact command
+  when the temporary directory or the working directory is not mounted
+  from the host (a working directory and `TMPDIR` inside a mounted volume
+  work too, as in GitLab's `/builds/<group>/<project>`). Releases publish it
+  as `ghcr.io/<owner>/<repo>:<version>`.
+- Middlebox personas for the client role: `client.no-classical-retry` now
+  also checks what the application does when a middlebox resets (TCP RST) or
+  closes the connection on a ClientHello that carries the hybrid key share.
+  An application that then connects again without `X25519MLKEM768` can be
+  downgraded by anyone who can inject a reset. A persona that never saw a
+  hybrid ClientHello makes the check inconclusive (a warning, a failure with
+  `strict: true`). Example: `client-broken-middlebox-retry`.
+- `checks/org_report.py`: an organisation report from the evidence packs of
+  many repositories (newest result per repository and scope, totals, most
+  failed checks, stale results, `SHA256SUMS` integrity), as Markdown and
+  JSON, with `--check` for a non-zero exit code on problems. A pack whose
+  `SHA256SUMS` does not list `result.json` or `run.json` counts as altered,
+  and a run dated in the future as undated.
+- A `server:` section can lift three container restrictions for stock images that cannot be changed: `writable-root: true`, `cap-add` (named capabilities from Docker's default set only) and `exec-tmp: true`, which mounts `/tmp` without `noexec` for programs that unpack and load native code there (PyInstaller one-file binaries, Netty, JNA). The defaults are unchanged, the report and evidence pack name every exception, and a server stopped at start-up by a restriction gets a hint naming the exception that allows it (including `DAC_OVERRIDE` for "Permission denied"). Examples `nginx-stock-root-good` and `python-pyinstaller-exec-tmp-good`.
+- A `server:` section can set environment variables for images configured through their environment (`env: NAME=value ...`). Values are literal text from `pqassay.yml`, reach the container through a private env file and never appear in the report, which names only the variables; pqassay's own configuration files are no longer listed among the configuration hints. Example `openssl-server-env-groups`.
+- `ssh-server:` takes the same container exceptions as `server:` (`writable-root`, `cap-add` and `exec-tmp`), with the same allowed capabilities, and the report names them. Stock SSH server images that start as root or write outside `/tmp`, such as the distribution's OpenSSH or SFTPGo, can now be checked. Example `openssh-stock-root-good`.
+- `starttls: smtp` and `starttls: imap` for mail servers. A server that offers
+  no STARTTLS ends the run with an error that says so, even though s_client
+  sends a ClientHello anyway. Examples `imap-good`, `imap-broken-curve-list`,
+  `imap-broken-noble`, `smtp-good` and `smtp-broken-curve-list` (Dovecot,
+  run without root).
+- Root cause for RHEL 9, its rebuilds and Amazon Linux 2023: they ship
+  OpenSSL 3.5, but the system crypto policy `DEFAULT` leaves ML-KEM out of
+  OpenSSL's default groups. A failed interop check now names the policy and
+  the fix (`update-crypto-policies --set DEFAULT:PQ`); examples
+  `openssl-server-broken-rhel9-crypto-policy` and
+  `openssl-server-good-rhel9-pq-subpolicy`. When the server sets its own
+  group list (MySQL 9.7 on Oracle Linux 9, for one), the note says that the
+  policy is not what decides, and `--suggest-fixes` does not propose
+  changing it. The JSON result records the cause in `probe.root_cause`
+  (`old-openssl`, `crypto-policy` or `application-groups`). Example
+  `openssl-server-broken-rhel9-own-groups`.
+- The system OpenSSL root-cause hint also reads rpm package databases
+  (Fedora, RHEL 9 and 10 and their rebuilds, Amazon Linux 2023), so a failed
+  interop check on an image with OpenSSL older than 3.5 there names it too.
+
+### Changed
+
+- The BoringSSL reference peer moves to commit `f82522929104` (2026-12-18)
+  from `7ed38a89a1a4`. Its results are unchanged on the examples run against it.
+- Support matrix: new section for databases, message brokers and
+  directories (PostgreSQL, MySQL, MariaDB, Redis, RabbitMQ, MongoDB,
+  OpenLDAP), and the SSH table has its heading back. PostgreSQL 18 does not
+  offer the hybrid group by default: its default `ssl_groups` is
+  `X25519:prime256v1`.
+- GitHub releases are no longer marked as pre-releases, so the newest
+  version is shown as "Latest" and on the Marketplace listing. The beta
+  status is stated in the README.
+- The end-to-end self-test (`tests/run_examples.py`) runs each example as soon as its images are built, instead of waiting for every build of its job; a failed build now skips only the examples that need it.
+- When an SSH server's list lacks mlkem768x25519-sha256, the advice now depends on the software it reports: OpenSSH before 9.9 is told to upgrade (no setting can add the method), unless its list has `sntrup761x25519-sha512`, a name OpenSSH added in 9.9 together with ML-KEM (then the version string was changed and the method was configured away); other servers are told to upgrade if they have no such setting. The setting advice also names `update-crypto-policies --set DEFAULT:PQ` where the system crypto policy sets the list (RHEL 9.8).
+
+### Fixed
+
+- When a tried fix stops the application from starting, the "No verified
+  fix" report now shows the application's last output lines (for example a
+  setting its version does not know) instead of guessing that the TLS
+  library is too old. The JSON result carries them in `fixes.error_output`.
+- The report's "where to look" lines now also point at Dovecot `ssl_curve_list`, quoted OpenSSL group lists in any language, PostgreSQL turning `ssl` on (where its default `ssl_groups` leaves the hybrid out), and settings that cap TLS below 1.3 (nginx `ssl_protocols`, Apache `SSLProtocol`, Go `MaxVersion`, Python `maximum_version`, OpenSSL `set_max_proto_version`/`MaxProtocol`, `GODEBUG=tlsmlkem`). Before, a failing Dovecot, PostgreSQL 18 or TLS 1.2-only server could get none. The key-exchange lines now come first, then those settings, then comments that mention them, so code scanning puts an alert on the group list rather than on a comment or on `ssl_protocols TLSv1.3` above it.
+- A server port that answers the TLS ClientHello with data that is not TLS (for example NATS, which sends a plaintext `INFO` line first) now stops the run with an error that says so and how to fix the setup, instead of failing every check with advice about the server's group list. When the server greets with `SSH-2.0-...`, the error says it is an SSH server and to check it with an `ssh-server:` section; for other plaintext protocols it quotes the server's first line.
+- A peer matrix client that refuses the server's certificate (Java, for an empty issuer name) no longer reports a post-quantum or group-list problem: its row names the certificate. The certificate chain check fails a certificate with an empty issuer name, and an empty subject or issuer no longer reads as the next line of the certificate. Example `nginx-cert-broken-empty-issuer`.
+- Documented that GitHub blocks `pull_request_target` by default in public
+  repositories since 2 December 2026, and how to allow it for the pqassay
+  workflow. Without that policy the secure-mode workflow ends with
+  `startup_failure` and posts no comment.
+- A server that exits during start-up without naming a restriction (SQLite only says "unable to open database file") now gets a hint that lists pqassay's container restrictions and the setting to try first. Hints for `ssh-server:` containers name that section, and hints for `upstream:` containers no longer suggest `writable-root`, `cap-add` or `exec-tmp`, which that section does not accept. A program that cannot be started at all because it carries file capabilities (step-ca's binary has `cap_net_bind_service`) now gets a hint naming the program and `cap-add: NET_BIND_SERVICE`, instead of the advice to run as an unprivileged user, which it already did.
+- The SSH client role now counts the application's 30-second limit from the moment its container runs, as the TLS client role does, so a busy Docker daemon that is slow to create the container no longer fails a check with "the application did not exit within 30s". When the application does time out, the report keeps what it printed and how long its container took to start.
+- The OpenSSH 9.x warning for an SSH server built on Go's `golang.org/x/crypto/ssh` (banner `Go` or `SFTPGo_...`) no longer tells you to add sntrup761x25519-sha512 to KexAlgorithms, which Go does not implement. It now says that no server setting fixes this, and that those clients need OpenSSH 9.9 or later.
+- SSH servers that let anyone log in (soft-serve, for example) no longer fail the Dropbear 2020 and PuTTY peers: the client getting a session, and the server then rejecting the probe's command, is now counted as a completed key exchange.
+- An SSH server that starts but drops every client before the key exchange because of a container restriction (OpenSSH started as root cannot `chroot` for its privilege separation) now stops the run with an error that names the capabilities to grant, instead of failing every key exchange check.
+
+### Security
+
+- Package databases copied out of the application image are no longer read
+  through symbolic links, which could point at files of the machine running
+  pqassay.
+
 ## [0.2.0] - 2026-12-20
 
 ### Added
