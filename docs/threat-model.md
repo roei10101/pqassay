@@ -39,6 +39,17 @@ pull request. They do not control the base branch.
   at all.
 - It runs with `--cap-drop ALL`, `no-new-privileges`, a read-only root file
   system with a small `/tmp`, and limits on processes and memory.
+  A `server:` section can lift two of these explicitly, for stock images
+  that cannot be changed: `writable-root: true` (the container's own file
+  system becomes writable) and `cap-add` (named capabilities from Docker's
+  default set only, never `NET_RAW` or `MKNOD`). Both are in the
+  configuration file, which secure mode reads from the base branch, so
+  there a pull request cannot grant them to itself. In simple mode a pull
+  request can, as it can change anything else in the configuration; this
+  gives it nothing its own `docker build` steps do not already have, since
+  they run with Docker's default capabilities, a writable file system and
+  network access. The report names the exceptions, also when the run ends
+  in an error.
 - Every Docker call has a timeout, so a hanging application cannot keep the
   job running indefinitely. The whole run also has a deadline (the
   `timeout-minutes` input, 12 minutes by default): when it passes, pqassay

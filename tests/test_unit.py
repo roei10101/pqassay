@@ -1250,6 +1250,133 @@ class ConfigSchemaTest(unittest.TestCase):
             self.assertNotEqual(self.validate(data, self.schema), [], data)
 
 
+class SandboxExceptionTest(unittest.TestCase):
+    """writable-root and cap-add: explicit, narrow exceptions for server images."""
+
+    def load(self, extra):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "pqassay.yml"
+            path.write_text("version: 0\nserver:\n  image: nginx:1.29\n  port: 443\n" + extra)
+            return pqassay.load_config(path)
+
+    def test_default_is_unchanged(self):
+        role = self.load("").server
+        self.assertEqual((role.writable_root, role.cap_add), (False, ()))
+        self.assertEqual(pqassay._hardened_run_args(role), pqassay._hardened_run_args())
+        args = pqassay._hardened_run_args()
+        self.assertIn("--read-only", args)
+        self.assertEqual(args[:2], ["--cap-drop", "ALL"])
+        self.assertNotIn("--cap-add", args)
+        self.assertEqual(pqassay.sandbox_exceptions(role), "")
+
+    def test_exceptions_are_parsed_and_applied(self):
+        role = self.load("  writable-root: true\n  cap-add: setuid, CAP_SETGID CHOWN chown\n").server
+        self.assertEqual((role.writable_root, role.cap_add), (True, ("CHOWN", "SETGID", "SETUID")))
+        args = pqassay._hardened_run_args(role)
+        self.assertNotIn("--read-only", args)
+        self.assertEqual([args[i + 1] for i, a in enumerate(args) if a == "--cap-add"],
+                         ["CHOWN", "SETGID", "SETUID"])
+        for kept in ("no-new-privileges", "--pids-limit", "--memory", "/tmp"):
+            self.assertIn(kept, args)
+        self.assertEqual(pqassay.sandbox_exceptions(role),
+                         "writable container file system (writable-root); capabilities "
+                         "CHOWN, SETGID, SETUID (cap-add)")
+
+    def test_dangerous_or_unknown_values_are_refused(self):
+        for extra, message in (("  cap-add: NET_RAW\n", "cannot be granted"),
+                               ("  cap-add: SYS_ADMIN\n", "cannot be granted"),
+                               ("  cap-add: ALL\n", "cannot be granted"),
+                               ("  cap-add: ,\n", "names no capability"),
+                               ("  writable-root: yes\n", "must be true or false")):
+            with self.assertRaisesRegex(pqassay.ConfigError, message, msg=extra):
+                self.load(extra)
+
+    def test_only_the_server_role_accepts_them(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "pqassay.yml"
+            path.write_text("version: 0\nclient:\n  image: app:1\n  writable-root: true\n")
+            with self.assertRaisesRegex(pqassay.ConfigError, "unknown keys in 'client'"):
+                pqassay.load_config(path)
+
+    def test_report_and_evidence_name_them(self):
+        import cbom
+        import evidence
+        result = {"overall": "pass", "checks": [], "scope": "test", "strict": False,
+                  "environment": {"server_sandbox": "capabilities CHOWN (cap-add)"}}
+        self.assertIn("- Container restrictions lifted for the server by pqassay.yml: "
+                      "capabilities CHOWN (cap-add)", pqassay.render_markdown(result))
+        text = evidence.render_evidence(result, cbom.build_cbom(result, "x"), {}, {})
+        self.assertIn("Restrictions lifted for the server by pqassay.yml: capabilities CHOWN",
+                      text)
+
+    def test_an_error_report_still_names_them(self):
+        # The server can fail, or the run can stop, after it started with
+        # the exceptions; the report must not hide them then.
+        import contextlib
+        import io
+        import tempfile
+        from unittest import mock
+
+        def server_fails(*args, **kwargs):
+            raise pqassay.InfraError("the server stopped during start-up")
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(pqassay, "check_docker"), \
+                mock.patch.object(pqassay, "run_checks", server_fails), \
+                contextlib.redirect_stdout(io.StringIO()) as stdout:
+            config = Path(tmp) / "pqassay.yml"
+            config.write_text("version: 0\nserver:\n  image: nginx:1.29\n  port: 443\n"
+                              "  writable-root: true\n  cap-add: SETUID\n")
+            out = Path(tmp) / "result.json"
+            code = pqassay.main(["--config", str(config), "--json-out", str(out)])
+            result = json.loads(out.read_text())
+        self.assertEqual((code, result["overall"]), (2, "error"))
+        lifted = ("writable container file system (writable-root); capabilities SETUID "
+                  "(cap-add)")
+        self.assertEqual(result["environment"], {"server_sandbox": lifted})
+        self.assertIn(f"Container restrictions lifted for the server by pqassay.yml: {lifted}.",
+                      stdout.getvalue())
+
+    def test_an_error_without_exceptions_has_no_environment(self):
+        import argparse
+        import contextlib
+        import io
+        result = {"overall": "error", "error": "x", "checks": [], "scope": ""}
+        args = argparse.Namespace(config=Path("pqassay.yml"), json_out=None, markdown_out=None,
+                                  cbom_out=None, evidence_out=None, sarif_out=None,
+                                  junit_out=None, server_sandbox="")
+        with contextlib.redirect_stdout(io.StringIO()) as stdout:
+            pqassay.write_outputs(args, result)
+        self.assertNotIn("environment", result)
+        self.assertNotIn("restrictions lifted", stdout.getvalue())
+
+    def test_the_proxy_upstream_rerun_keeps_them(self):
+        # The proxy is started a second time for server.proxy-upstream-group;
+        # a stock proxy image that needs the exceptions must get them again.
+        from unittest import mock
+        role = self.load("  writable-root: true\n  cap-add: SETUID\n").server
+        runs = []
+
+        def docker(*args, **kwargs):
+            if args[0] == "run":
+                runs.append(args)
+            if args[0] == "run" and "app-under-test" in args:
+                raise pqassay.InfraError("stop here")
+            return ""
+
+        upstream = mock.Mock(host="app", role=mock.Mock(port=8443))
+        with mock.patch.object(pqassay, "docker", docker), \
+                mock.patch.object(pqassay, "make_server_certificate"), \
+                mock.patch.object(pqassay, "wait_for_listening_server"):
+            with self.assertRaises(pqassay.InfraError):
+                pqassay.run_proxy_upstream_probe(role, upstream, "ref", "proxy")
+        proxy_run = runs[-1]
+        self.assertIn("SETUID", proxy_run)
+        self.assertNotIn("--read-only", proxy_run)
+
+
 class ImageCommandLineTest(unittest.TestCase):
     """--image REF --port N: the server checks against an image, no pqassay.yml."""
 
@@ -1476,7 +1603,8 @@ class ConfigErrorMessageTest(unittest.TestCase):
     def test_suggests_the_closest_section_key(self):
         msg = self.load("version: 0\nserver:\n  prot: 4433\n")
         self.assertIn("unknown keys in 'server': 'prot' (did you mean 'port'?)", msg)
-        self.assertIn("Allowed: client-certificate, context, dockerfile, image, max-handshake-bytes", msg)
+        self.assertIn("Allowed: cap-add, client-certificate, context, dockerfile, image, "
+                      "max-handshake-bytes", msg)
 
     def test_client_has_no_port(self):
         msg = self.load("version: 0\nclient:\n  port: 4433\n")
@@ -2488,6 +2616,25 @@ class StartupHintsTest(unittest.TestCase):
         hints = pqassay.startup_hints(self.NGINX_NO_CAPS, "1", False)
         self.assertEqual(len(hints), 1)
         self.assertIn("capability dropped", hints[0])
+        self.assertIn("'cap-add: CHOWN'", hints[0])
+
+    def test_hints_name_the_narrowest_exception(self):
+        self.assertIn("'writable-root: true'",
+                      pqassay.startup_hints(self.NGINX_READ_ONLY, "1", False)[0])
+        # linuxserver images (s6-overlay), recorded 2026-12-22.
+        [hint] = pqassay.startup_hints("chown: changing ownership of '/app': Operation not "
+                                       "permitted", "1", False)
+        self.assertIn("'cap-add: CHOWN'", hint)
+        [hint] = pqassay.startup_hints('nginx: [emerg] setgid(101) failed (1: Operation not '
+                                       'permitted)\nsetuid(101) failed', "1", False)
+        self.assertIn("'cap-add: SETGID SETUID'", hint)
+        [hint] = pqassay.startup_hints("bind: Operation not permitted", "1", False)
+        self.assertIn("'cap-add: CHOWN SETGID SETUID'", hint)
+        # Ubuntu 26.04 nginx as root with CHOWN, SETGID and SETUID granted.
+        [hint] = pqassay.startup_hints('[emerg] 1#1: open() "/var/log/nginx/error.log" failed '
+                                       '(13: Permission denied)', "1", False)
+        self.assertIn("DAC_OVERRIDE", hint)
+        self.assertIn("'cap-add: CHOWN DAC_OVERRIDE SETGID SETUID'", hint)
 
     def test_out_of_memory(self):
         self.assertIn("512 MB", pqassay.startup_hints("", "137", True)[0])
