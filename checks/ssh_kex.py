@@ -33,6 +33,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+import dockerops
 import pqassay as core
 
 MLKEM_KEX = "mlkem768x25519-sha256"
@@ -147,7 +148,7 @@ def parse_ssh_client_log(output: str, probe: SshProbe) -> None:
 def run_ssh_probe(network: str, image: str, peer: str, host: str, port: int,
                   peer_args: list[str]) -> SshProbe:
     probe = SshProbe(peer=peer, peer_args=peer_args)
-    proc = core.docker_run_probe(
+    proc = dockerops.docker_run_probe(
         "--network", network, "--cap-drop", "ALL",
         "--security-opt", "no-new-privileges", image,
         *CLIENT_OPTIONS, "-p", str(port), *peer_args, f"pqassay@{host}", "true",
@@ -513,7 +514,7 @@ def run_ssh_peer_probe(network: str, image: str, profile: SshPeerProfile, host: 
         args = ["client", host, str(port)]
     else:
         args = [*profile.args, "-port", str(port), host]
-    proc = core.docker_run_probe(
+    proc = dockerops.docker_run_probe(
         "--network", network, "--cap-drop", "ALL",
         "--security-opt", "no-new-privileges", "--read-only", image, *args,
         timeout=core.PROBE_TIMEOUT_S)
@@ -686,15 +687,15 @@ def run_ssh_server_role(role: core.RoleConfig, peer_images: dict[str, str], app_
     host = "app-under-test"
     modern, ntru, legacy = (peer_images[k] for k in ("openssh-10", "openssh-9.6", "openssh-8.9"))
     # --internal: no route to the outside world, as for the TLS checks.
-    core.docker("network", "create", "--internal", network)
+    dockerops.docker("network", "create", "--internal", network)
     try:
-        core.docker("run", "--detach", "--name", app, "--network", network,
-                    "--network-alias", host, *core._hardened_run_args(role), app_image,
-                    timeout=120)
+        dockerops.docker("run", "--detach", "--name", app, "--network", network,
+                         "--network-alias", host, *core._hardened_run_args(role), app_image,
+                         timeout=120)
         started = time.monotonic()
         core.wait_until_ready(network, modern, app, host, role.port, role.startup_timeout,
                               section="ssh-server")
-        core.log(f"ssh-server role: application ready after {time.monotonic() - started:.1f}s")
+        dockerops.log(f"ssh-server role: application ready after {time.monotonic() - started:.1f}s")
         started = time.monotonic()
         # What the server logs from here on is about the probes' connections.
         ready_at = datetime.now(timezone.utc).isoformat()
@@ -707,13 +708,13 @@ def run_ssh_server_role(role: core.RoleConfig, peer_images: dict[str, str], app_
         peers = [(prof, run_ssh_peer_probe(network, peer_images[prof.image], prof, host,
                                            role.port))
                  for prof in SSH_SERVER_PEER_PROFILES]
-        app_logs = core.docker("logs", "--tail", "50", app, check=False)
-        probe_logs = core.docker("logs", "--since", ready_at, "--tail", "200", app,
-                                 check=False)
-        core.log(f"ssh-server role: probes finished in {time.monotonic() - started:.1f}s")
+        app_logs = dockerops.docker("logs", "--tail", "50", app, check=False)
+        probe_logs = dockerops.docker("logs", "--since", ready_at, "--tail", "200", app,
+                                      check=False)
+        dockerops.log(f"ssh-server role: probes finished in {time.monotonic() - started:.1f}s")
     finally:
-        core.docker("rm", "--force", app, check=False)
-        core.docker("network", "rm", network, check=False)
+        dockerops.docker("rm", "--force", app, check=False)
+        dockerops.docker("network", "rm", network, check=False)
     app_output = (app_logs.stdout + app_logs.stderr).strip()
     stopped = restriction_stopped_connections(
         [interop, fallback, downgrade, ntru_class, *(probe for _, probe in peers)],
@@ -927,10 +928,10 @@ def wait_for_sshd(name: str, marker: str = "Server listening on") -> None:
     """Wait until the server logs that it listens, without connecting to it."""
     deadline = time.monotonic() + core.READY_TIMEOUT_S
     while time.monotonic() < deadline:
-        logs = core.docker("logs", name, check=False)
+        logs = dockerops.docker("logs", name, check=False)
         if marker in logs.stdout + logs.stderr:
             return
-        state = core.docker("inspect", "--format", "{{.State.Running}}", name, check=False)
+        state = dockerops.docker("inspect", "--format", "{{.State.Running}}", name, check=False)
         if state.stdout.strip() != "true":
             raise core.InfraError("the reference SSH server exited during start-up:\n"
                                   + (logs.stdout + logs.stderr).strip()[-2000:])
@@ -949,12 +950,12 @@ def make_ssh_keys(image: str, server_dir: Path, app_dir: Path) -> None:
         # is made readable for the containers' own users: OpenSSH only
         # rejects readable private keys owned by the user that loads them,
         # which these are not.
-        core.docker("run", "--rm", "--network", "none", "--volume", f"{directory}:/out",
-                    "--entrypoint", "sh", image, "-c",
-                    f'ssh-keygen -q -t ed25519 -N "" -C pqassay -f "/out/{name}" '
-                    f'&& chown {owner} "/out/{name}" "/out/{name}.pub" '
-                    f'&& chmod 0644 "/out/{name}"',
-                    timeout=60)
+        dockerops.docker("run", "--rm", "--network", "none", "--volume", f"{directory}:/out",
+                         "--entrypoint", "sh", image, "-c",
+                         f'ssh-keygen -q -t ed25519 -N "" -C pqassay -f "/out/{name}" '
+                         f'&& chown {owner} "/out/{name}" "/out/{name}.pub" '
+                         f'&& chmod 0644 "/out/{name}"',
+                         timeout=60)
     (server_dir / "authorized_keys").write_bytes((app_dir / "id_ed25519.pub").read_bytes())
     host_key = (server_dir / "ssh_host_ed25519_key.pub").read_text().split()
     (app_dir / "known_hosts").write_text(
@@ -973,34 +974,34 @@ def run_ssh_client_probe(image: str, peer: str, server_args: list[str],
     run_id = uuid.uuid4().hex[:12]
     name, network = f"pqassay-sshd-{run_id}", f"pqassay-{run_id}"
     # --internal: no route to the outside world, as for the other roles.
-    core.docker("network", "create", "--internal", network)
+    dockerops.docker("network", "create", "--internal", network)
     try:
         _run_ssh_client_probe(network, name, image, server_args, app_image, server_dir,
                               app_dir, probe)
     finally:
-        core.docker("rm", "--force", name, check=False)
-        core.docker("network", "rm", network, check=False)
+        dockerops.docker("rm", "--force", name, check=False)
+        dockerops.docker("network", "rm", network, check=False)
     return probe
 
 
 def _run_ssh_client_probe(network: str, name: str, image: str, server_args: list[str],
                           app_image: str, server_dir: Path, app_dir: Path,
                           probe: SshProbe) -> None:
-    core.docker("run", "--detach", "--name", name, "--network", network,
-                "--network-alias", SSH_SERVER_HOST, "--user", "10001:10001",
-                "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-                "--read-only", "--tmpfs", "/tmp", "--volume", f"{server_dir}:/pqassay:ro",
-                "--entrypoint", "/usr/sbin/sshd", image,
-                "-D", "-e", "-p", str(SSH_SERVER_PORT),
-                "-h", "/pqassay/ssh_host_ed25519_key",
-                "-o", "PidFile=none", "-o", "UsePAM=no", "-o", "StrictModes=no",
-                "-o", "AuthorizedKeysFile=/pqassay/authorized_keys",
-                "-o", "PasswordAuthentication=no", "-o", "KbdInteractiveAuthentication=no",
-                "-o", "LogLevel=DEBUG2", *server_args,
-                timeout=60)
+    dockerops.docker("run", "--detach", "--name", name, "--network", network,
+                     "--network-alias", SSH_SERVER_HOST, "--user", "10001:10001",
+                     "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                     "--read-only", "--tmpfs", "/tmp", "--volume", f"{server_dir}:/pqassay:ro",
+                     "--entrypoint", "/usr/sbin/sshd", image,
+                     "-D", "-e", "-p", str(SSH_SERVER_PORT),
+                     "-h", "/pqassay/ssh_host_ed25519_key",
+                     "-o", "PidFile=none", "-o", "UsePAM=no", "-o", "StrictModes=no",
+                     "-o", "AuthorizedKeysFile=/pqassay/authorized_keys",
+                     "-o", "PasswordAuthentication=no", "-o", "KbdInteractiveAuthentication=no",
+                     "-o", "LogLevel=DEBUG2", *server_args,
+                     timeout=60)
     wait_for_sshd(name)
     app_exit, app_output = run_ssh_client_app(network, f"{name}-app", app_image, app_dir)
-    logs = core.docker("logs", name, check=False)
+    logs = dockerops.docker("logs", name, check=False)
     fill_ssh_client_probe(probe, logs.stdout + logs.stderr, app_exit, app_output)
 
 
@@ -1015,28 +1016,28 @@ def run_ssh_client_app(network: str, app: str, app_image: str,
     for one). The container is always removed afterwards, also when the
     application outlives its timeout.
     """
-    core.docker("create", "--name", app, "--network", network, *core._hardened_run_args(),
-                "--env", f"PQASSAY_HOST={SSH_SERVER_HOST}",
-                "--env", f"PQASSAY_PORT={SSH_SERVER_PORT}",
-                "--env", f"PQASSAY_SSH_USER={SSH_SERVER_USER}",
-                "--env", "PQASSAY_SSH_KEY=/pqassay/id_ed25519",
-                "--env", "PQASSAY_KNOWN_HOSTS=/pqassay/known_hosts",
-                "--volume", f"{app_dir}:/pqassay:ro", app_image,
-                timeout=core.APP_START_TIMEOUT_S)
+    dockerops.docker("create", "--name", app, "--network", network, *core._hardened_run_args(),
+                     "--env", f"PQASSAY_HOST={SSH_SERVER_HOST}",
+                     "--env", f"PQASSAY_PORT={SSH_SERVER_PORT}",
+                     "--env", f"PQASSAY_SSH_USER={SSH_SERVER_USER}",
+                     "--env", "PQASSAY_SSH_KEY=/pqassay/id_ed25519",
+                     "--env", "PQASSAY_KNOWN_HOSTS=/pqassay/known_hosts",
+                     "--volume", f"{app_dir}:/pqassay:ro", app_image,
+                     timeout=core.APP_START_TIMEOUT_S)
     try:
         started = time.monotonic()
-        start = core.docker("start", app, timeout=core.APP_START_TIMEOUT_S, check=False)
+        start = dockerops.docker("start", app, timeout=core.APP_START_TIMEOUT_S, check=False)
         start_s = time.monotonic() - started
         if start.returncode != 0:
             # For example an entrypoint that does not exist: the
             # application's problem, reported like a failed run.
             return start.returncode, (start.stdout + start.stderr).strip()
         try:
-            waited = core.docker("wait", app, timeout=core.PROBE_TIMEOUT_S)
+            waited = dockerops.docker("wait", app, timeout=core.PROBE_TIMEOUT_S)
             exit_code = int(waited.stdout.strip())
         except core.DockerTimeout:
             exit_code = core.APP_TIMED_OUT
-        logs = core.docker("logs", app, check=False)
+        logs = dockerops.docker("logs", app, check=False)
         output = logs.stdout + logs.stderr
         if exit_code == core.APP_TIMED_OUT:
             output = (output.rstrip() + "\n[pqassay] the application did not exit within "
@@ -1044,7 +1045,7 @@ def run_ssh_client_app(network: str, app: str, app_image: str,
                       "start)").strip()
         return exit_code, output
     finally:
-        core.docker("rm", "--force", app, timeout=30, check=False)
+        dockerops.docker("rm", "--force", app, timeout=30, check=False)
 
 
 # The SSH client peer matrix: reference servers other than OpenSSH.
@@ -1101,25 +1102,25 @@ def run_ssh_client_peer_probe(image: str, profile: SshPeerProfile, app_image: st
                 "-authorized", "/pqassay/authorized_keys",
                 "-user", SSH_SERVER_USER, "-timeout", f"{core.PROBE_TIMEOUT_S}s"]
         ready = GO_SERVER_READY
-    core.docker("network", "create", "--internal", network)
+    dockerops.docker("network", "create", "--internal", network)
     try:
-        core.docker("run", "--detach", "--name", name, "--network", network,
-                    "--network-alias", SSH_SERVER_HOST, "--user", "10001:10001",
-                    "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-                    "--read-only", "--volume", f"{server_dir}:/pqassay:ro", *args,
-                    timeout=60)
+        dockerops.docker("run", "--detach", "--name", name, "--network", network,
+                         "--network-alias", SSH_SERVER_HOST, "--user", "10001:10001",
+                         "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                         "--read-only", "--volume", f"{server_dir}:/pqassay:ro", *args,
+                         timeout=60)
         wait_for_sshd(name, ready)
         app_exit, app_output = run_ssh_client_app(network, f"{name}-app", app_image, app_dir)
         # The server prints its result once the connection ends; if the
         # application never connected, it would wait for its own timeout.
         try:
-            core.docker("wait", name, timeout=15)
+            dockerops.docker("wait", name, timeout=15)
         except core.InfraError:
             pass
-        logs = core.docker("logs", name, check=False)
+        logs = dockerops.docker("logs", name, check=False)
     finally:
-        core.docker("rm", "--force", name, check=False)
-        core.docker("network", "rm", network, check=False)
+        dockerops.docker("rm", "--force", name, check=False)
+        dockerops.docker("network", "rm", network, check=False)
     if profile.kind == "relay":
         fill_relay_server_probe(probe, logs.stdout, logs.stderr, app_exit, app_output)
     else:
@@ -1256,12 +1257,13 @@ def run_ssh_client_role(peer_images: dict[str, str], app_image: str) -> list[cor
         peers = [(prof, run_ssh_client_peer_probe(peer_images[prof.image], prof, app_image,
                                                   server_dir, app_dir))
                  for prof in SSH_CLIENT_PEER_PROFILES]
-        core.log(f"ssh-client role: probes finished in {time.monotonic() - started:.1f}s")
+        dockerops.log(f"ssh-client role: probes finished in {time.monotonic() - started:.1f}s")
     checks = [check_ssh_client_interop(interop), check_ssh_client_fallback(fallback),
               check_ssh_client_downgrade(downgrade)]
     return checks + [check_ssh_client_peer(prof, probe) for prof, probe in peers]
 
 
 def openssh_version(image: str) -> str:
-    proc = core.docker("run", "--rm", "--network", "none", image, "-V", timeout=60, check=False)
+    proc = dockerops.docker("run", "--rm", "--network", "none", image, "-V",
+                            timeout=60, check=False)
     return (proc.stderr or proc.stdout).strip()

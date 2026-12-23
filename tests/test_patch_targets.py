@@ -9,7 +9,9 @@ then talks to Docker or passes without testing anything, and nothing says so.
 
 This test fails as soon as a test patches a name that pqassay.py does not
 define with def, class or an assignment, so that such a move must also move
-the patch to the module that defines the name.
+the patch to the module that defines the name. Once a patched name has
+moved (dockerops.docker), PatchedNameCallersTest checks the other half: that
+no code still calls it through pqassay's re-exported binding.
 """
 
 import ast
@@ -39,7 +41,12 @@ def _bound_names(stmts: list[ast.stmt]) -> tuple[set[str], set[str]]:
             # `import os` binds a module: patching it is not a re-export.
             defined.update((a.asname or a.name).split(".")[0] for a in node.names)
         elif isinstance(node, ast.ImportFrom):
-            imported.update(a.asname or a.name for a in node.names)
+            for alias in node.names:
+                if alias.name == "*":
+                    # `from pq_constants import *`: the names in its __all__.
+                    imported.update(star_names(node.module or ""))
+                else:
+                    imported.add(alias.asname or alias.name)
         for block in ("body", "orelse", "finalbody"):
             if isinstance(node, (ast.If, ast.Try, ast.With)) and getattr(node, block, None):
                 d, i = _bound_names(getattr(node, block))
@@ -53,10 +60,23 @@ def _bound_names(stmts: list[ast.stmt]) -> tuple[set[str], set[str]]:
     return defined, imported - defined
 
 
-def patched_names(tree: ast.AST) -> list[tuple[int, str]]:
-    """(line, name) for every attribute of the pqassay module a test patches:
+def star_names(module: str) -> set[str]:
+    """The names `from <module> import *` binds, for a sibling module in
+    checks/ that lists them in a literal __all__ (all of pqassay's do)."""
+    path = SOURCE.parent / f"{module}.py"
+    if not path.exists():
+        raise AssertionError(f"{MODULE}.py star-imports {module}, which is not in checks/")
+    for node in ast.parse(path.read_text(encoding="utf-8")).body:
+        if (isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "__all__"
+                                                  for t in node.targets)):
+            return set(ast.literal_eval(node.value))
+    raise AssertionError(f"checks/{module}.py has no literal __all__ for its star import")
+
+
+def patched_names(tree: ast.AST, module: str = MODULE) -> list[tuple[int, str]]:
+    """(line, name) for every attribute of the module a test patches:
     mock.patch.object(pqassay, "name"), mock.patch("pqassay.name") and
-    assignments to pqassay.name."""
+    assignments to pqassay.name (for module "pqassay")."""
     found = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
@@ -64,12 +84,12 @@ def patched_names(tree: ast.AST) -> list[tuple[int, str]]:
             attr = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
             args = node.args
             if (attr == "object" and len(args) >= 2 and isinstance(args[0], ast.Name)
-                    and args[0].id == MODULE and isinstance(args[1], ast.Constant)
+                    and args[0].id == module and isinstance(args[1], ast.Constant)
                     and isinstance(args[1].value, str)):
                 found.append((node.lineno, args[1].value))
             elif (attr == "patch" and args and isinstance(args[0], ast.Constant)
                   and isinstance(args[0].value, str)
-                  and args[0].value.startswith(MODULE + ".")
+                  and args[0].value.startswith(module + ".")
                   and args[0].value.count(".") == 1):
                 found.append((node.lineno, args[0].value.split(".", 1)[1]))
         elif isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
@@ -80,7 +100,7 @@ def patched_names(tree: ast.AST) -> list[tuple[int, str]]:
                 elements = target.elts if isinstance(target, (ast.Tuple, ast.List)) else [target]
                 for t in elements:
                     if (isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name)
-                            and t.value.id == MODULE):
+                            and t.value.id == module):
                         found.append((node.lineno, t.attr))
     return sorted(found)
 
@@ -122,9 +142,75 @@ class PatchTargetTest(unittest.TestCase):
             "X = 1\n"
             "def run_probe(): pass\n"
             "try:\n    import yaml\nexcept ImportError:\n    yaml = None\n"
-            "if True:\n    from probes import run_probe as rp\n").body)
+            "if True:\n    from probes import run_probe as rp\n"
+            "from pq_constants import *\n").body)
         self.assertLessEqual({"os", "X", "run_probe", "yaml"}, defined)
-        self.assertEqual(reexported, {"dataclass", "docker", "rp"})
+        self.assertLessEqual({"dataclass", "docker", "rp", "HYBRID_GROUP", "PROBE_TIMEOUT_S"},
+                             reexported)
+        self.assertNotIn("run_probe", reexported)
+
+
+def split_modules() -> list[str]:
+    """The modules pqassay.py star-imports: the parts split out of it."""
+    return [node.module for node in ast.parse(SOURCE.read_text(encoding="utf-8")).body
+            if isinstance(node, ast.ImportFrom) and any(a.name == "*" for a in node.names)]
+
+
+class PatchedNameCallersTest(unittest.TestCase):
+    """A test that patches dockerops.docker only replaces what code looks up
+    as dockerops.docker. pqassay.py also binds docker (it re-exports it), so
+    a call to the bare name there, or to q.docker in a check module, would
+    reach the real function and miss the patch. Code must call the names
+    that tests patch in a split module through that module."""
+
+    def test_patched_names_are_called_through_their_module(self):
+        tests = [ast.parse(p.read_text(encoding="utf-8"))
+                 for p in sorted(Path(__file__).parent.glob("test_*.py"))]
+        problems = []
+        for module in split_modules():
+            patched = {name for tree in tests for _, name in patched_names(tree, module)}
+            for path in sorted(SOURCE.parent.glob("*.py")):
+                if path.stem == module:
+                    continue
+                tree = ast.parse(path.read_text(encoding="utf-8"))
+                aliases = {a.asname or a.name for n in ast.walk(tree) if isinstance(n, ast.Import)
+                           for a in n.names if a.name == MODULE}
+                for node in ast.walk(tree):
+                    name = None
+                    if path == SOURCE and isinstance(node, ast.Name):
+                        name = node.id
+                    elif (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+                          and node.value.id in aliases):
+                        name = node.attr
+                    elif isinstance(node, ast.ImportFrom) and node.module in (MODULE, module):
+                        name = next((a.name for a in node.names if a.name in patched), None)
+                    if name in patched:
+                        problems.append(f"{path.name}:{node.lineno}: {name} is patched as "
+                                        f"{module}.{name} in tests: call it as {module}.{name}")
+        self.assertEqual(problems, [])
+
+    def test_finds_patches_of_any_module(self):
+        tree = ast.parse("mock.patch.object(dockerops, 'docker')\n"
+                         "mock.patch('dockerops.log')\n"
+                         "dockerops.MIRROR_SYNC_WAIT_S = 0\n"
+                         "mock.patch.object(pqassay, 'run_probe')\n")
+        self.assertEqual(patched_names(tree, "dockerops"),
+                         [(1, "docker"), (2, "log"), (3, "MIRROR_SYNC_WAIT_S")])
+
+
+class ReexportTest(unittest.TestCase):
+    """Modules split out of pqassay.py stay reachable as pqassay.<name>: the
+    check modules (autofix, ssh_kex, ...) and the tests use that name."""
+
+    def test_split_modules_are_reexported_unchanged(self):
+        import sys
+        sys.path.insert(0, str(SOURCE.parent))
+        import pqassay
+        for name in split_modules():
+            module = __import__(name)
+            for attr in star_names(name):
+                with self.subTest(module=name, name=attr):
+                    self.assertIs(getattr(pqassay, attr), getattr(module, attr))
 
 
 if __name__ == "__main__":

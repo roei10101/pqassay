@@ -35,6 +35,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
+import dockerops
 import pqassay as q
 
 # The two control servers: s_server -groups for each.
@@ -157,18 +158,18 @@ def run_controls(ref_image: str, legacy_image: str,
         server_dir.mkdir()
         ca_dir.mkdir()
         q.make_server_certificate(ref_image, server_dir, ca_dir)
-        q.docker("network", "create", "--internal", network)
+        dockerops.docker("network", "create", "--internal", network)
         try:
             for (server, i), name in names.items():
-                q.docker("run", "--detach", "--name", name, "--network", network,
-                         "--network-alias", f"control-{server}-{i}", "--cap-drop", "ALL",
-                         "--security-opt", "no-new-privileges",
-                         "--volume", f"{server_dir}:/pqassay:ro",
-                         # Unbuffered, so that ACCEPT reaches the logs at once.
-                         "--entrypoint", "stdbuf", ref_image, "-o0", "-e0", "openssl",
-                         "s_server", "-accept", str(CONTROL_PORT), "-www",
-                         "-cert", "/pqassay/cert.pem", "-key", "/pqassay/key.pem",
-                         "-groups", CONTROL_SERVERS[server], timeout=60)
+                dockerops.docker("run", "--detach", "--name", name, "--network", network,
+                                 "--network-alias", f"control-{server}-{i}", "--cap-drop", "ALL",
+                                 "--security-opt", "no-new-privileges",
+                                 "--volume", f"{server_dir}:/pqassay:ro",
+                                 # Unbuffered, so that ACCEPT reaches the logs at once.
+                                 "--entrypoint", "stdbuf", ref_image, "-o0", "-e0", "openssl",
+                                 "s_server", "-accept", str(CONTROL_PORT), "-www",
+                                 "-cert", "/pqassay/cert.pem", "-key", "/pqassay/key.pem",
+                                 "-groups", CONTROL_SERVERS[server], timeout=60)
             for name in names.values():
                 q.wait_for_listening_server(name)
 
@@ -190,9 +191,9 @@ def run_controls(ref_image: str, legacy_image: str,
                 controls = [c for lane in pool.map(run_lane, plan.items()) for c in lane]
         finally:
             for name in names.values():
-                q.docker("rm", "--force", name, check=False)
-            q.docker("network", "rm", network, check=False)
-    q.log(f"known-answer controls finished in {time.monotonic() - started:.1f}s")
+                dockerops.docker("rm", "--force", name, check=False)
+            dockerops.docker("network", "rm", network, check=False)
+    dockerops.log(f"known-answer controls finished in {time.monotonic() - started:.1f}s")
     evaluate(controls)
     return summary(controls)
 
@@ -282,7 +283,7 @@ def _control_one_server(server: ClientRoleServer, images: dict[str, str],
     client connect once, and judge each connection."""
     run_id = uuid.uuid4().hex[:12]
     network, name = f"pqassay-{run_id}", f"pqassay-control-{run_id}"
-    q.docker("network", "create", "--internal", network)
+    dockerops.docker("network", "create", "--internal", network)
     try:
         if server.profile:
             q.start_peer_server(network, name, server.profile, server_dir)
@@ -290,11 +291,11 @@ def _control_one_server(server: ClientRoleServer, images: dict[str, str],
             image_key, args = server.openssl
             q.start_openssl_trace_server(network, name, images[image_key], args, server_dir)
         controls = []
-        before = q.docker("logs", name, check=False)
+        before = dockerops.docker("logs", name, check=False)
         for label, image_key, args in CONTROL_CLIENTS:
             seen_by_client = q.run_probe(network, images[image_key], image_key,
                                          q.SERVER_HOST, q.SERVER_PORT, args)
-            after = q.docker("logs", name, check=False)
+            after = dockerops.docker("logs", name, check=False)
             seen_by_server = _server_view(server, _new_part(after.stdout, before.stdout),
                                           _new_part(after.stderr, before.stderr))
             controls.append(judge_client_control(server, label, image_key,
@@ -302,8 +303,8 @@ def _control_one_server(server: ClientRoleServer, images: dict[str, str],
             before = after
         return controls
     finally:
-        q.docker("rm", "--force", name, check=False)
-        q.docker("network", "rm", network, check=False)
+        dockerops.docker("rm", "--force", name, check=False)
+        dockerops.docker("network", "rm", network, check=False)
 
 
 def client_summary(controls: list[Control], servers: int) -> str:
@@ -329,6 +330,7 @@ def run_client_controls(ref_image: str, legacy_image: str,
             controls = [c for done in pool.map(
                 lambda srv: _control_one_server(srv, images, server_dir), servers)
                 for c in done]
-    q.log(f"client-role known-answer controls finished in {time.monotonic() - started:.1f}s")
+    dockerops.log("client-role known-answer controls finished in "
+                  f"{time.monotonic() - started:.1f}s")
     evaluate(controls, judges="servers")
     return client_summary(controls, len(servers))
