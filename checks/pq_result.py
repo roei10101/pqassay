@@ -1,7 +1,9 @@
 """CheckResult, the outcome of one check, and the small judgements every
 check module shares: whether a group is the hybrid or any ML-KEM group,
-how to list names in a sentence, and the NIST parameter level of a
-completed handshake.
+how to list names in a sentence, the NIST parameter level of a completed
+handshake, and the notes and offers that the server-role and client-role
+checks both use (other post-quantum groups, the policy group offer, what
+the reference peers do with ML-DSA).
 
 Moved out of pqassay.py unchanged; pqassay.py re-exports every name.
 """
@@ -11,7 +13,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from pq_constants import HYBRID_GROUP
+from pq_constants import HYBRID_GROUP, OTHER_HYBRID_GROUPS, PURE_MLKEM_GROUPS
 
 __all__ = [
     "CheckResult",
@@ -23,6 +25,11 @@ __all__ = [
     "MLKEM_NAME_RE",
     "MLDSA_NAME_RE",
     "parameter_level",
+    "_other_pq_groups_note",
+    "policy_offer",
+    "_is_mldsa",
+    "MLDSA_PEER_SUPPORT",
+    "GO_MLDSA_CHAIN_NOTE",
 ]
 
 
@@ -77,3 +84,64 @@ def parameter_level(probe: dict) -> str | None:
     if dsa:
         parts.append(f"ML-DSA-{dsa.group(1)} (NIST category {MLDSA_CATEGORIES[dsa.group(1)]})")
     return ", ".join(parts)
+
+
+def _other_pq_groups_note(groups: list[str], role: str = "server") -> str:
+    """Explain the other post-quantum groups the application supports instead
+    of HYBRID_GROUP: those a server accepted, or those a client offered."""
+    hybrid = [g for g in groups if g in OTHER_HYBRID_GROUPS]
+    pure = [g for g in groups if g in PURE_MLKEM_GROUPS]
+    if role == "server":
+        it, verb, peers, peer_verb, sep = "The server", "accepts", "clients", "offer", " / "
+    else:
+        it, verb, peers, peer_verb, sep = "The client", "offers", "servers", "accept", ":"
+    if not groups:
+        tried = ", ".join((*OTHER_HYBRID_GROUPS, *PURE_MLKEM_GROUPS))
+        return (f"It does not {verb[:-1]} any other post-quantum group OpenSSL 3.5 implements "
+                f"({tried}) either.")
+    notes = []
+    if hybrid:
+        # Verified with OpenSSL 3.5.5, Go 1.27.5, rustls 0.23.49, Java 27.0.1
+        # and BoringSSL 7ed38a89a1a4 in both roles, each with default settings.
+        notes.append(
+            f"{it} does {verb[:-1]} {_join(hybrid)}: a standard hybrid group that pairs "
+            "ML-KEM with a NIST curve instead of X25519. Of the reference "
+            f"{peers}, only Go {peer_verb}s it by default; BoringSSL (Chrome's TLS library), "
+            f"rustls, Java 27 and a default OpenSSL 3.5 {peers[:-1]} {peer_verb} "
+            f"{HYBRID_GROUP} only, so they fall back to a classical group or fail (see the "
+            "peer matrix rows). If a policy needs the NIST-curve group (CNSA 2.0, for "
+            f"example, requires ML-KEM-1024), keep it and add {HYBRID_GROUP} before it, "
+            f"e.g. \"{HYBRID_GROUP}:{hybrid[0]}{sep}X25519:P-256\".")
+    if pure:
+        notes.append(
+            f"{it} {verb} {_join(pure)}: pure ML-KEM without a classical component. "
+            f"None of the reference {peers} {peer_verb}s pure ML-KEM by default. "
+            f"Offer {HYBRID_GROUP} as well (first, unless a policy requires pure ML-KEM).")
+    return " ".join(notes)
+
+
+def policy_offer(required: str) -> str:
+    """Group list of a client that follows the policy but stays compatible:
+    the required group first (with the only key share), then the usual ones."""
+    groups = [required] + [g for g in (HYBRID_GROUP, "X25519") if g != required]
+    return ":".join(groups)
+
+
+def _is_mldsa(signature: str | None) -> bool:
+    return bool(signature) and signature.lower().startswith("mldsa")
+
+
+# Verified with pinned peers against an OpenSSL 3.5.5 server that has only a
+# self-signed ML-DSA-65 certificate (handshake signature, not chain validation).
+MLDSA_PEER_SUPPORT = ("rustls 0.23 (aws-lc-rs) and BoringSSL clients accept ML-DSA "
+                      "handshake signatures; Go 1.27, Java 27 and 21, and OpenSSL 3.0 "
+                      "clients do not")
+# Go 1.27 offers ML-DSA in signature_algorithms but leaves it out of
+# signature_algorithms_cert (https://go.dev/issue/82536), so an OpenSSL server
+# does not send it a certificate that an ML-DSA key signed. Verified with the
+# pinned Go 1.27.5 peer: an ML-DSA-65 server certificate signed by a P-256 CA
+# works, a self-signed ML-DSA-65 one does not.
+GO_MLDSA_CHAIN_NOTE = ("Go 1.27 clients accept an ML-DSA handshake signature only when the "
+                       "certificate itself was signed with a classical algorithm: they do "
+                       "not list ML-DSA in signature_algorithms_cert (go.dev/issue/82536), so "
+                       "an OpenSSL server will not send them a certificate signed with ML-DSA")
