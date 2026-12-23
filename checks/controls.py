@@ -37,6 +37,7 @@ from pathlib import Path
 
 import dockerops
 import pq_probes
+import pq_refserver
 import pqassay as q
 
 # The two control servers: s_server -groups for each.
@@ -158,7 +159,7 @@ def run_controls(ref_image: str, legacy_image: str,
         server_dir, ca_dir = Path(tmp) / "server", Path(tmp) / "ca"
         server_dir.mkdir()
         ca_dir.mkdir()
-        q.make_server_certificate(ref_image, server_dir, ca_dir)
+        pq_refserver.make_server_certificate(ref_image, server_dir, ca_dir)
         dockerops.docker("network", "create", "--internal", network)
         try:
             for (server, i), name in names.items():
@@ -172,7 +173,7 @@ def run_controls(ref_image: str, legacy_image: str,
                                  "-cert", "/pqassay/cert.pem", "-key", "/pqassay/key.pem",
                                  "-groups", CONTROL_SERVERS[server], timeout=60)
             for name in names.values():
-                q.wait_for_listening_server(name)
+                pq_refserver.wait_for_listening_server(name)
 
             def run_lane(lane):
                 (server, i), items = lane
@@ -326,7 +327,7 @@ def run_client_controls(ref_image: str, legacy_image: str,
         server_dir, ca_dir = Path(tmp) / "server", Path(tmp) / "ca"
         server_dir.mkdir()
         ca_dir.mkdir()
-        q.make_server_certificate(ref_image, server_dir, ca_dir)
+        pq_refserver.make_server_certificate(ref_image, server_dir, ca_dir)
         with ThreadPoolExecutor(max_workers=4) as pool:
             controls = [c for done in pool.map(
                 lambda srv: _control_one_server(srv, images, server_dir), servers)

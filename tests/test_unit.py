@@ -16,6 +16,7 @@ import dockerops  # noqa: E402
 import pq_chain  # noqa: E402
 import pq_perf  # noqa: E402
 import pq_probes  # noqa: E402
+import pq_refserver  # noqa: E402
 import pq_session  # noqa: E402
 import pq_shares  # noqa: E402
 import pqassay  # noqa: E402
@@ -1459,8 +1460,8 @@ class SandboxExceptionTest(unittest.TestCase):
 
         upstream = mock.Mock(host="app", role=mock.Mock(port=8443))
         with mock.patch.object(dockerops, "docker", docker), \
-                mock.patch.object(pqassay, "make_server_certificate"), \
-                mock.patch.object(pqassay, "wait_for_listening_server"):
+                mock.patch.object(pq_refserver, "make_server_certificate"), \
+                mock.patch.object(pq_refserver, "wait_for_listening_server"):
             with self.assertRaises(pqassay.InfraError):
                 pqassay.run_proxy_upstream_probe(role, upstream, "ref", "proxy")
         proxy_run = runs[-1]
@@ -1699,8 +1700,8 @@ class ServerEnvTest(unittest.TestCase):
 
         upstream = mock.Mock(host="app", role=mock.Mock(port=8443))
         with mock.patch.object(dockerops, "docker", docker), \
-                mock.patch.object(pqassay, "make_server_certificate"), \
-                mock.patch.object(pqassay, "wait_for_listening_server"), \
+                mock.patch.object(pq_refserver, "make_server_certificate"), \
+                mock.patch.object(pq_refserver, "wait_for_listening_server"), \
                 self.assertRaises(pqassay.InfraError):
             pqassay.run_proxy_upstream_probe(role, upstream, "ref", "proxy")
         self.assertEqual(seen["file"], "A=hunter2\n")
