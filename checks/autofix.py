@@ -322,6 +322,23 @@ def _openldap_tls_ecname(lines: list[str], i: int, path: Path,
     return None
 
 
+# Dovecot (2.3 and 2.4): ssl_curve_list = <OpenSSL group list>, which
+# Dovecot hands to OpenSSL. A value runs to the end of the line or a "#";
+# quotes are optional. Only .conf files (dovecot.conf, conf.d/10-ssl.conf).
+EXPLAIN_DOVECOT = ("Dovecot: " + EXPLAIN_OPENSSL + " Removing ssl_curve_list also works: "
+                   "OpenSSL 3.5's defaults include the hybrid group.")
+_DOVECOT_CURVE_LIST = _openssl_value_line(re.compile(
+    r'^(?P<pre>\s*ssl_curve_list\s*=\s*)(?P<q>"?)(?P<v>[^"#\s][^"#]*?)(?P=q)'
+    r'(?P<post>\s*(?:#.*)?)$'), EXPLAIN_DOVECOT)
+
+
+def _dovecot_curve_list(lines: list[str], i: int, path: Path,
+                        prefer: str = HYBRID, flat: bool = False) -> Match | None:
+    if path.suffix.lower() != ".conf" or path.name == "nginx.conf":
+        return None
+    return _DOVECOT_CURVE_LIST(lines, i, path, prefer, flat)
+
+
 # Perl IO::Socket::SSL: SSL_ecdh_curve takes one curve name or, with a ":",
 # an OpenSSL group list (SSL_CTX_set1_groups_list). The fixed value always
 # has a ":", so it takes the list path.
@@ -957,6 +974,7 @@ TLS_TEMPLATES: dict[str, Template] = {
     "postgres-ssl-groups": _postgres_ssl_groups,
     "postgres-ssl-groups-default": _postgres_ssl_groups_default,
     "openldap-tls-ecname": _openldap_tls_ecname,
+    "dovecot-ssl-curve-list": _dovecot_curve_list,
 }
 SSH_TEMPLATES: dict[str, Template] = {"openssh-kexalgorithms": _ssh_kex}
 # Templates that write an OpenSSL group list, which can put a policy group
@@ -967,7 +985,7 @@ OPENSSL_LIST_TEMPLATES = {"nginx-ssl-ecdh-curve", "nginx-ssl-conf-command",
                           "openssl-source-group-list", "python-set-ecdh-curve",
                           "postgres-ssl-groups", "postgres-ssl-groups-default",
                           "perl-ssl-ecdh-curve",
-                          "openldap-tls-ecname"}
+                          "openldap-tls-ecname", "dovecot-ssl-curve-list"}
 
 
 # --------------------------------------------------------------------------
@@ -1043,7 +1061,7 @@ def find_changes_in_file(path: Path, rel: str, templates: dict[str, Template],
 # (profile: cnsa2-exclusive) are here too: every template adds the hybrid
 # group and a classical fallback, which an exclusive server must not have.
 NOT_KEY_EXCHANGE = {"cert-fallback", "certificate-chain", "policy-signature", "cipher-suite",
-                    "performance", "session-keys", "client-certificate",
+                    "performance", "session-keys", "psk-modes", "client-certificate",
                     "client-certificate-required",
                     "mldsa-client-auth", "exclusive-interop", "exclusive-key-exchange",
                     "exclusive-cipher-suite", "exclusive-signature", "exclusive-tls13",
@@ -1064,11 +1082,27 @@ def failing_kinds(result: dict) -> set[str]:
     return kinds
 
 
+def application_sets_groups(result: dict, role_name: str) -> bool:
+    """Whether the run showed that the role's application sets its own group
+    list despite a crypto policy without ML-KEM (tls_library.interop_cause):
+    then changing the policy cannot fix it."""
+    return any(c.get("id") == f"{role_name}.interop"
+               and c.get("probe", {}).get("root_cause") == "application-groups"
+               for c in result.get("checks", []))
+
+
 def find_changes(cfg: "pqassay.Config", result: dict) -> list[Change]:
     kinds = failing_kinds(result)
     roles = []
     if "tls" in kinds:
-        roles += [(r, TLS_TEMPLATES) for r in (cfg.server, cfg.client) if r is not None]
+        for name, role in (("server", cfg.server), ("client", cfg.client)):
+            if role is None:
+                continue
+            templates = TLS_TEMPLATES
+            if application_sets_groups(result, name):
+                templates = {k: v for k, v in templates.items()
+                             if k != "dockerfile-crypto-policy-pq"}
+            roles.append((role, templates))
     if "ssh" in kinds:
         roles += [(r, SSH_TEMPLATES) for r in (cfg.ssh_server, cfg.ssh_client) if r is not None]
     # A prebuilt image (image:) has no source in the checkout to change.

@@ -1,0 +1,1 @@
+A `server:` section can also set `exec-tmp: true`, which mounts `/tmp` without `noexec` for programs that unpack and load native code there (PyInstaller one-file binaries, Netty, JNA). The default is unchanged, the report names the exception, and a server that cannot load a library from `/tmp` gets a hint naming it. Example `python-pyinstaller-exec-tmp-good`.

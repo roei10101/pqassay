@@ -226,6 +226,36 @@ class CryptoPolicyTest(unittest.TestCase):
         self.assertIn("crypto policy (DEFAULT) sets OpenSSL's default groups to *X25519:", hint)
         self.assertIn("RUN update-crypto-policies --set DEFAULT:PQ", hint)
 
+    def test_a_server_with_its_own_group_list_is_not_blamed_on_the_policy(self):
+        # mysql:9 (MySQL 9.7.4, Oracle Linux 9, OpenSSL 3.5.10, policy
+        # DEFAULT), recorded 2026-12-22: the default OpenSSL 3.5 client got
+        # prime256v1 where the policy's groups would have given X25519.
+        found = replace(RHEL9_OPENSSL, crypto_policy=self.policy(
+            "DEFAULT\n", RHEL9_DEFAULT_OPENSSLCNF))
+        hint = tls_library.interop_hint(found, "prime256v1")
+        self.assertIn("that policy is not what decides here", hint)
+        self.assertIn("would have given the default OpenSSL 3.5 client X25519, and it gave "
+                      "prime256v1", hint)
+        self.assertNotIn("update-crypto-policies", hint)
+        self.assertEqual(tls_library.interop_cause(found, "prime256v1"), "application-groups")
+        self.assertEqual(tls_library.interop_cause(found, "X25519"), "crypto-policy")
+        old = tls_library.SystemOpenSSL("libssl3", "3.0.15-1~deb12u1", "dpkg")
+        self.assertEqual(tls_library.interop_cause(old, "prime256v1"), "old-openssl")
+        self.assertEqual(tls_library.interop_cause(RHEL9_OPENSSL, "prime256v1"), "")
+        # X25519, or nothing negotiated: the policy hint stays.
+        for negotiated in ("X25519", "x25519", None):
+            self.assertIn("RUN update-crypto-policies --set DEFAULT:PQ",
+                          tls_library.interop_hint(found, negotiated), negotiated)
+
+    def test_policy_expected_group(self):
+        expected = tls_library.policy_expected_group
+        self.assertEqual(expected("*X25519:secp256r1:X448"), "x25519")
+        self.assertEqual(expected("secp384r1:secp256r1"), None)  # preferences disagree
+        self.assertEqual(expected("P-256"), "secp256r1")
+        self.assertEqual(expected("secp256r1/secp384r1"), "secp256r1")
+        self.assertIsNone(expected(RHEL9_PQ_GROUPS))
+        self.assertIsNone(expected("ffdhe2048"))
+
     def test_minimal_image_without_the_command(self):
         policy = tls_library.CryptoPolicy("DEFAULT", "*X25519:secp256r1", command=False)
         hint = tls_library.interop_hint(replace(RHEL9_OPENSSL, crypto_policy=policy))

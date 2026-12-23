@@ -56,7 +56,9 @@
     "node-https-broken-node20": "verified",
     "python-paramiko-client-broken-old-cryptography": "verified",
     "rust-rustls-server-broken-ring": "verified",
-    "rust-rustls-client-broken-ring": "verified"
+    "rust-rustls-client-broken-ring": "verified",
+    "imap-broken-curve-list": "verified",
+    "smtp-broken-curve-list": "verified"
   },
   "changes": {
     "baseline": [
@@ -1142,6 +1144,16 @@
         ]
       }
     ],
+    "imap-broken-curve-list": [
+      {
+        "path": "examples/imap-broken-curve-list/dovecot.conf",
+        "line": 20,
+        "template": "dovecot-ssl-curve-list",
+        "new": [
+          "ssl_curve_list = X25519MLKEM768/X25519:prime256v1"
+        ]
+      }
+    ],
     "imap-broken-noble": [
       {
         "path": "examples/imap-broken-noble/Dockerfile",
@@ -1149,6 +1161,16 @@
         "template": "image-ubuntu-26.04",
         "new": [
           "FROM ${PQASSAY_BASE_REGISTRY}/ubuntu:26.04@sha256:<new digest>"
+        ]
+      }
+    ],
+    "smtp-broken-curve-list": [
+      {
+        "path": "examples/smtp-broken-curve-list/dovecot.conf",
+        "line": 20,
+        "template": "dovecot-ssl-curve-list",
+        "new": [
+          "ssl_curve_list = X25519MLKEM768/X25519:prime256v1"
         ]
       }
     ]

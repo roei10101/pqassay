@@ -96,6 +96,19 @@
       "maximum": 600,
       "description": "Seconds to wait for the application to accept TCP connections on its port after the container starts. Default 30."
     },
+    "writableRoot": {
+      "type": "boolean",
+      "description": "Let the server (TLS or SSH) write to its container's own file system instead of a read-only root (only /tmp writable). For stock images that cannot be changed; the report names it. The internal network, no-new-privileges and the limits still apply."
+    },
+    "execTmp": {
+      "type": "boolean",
+      "description": "Mount the server's (TLS or SSH) /tmp without noexec, so programs and shared libraries unpacked there can run (Java, Netty and JNA unpack native libraries to /tmp). For stock images that cannot be changed; the report names it."
+    },
+    "capAdd": {
+      "type": "string",
+      "pattern": "^\\[?\\s*(?:(?:CAP_)?(?:AUDIT_WRITE|CHOWN|DAC_OVERRIDE|FOWNER|FSETID|KILL|NET_BIND_SERVICE|SETFCAP|SETGID|SETPCAP|SETUID|SYS_CHROOT)[\\s,]*)+\\]?$",
+      "description": "Linux capabilities to give back to the server container (TLS or SSH), separated by spaces or commas, e.g. 'CHOWN SETGID SETUID' for an image that starts as root and switches users. Only capabilities Docker grants by default are allowed (not NET_RAW or MKNOD); the report names them."
+    },
     "serverRole": {
       "type": "object",
       "not": {"$ref": "#/$defs/imageOrBuild"},
@@ -111,7 +124,10 @@
           "maximum": 65535,
           "description": "Port the application listens on inside its container."
         },
-        "startup-timeout": {"$ref": "#/$defs/startupTimeout"}
+        "startup-timeout": {"$ref": "#/$defs/startupTimeout"},
+        "writable-root": {"$ref": "#/$defs/writableRoot"},
+        "exec-tmp": {"$ref": "#/$defs/execTmp"},
+        "cap-add": {"$ref": "#/$defs/capAdd"}
       }
     },
     "clientRole": {
@@ -159,6 +175,9 @@
           "enum": ["postgres", "mysql", "ldap", "smtp", "imap"],
           "description": "The application protocol that upgrades the connection to TLS before the handshake, for servers that do not speak TLS from the first byte. The OpenSSL checks run over the upgrade; the peer matrix and the invalid key share probes are left out. Cannot be combined with max-handshake-ms."
         },
+        "writable-root": {"$ref": "#/$defs/writableRoot"},
+        "exec-tmp": {"$ref": "#/$defs/execTmp"},
+        "cap-add": {"$ref": "#/$defs/capAdd"},
         "env": {
           "type": "string",
           "description": "Environment variables for the server container, as NAME=value pairs separated by spaces (quote a value that has spaces), e.g. 'MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1 TLS_GROUPS=X25519MLKEM768:X25519'. Values are literal text from this file: never put a real secret here. The report names the variables, never the values. Names starting with PQASSAY_ are reserved."

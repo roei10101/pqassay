@@ -386,6 +386,14 @@ class RoleConfig:
     # TLS server role only: the application protocol that upgrades to TLS
     # (pqassay.yml "starttls"), e.g. "postgres"; None for TLS from the start.
     starttls: str | None = None
+    # Server role only: explicit exceptions to the container restrictions
+    # (see _hardened_run_args), for images that cannot be changed:
+    # pqassay.yml "writable-root: true" and "cap-add: CHOWN SETUID ...".
+    writable_root: bool = False
+    # pqassay.yml "exec-tmp: true": /tmp may hold programs and shared
+    # libraries (Java, Netty and JNA unpack native libraries there).
+    exec_tmp: bool = False
+    cap_add: tuple[str, ...] = ()
     # Server role only: environment variables for the application container
     # (pqassay.yml "env"), as (name, value) pairs. Values are configuration,
     # never secrets, and are never written to the report.
@@ -599,14 +607,84 @@ def _load_role(base: Path, root: Path, name: str, section: object,
         if quic_port is not None:
             raise ConfigError(f"'{name}.quic-port' cannot be combined with 'starttls': "
                               "QUIC carries TLS in its own packets, with no upgrade step")
+    writable_root_raw = str(section.get("writable-root", "false")).lower()
+    if writable_root_raw not in ("true", "false"):
+        raise ConfigError(f"'{name}.writable-root' must be true or false")
+    cap_add = _cap_add(name, section.get("cap-add"))
     return RoleConfig(dockerfile=dockerfile, context=context, port=port,
                       require_group=require_group, require_signature=require_signature,
                       client_certificate=client_certificate == "required",
                       quic_port=quic_port, quic=quic, grpc=grpc,
                       startup_timeout=startup_timeout,
                       max_handshake_bytes=max_bytes, max_handshake_ms=max_ms,
-                      starttls=starttls, image=image, env=_load_env(name, section.get("env")),
+                      starttls=starttls, image=image,
+                      writable_root=writable_root_raw == "true", cap_add=cap_add,
+                      exec_tmp=_bool_key(section, name, "exec-tmp"),
+                      env=_load_env(name, section.get("env")),
                       command=_load_command(name, section.get("command")))
+
+
+# Capabilities a server role may get back with "cap-add": the ones Docker
+# grants every container by default that stock images use to start as root
+# and drop privileges (change owners, switch users, bind low ports, chroot).
+# NET_RAW (raw packets on the test network), MKNOD and everything outside
+# Docker's default set are never granted.
+ALLOWED_CAPABILITIES = ("AUDIT_WRITE", "CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL",
+                        "NET_BIND_SERVICE", "SETFCAP", "SETGID", "SETPCAP", "SETUID",
+                        "SYS_CHROOT")
+
+
+def _cap_add(name: str, raw: object) -> tuple[str, ...]:
+    """pqassay.yml "cap-add": capability names separated by spaces or commas,
+    with or without the CAP_ prefix, in any case."""
+    if raw is None:
+        return ()
+    caps = []
+    for item in re.split(r"[\s,]+", str(raw).strip().strip("[]")):
+        if not item:
+            continue
+        cap = item.upper().removeprefix("CAP_")
+        if cap not in ALLOWED_CAPABILITIES:
+            raise ConfigError(f"'{name}.cap-add': {item!r} cannot be granted; allowed: "
+                              f"{', '.join(ALLOWED_CAPABILITIES)}")
+        if cap not in caps:
+            caps.append(cap)
+    if not caps:
+        raise ConfigError(f"'{name}.cap-add' names no capability")
+    return tuple(sorted(caps))
+
+
+def _bool_key(section: dict, name: str, key: str) -> bool:
+    raw = str(section.get(key, "false")).lower()
+    if raw not in ("true", "false"):
+        raise ConfigError(f"'{name}.{key}' must be true or false")
+    return raw == "true"
+
+
+def sandbox_exceptions(role: "RoleConfig") -> str:
+    """The restrictions a role's pqassay.yml lifts, in words; "" for none."""
+    parts = []
+    if role.writable_root:
+        parts.append("writable container file system (writable-root)")
+    if role.exec_tmp:
+        parts.append("programs may run from /tmp (exec-tmp)")
+    if role.cap_add:
+        parts.append(f"capabilities {', '.join(role.cap_add)} (cap-add)")
+    return "; ".join(parts)
+
+
+# The sections that can lift container restrictions, with the environment
+# key and the wording the report uses for them.
+SANDBOX_ROLES = (("server", "server_sandbox", "the server"),
+                 ("ssh-server", "ssh_server_sandbox", "the SSH server"))
+
+
+def role_sandboxes(cfg: "Config") -> dict[str, str]:
+    """{environment key: lifted restrictions} of every role that lifts some."""
+    roles = {"server": cfg.server, "ssh-server": cfg.ssh_server}
+    return {key: sandbox_exceptions(roles[name]) for name, key, _ in SANDBOX_ROLES
+            if roles[name] is not None and sandbox_exceptions(roles[name])}
+
 
 
 ENV_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -854,10 +932,11 @@ def _load_profile(data: dict) -> str | None:
 ROLE_KEYS = {"server": {"dockerfile", "context", "image", "port", "require-group",
                         "require-signature", "startup-timeout", "client-certificate",
                         "quic-port", "max-handshake-bytes", "max-handshake-ms", "starttls",
-                        "env", "command"},
+                        "writable-root", "cap-add", "exec-tmp", "env", "command"},
              "client": {"dockerfile", "context", "image", "require-group", "require-signature",
                         "client-certificate", "quic", "grpc"},
-             "ssh-server": {"dockerfile", "context", "image", "port", "startup-timeout"},
+             "ssh-server": {"dockerfile", "context", "image", "port", "startup-timeout",
+                            "writable-root", "cap-add", "exec-tmp"},
              "ssh-client": {"dockerfile", "context", "image"},
              "kat": {"dockerfile", "context", "image"},
              "upstream": {"dockerfile", "context", "port", "startup-timeout", "host", "path"},
@@ -966,6 +1045,27 @@ def parse_endpoint(text: str) -> EndpointConfig:
     if not port.isdigit() or not 1 <= int(port) <= 65535:
         raise ConfigError(f"--endpoint port must be between 1 and 65535, got {port!r}")
     return EndpointConfig(host=_check_host(host, "--endpoint"), port=int(port))
+
+
+def image_config(image: str, port: int | None, starttls: str | None) -> Config:
+    """--image REF --port N [--starttls PROTOCOL]: the TLS server checks
+    against a prebuilt image, without a pqassay.yml; the same as a
+    configuration with only a 'server:' section that has 'image:'."""
+    if not IMAGE_RE.fullmatch(image):
+        raise ConfigError(f"--image is not a Docker image reference: {image!r}")
+    if port is None:
+        raise ConfigError("--image needs --port, the TCP port the image's TLS server "
+                          "listens on inside the container")
+    if not 1 <= port <= 65535:
+        raise ConfigError(f"--port must be between 1 and 65535, got {port}")
+    section: dict = {"image": image, "port": port}
+    if starttls is not None:
+        if starttls not in STARTTLS_PROTOCOLS:
+            raise ConfigError(f"--starttls must be one of {', '.join(STARTTLS_PROTOCOLS)}, "
+                              f"got {starttls!r}")
+        section["starttls"] = starttls
+    cwd = Path.cwd().resolve()
+    return Config(server=_load_role(cwd, cwd, "server", section, True), client=None)
 
 
 def load_config(path: Path, source_root: Path | None = None) -> Config:
@@ -1564,6 +1664,10 @@ class Probe:
     # Client role, OpenSSL servers only: how many ClientHellos the server
     # received from the application (None: not counted).
     client_hellos: int | None = None
+    # Client role, OpenSSL servers only: the PSK key exchange modes in the
+    # application's first ClientHello (psk_key_exchange_modes), e.g.
+    # ["psk_dhe_ke"]; None if it sent no such extension.
+    psk_modes: list[str] | None = None
     # OpenSSL peers only: the server's handshake signature, e.g. "mldsa65" or
     # "ecdsa_secp256r1_sha256" (server role: as s_client reports it; client
     # role: the reference server's CertificateVerify).
@@ -1928,18 +2032,21 @@ def parse_server_trace(trace: str) -> list[dict]:
     True once the client's Finished message was received, "offered": the
     client's supported_groups, "client_tls13": whether the client offered
     TLS 1.3 at all (supported_versions)}, plus "hello_retry_request": True
-    when the server sent one. A ClientHello that answers a HelloRetryRequest is
+    when the server sent one, and "psk_modes": the client's
+    psk_key_exchange_modes, e.g. ["psk_dhe_ke"], when it sent that extension
+    in its first ClientHello. A ClientHello that answers a HelloRetryRequest is
     counted as part of the same handshake.
     Works with the trace formats of OpenSSL 3.0 and 3.5.
     """
     handshakes: list[dict] = []
     direction = None
     message = None
-    in_groups = in_versions = False
+    in_groups = in_versions = in_psk = False
     for line in trace.splitlines():
         m = RECORD_RE.match(line)
         if m:
             direction, message, in_groups, in_versions = m.group(1), None, False, False
+            in_psk = False
             continue
         if direction == "Received" and message == "ClientHello" and handshakes:
             if "extension_type=" in line:
@@ -1948,6 +2055,14 @@ def parse_server_trace(trace: str) -> list[dict]:
                 in_groups = ("extension_type=supported_groups(10)" in line
                              and not handshakes[-1]["offered"])
                 in_versions = "extension_type=supported_versions(43)" in line
+                in_psk = ("extension_type=psk_key_exchange_modes(45)" in line
+                          and "psk_modes" not in handshakes[-1])
+                if in_psk:
+                    handshakes[-1]["psk_modes"] = []
+                continue
+            m = re.match(r"^\s+(psk_(?:dhe_)?ke) \(\d+\)\s*$", line)
+            if in_psk and m:
+                handshakes[-1]["psk_modes"].append(m.group(1))
                 continue
             # Without a supported_versions extension a client offers TLS 1.2
             # at most (RFC 8446, section 4.2.1).
@@ -2037,6 +2152,7 @@ def fill_client_probe(probe: Probe, trace: str, app_exit: int, app_output: str) 
     probe.client_hellos = len(handshakes)
     if handshakes:
         probe.offered_groups = handshakes[0]["offered"]
+        probe.psk_modes = handshakes[0].get("psk_modes")
         first = handshakes[0]
         if "client_signature" in first:
             probe.client_auth = first["client_signature"]
@@ -2665,8 +2781,9 @@ def parse_certificate_text(text: str) -> dict:
     subject, issuer, key ("EC P-256", "RSA 2048", "ML-DSA-65", "ED25519"),
     signature algorithm, notBefore and notAfter (ISO 8601, UTC, None if
     unreadable) and whether it is a CA."""
-    subject = _cert_field(text, r"^\s*Subject:\s*(.*)$") or ""
-    issuer = _cert_field(text, r"^\s*Issuer:\s*(.*)$") or ""
+    # [ \t]*, not \s*: an empty name must not run on into the next line.
+    subject = _cert_field(text, r"^\s*Subject:[ \t]*(.*)$") or ""
+    issuer = _cert_field(text, r"^\s*Issuer:[ \t]*(.*)$") or ""
     algorithm = _cert_field(text, r"^\s*Public Key Algorithm:\s*(.*)$") or "unknown"
     bits = _cert_field(text, r"Public-Key: \((\d+) bit\)")
     curve = _cert_field(text, r"^\s*NIST CURVE:\s*(.*)$") or _cert_field(
@@ -2777,6 +2894,11 @@ def check_certificate_chain(p: Probe, strict: bool = False,
         if WEAK_SIGNATURE_RE.search(cert.get("signature", "")) and not cert.get("self_signed"):
             failures.append(f"{label} is signed with {cert['signature']}, which browsers "
                             "no longer accept.")
+        if not cert.get("issuer"):
+            failures.append(f"{label} has an empty issuer name. RFC 5280 (section 4.1.2.4) "
+                            "requires one, and Java clients refuse to parse such a "
+                            "certificate; give it an issuer (for a self-signed certificate, "
+                            "a subject such as CN=<host name>).")
         if index > 0 and cert.get("key") == "EC P-256":
             warnings.append(f"{label} is a CA with an ECDSA P-256 key.")
     top = chain[-1] if chain else {}
@@ -3350,6 +3472,65 @@ def starttls_refusal(protocol: str | None, probes: list["Probe"]) -> str | None:
             + STARTTLS_REFUSAL_HINTS[protocol])
 
 
+# OpenSSL's error when the first bytes it read back are not a TLS record.
+NOT_TLS_RECORD_RE = re.compile(r":wrong version number:")
+
+
+# Reads what the server sends on its own after connecting, before the client
+# says anything: a plaintext greeting (SSH, NATS, SMTP) when there is one.
+GREETING_SCRIPT = ('exec 3<>"/dev/tcp/$0/$1" || exit 1; '
+                   'timeout 3 head -c 256 <&3 | head -n 1')
+# Characters of a greeting quoted in the report; anything else (it comes
+# from the application under test) is replaced.
+GREETING_UNSAFE_RE = re.compile(r"[^A-Za-z0-9 ._:/()+=,;@-]")
+GREETING_MAX_CHARS = 80
+
+
+def server_greeting(network: str, ref_image: str, host: str, port: int) -> str:
+    """The first line the server sends without being spoken to, made safe to
+    quote, or "" when it sends nothing (it waits for the client, as TLS and
+    HTTP servers do) or cannot be reached."""
+    try:
+        proc = docker_run_probe("--network", network, "--cap-drop", "ALL",
+                                "--security-opt", "no-new-privileges", "--read-only",
+                                "--entrypoint", "bash", ref_image, "-c", GREETING_SCRIPT,
+                                host, str(port), timeout=PROBE_TIMEOUT_S)
+    except InfraError:
+        return ""
+    return quote_greeting(proc.stdout)
+
+
+def quote_greeting(text: str) -> str:
+    """The first line of what a server sent, safe to quote in the report."""
+    lines = text.strip().splitlines()
+    return GREETING_UNSAFE_RE.sub("?", lines[0].strip())[:GREETING_MAX_CHARS] if lines else ""
+
+
+def not_tls_reply(port: int, probes: list["Probe"], greeting: str = "") -> str | None:
+    """Why no check can run when the server answers a ClientHello with data
+    that is not TLS (a plaintext protocol on the port), or None when any
+    probe got a handshake or failed some other way. Without this, every
+    check fails and the report blames the server's group list. greeting is
+    what the server sent unprompted (server_greeting): an SSH server is
+    named as one, with the section that checks it."""
+    if not probes or any(p.handshake_ok or not any(NOT_TLS_RECORD_RE.search(e)
+                                                   for e in p.errors) for p in probes):
+        return None
+    if greeting.startswith("SSH-"):
+        return (f"the server on port {port} is an SSH server, not a TLS server: it greeted "
+                f"with \"{greeting}\", so no TLS check could run. Check it with an "
+                "'ssh-server:' section (port, dockerfile and context as in 'server:') "
+                "instead of 'server:', or point 'port:' at the port where it speaks TLS.")
+    said = (f" Before the client sent anything, it sent \"{greeting}\"." if greeting else "")
+    return (f"the server on port {port} answered the TLS ClientHello with data that is not "
+            f"TLS (OpenSSL: \"wrong version number\"), so no check could run.{said} The port is "
+            "not a TLS port, or its protocol starts in plaintext. If it upgrades with "
+            f"STARTTLS, set 'starttls:' in the server: section ({', '.join(STARTTLS_PROTOCOLS)}). "
+            "Otherwise point 'port:' at a port that starts with TLS, or configure the "
+            "server to start with TLS (NATS, which sends INFO first: 'handshake_first: "
+            "true' in its tls block).")
+
+
 def run_session_probe(network: str, ref_image: str, host: str, port: int,
                       starttls: str | None = None,
                       client_args: tuple[str, ...] = ()) -> tuple[Probe, list[dict]]:
@@ -3569,6 +3750,21 @@ def check_client_classical_retry(probe: Probe, answers: dict,
                       "It is a warning; set 'strict: true' in pqassay.yml to fail on it."))
         probe.errors.append("retried without the hybrid group after: "
                             + ", ".join(retried + cut))
+    elif untested := [m for m in CLIENT_MIDDLEBOX_MODES if m in answers
+                      and answers[m].get("response") not in MIDDLEBOX_CUT]:
+        # The control got a hybrid ClientHello, but a middlebox persona did
+        # not: its run says nothing about a retry after a reset or a close.
+        status = "fail" if strict else "warn"
+        summary = ("Inconclusive: the application did not retry without the hybrid group "
+                   "after a failed hybrid handshake, but the middlebox test did not run ("
+                   + "; ".join(f"{m}: {answers[m].get('response') or 'no answer'}"
+                               for m in untested) + ").")
+        details = ("The middlebox persona cuts the connection only when the ClientHello "
+                   f"carries an {HYBRID_GROUP} key share. Here it saw none, although the same "
+                   "application sent one to the other test servers, so whether it falls back "
+                   "to classical groups after a reset or a closed connection is unknown. "
+                   "If this repeats, please report it as a pqassay issue.")
+        probe.errors.append("middlebox persona not exercised: " + ", ".join(untested))
     else:
         status = "pass"
         summary = ("The application did not retry without the hybrid group after a failed "
@@ -3593,8 +3789,19 @@ def check_peer(profile: PeerProfile, p: Probe, policy_group: str | None = None) 
     peer_kind = "server" if role == "client" else "client"
     retry = " after a HelloRetryRequest" if p.hello_retry_request else ""
     common = _client_outcome(p) if role == "client" else None
+    rejected = _rejected_certificate(p) if role == "server" else None
     if common:
         status, summary, details = common
+    elif rejected:
+        status = "fail"
+        summary = "The client rejected the server's certificate, before the key exchange mattered."
+        details = (f"This client stopped the handshake at the application's certificate "
+                   f"({rejected}), so this row says nothing about post-quantum support: "
+                   "clients built on the same TLS library cannot connect to this server at "
+                   "all, whatever the key exchange. Common causes are an empty issuer name "
+                   "(RFC 5280, section 4.1.2.4, requires one; Java refuses it), a malformed "
+                   "extension, or a key or signature type this client does not implement. The "
+                   "certificate chain check shows the certificate the server sends.")
     elif profile.expects == "hybrid":
         if not p.handshake_ok:
             status, summary = "fail", "Handshake failed."
@@ -3673,6 +3880,25 @@ def check_peer(profile: PeerProfile, p: Probe, policy_group: str | None = None) 
         else:
             status, summary, details = "pass", f"Connected over TLS 1.3 with {p.group}{retry}.", ""
     return CheckResult(f"{role}.peer.{profile.id}", title, status, summary, details, asdict(p))
+
+
+# Errors with which a peer matrix client reports that it could not parse or
+# accept the server's certificate, as Java (SunJSSE), Go (crypto/tls) and
+# rustls word them. The handshake stops there, so the key exchange is not
+# what failed.
+CERT_REJECTED_RE = re.compile(
+    r"Failed to parse server certificates|failed to parse certificate from server"
+    r"|invalid peer certificate", re.I)
+
+
+def _rejected_certificate(p: Probe) -> str | None:
+    """The peer's error, shortened, when it rejected the server's certificate."""
+    if p.handshake_ok:
+        return None
+    for error in p.errors:
+        if CERT_REJECTED_RE.search(error):
+            return error.strip()[:200]
+    return None
 
 
 def _client_outcome(p: Probe) -> tuple[str, str, str] | None:
@@ -3770,6 +3996,32 @@ def check_client_fallback(p: Probe) -> CheckResult:
     else:
         status, summary, details = "pass", f"Connected over TLS 1.3 with {p.group}.", ""
     return CheckResult("client.fallback", title, status, summary, details, asdict(p))
+
+
+def check_client_psk_modes(p: Probe, strict: bool = False) -> CheckResult | None:
+    """The client must not offer TLS 1.3 session resumption without a key
+    exchange (psk_ke). Reported only when it does: almost every client
+    offers psk_dhe_ke alone, and one without TLS 1.3 or tickets offers
+    nothing to judge."""
+    if not p.psk_modes or "psk_ke" not in p.psk_modes:
+        return None
+    title = "Client: Resumes sessions only with a fresh key exchange"
+    status = "fail" if strict else "warn"
+    summary = ("The application offers to resume TLS 1.3 sessions without a key exchange "
+               f"(psk_key_exchange_modes: {', '.join(p.psk_modes)}).")
+    details = (
+        "With psk_ke (RFC 8446, section 4.2.9), a server may resume the session with no new "
+        f"key exchange at all: neither {HYBRID_GROUP} nor any classical group. The resumed "
+        "connection's keys then come only from the session that issued the ticket. It is "
+        "only as quantum-resistant as that first handshake, and it has no forward secrecy: "
+        "whoever later learns the resumption secret or the server's ticket key can decrypt "
+        "it. Servers that prefer psk_ke exist (OpenSSL: PreferNoDHEKEX). Offer psk_dhe_ke "
+        "only. In OpenSSL the psk_ke offer comes from SSL_OP_ALLOW_NO_DHE_KEX, set in code "
+        "or by 'Options = AllowNoDHEKEX' in openssl.cnf; remove it. "
+        + ("This repository sets 'strict: true', so it is a failure." if strict else
+           "It is a warning; set 'strict: true' in pqassay.yml to fail on it."))
+    probe = replace(p, errors=["the first ClientHello offered psk_ke"])
+    return CheckResult("client.psk-modes", title, status, summary, details, asdict(probe))
 
 
 def check_client_downgrade(p: Probe) -> CheckResult:
@@ -3881,32 +4133,133 @@ def find_config_hints(root: Path, source_root: Path, limit: int = 15) -> list[st
 # Messages that a server prints when the container's restrictions stop it
 # (see _hardened_run_args), and what to change.
 READ_ONLY_RE = re.compile(r"Read-only file system", re.I)
-NOT_PERMITTED_RE = re.compile(r"Operation not permitted|setgid|setuid|chown\(", re.I)
+NOT_PERMITTED_RE = re.compile(r"Operation not permitted|set(?:re|res)?[ug]id|chown\(", re.I)
+PERMISSION_DENIED_RE = re.compile(r"Permission denied", re.I)
+# A program that could not be started at all: runc's message for the
+# entrypoint, and bash's for a program a script runs. The path is quoted in
+# the hint, and it comes from the image, so only plain path characters match
+# (anything else gets the general capability hint, without the name).
+EXEC_PATH = r"(/[A-Za-z0-9._+@/-]{1,200})"
+EXEC_NOT_PERMITTED_RE = re.compile(rf"\bexec {EXEC_PATH}: operation not permitted"
+                                   rf"|\bline \d+: {EXEC_PATH}: Operation not permitted", re.I)
+# A shared library or program loaded from the noexec /tmp: glibc's dlopen
+# error, and Java's when it unpacks native libraries to java.io.tmpdir.
+NOEXEC_TMP_RE = re.compile(r"failed to map segment from shared object"
+                           r"|UnsatisfiedLinkError[^\n]*/tmp/", re.I)
+# What a typical distribution image that starts as root and switches its
+# workers to another user needs (verified with Ubuntu 26.04's nginx).
+ROOT_IMAGE_NOTE = ("Images that start as root and switch to another user usually need "
+                   "'writable-root: true' and 'cap-add: CHOWN DAC_OVERRIDE SETGID SETUID'.")
+# Which capability the failing call in a "not permitted" message needs.
+# Switching to another user takes both SETGID and SETUID, but tools stop
+# at the first call that fails (setpriv in the redis 7 images reports
+# setresgid without SETGID, setresuid without SETUID; checked 2026-12-22),
+# so either one names both.
+SWITCH_USER_RE = re.compile(r"\bset(?:re|res)?[ug]id|setgroups|initgroups", re.I)
+# OpenSSH's privilege separation: for every connection, sshd chroots to
+# its empty directory (/run/sshd on Debian and Ubuntu, /var/empty
+# elsewhere) and switches to its own user. Verified with Ubuntu 26.04's
+# OpenSSH 10.2 started as root: it needs exactly SYS_CHROOT, SETGID and
+# SETUID, and the failure first shows as the chroot.
+SSHD_PRIVSEP_RE = re.compile(r'\bchroot\("?/(?:run/sshd|var/run/sshd|var/empty)')
+CAPABILITY_HINTS = (("CHOWN", re.compile(r"\bchown|changing ownership", re.I)),
+                    ("SYS_CHROOT", re.compile(r"\bchroot\(")),
+                    ("SETGID", re.compile(f"{SWITCH_USER_RE.pattern}|{SSHD_PRIVSEP_RE.pattern}",
+                                          re.I)),
+                    ("SETUID", re.compile(f"{SWITCH_USER_RE.pattern}|{SSHD_PRIVSEP_RE.pattern}",
+                                          re.I)))
 
 
-def startup_hints(output: str, exit_code: str, oom_killed: bool) -> list[str]:
+# Sections whose container restrictions pqassay.yml can lift
+# (writable-root, cap-add, exec-tmp: _load_role).
+SANDBOX_SECTIONS = ("server", "ssh-server")
+
+
+def _lift(section: str, setting: str) -> str:
+    """How to lift one restriction for an image the user cannot change: the
+    setting when the section has it, else that the image has to change."""
+    if section in SANDBOX_SECTIONS:
+        return (f"For a server image you cannot change, {setting} in the {section}: section "
+                "(the report then says so).")
+    return (f"pqassay has no setting that lifts this for the {section}: section, so the "
+            "image has to change.")
+
+
+def startup_hints(output: str, exit_code: str, oom_killed: bool,
+                  section: str = "server", fallback: bool = True) -> list[str]:
     """Why a container that exits during start-up may have been stopped by
     pqassay's restrictions rather than by a bug, so the report says what to
-    change instead of leaving users to guess."""
+    change instead of leaving users to guess. section is the pqassay.yml
+    section the container belongs to; fallback=False leaves out the general
+    note for an output that names no restriction."""
     hints = []
+    # The general note on root images does not fit OpenSSH, whose exact
+    # needs the capability hint already names.
+    root_note = (f" {ROOT_IMAGE_NOTE}"
+                 if section in SANDBOX_SECTIONS and not SSHD_PRIVSEP_RE.search(output) else "")
     if oom_killed or exit_code == "137":
         hints.append("the container was killed, most likely for running out of memory: "
                      f"pqassay limits the application to {APP_MEMORY_LIMIT_MB} MB, and files "
                      "written to /tmp (a memory-backed tmpfs) count against that limit.")
+    if NOEXEC_TMP_RE.search(output):
+        hints.append("a native library or program in /tmp could not be loaded: /tmp, the "
+                     "only writable place, is mounted noexec. Load it from the image instead "
+                     "(extract it at build time and point the loader at it). "
+                     + _lift(section, "set 'exec-tmp: true'"))
     if READ_ONLY_RE.search(output):
         hints.append("the root file system is read-only; only /tmp is writable. Point "
                      "pid, cache and temporary files to /tmp (for nginx: pid, "
-                     "client_body_temp_path and the other *_temp_path directives).")
-    if NOT_PERMITTED_RE.search(output):
+                     "client_body_temp_path and the other *_temp_path directives). "
+                     + _lift(section, "'writable-root: true' allows writes to the "
+                                      "container's own file system; set it")
+                     + root_note)
+    exec_failed = EXEC_NOT_PERMITTED_RE.search(output)
+    if exec_failed:
+        # Verified with smallstep/step-ca 0.31.0, whose Dockerfile runs
+        # `setcap CAP_NET_BIND_SERVICE=+eip` on the binary: it starts with
+        # NET_BIND_SERVICE granted, and not without it.
+        program = exec_failed.group(1) or exec_failed.group(2)
+        hints.append(f"{program} could not be started at all (operation not permitted). This "
+                     "usually means it carries file capabilities (setcap in the Dockerfile, "
+                     "typically cap_net_bind_service to bind ports below 1024), and such a "
+                     "program cannot start once every capability is dropped, even when it "
+                     "runs as an unprivileged user. If the server listens on a port above "
+                     "1024, drop the setcap. "
+                     + _lift(section, "grant the capability it carries, usually 'cap-add: "
+                                      "NET_BIND_SERVICE',"))
+    elif NOT_PERMITTED_RE.search(output):
+        caps = [cap for cap, pattern in CAPABILITY_HINTS if pattern.search(output)]
         hints.append("the container runs with every Linux capability dropped, so it "
                      "cannot switch users, change file owners or bind with special "
                      "privileges. Run the server as an unprivileged user from the start "
-                     "(USER in the Dockerfile), e.g. the nginx-unprivileged image pattern.")
+                     "(USER in the Dockerfile), e.g. the nginx-unprivileged image pattern. "
+                     + _lift(section, "grant only what it needs, e.g. 'cap-add: "
+                                      f"{' '.join(caps or ['CHOWN', 'SETGID', 'SETUID'])}',")
+                     + root_note)
+    elif PERMISSION_DENIED_RE.search(output):
+        hints.append("a file could not be opened (permission denied). If the server runs as "
+                     "root, it lacks DAC_OVERRIDE, which lets root use files owned by other "
+                     "users. " + _lift(section, "add DAC_OVERRIDE to 'cap-add'") + root_note)
+    if not hints and fallback:
+        # Many programs do not say why a write failed (SQLite: "unable to
+        # open database file: no such file or directory"), so a start-up
+        # failure under the restrictions can look like any other crash.
+        hints.append("if the image starts with a plain `docker run`, one of pqassay's "
+                     "restrictions may have stopped it even though the output does not say "
+                     "so: the root file system is read-only (only /tmp is writable, and "
+                     "noexec), every Linux capability is dropped and memory is limited to "
+                     f"{APP_MEMORY_LIMIT_MB} MB. A database, cache or pid file that cannot be "
+                     "created is the most common cause. "
+                     + (_lift(section, "try 'writable-root: true' first, then 'cap-add' or "
+                                       "'exec-tmp',")
+                        if section in SANDBOX_SECTIONS else
+                        f"pqassay has no setting that lifts these for the {section}: "
+                        "section, so the image has to write only to /tmp."))
     return hints
 
 
 def wait_until_ready(network: str, probe_image: str, app: str, host: str, port: int,
-                     timeout_s: int = READY_TIMEOUT_S) -> None:
+                     timeout_s: int = READY_TIMEOUT_S, section: str = "server") -> None:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         state = docker("inspect", "--format", "{{.State.Running}} {{.State.ExitCode}} "
@@ -3916,7 +4269,7 @@ def wait_until_ready(network: str, probe_image: str, app: str, host: str, port: 
             logs = docker("logs", "--tail", "30", app, check=False)
             output = (logs.stdout + logs.stderr).strip()
             exit_code, _, oom = rest.partition(" ")
-            hints = startup_hints(output, exit_code, oom == "true")
+            hints = startup_hints(output, exit_code, oom == "true", section)
             raise InfraError(f"the application container exited during start-up "
                              f"(exit code {exit_code or 'unknown'}):\n{output}"
                              + "".join(f"\n\nHint: {hint}" for hint in hints))
@@ -3947,11 +4300,18 @@ def wait_until_ready(network: str, probe_image: str, app: str, host: str, port: 
 APP_MEMORY_LIMIT_MB = 512
 
 
-def _hardened_run_args() -> list[str]:
-    """docker run flags applied to every application container."""
-    return ["--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-            "--pids-limit", "256", "--memory", f"{APP_MEMORY_LIMIT_MB}m",
-            "--read-only", "--tmpfs", "/tmp"]
+def _hardened_run_args(role: "RoleConfig | None" = None) -> list[str]:
+    """docker run flags applied to every application container. A server
+    role may lift three of them explicitly (writable-root, cap-add,
+    exec-tmp); the internal network, no-new-privileges and the limits
+    always apply. /tmp is a tmpfs, noexec unless exec-tmp is set."""
+    args = ["--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+            "--pids-limit", "256", "--memory", f"{APP_MEMORY_LIMIT_MB}m"]
+    for cap in role.cap_add if role is not None else ():
+        args += ["--cap-add", cap]
+    if role is None or not role.writable_root:
+        args.append("--read-only")
+    return args + ["--tmpfs", "/tmp:exec" if role is not None and role.exec_tmp else "/tmp"]
 
 
 def accepted_pq_groups(network: str, ref_image: str, host: str, port: int,
@@ -4005,11 +4365,12 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
                        upstream_image, timeout=120)
                 started = time.monotonic()
                 wait_until_ready(network, ref_image, behind, upstream.host,
-                                 upstream.role.port, upstream.role.startup_timeout)
+                                 upstream.role.port, upstream.role.startup_timeout,
+                                 section="upstream")
                 log(f"server role: upstream ready after {time.monotonic() - started:.1f}s")
             with command_kept_out(role):
                 docker("run", "--detach", "--name", app, "--network", network,
-                       "--network-alias", host, *_hardened_run_args(), *app_args, *env_args,
+                       "--network-alias", host, *_hardened_run_args(role), *app_args, *env_args,
                        app_image, *role.command, timeout=120)
             started = time.monotonic()
             wait_until_ready(network, ref_image, app, host, role.port, role.startup_timeout)
@@ -4072,7 +4433,7 @@ def run_proxy_upstream_probe(role: RoleConfig, upstream: UpstreamConfig, ref_ima
             # the file when the container is created).
             with server_env_args(role) as env_args, command_kept_out(role):
                 docker("run", "--detach", "--name", proxy, "--network", network,
-                       "--network-alias", "app-under-test", *_hardened_run_args(),
+                       "--network-alias", "app-under-test", *_hardened_run_args(role),
                        *env_args, proxy_image, *role.command, timeout=120)
             wait_until_ready(network, ref_image, proxy, "app-under-test", role.port,
                              role.startup_timeout)
@@ -4296,7 +4657,11 @@ def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
     downgrade = run_probe(network, ref_image, "reference", host, port, tls)
     keyshare = run_probe(network, ref_image, "reference", host, port,
                          [*tls, "-groups", f"X25519:{HYBRID_GROUP}"])
-    refusal = starttls_refusal(starttls, [interop, fallback, downgrade, keyshare])
+    first = [interop, fallback, downgrade, keyshare]
+    refusal = starttls_refusal(starttls, first)
+    if refusal is None and not starttls and not_tls_reply(port, first):
+        # Only now, to name the protocol: what the server sends unprompted.
+        refusal = not_tls_reply(port, first, server_greeting(network, ref_image, host, port))
     if refusal:
         raise InfraError(refusal)
     if not interop.handshake_ok:
@@ -4873,6 +5238,9 @@ def run_client_role(ref_image: str, legacy_image: str, app_image: str,
     if mldsa_auth is not None:
         checks += [check_client_certificate(downgrade),
                    check_client_mldsa_auth(mldsa_auth, downgrade, strict)]
+    psk_check = check_client_psk_modes(downgrade, strict)
+    if psk_check is not None:
+        checks.append(psk_check)
     for judge in (check_client_hybrid_share_validation, check_client_classical_retry):
         share_check = judge(replace(share_probe, errors=[]), share_answers, strict)
         if share_check is not None:
@@ -5072,10 +5440,17 @@ def explain_old_openssl(cfg: Config, app_images: dict[str, str],
         if found is None:
             continue
         environment[f"{role_name}_app_openssl"] = found.describe()
-        hint = tls_library.interop_hint(found)
+        downgrade = next((c for c in checks if c.id == f"{role_name}.downgrade"), None)
+        negotiated = (downgrade.probe.get("group") if role_name == "server" and downgrade
+                      and downgrade.probe.get("handshake_ok") else None)
+        hint = tls_library.interop_hint(found, negotiated)
+        cause = tls_library.interop_cause(found, negotiated)
         for i, check in enumerate(checks):
-            if hint and check.id == f"{role_name}.interop" and check.status == "fail":
-                checks[i] = replace(check, details=f"{check.details}\n\n{hint}".strip())
+            if check.id == f"{role_name}.interop" and check.status == "fail":
+                # root_cause tells suggest-fixes which changes can help.
+                probe = {**check.probe, "root_cause": cause} if cause else check.probe
+                details = f"{check.details}\n\n{hint}".strip() if hint else check.details
+                checks[i] = replace(check, details=details, probe=probe)
 
 
 def check_load_balancers(root: Path, source_root: Path, strict: bool) -> CheckResult:
@@ -5274,6 +5649,7 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                    if role is not None and role.image in APP_IMAGE_SOURCES}
     if app_sources:
         environment["app_images"] = app_sources
+    environment.update(role_sandboxes(cfg))
     if cfg.server is not None and cfg.server.env:
         environment["server_env"] = env_summary(cfg.server)
     if cfg.server is not None and cfg.server.command:
@@ -5543,7 +5919,8 @@ def tool_version() -> str:
     return f"{repo}@{ref}" if repo else "local checkout"
 
 
-def reproduce_command(config: Path, endpoint: str | None = None) -> str:
+def reproduce_command(config: Path, endpoint: str | None = None,
+                      image_args: list[str] | None = None) -> str:
     """Shell commands that run the same checks on a developer machine."""
     # Empty when the action is used from the same repository (uses: ./) or
     # outside of an action: then point at the newest release.
@@ -5565,6 +5942,9 @@ def reproduce_command(config: Path, endpoint: str | None = None) -> str:
             target = None
         if target:
             return f"{clone}\npython3 /tmp/pqassay/checks/pqassay.py --endpoint {target}"
+    if image_args:
+        return (f"{clone}\npython3 /tmp/pqassay/checks/pqassay.py "
+                + " ".join(shlex.quote(a) for a in image_args))
     return f"{clone}\npython3 /tmp/pqassay/checks/pqassay.py --config {config_arg}"
 
 
@@ -5659,6 +6039,11 @@ def render_markdown(result: dict) -> str:
 
     if overall == "error":
         out += [*code_block(result.get("error", "unknown error")), ""]
+        for _, key, who in SANDBOX_ROLES:
+            sandbox = result.get("environment", {}).get(key)
+            if sandbox:
+                out += [f"Container restrictions lifted for {who} by pqassay.yml: {sandbox}.",
+                        ""]
         out += _reproduce_section(result)
         return "\n".join(out) + "\n"
 
@@ -5743,6 +6128,9 @@ def render_markdown(result: dict) -> str:
               "pqassay": "pqassay version", "controls": "Known-answer controls",
               "server_app_openssl": "System OpenSSL in the application image (server)",
               "client_app_openssl": "System OpenSSL in the application image (client)",
+              "server_sandbox": "Container restrictions lifted for the server by pqassay.yml",
+              "ssh_server_sandbox": "Container restrictions lifted for the SSH server by "
+                                    "pqassay.yml",
               "server_env": "Environment variables set for the server by pqassay.yml",
               "server_command": "Server command set by pqassay.yml"}
     out += ["<details><summary>How this was tested</summary>", ""]
@@ -5935,6 +6323,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--endpoint", default=None, metavar="HOST[:PORT]",
                     help="monitor mode: check a live TLS server (port 443 by default) "
                          "instead of building an application; --config is not read")
+    ap.add_argument("--image", default=None, metavar="IMAGE",
+                    help="check the TLS server in a prebuilt image (local, or pulled from "
+                         "its registry) instead of building one; needs --port; "
+                         "--config is not read")
+    ap.add_argument("--port", type=int, default=None,
+                    help="with --image: the port its TLS server listens on in the container")
+    ap.add_argument("--starttls", default=None, metavar="PROTOCOL",
+                    help="with --image: the protocol that upgrades to TLS, e.g. postgres "
+                         "(see the 'starttls' key in docs/usage.md)")
     ap.add_argument("--source", type=Path, default=None,
                     help="secure mode: directory with a checkout of the code under test; "
                          "the config file is read from the current (trusted) checkout")
@@ -6032,12 +6429,26 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if getattr(args, "compliance_error", None):
             raise ConfigError(args.compliance_error)
+        if (args.port is not None or args.starttls is not None) and not args.image:
+            raise ConfigError("--port and --starttls go with --image")
+        if args.endpoint and args.image:
+            raise ConfigError("use either --endpoint (a live server) or --image (a "
+                              "prebuilt image), not both")
         if args.endpoint:
             if args.source or args.compare_base:
                 raise ConfigError("--endpoint cannot be combined with --source or --compare-base")
             cfg = Config(server=None, client=None, endpoint=parse_endpoint(args.endpoint))
+        elif args.image:
+            if args.source or args.compare_base:
+                raise ConfigError("--image cannot be combined with --source or --compare-base")
+            cfg = image_config(args.image, args.port, args.starttls)
         else:
             cfg = load_config(args.config, args.source)
+            # Kept on args so that an error report, also one written by the
+            # deadline timer, still names what the server was allowed.
+            sandboxes = role_sandboxes(cfg)
+            args.server_sandbox = sandboxes.get("server_sandbox", "")
+            args.ssh_server_sandbox = sandboxes.get("ssh_server_sandbox", "")
             if args.compare_base and any(
                     r is not None and r.image is not None
                     for r in (cfg.server, cfg.client, cfg.ssh_server, cfg.ssh_client, cfg.kat)):
@@ -6130,8 +6541,26 @@ def main(argv: list[str] | None = None) -> int:
 _OUTPUT_LOCK = threading.Lock()
 
 
+def image_arguments(args: argparse.Namespace) -> list[str]:
+    """The --image, --port and --starttls arguments of this run, if any."""
+    if not getattr(args, "image", None):
+        return []
+    out = ["--image", args.image]
+    if args.port is not None:
+        out += ["--port", str(args.port)]
+    if args.starttls is not None:
+        out += ["--starttls", args.starttls]
+    return out
+
+
 def write_outputs(args: argparse.Namespace, result: dict) -> None:
-    result["reproduce"] = reproduce_command(args.config, getattr(args, "endpoint", None))
+    for _, key, _ in SANDBOX_ROLES:
+        sandbox = getattr(args, key, "")
+        if sandbox and result["overall"] == "error":
+            # The server may have run with these before the error.
+            result.setdefault("environment", {})[key] = sandbox
+    result["reproduce"] = reproduce_command(args.config, getattr(args, "endpoint", None),
+                                            image_arguments(args))
     markdown = render_markdown(result)
     if args.json_out:
         args.json_out.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
@@ -6140,8 +6569,8 @@ def write_outputs(args: argparse.Namespace, result: dict) -> None:
     cbom_doc = None
     if args.cbom_out or args.evidence_out:
         import cbom  # checks/ is on sys.path when run as a script
-        application = os.environ.get("GITHUB_REPOSITORY") or \
-            args.config.resolve().parent.name
+        application = (os.environ.get("GITHUB_REPOSITORY") or getattr(args, "image", None)
+                       or args.config.resolve().parent.name)
         cbom_doc = cbom.build_cbom(result, application)
     if args.cbom_out:
         args.cbom_out.write_text(json.dumps(cbom_doc, indent=2) + "\n", encoding="utf-8")

@@ -281,9 +281,74 @@ def system_openssl(image: str) -> SystemOpenSSL | None:
         q.docker("rm", "--force", container, check=False)
 
 
-def interop_hint(found: SystemOpenSSL) -> str:
+# The classical groups an OpenSSL 3.5 client with default settings offers
+# (the downgrade check's client), in its order of preference.
+DEFAULT_CLIENT_CLASSICAL = ("x25519", "secp256r1", "x448", "secp384r1", "secp521r1")
+# OpenSSL reports some groups by their curve names.
+GROUP_ALIASES = {"prime256v1": "secp256r1", "p-256": "secp256r1", "p-384": "secp384r1",
+                 "p-521": "secp521r1"}
+
+
+def _group_name(name: str) -> str:
+    name = name.strip().lstrip("*?").lower()
+    return GROUP_ALIASES.get(name, name)
+
+
+def _display(group: str | None) -> str:
+    """X25519 and X448 as OpenSSL reports them; other names unchanged."""
+    return {"x25519": "X25519", "x448": "X448"}.get(group or "", group or "")
+
+
+def policy_expected_group(policy_groups: str) -> str | None:
+    """The group a server that uses the policy's default groups gives the
+    default OpenSSL 3.5 client, when it does not depend on whose preference
+    wins: the client's first classical group in the policy is also the
+    policy's first group that the client offers. None when they differ, or
+    for a policy with ML-KEM groups (the client would get one of them)."""
+    groups = [_group_name(g) for g in re.split(r"[:/]", policy_groups) if g.strip()]
+    if any("mlkem" in g for g in groups):
+        return None
+    client_pick = next((g for g in DEFAULT_CLIENT_CLASSICAL if g in groups), None)
+    server_pick = next((g for g in groups if g in DEFAULT_CLIENT_CLASSICAL), None)
+    return client_pick if client_pick == server_pick else None
+
+
+def ignores_policy(found: SystemOpenSSL, negotiated: str | None) -> bool:
+    """Whether the server's handshake with the default OpenSSL 3.5 client
+    shows that it sets its own group list: it negotiated a classical group
+    other than the one the crypto policy's default groups would give."""
+    policy = found.crypto_policy
+    if policy is None or not policy.groups or not negotiated:
+        return False
+    expected = policy_expected_group(policy.groups)
+    group = _group_name(negotiated)
+    return expected is not None and "mlkem" not in group and group != expected
+
+
+def interop_cause(found: SystemOpenSSL, negotiated: str | None = None) -> str:
+    """What the system OpenSSL says about a failed interop check:
+    "old-openssl" (it predates post-quantum key exchange), "crypto-policy"
+    (the system crypto policy leaves ML-KEM out of the default groups),
+    "application-groups" (that policy is in place, but the server's handshake
+    shows it sets its own group list), or "" (nothing found)."""
+    if found.policy_blocks_pq:
+        return "application-groups" if ignores_policy(found, negotiated) else "crypto-policy"
+    return "old-openssl" if found.has_pq is False else ""
+
+
+def interop_hint(found: SystemOpenSSL, negotiated: str | None = None) -> str:
     """Root cause note for a failed interop check, or "" when the system
-    OpenSSL is new enough (then the cause is elsewhere)."""
+    OpenSSL is new enough (then the cause is elsewhere). negotiated is the
+    group the default OpenSSL 3.5 client got (the downgrade check)."""
+    if interop_cause(found, negotiated) == "application-groups":
+        return (f"The application image ships {found.describe()}, but that policy is not "
+                f"what decides here: with the policy's default groups the server would "
+                f"have given the default OpenSSL 3.5 client "
+                f"{_display(policy_expected_group(found.crypto_policy.groups))}, and it gave "
+                f"{negotiated}, so the application sets its own group list. Changing the "
+                "crypto policy alone will not add X25519MLKEM768: find the group (or "
+                "curve, key exchange) setting of the application, or a version of it "
+                "that offers post-quantum groups.")
     if found.policy_blocks_pq:
         policy = found.crypto_policy
         command = ("`RUN update-crypto-policies --set DEFAULT:PQ`" if policy.command else
