@@ -1,0 +1,10 @@
+# pqassay configuration (format version 0).
+# Paths are relative to the directory of this file.
+version: 0
+server:
+  dockerfile: Dockerfile
+  context: .
+  port: 8443
+  # The one-file binary loads its shared libraries from /tmp; the report
+  # names this exception.
+  exec-tmp: true

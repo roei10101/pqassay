@@ -28,10 +28,19 @@ EXPECTED_FILE = ROOT / "tests" / "autofix_expected.json"
 EXAMPLES_FILE = ROOT / "tests" / "expected.json"
 
 
-def failed_result(checks: dict) -> dict:
-    """A result with these check statuses; the role is the id's prefix."""
+def failed_result(checks: dict, root_causes: dict | None = None) -> dict:
+    """A result with these check statuses; the role is the id's prefix.
+    root_causes ({check id: cause}, from an expected.json row) sets
+    probe.root_cause, which run_examples.py checks against real runs."""
+    root_causes = root_causes or {}
+
+    def probe(cid: str) -> dict:
+        found = {"role": cid.split(".")[0]}
+        if cid in root_causes:
+            found["root_cause"] = root_causes[cid]
+        return found
     return {"overall": "fail" if "fail" in checks.values() else "pass",
-            "checks": [{"id": cid, "status": status, "probe": {"role": cid.split(".")[0]}}
+            "checks": [{"id": cid, "status": status, "probe": probe(cid)}
                        for cid, status in checks.items()]}
 
 
@@ -47,9 +56,10 @@ def examples() -> dict:
             if not k.startswith("_")}
 
 
-def changes_for(key: str, checks: dict) -> list:
+def changes_for(key: str, checks: dict, root_causes: dict | None = None) -> list:
     return [{"path": c.path, "line": c.start_line, "template": c.template, "new": c.new}
-            for c in autofix.find_changes(example_config(key), failed_result(checks))]
+            for c in autofix.find_changes(example_config(key),
+                                          failed_result(checks, root_causes))]
 
 
 def expected_changes() -> dict:
@@ -58,7 +68,7 @@ def expected_changes() -> dict:
     out = {}
     for key, want in examples().items():
         if want["exit"] == 1:
-            changes = changes_for(key, want["checks"])
+            changes = changes_for(key, want["checks"], want.get("root_causes"))
             if changes:
                 out[key] = changes
     return out

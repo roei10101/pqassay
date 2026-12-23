@@ -211,6 +211,7 @@ classical signature algorithms), and judges each one:
 | A CA certificate in the chain has an ECDSA P-256 key | warn (fail with `strict: true`) |
 | The issuer the server does not send signed with `ecdsa-with-SHA256`, so it probably has a P-256 key | warn (fail with `strict: true`) |
 | A certificate is not valid yet | fail |
+| A certificate has an empty issuer name (RFC 5280 requires one; Java refuses to parse it) | fail |
 | The leaf has less than 14 days or a third of its lifetime left, whichever is shorter (so short-lived certificates that renew on schedule do not warn) | warn (fail with `strict: true`) |
 
 Chrome plans to stop trusting ECDSA P-256 CA keys on 2027-03-15 and to show
@@ -226,7 +227,8 @@ A lone self-signed certificate, which most test setups use, is not judged
 and the check is left out of the report. Monitor mode runs the same check
 against live endpoints, which is where certificates expire. Examples:
 `nginx-cert-chain-good`, `nginx-cert-chain-weak-p256-ca` (with
-`pqassay.strict.yml`), `nginx-cert-chain-broken-expired`.
+`pqassay.strict.yml`), `nginx-cert-chain-broken-expired`,
+`nginx-cert-broken-empty-issuer`.
 
 ### Policy: a required post-quantum group (optional)
 
@@ -386,7 +388,11 @@ each:
 
 A failed handshake, TLS 1.2 or a classical group for a hybrid-capable client
 is a failure. For a client without post-quantum support, a failed handshake
-is a failure and TLS 1.2 or an unrecognised group is a warning. Every peer is
+is a failure and TLS 1.2 or an unrecognised group is a warning. When a
+client refuses to parse or accept the server's certificate (Java does for an
+empty issuer name), its row still fails, because clients built on that TLS
+library cannot connect at all, but the row says that the certificate, not
+the key exchange, stopped the handshake. Every peer is
 a small `tls-probe` program under `reference/` that acts as a client
 (`-connect`) or a server (`-accept`) and prints one line of JSON per handshake
 (`ok`, `version`, `group`, `hello_retry_request`, `error`); it runs in the same
@@ -472,6 +478,18 @@ then runs a full handshake. Most clients only offer `psk_dhe_ke`, so `psk_ke`
 affects only the clients that allow it; that is why both findings are
 warnings. Reuse of the ML-KEM half cannot happen on the server side: its
 ciphertext comes from a fresh encapsulation to the client's key.
+
+In the client role, `client.psk-modes` covers the client's half: it warns
+(fails with `strict: true`) when the application's first ClientHello lists
+`psk_ke` in its psk_key_exchange_modes, because a server may then resume
+its sessions with no key exchange at all. It is reported only when the
+application offers `psk_ke`. With default settings, the OpenSSL 3.5 and
+4.1, rustls, BoringSSL and Java 21 and 27 clients of the peer matrix offer
+`psk_dhe_ke` alone (Go, without a session cache, sends no PSK modes at
+all). OpenSSL adds `psk_ke` with
+`SSL_OP_ALLOW_NO_DHE_KEX` or `Options = AllowNoDHEKEX` in `openssl.cnf`
+(example: `client-weak-psk-ke`). Reuse of the client's own key shares
+across connections is not checked: the application connects once per probe.
 
 ### Performance budget (optional)
 
@@ -981,6 +999,16 @@ ML-KEM group, the failure says so and names the fix,
 `RUN update-crypto-policies --set DEFAULT:PQ` (the `PQ` subpolicy) or groups
 set in the application. Examples: `openssl-server-broken-rhel9-crypto-policy`
 and `openssl-server-good-rhel9-pq-subpolicy`.
+
+The policy is only the cause when the application uses OpenSSL's default
+groups. *(unreleased)* When the downgrade check's client (OpenSSL 3.5 with its
+default settings) gets a classical group other than the one the policy's
+groups would give, the application sets its own group list: the failure says
+so instead of naming the policy, the check's `probe.root_cause` is
+`application-groups`, and `--suggest-fixes` does not propose the policy
+change. Found with the official `mysql:9` image (MySQL 9.7 on Oracle Linux 9),
+which negotiated `prime256v1` where the policy gives X25519. Example:
+`openssl-server-broken-rhel9-own-groups`.
 
 ## What is tested
 

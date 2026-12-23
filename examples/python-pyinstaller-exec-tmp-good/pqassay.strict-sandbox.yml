@@ -1,0 +1,7 @@
+# The same server without the exception: the binary cannot load its
+# libraries from the noexec /tmp, and the error names exec-tmp.
+version: 0
+server:
+  dockerfile: Dockerfile
+  context: .
+  port: 8443

@@ -4,7 +4,9 @@ New here? [The quick start](quickstart.md) walks through checking an
 nginx server in five minutes.
 
 Add `pqassay.yml` to your repository. `pqassay init` *(unreleased)*
-writes a first one from your Dockerfiles: it picks the server's
+writes a first one from your Dockerfiles (`Dockerfile`, `Dockerfile.*`,
+`*.dockerfile` and Podman's `Containerfile`, in any case, up to three
+directories deep): it picks the server's
 Dockerfile and its TLS (or SSH) port from `EXPOSE`, notices PostgreSQL,
 MySQL, LDAP, SMTP and IMAP servers that upgrade to TLS inside their protocol, adds a
 `load-balancers:` section for the directory that holds AWS or Google Cloud
@@ -81,6 +83,11 @@ the first byte but upgrade inside their own protocol; see
 [STARTTLS servers](checks.md#starttls-servers-optional). It cannot be
 combined with `max-handshake-ms`, `client-certificate` or `quic-port`, whose
 probes speak TLS (and, for mutual TLS, HTTP) from the first byte or over QUIC.
+*(unreleased)* When the port answers the ClientHello with data that is not
+TLS (for example NATS, which sends a plaintext `INFO` line first), pqassay
+stops with an error (exit code 2) that says so, instead of failing every
+check; set `starttls`, point `port` at a TLS port, or make the server start
+with TLS (NATS: `handshake_first: true`).
 `max-handshake-bytes` and `max-handshake-ms` (TLS server role only) set a
 performance budget and turn on the check `server.performance`; see
 [Performance budget](checks.md#performance-budget-optional).
@@ -251,6 +258,18 @@ registry is the reference to pull exactly the image that was tested, or,
 when Docker records none (an image built on the runner with the classic
 image store), the reference with its local image ID.
 
+To check one image's TLS server without writing a `pqassay.yml`, for example
+an image from a vendor, name it on the command line *(unreleased)*:
+
+```sh
+python3 checks/pqassay.py --image ghcr.io/acme/gateway:4.2 --port 8443
+python3 checks/pqassay.py --image postgres-tls:17 --port 5432 --starttls postgres
+```
+
+This is the same as a configuration with only a `server:` section that has
+`image`, `port` and, if given, `starttls`; `--config` is not read. Use a
+`pqassay.yml` for anything more (a client role, a policy, a profile).
+
 In secure mode, the step that builds the pull request's image runs the pull
 request's code: give it no secrets and no write token, exactly as pqassay
 does for its own builds, for example:
@@ -293,6 +312,7 @@ on the command line). It knows these key exchange settings:
 - Perl: `SSL_ecdh_curve`
 - Java: `jdk.tls.namedGroups`
 - OpenLDAP: `TLSECName`, `olcTLSECName`
+- Dovecot (IMAP, SMTP submission): `ssl_curve_list`
 - Erlang/Elixir: `supported_groups`
 - PostgreSQL 18+: `ssl_groups`, added after `ssl = on` when it is missing (the default leaves the hybrid out)
 - Redis and Valkey: `tls-protocols` without TLSv1.3
@@ -692,6 +712,9 @@ docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
   -v /tmp/pqassay:/tmp/pqassay -v "$PWD:/work" pqassay --config pqassay.yml
 ```
 
+`--image` works the same way:
+`docker run ... pqassay --image ghcr.io/acme/gateway:4.2 --port 8443`.
+
 Releases from the next one on also publish the image as
 `ghcr.io/roei10101/pqassay:<version>`, so the first command is not needed.
 
@@ -724,6 +747,27 @@ run and says how to replace them: see
   small buffers (see `examples/mysql-good/my.cnf`). No secrets are passed
   to it, and no environment variables except the ones its `server:`
   section sets with `env` (below).
+- A server image that cannot be changed (a vendor's or a distribution's
+  stock image that starts as root) can get three exceptions in its
+  `server:` or `ssh-server:` section *(unreleased)*, and only there:
+  `writable-root: true` lets it write to its own container file system
+  (still discarded after the run), and `cap-add: CHOWN DAC_OVERRIDE SETGID
+  SETUID` gives back named capabilities from Docker's default set
+  (`AUDIT_WRITE`, `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `FSETID`, `KILL`,
+  `NET_BIND_SERVICE`, `SETFCAP`, `SETGID`, `SETPCAP`, `SETUID`,
+  `SYS_CHROOT`; never `NET_RAW`, `MKNOD` or anything outside the default
+  set), and `exec-tmp: true` mounts `/tmp` without `noexec`, for programs
+  that unpack and load native code there (PyInstaller one-file binaries,
+  Java libraries such as Netty and JNA). The internal network, `no-new-privileges`, the limits and the
+  absence of secrets do not change, and the report names every exception
+  under "How this was tested". When a server stops at start-up because of
+  a restriction, the error says which one and which exception would allow
+  it (`examples/nginx-stock-root-good`,
+  `examples/python-pyinstaller-exec-tmp-good`). So does an SSH server that
+  starts but drops every client before the key exchange because of one
+  (OpenSSH started as root needs `cap-add: SYS_CHROOT SETGID SETUID` for its
+  privilege separation, `examples/openssh-stock-root-good`). Prefer changing the image to run
+  unprivileged where you can.
 - An image configured through its environment (a vendor image that reads
   its TLS settings or start-up options from variables) gets them from
   `env` in the `server:` section *(unreleased)*:
