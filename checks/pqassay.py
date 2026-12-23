@@ -302,6 +302,13 @@ CONFIG_HINT_PATTERNS = [
     r"\bssl_groups\b",
     # OpenLDAP slapd.conf / cn=config.
     r"\bTLSECName\b",
+    # Dovecot ssl_curve_list.
+    r"\bssl_curve_list\b",
+    # A quoted OpenSSL group list in any language, e.g. "X25519:P-256".
+    r'"[^"\n]*\b(?:X25519|X448|P-256|P-384|P-521|prime256v1|secp256r1|secp384r1)'
+    r'\s*[:/]\s*[A-Za-z]',
+    # Go's GODEBUG switch for its hybrid group.
+    r"\btlsmlkem\b",
     # Redis / Valkey redis.conf.
     r"^\s*tls-protocols\s",
     # Caddyfile "curves" subdirective and HAProxy "curves" bind option.
@@ -309,6 +316,21 @@ CONFIG_HINT_PATTERNS = [
     # SSH: OpenSSH/Dropbear config, Go x/crypto/ssh, libssh, paramiko, Apache MINA.
     r"KexAlgorithms", r"KeyExchanges", r"SSH_BIND_OPTIONS_KEY_EXCHANGE",
     r"SSH_OPTIONS_KEY_EXCHANGE", r"disabled_algorithms", r"setKeyExchangeFactories",
+]
+# Settings around the key exchange that a fix can change, listed after the
+# key-exchange lines above: the first hint is where code scanning puts every
+# alert, and "ssl_protocols TLSv1.3" next to a flat group list is not the
+# line to fix.
+CONTEXT_HINT_PATTERNS = [
+    # Settings that cap TLS below 1.3, where post-quantum key exchange
+    # cannot happen: nginx (also proxy_ssl_protocols), Apache, Go, Python
+    # and OpenSSL.
+    r"ssl_protocols\b", r"\bSSLProtocol\b", r"\bMaxVersion\b", r"\bmaximum_version\b",
+    r"set_max_proto_version", r"\bMaxProtocol\b",
+    # PostgreSQL turning ssl on (postgresql.conf "ssl = on", or "-c ssl=on" on
+    # its command line): without ssl_groups next to it, its default list
+    # leaves the hybrid out.
+    r"\bssl\s*=\s*['\"]?(?:on|true|yes|1)\b",
 ]
 # Files without a suffix that are worth searching.
 HINT_FILE_NAMES = {"Dockerfile", "sshd_config", "ssh_config", "Caddyfile"}
@@ -3930,9 +3952,32 @@ def check_client_downgrade(p: Probe) -> CheckResult:
 # Source hints
 # --------------------------------------------------------------------------
 
+# A whole-line comment (#, //, /*, *, ;, --, %): it may name a group list
+# (an example in prose, a disabled setting) but is not the line to change.
+# C preprocessor lines ("#define TLS_GROUPS ...") are settings, not comments.
+COMMENT_LINE_RE = re.compile(r"\s*(?:#(?!\s*(?:define|undef|if|ifdef|ifndef|elif|else|endif|"
+                             r"include|pragma)\b)|//|/\*|\*|;|--|%)")
+
+
+def hint_rank(hint: str) -> int:
+    """Where a find_config_hints line sorts: 0 for a key-exchange setting,
+    1 for a setting around it, 2 for a comment."""
+    text = hint.split(": ", 1)[1] if ": " in hint else hint
+    if COMMENT_LINE_RE.match(text):
+        return 2
+    return 0 if re.search("|".join(CONFIG_HINT_PATTERNS), text) else 1
+
+
 def find_config_hints(root: Path, source_root: Path, limit: int = 15) -> list[str]:
-    pattern = re.compile("|".join(CONFIG_HINT_PATTERNS))
+    """Configuration lines to look at, "path:line: text": key-exchange lines
+    (CONFIG_HINT_PATTERNS) first, then the settings around them
+    (CONTEXT_HINT_PATTERNS), then whole-line comments that mention either,
+    each in file order, at most limit."""
+    key_exchange = re.compile("|".join(CONFIG_HINT_PATTERNS))
+    context = re.compile("|".join(CONTEXT_HINT_PATTERNS))
     hints: list[str] = []
+    around: list[str] = []
+    comments: list[str] = []
     for path in sorted(root.rglob("*")):
         if len(hints) >= limit:
             break
@@ -3950,18 +3995,26 @@ def find_config_hints(root: Path, source_root: Path, limit: int = 15) -> list[st
             lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError:
             continue
+        # Paths relative to the repository root, as they appear in the pull
+        # request diff.
+        try:
+            rel = path.relative_to(source_root)
+        except ValueError:
+            rel = path.relative_to(root)
         for lineno, line in enumerate(lines, start=1):
-            if pattern.search(line):
-                # Paths relative to the repository root, as they appear in
-                # the pull request diff.
-                try:
-                    rel = path.relative_to(source_root)
-                except ValueError:
-                    rel = path.relative_to(root)
-                hints.append(f"{rel}:{lineno}: {line.strip()[:160]}")
+            if not (key_exchange.search(line) or context.search(line)):
+                continue
+            hint = f"{rel}:{lineno}: {line.strip()[:160]}"
+            if COMMENT_LINE_RE.match(line):
+                if len(comments) < limit:
+                    comments.append(hint)
+            elif key_exchange.search(line):
+                hints.append(hint)
                 if len(hints) >= limit:
                     break
-    return hints
+            elif len(around) < limit:
+                around.append(hint)
+    return (hints + around + comments)[:limit]
 
 
 # --------------------------------------------------------------------------
@@ -5503,10 +5556,12 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
     contexts = sorted({r.context for r in (cfg.server, cfg.client, cfg.ssh_server,
                                            cfg.ssh_client, cfg.kat, upstream_role)
                        if r is not None and r.context is not None})
+    found = [find_config_hints(context, cfg.source_root) for context in contexts]
     hints: list[str] = []
-    for context in contexts:
-        hints += [h for h in find_config_hints(context, cfg.source_root)
-                  if h not in hints]
+    # Key-exchange lines of every context before the settings around them.
+    for h in sorted((h for per in found for h in per), key=hint_rank):
+        if h not in hints:
+            hints.append(h)
     return {
         "schema_version": RESULT_SCHEMA_VERSION,
         "tool": "pqassay",
