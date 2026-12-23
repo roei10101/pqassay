@@ -4361,6 +4361,7 @@ def startup_hints(output: str, exit_code: str, oom_killed: bool,
 def wait_until_ready(network: str, probe_image: str, app: str, host: str, port: int,
                      timeout_s: int = READY_TIMEOUT_S, section: str = "server") -> None:
     deadline = time.monotonic() + timeout_s
+    attempts = 0
     while time.monotonic() < deadline:
         state = docker("inspect", "--format", "{{.State.Running}} {{.State.ExitCode}} "
                        "{{.State.OOMKilled}}", app, check=False)
@@ -4374,6 +4375,7 @@ def wait_until_ready(network: str, probe_image: str, app: str, host: str, port: 
                              f"(exit code {exit_code or 'unknown'}):\n{output}"
                              + "".join(f"\n\nHint: {hint}" for hint in hints))
         name = f"pqassay-ready-{uuid.uuid4().hex[:12]}"
+        attempts += 1
         try:
             proc = docker("run", "--rm", "--name", name, "--network", network,
                           "--entrypoint", "bash", probe_image,
@@ -4391,8 +4393,19 @@ def wait_until_ready(network: str, probe_image: str, app: str, host: str, port: 
         time.sleep(1)
     hint = ("" if timeout_s >= MAX_STARTUP_TIMEOUT_S else
             "; if it needs longer to start, raise 'startup-timeout' in pqassay.yml")
+    # The container still runs: its own output says whether it was still
+    # starting (a database initialising, for example) or waits on something
+    # else, such as a different port or a missing setting.
+    logs = docker("logs", "--tail", str(READY_TIMEOUT_LOG_LINES), app, check=False)
+    output = (logs.stdout + logs.stderr).strip()
+    tried = f" ({attempts} connection attempt{'s' if attempts != 1 else ''})" if attempts else ""
     raise InfraError(f"the application did not accept TCP connections on port {port} "
-                     f"within {timeout_s} seconds{hint}")
+                     f"within {timeout_s} seconds{tried}{hint}"
+                     + (f":\n{output}" if output else ""))
+
+
+# Lines of the application's output shown when it never accepted a connection.
+READY_TIMEOUT_LOG_LINES = 30
 
 
 # Memory of every application container. /tmp is a tmpfs, so files written
