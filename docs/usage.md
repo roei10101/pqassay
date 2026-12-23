@@ -5,9 +5,12 @@ nginx server in five minutes.
 
 Add `pqassay.yml` to your repository. `pqassay init`
 writes a first one from your Dockerfiles (`Dockerfile`, `Dockerfile.*`,
-`*.dockerfile` and Podman's `Containerfile`, in any case, up to three
-directories deep): it picks the server's
-Dockerfile and its TLS (or SSH) port from `EXPOSE`, notices PostgreSQL,
+`Dockerfile-*`, `*.dockerfile` and Podman's `Containerfile`, in any case,
+up to three directories deep): it picks the server's
+Dockerfile and its TLS (or SSH) port from `EXPOSE` (with `ARG` and `ENV`
+variables filled in, and a `# SSH` comment above an `EXPOSE` line marking
+an SSH port), recognises SSH servers that are not OpenSSH (SFTPGo,
+Soft Serve), notices PostgreSQL,
 MySQL, LDAP, SMTP and IMAP servers that upgrade to TLS inside their protocol, adds a
 `load-balancers:` section for the directory that holds AWS or Google Cloud
 load balancer TLS settings (Terraform, CloudFormation, Kubernetes), and
@@ -270,6 +273,17 @@ This is the same as a configuration with only a `server:` section that has
 `image`, `port` and, if given, `starttls`; `--config` is not read. Use a
 `pqassay.yml` for anything more (a client role, a policy, a profile).
 
+An image that starts as root and drops privileges, or unpacks libraries to
+`/tmp`, stops under pqassay's restrictions; the error names the restriction.
+The same narrow exceptions as in the `server:` section are flags here
+*(unreleased)*: `--writable-root`, `--cap-add CAPS` (comma-separated, from
+the same allowed list) and `--exec-tmp`. The report and the reproduce
+command name them, for example:
+
+```sh
+python3 checks/pqassay.py --image redis:7.4 --port 6380 --cap-add SETGID,SETUID
+```
+
 In secure mode, the step that builds the pull request's image runs the pull
 request's code: give it no secrets and no write token, exactly as pqassay
 does for its own builds, for example:
@@ -314,7 +328,7 @@ on the command line). It knows these key exchange settings:
 - OpenLDAP: `TLSECName`, `olcTLSECName`
 - Dovecot (IMAP, SMTP submission): `ssl_curve_list`
 - Erlang/Elixir: `supported_groups`
-- PostgreSQL 18+: `ssl_groups`, added after `ssl = on` when it is missing (the default leaves the hybrid out)
+- PostgreSQL 18+: `ssl_groups`, added after `ssl = on` when it is missing (the default leaves the hybrid out); *(unreleased)* also on the command line (`postgres -c ssl=on`, or the official image's `CMD ["-c", "ssl=on", ...]`, in a Dockerfile, shell script or compose file)
 - Redis and Valkey: `tls-protocols` without TLSv1.3
 - C: OpenSSL group lists (`#define ...GROUPS`, `SSL_CTX_set1_groups_list`), a
   TLS 1.2 maximum (`SSL_CTX_set_max_proto_version`)

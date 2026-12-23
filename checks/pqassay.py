@@ -632,7 +632,7 @@ def _load_role(base: Path, root: Path, name: str, section: object,
     writable_root_raw = str(section.get("writable-root", "false")).lower()
     if writable_root_raw not in ("true", "false"):
         raise ConfigError(f"'{name}.writable-root' must be true or false")
-    cap_add = _cap_add(name, section.get("cap-add"))
+    cap_add = _cap_add(f"'{name}.cap-add'", section.get("cap-add"))
     return RoleConfig(dockerfile=dockerfile, context=context, port=port,
                       require_group=require_group, require_signature=require_signature,
                       client_certificate=client_certificate == "required",
@@ -656,9 +656,10 @@ ALLOWED_CAPABILITIES = ("AUDIT_WRITE", "CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETI
                         "SYS_CHROOT")
 
 
-def _cap_add(name: str, raw: object) -> tuple[str, ...]:
-    """pqassay.yml "cap-add": capability names separated by spaces or commas,
-    with or without the CAP_ prefix, in any case."""
+def _cap_add(where: str, raw: object) -> tuple[str, ...]:
+    """pqassay.yml "cap-add" (or --cap-add, named by where in errors):
+    capability names separated by spaces or commas, with or without the
+    CAP_ prefix, in any case."""
     if raw is None:
         return ()
     caps = []
@@ -667,12 +668,12 @@ def _cap_add(name: str, raw: object) -> tuple[str, ...]:
             continue
         cap = item.upper().removeprefix("CAP_")
         if cap not in ALLOWED_CAPABILITIES:
-            raise ConfigError(f"'{name}.cap-add': {item!r} cannot be granted; allowed: "
+            raise ConfigError(f"{where}: {item!r} cannot be granted; allowed: "
                               f"{', '.join(ALLOWED_CAPABILITIES)}")
         if cap not in caps:
             caps.append(cap)
     if not caps:
-        raise ConfigError(f"'{name}.cap-add' names no capability")
+        raise ConfigError(f"{where} names no capability")
     return tuple(sorted(caps))
 
 
@@ -1069,10 +1070,14 @@ def parse_endpoint(text: str) -> EndpointConfig:
     return EndpointConfig(host=_check_host(host, "--endpoint"), port=int(port))
 
 
-def image_config(image: str, port: int | None, starttls: str | None) -> Config:
-    """--image REF --port N [--starttls PROTOCOL]: the TLS server checks
-    against a prebuilt image, without a pqassay.yml; the same as a
-    configuration with only a 'server:' section that has 'image:'."""
+def image_config(image: str, port: int | None, starttls: str | None,
+                 writable_root: bool = False, cap_add: str | None = None,
+                 exec_tmp: bool = False) -> Config:
+    """--image REF --port N [--starttls PROTOCOL] [--writable-root]
+    [--cap-add CAPS] [--exec-tmp]: the TLS server checks against a prebuilt
+    image, without a pqassay.yml; the same as a configuration with only a
+    'server:' section that has 'image:' and the same keys. The sandbox
+    exceptions are as narrow, and as visible in the report, as there."""
     if not IMAGE_RE.fullmatch(image):
         raise ConfigError(f"--image is not a Docker image reference: {image!r}")
     if port is None:
@@ -1087,7 +1092,10 @@ def image_config(image: str, port: int | None, starttls: str | None) -> Config:
                               f"got {starttls!r}")
         section["starttls"] = starttls
     cwd = Path.cwd().resolve()
-    return Config(server=_load_role(cwd, cwd, "server", section, True), client=None)
+    role = _load_role(cwd, cwd, "server", section, True)
+    role = replace(role, writable_root=writable_root, exec_tmp=exec_tmp,
+                   cap_add=_cap_add("--cap-add", cap_add) if cap_add is not None else ())
+    return Config(server=role, client=None)
 
 
 def load_config(path: Path, source_root: Path | None = None) -> Config:
@@ -1376,6 +1384,42 @@ def _partial_output_tail(exc: subprocess.TimeoutExpired) -> str:
 PROBE_ATTEMPTS = 2
 
 
+# Docker's own messages (exit code 125: the container never started) when the
+# image of a probe is neither local nor pullable: the daemon's error itself
+# must say so. "Unable to find image ... locally" alone is not enough: Docker
+# prints it before every pull, also one that succeeds and is followed by an
+# unrelated error (a missing network, a refused limit).
+MISSING_IMAGE_ERROR_RE = re.compile(
+    r"Error response from daemon: (?:pull access denied for (?P<denied>\S+?),"
+    r"|No such image: (?P<nosuch>\S+)"
+    r"|manifest (?:for (?P<manifest>\S+) not found|unknown)"
+    r"|(?:Get|Head) \"https?://)")
+UNABLE_TO_FIND_RE = re.compile(r"Unable to find image '([^']+)' locally")
+
+
+def missing_image_error(proc: subprocess.CompletedProcess) -> str | None:
+    """The infrastructure error for a probe container whose image is
+    missing, or None. Without this the probe counted as a failed handshake,
+    and the report blamed the application for a peer that never ran."""
+    stderr = proc.stderr or ""
+    if proc.returncode != 125:
+        return None
+    m = MISSING_IMAGE_ERROR_RE.search(stderr)
+    if not m:
+        return None
+    local = UNABLE_TO_FIND_RE.search(stderr)
+    image = ((local.group(1) if local else None) or m.group("nosuch") or m.group("manifest")
+             or m.group("denied") or "of a peer")
+    detail = _clean_line(next(line for line in stderr.splitlines()
+                              if "Error response from daemon" in line))
+    detail = detail.removeprefix("docker: ")
+    return (f"the probe image {image} is not available (docker: {detail}), so a peer "
+            "could not run; this says nothing about the application. pqassay prepares "
+            "its reference and peer images before the checks, so the image was left out "
+            "or removed since (for example by pruning Docker's cache during the run): "
+            "build or pull it, then run pqassay again.")
+
+
 def docker_run_probe(*args: str, timeout: float, stdin: str | None = None
                      ) -> subprocess.CompletedProcess:
     """`docker run --rm ARGS` for one probe container, retried once if it
@@ -1392,6 +1436,9 @@ def docker_run_probe(*args: str, timeout: float, stdin: str | None = None
             # --rm removed it; stop tracking it for the run-deadline cleanup.
             with _LIVE_LOCK:
                 _LIVE_RESOURCES["container"].discard(name)
+            missing = missing_image_error(proc)
+            if missing:
+                raise InfraError(missing)
             return proc
         except DockerTimeout:
             docker("rm", "--force", name, timeout=30, check=False)
@@ -6097,7 +6144,8 @@ def render_markdown(result: dict) -> str:
         for _, key, who in SANDBOX_ROLES:
             sandbox = result.get("environment", {}).get(key)
             if sandbox:
-                out += [f"Container restrictions lifted for {who} by pqassay.yml: {sandbox}.",
+                out += [f"Container restrictions lifted for {who} by its configuration: "
+                        f"{sandbox}.",
                         ""]
         out += _reproduce_section(result)
         return "\n".join(out) + "\n"
@@ -6183,9 +6231,10 @@ def render_markdown(result: dict) -> str:
               "pqassay": "pqassay version", "controls": "Known-answer controls",
               "server_app_openssl": "System OpenSSL in the application image (server)",
               "client_app_openssl": "System OpenSSL in the application image (client)",
-              "server_sandbox": "Container restrictions lifted for the server by pqassay.yml",
+              "server_sandbox": "Container restrictions lifted for the server by its "
+                                "configuration",
               "ssh_server_sandbox": "Container restrictions lifted for the SSH server by "
-                                    "pqassay.yml",
+                                    "its configuration",
               "server_env": "Environment variables set for the server by pqassay.yml",
               "server_command": "Server command set by pqassay.yml"}
     out += ["<details><summary>How this was tested</summary>", ""]
@@ -6387,6 +6436,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--starttls", default=None, metavar="PROTOCOL",
                     help="with --image: the protocol that upgrades to TLS, e.g. postgres "
                          "(see the 'starttls' key in docs/usage.md)")
+    ap.add_argument("--writable-root", action="store_true",
+                    help="with --image: let the server write to its container's file "
+                         "system (see 'writable-root' in docs/usage.md; the report says so)")
+    ap.add_argument("--cap-add", default=None, metavar="CAPS",
+                    help="with --image: give the server these Linux capabilities back, "
+                         "e.g. 'SETGID,SETUID' (see 'cap-add' in docs/usage.md)")
+    ap.add_argument("--exec-tmp", action="store_true",
+                    help="with --image: let the server run programs from /tmp (see "
+                         "'exec-tmp' in docs/usage.md)")
     ap.add_argument("--source", type=Path, default=None,
                     help="secure mode: directory with a checkout of the code under test; "
                          "the config file is read from the current (trusted) checkout")
@@ -6484,8 +6542,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if getattr(args, "compliance_error", None):
             raise ConfigError(args.compliance_error)
-        if (args.port is not None or args.starttls is not None) and not args.image:
-            raise ConfigError("--port and --starttls go with --image")
+        if (args.port is not None or args.starttls is not None or args.writable_root
+                or args.cap_add is not None or args.exec_tmp) and not args.image:
+            raise ConfigError("--port, --starttls, --writable-root, --cap-add and "
+                              "--exec-tmp go with --image")
         if args.endpoint and args.image:
             raise ConfigError("use either --endpoint (a live server) or --image (a "
                               "prebuilt image), not both")
@@ -6496,20 +6556,21 @@ def main(argv: list[str] | None = None) -> int:
         elif args.image:
             if args.source or args.compare_base:
                 raise ConfigError("--image cannot be combined with --source or --compare-base")
-            cfg = image_config(args.image, args.port, args.starttls)
+            cfg = image_config(args.image, args.port, args.starttls, args.writable_root,
+                               args.cap_add, args.exec_tmp)
         else:
             cfg = load_config(args.config, args.source)
-            # Kept on args so that an error report, also one written by the
-            # deadline timer, still names what the server was allowed.
-            sandboxes = role_sandboxes(cfg)
-            args.server_sandbox = sandboxes.get("server_sandbox", "")
-            args.ssh_server_sandbox = sandboxes.get("ssh_server_sandbox", "")
             if args.compare_base and any(
                     r is not None and r.image is not None
                     for r in (cfg.server, cfg.client, cfg.ssh_server, cfg.ssh_client, cfg.kat)):
                 raise ConfigError("compare-base builds the base revision, which a prebuilt "
                                   "'image' cannot stand for; use dockerfile/context, or turn "
                                   "compare-base off")
+        # Kept on args so that an error report, also one written by the
+        # deadline timer, still names what the server was allowed.
+        sandboxes = role_sandboxes(cfg)
+        args.server_sandbox = sandboxes.get("server_sandbox", "")
+        args.ssh_server_sandbox = sandboxes.get("ssh_server_sandbox", "")
         server_image = args.app_image or f"pqassay/app-under-test:server-{run_tag}"
         client_image = (args.client_app_image
                         or (args.app_image if cfg.server is None else None)
@@ -6605,6 +6666,12 @@ def image_arguments(args: argparse.Namespace) -> list[str]:
         out += ["--port", str(args.port)]
     if args.starttls is not None:
         out += ["--starttls", args.starttls]
+    if getattr(args, "writable_root", False):
+        out.append("--writable-root")
+    if getattr(args, "cap_add", None) is not None:
+        out += ["--cap-add", args.cap_add]
+    if getattr(args, "exec_tmp", False):
+        out.append("--exec-tmp")
     return out
 
 
