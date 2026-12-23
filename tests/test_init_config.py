@@ -48,6 +48,15 @@ class ExamplesTest(unittest.TestCase):
             compared += 1
         self.assertGreater(compared, 100)
 
+    def test_every_example_port_is_a_usual_tls_or_ssh_port(self):
+        """The examples expose the ports real TLS servers use, so none of
+        them may get init's "not a usual TLS port" warning."""
+        for directory in sorted((ROOT / "examples").iterdir()):
+            for cand in init_config.scan(directory):
+                with self.subTest(example=directory.name, dockerfile=str(cand.dockerfile)):
+                    self.assertFalse([n for n in cand.notes if "not a usual TLS port" in n
+                                      or "none is a usual TLS port" in n])
+
 
     def test_init_finds_the_load_balancer_directory_of_the_examples(self):
         compared = 0
@@ -70,6 +79,38 @@ class InitTest(unittest.TestCase):
             (root / name).parent.mkdir(parents=True, exist_ok=True)
             (root / name).write_text(text, encoding="utf-8")
         return root
+
+    def test_a_plain_http_port_is_flagged(self):
+        # Found on traefik/whoami 1ce75d0: EXPOSE 80, and the TLS listener
+        # comes from --port/--cert/--key on the command line.
+        root = self.repo({"Dockerfile": "FROM scratch\nCOPY whoami /\nEXPOSE 80\n"
+                                        "ENTRYPOINT [\"/whoami\"]\n"})
+        code, out, _ = run_init([str(root)])
+        self.assertEqual(code, 0)
+        text = (root / "pqassay.yml").read_text()
+        self.assertIn("port: 80  # guessed: usually plain HTTP; set the port your TLS "
+                      "listener uses", text)
+        self.assertIn("note: EXPOSE lists 80, and none is a usual TLS port (80 usually serves "
+                      "plain HTTP): 80 is written, but set the port the TLS listener uses. If "
+                      "a command-line flag or an environment variable sets it, add it under "
+                      "'command:' or 'env:'", out)
+
+    def test_an_unusual_port_is_flagged_without_calling_it_http(self):
+        cand = init_config.inspect(*self.one("FROM alpine\nEXPOSE 7000 9000\n"))
+        self.assertEqual(cand.port, 7000)  # 7000 is in TLS_PORTS (Cassandra TLS)
+        cand = init_config.inspect(*self.one("FROM alpine\nEXPOSE 9000\n"))
+        self.assertEqual(cand.port_comment, "guessed: not a usual TLS port; set the port "
+                                            "your TLS listener uses")
+        self.assertNotIn("plain HTTP", cand.notes[0])
+
+    def test_openssl_and_grpc_default_ports_count_as_tls(self):
+        for port in (4433, 50051):
+            cand = init_config.inspect(*self.one(f"FROM alpine\nEXPOSE 8080 {port}\n"))
+            self.assertEqual(cand.port, port)
+
+    def one(self, dockerfile: str) -> tuple[Path, Path]:
+        root = self.repo({"Dockerfile": dockerfile})
+        return root / "Dockerfile", root
 
     def test_writes_a_valid_config_and_explains_the_guesses(self):
         root = self.repo({"Dockerfile": "FROM nginx:1.29\nEXPOSE 80 443\n"})
