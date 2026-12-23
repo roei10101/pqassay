@@ -14,7 +14,9 @@ Soft Serve), notices PostgreSQL,
 MySQL, LDAP, SMTP and IMAP servers that upgrade to TLS inside their protocol, adds a
 `load-balancers:` section for the directory that holds AWS or Google Cloud
 load balancer TLS settings (Terraform, CloudFormation, Kubernetes), and
-marks every guess with a comment. It builds and runs nothing, and does not overwrite an existing
+marks every guess with a comment. When no exposed port is a usual TLS port
+(only 80, for example, or a port set by a command-line flag), it says so and
+asks for the port the TLS listener uses *(unreleased)*. It builds and runs nothing, and does not overwrite an existing
 file without `--force` (`--stdout` prints the file instead):
 
 ```sh

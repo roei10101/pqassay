@@ -1,0 +1,100 @@
+debug1: sshd version OpenSSH_10.2, OpenSSL 3.5.5 27 Jan 2026
+debug2: load_server_config: filename /etc/ssh/sshd_config
+debug2: load_server_config: done config len = 4308
+debug2: parse_server_config_depth: config /etc/ssh/sshd_config len 4308
+debug2: /etc/ssh/sshd_config line 24: new include /etc/ssh/sshd_config.d/*.conf
+debug2: /etc/ssh/sshd_config line 24: no match for /etc/ssh/sshd_config.d/*.conf
+debug1: private host key #0: ssh-ed25519 SHA256:d2MFcdl9Ryp7/DtbyrmGJ+VUzWFjZLo1MqLjuP9WtnY
+debug1: setgroups() failed: Operation not permitted
+debug1: rexec_argv[1]='-D'
+debug1: rexec_argv[2]='-e'
+debug1: rexec_argv[3]='-p'
+debug1: rexec_argv[4]='2222'
+debug1: rexec_argv[5]='-h'
+debug1: rexec_argv[6]='/pqassay/ssh_host_ed25519_key'
+debug1: rexec_argv[7]='-o'
+debug1: rexec_argv[8]='PidFile=none'
+debug1: rexec_argv[9]='-o'
+debug1: rexec_argv[10]='UsePAM=no'
+debug1: rexec_argv[11]='-o'
+debug1: rexec_argv[12]='StrictModes=no'
+debug1: rexec_argv[13]='-o'
+debug1: rexec_argv[14]='AuthorizedKeysFile=/pqassay/authorized_keys'
+debug1: rexec_argv[15]='-o'
+debug1: rexec_argv[16]='PasswordAuthentication=no'
+debug1: rexec_argv[17]='-o'
+debug1: rexec_argv[18]='KbdInteractiveAuthentication=no'
+debug1: rexec_argv[19]='-o'
+debug1: rexec_argv[20]='LogLevel=DEBUG2'
+debug1: rexec_argv[21]='-o'
+debug1: rexec_argv[22]='KexAlgorithms=mlkem768x25519-sha256'
+debug1: Set /proc/self/oom_score_adj from 0 to -1000
+debug2: fd 6 setting O_NONBLOCK
+debug1: Bind to port 2222 on 0.0.0.0.
+Server listening on 0.0.0.0 port 2222.
+socket: Address family not supported by protocol
+debug2: fd 8 setting O_NONBLOCK
+debug1: Forked child 7.
+debug1: Set /proc/self/oom_score_adj to 0
+debug1: rexec start in 7 out 7 newsock 7 config_s 8/9
+debug2: parse_hostkeys: privkey 0: ssh-ed25519
+debug2: parse_hostkeys: pubkey 0: ssh-ed25519
+debug2: parse_server_config_depth: config rexec len 4308
+debug2: parse_server_config_depth: config  len 0
+debug1: sshd-session version OpenSSH_10.2, OpenSSL 3.5.5 27 Jan 2026
+debug1: network sockets: 7, 7
+debug2: fd 7 setting TCP_NODELAY
+Connection from 172.24.0.3 port 47974 on 172.24.0.2 port 2222 rdomain ""
+debug1: Local version string SSH-2.0-OpenSSH_10.2p1 Ubuntu-2ubuntu3.8
+debug1: Remote protocol version 2.0, remote software version OpenSSH_9.6p1 Ubuntu-3ubuntu13.20
+debug1: compat_banner: match: OpenSSH_9.6p1 Ubuntu-3ubuntu13.20 pat OpenSSH* compat 0x04000000
+debug2: fd 7 setting O_NONBLOCK
+debug2: Network child is on pid 8
+debug2: server_accept_loop: child 7 for connection from 172.24.0.3 to 172.24.0.2 received config
+debug1: network sockets: 5, 5 [preauth]
+debug1: mm_answer_state: config len 4308
+debug2: monitor_read: 51 used once, disabling now
+debug2: parse_hostkeys: key 0: ssh-ed25519 [preauth]
+debug2: parse_server_config_depth: config rexec len 4308 [preauth]
+debug2: parse_server_config_depth: config  len 0 [preauth]
+debug2: fd 5 is TCP_NODELAY [preauth]
+debug1: sshd-auth version OpenSSH_10.2, OpenSSL 3.5.5 27 Jan 2026 [preauth]
+debug1: list_hostkey_types: ssh-ed25519 [preauth]
+debug1: SSH2_MSG_KEXINIT sent [preauth]
+debug1: SSH2_MSG_KEXINIT received [preauth]
+debug2: local server KEXINIT proposal [preauth]
+debug2: KEX algorithms: mlkem768x25519-sha256,ext-info-s,kex-strict-s-v00@openssh.com [preauth]
+debug2: host key algorithms: ssh-ed25519 [preauth]
+debug2: ciphers ctos: chacha20-poly1305@openssh.com,aes128-gcm@openssh.com,aes256-gcm@openssh.com,aes128-ctr,aes192-ctr,aes256-ctr [preauth]
+debug2: ciphers stoc: chacha20-poly1305@openssh.com,aes128-gcm@openssh.com,aes256-gcm@openssh.com,aes128-ctr,aes192-ctr,aes256-ctr [preauth]
+debug2: MACs ctos: umac-64-etm@openssh.com,umac-128-etm@openssh.com,hmac-sha2-256-etm@openssh.com,hmac-sha2-512-etm@openssh.com,hmac-sha1-etm@openssh.com,umac-64@openssh.com,umac-128@openssh.com,hmac-sha2-256,hmac-sha2-512,hmac-sha1 [preauth]
+debug2: MACs stoc: umac-64-etm@openssh.com,umac-128-etm@openssh.com,hmac-sha2-256-etm@openssh.com,hmac-sha2-512-etm@openssh.com,hmac-sha1-etm@openssh.com,umac-64@openssh.com,umac-128@openssh.com,hmac-sha2-256,hmac-sha2-512,hmac-sha1 [preauth]
+debug2: compression ctos: none,zlib@openssh.com [preauth]
+debug2: compression stoc: none,zlib@openssh.com [preauth]
+debug2: languages ctos:  [preauth]
+debug2: languages stoc:  [preauth]
+debug2: first_kex_follows 0  [preauth]
+debug2: reserved 0  [preauth]
+debug2: peer client KEXINIT proposal [preauth]
+debug2: KEX algorithms: sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group14-sha256,ext-info-c,kex-strict-c-v00@openssh.com [preauth]
+debug2: host key algorithms: ssh-ed25519-cert-v01@openssh.com,ecdsa-sha2-nistp256-cert-v01@openssh.com,ecdsa-sha2-nistp384-cert-v01@openssh.com,ecdsa-sha2-nistp521-cert-v01@openssh.com,sk-ssh-ed25519-cert-v01@openssh.com,sk-ecdsa-sha2-nistp256-cert-v01@openssh.com,rsa-sha2-512-cert-v01@openssh.com,rsa-sha2-256-cert-v01@openssh.com,ssh-ed25519,ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,ecdsa-sha2-nistp521,sk-ssh-ed25519@openssh.com,sk-ecdsa-sha2-nistp256@openssh.com,rsa-sha2-512,rsa-sha2-256 [preauth]
+debug2: ciphers ctos: chacha20-poly1305@openssh.com,aes128-ctr,aes192-ctr,aes256-ctr,aes128-gcm@openssh.com,aes256-gcm@openssh.com [preauth]
+debug2: ciphers stoc: chacha20-poly1305@openssh.com,aes128-ctr,aes192-ctr,aes256-ctr,aes128-gcm@openssh.com,aes256-gcm@openssh.com [preauth]
+debug2: MACs ctos: umac-64-etm@openssh.com,umac-128-etm@openssh.com,hmac-sha2-256-etm@openssh.com,hmac-sha2-512-etm@openssh.com,hmac-sha1-etm@openssh.com,umac-64@openssh.com,umac-128@openssh.com,hmac-sha2-256,hmac-sha2-512,hmac-sha1 [preauth]
+debug2: MACs stoc: umac-64-etm@openssh.com,umac-128-etm@openssh.com,hmac-sha2-256-etm@openssh.com,hmac-sha2-512-etm@openssh.com,hmac-sha1-etm@openssh.com,umac-64@openssh.com,umac-128@openssh.com,hmac-sha2-256,hmac-sha2-512,hmac-sha1 [preauth]
+debug2: compression ctos: none,zlib@openssh.com,zlib [preauth]
+debug2: compression stoc: none,zlib@openssh.com,zlib [preauth]
+debug2: languages ctos:  [preauth]
+debug2: languages stoc:  [preauth]
+debug2: first_kex_follows 0  [preauth]
+debug2: reserved 0  [preauth]
+debug1: kex: algorithm: (no match) [preauth]
+Unable to negotiate with 172.24.0.3 port 47974: no matching key exchange method found. Their offer: sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group14-sha256,ext-info-c,kex-strict-c-v00@openssh.com [preauth]
+debug1: monitor_read_log: child log fd closed
+debug1: mm_reap: child exited with status 255
+debug1: do_cleanup
+debug1: Killing privsep child 8
+debug1: audit_event: unhandled event 12
+debug1: child_close: enter
+debug1: child_reap: preauth child 7 for connection from 172.24.0.3 to 172.24.0.2 exited with status 255
+srclimit_penalise: ipv4: new 172.24.0.3/32 deferred penalty of 1 seconds for penalty: connections without attempting authentication

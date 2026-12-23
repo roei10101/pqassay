@@ -66,6 +66,35 @@ class SshClientChecksTest(unittest.TestCase):
         self.assertEqual(missing.status, "fail")
         self.assertIn("does not offer mlkem768x25519-sha256", missing.details)
 
+    def test_old_openssh_client_is_told_to_upgrade(self):
+        # Real log: the ssh-client-baseline example (Ubuntu 24.04, OpenSSH
+        # 9.6p1) against the ML-KEM-only reference server. 9.6 has no
+        # mlkem768x25519-sha256, so "add it to KexAlgorithms" was wrong advice.
+        p = probe("sshd-10-mlkem-no-match-openssh-9.6.txt", app_exit=255, args=MLKEM_ONLY)
+        self.assertEqual(p.client_software, "OpenSSH_9.6p1 Ubuntu-3ubuntu13.20")
+        check = ssh_kex.check_ssh_client_interop(p)
+        self.assertEqual(check.status, "fail")
+        self.assertIn("it reports OpenSSH_9.6p1 Ubuntu-3ubuntu13.20: OpenSSH added "
+                      "mlkem768x25519-sha256 in 9.9, so no setting adds it to this version. "
+                      "Upgrade the OpenSSH client", check.details)
+        self.assertNotIn("KexAlgorithms", check.details)
+
+    def test_current_openssh_client_is_told_to_configure_it(self):
+        p = probe("sshd-10-mlkem-no-match.txt", app_exit=255, args=MLKEM_ONLY)
+        self.assertEqual(p.client_software, "OpenSSH_10.2p1 Ubuntu-2ubuntu3.8")
+        details = ssh_kex.check_ssh_client_interop(p).details
+        self.assertIn("Add it first to the client's key exchange list (KexAlgorithms", details)
+        self.assertNotIn("Upgrade", details)
+
+    def test_client_advice_for_other_software_and_altered_versions(self):
+        advice = ssh_kex._missing_mlkem_client_advice
+        other = advice("Go", ["curve25519-sha256"])
+        self.assertIn("KexAlgorithms", other)
+        self.assertIn("The client reports Go: if its library has no such setting", other)
+        altered = advice("OpenSSH_9.6", ["sntrup761x25519-sha512", "curve25519-sha256"])
+        self.assertIn("the version string was probably changed", altered)
+        self.assertNotIn("Upgrade", advice(None, ["curve25519-sha256"]))
+
     def test_fallback(self):
         ok = probe("sshd-8.9-classic-ok.txt", peer="openssh-8.9")
         self.assertEqual(ssh_kex.check_ssh_client_fallback(ok).status, "pass")
