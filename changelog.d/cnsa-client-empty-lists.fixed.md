@@ -1,1 +1,0 @@
-Exclusive CNSA 2.0 client checks no longer pass when the ClientHello leaves out a list: a client without a `supported_versions`, `supported_groups` or `signature_algorithms` extension (for example a TLS 1.2 client) failed to connect, but `client.exclusive-tls13`, `client.exclusive-key-exchange` and `client.exclusive-signature` passed because it "offered nothing else".
