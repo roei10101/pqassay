@@ -30,6 +30,7 @@ import tempfile
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pqassay as core
@@ -280,6 +281,26 @@ def check_ssh_downgrade(p: SshProbe) -> core.CheckResult:
     return core.CheckResult("ssh-server.downgrade", title, status, summary, details, asdict(p))
 
 
+# SSH servers built on Go's golang.org/x/crypto/ssh, by their banner: "Go"
+# is the library's default (soft-serve, for one), "SFTPGo_<version>" is
+# SFTPGo (stock x/crypto/ssh, checked in 2.8.0). The library has no
+# sntrup761x25519-sha512 (checked up to v0.62.0, 2026-12-15), so no
+# server setting can offer it.
+GO_SSH_SOFTWARE_RE = re.compile(r"^(?:Go\b|SFTPGo_)")
+
+
+def _ntru_advice(software: str | None) -> str:
+    """How to keep OpenSSH 9.0 to 9.8 clients post-quantum, for the server's
+    SSH implementation (its version banner)."""
+    if software and GO_SSH_SOFTWARE_RE.match(software):
+        return (f"The server ({software}) is built on Go's golang.org/x/crypto/ssh, which does "
+                "not implement sntrup761x25519-sha512, so no server setting fixes this: these "
+                "clients get post-quantum protection by upgrading to OpenSSH 9.9 or later "
+                "(Ubuntu 26.04 LTS and Debian 13 ship it).")
+    return (f"Add sntrup761x25519-sha512 after {MLKEM_KEX} in KexAlgorithms to keep them "
+            "protected.")
+
+
 def check_ssh_ntru_clients(p: SshProbe, strict: bool = False) -> core.CheckResult:
     title = "SSH server: OpenSSH 9.x clients (sntrup761, no ML-KEM) stay post-quantum"
     if not p.handshake_ok:
@@ -305,8 +326,7 @@ def check_ssh_ntru_clients(p: SshProbe, strict: bool = False) -> core.CheckResul
         details = ("OpenSSH 9.0 to 9.8 support only the sntrup761x25519 hybrid. The server "
                    "does not offer it, so these clients, which include the default client of "
                    "Ubuntu 24.04 LTS, connect without post-quantum protection and are not "
-                   "warned. Add sntrup761x25519-sha512 after "
-                   f"{MLKEM_KEX} in KexAlgorithms to keep them protected. " + severity)
+                   "warned. " + _ntru_advice(p.server_software) + " " + severity)
     return core.CheckResult("ssh-server.ntru-clients", title, status, summary, details,
                             asdict(p))
 
@@ -587,12 +607,15 @@ def run_ssh_server_role(role: core.RoleConfig, peer_images: dict[str, str], app_
     core.docker("network", "create", "--internal", network)
     try:
         core.docker("run", "--detach", "--name", app, "--network", network,
-                    "--network-alias", host, *core._hardened_run_args(), app_image,
+                    "--network-alias", host, *core._hardened_run_args(role), app_image,
                     timeout=120)
         started = time.monotonic()
-        core.wait_until_ready(network, modern, app, host, role.port, role.startup_timeout)
+        core.wait_until_ready(network, modern, app, host, role.port, role.startup_timeout,
+                              section="ssh-server")
         core.log(f"ssh-server role: application ready after {time.monotonic() - started:.1f}s")
         started = time.monotonic()
+        # What the server logs from here on is about the probes' connections.
+        ready_at = datetime.now(timezone.utc).isoformat()
         interop = run_ssh_probe(network, modern, "openssh-10", host, role.port,
                                 ["-o", f"KexAlgorithms={MLKEM_KEX}"])
         fallback = run_ssh_probe(network, legacy, "openssh-8.9", host, role.port,
@@ -603,14 +626,44 @@ def run_ssh_server_role(role: core.RoleConfig, peer_images: dict[str, str], app_
                                            role.port))
                  for prof in SSH_SERVER_PEER_PROFILES]
         app_logs = core.docker("logs", "--tail", "50", app, check=False)
+        probe_logs = core.docker("logs", "--since", ready_at, "--tail", "200", app,
+                                 check=False)
         core.log(f"ssh-server role: probes finished in {time.monotonic() - started:.1f}s")
     finally:
         core.docker("rm", "--force", app, check=False)
         core.docker("network", "rm", network, check=False)
+    app_output = (app_logs.stdout + app_logs.stderr).strip()
+    stopped = restriction_stopped_connections(
+        [interop, fallback, downgrade, ntru_class, *(probe for _, probe in peers)],
+        (probe_logs.stdout + probe_logs.stderr).strip())
+    if stopped:
+        raise core.InfraError(stopped)
     checks = [check_ssh_interop(interop), check_ssh_fallback(fallback),
               check_ssh_downgrade(downgrade), check_ssh_ntru_clients(ntru_class, strict)]
     checks += [check_ssh_peer(prof, probe) for prof, probe in peers]
-    return checks, (app_logs.stdout + app_logs.stderr).strip()
+    return checks, app_output
+
+
+# Server log lines quoted when the restrictions stopped every connection.
+STOPPED_LOG_LINES = 10
+
+
+def restriction_stopped_connections(probes: list[SshProbe], app_output: str) -> str | None:
+    """Why no SSH check can run when the server started but dropped every
+    client before its key exchange offer, and what it logged during the
+    probes (app_output) names one of the container restrictions (OpenSSH started as root fails its privilege
+    separation chroot for each connection), or None. Without this, every
+    check failed as if the server could not do key exchange at all."""
+    if not probes or any(p.handshake_ok or p.server_kex for p in probes):
+        return None
+    hints = core.startup_hints(app_output, "", False, "ssh-server", fallback=False)
+    if not hints:
+        return None
+    lines = app_output.splitlines()[-STOPPED_LOG_LINES:]
+    return ("the SSH server started but dropped every client before the key exchange, and "
+            "its log shows that one of pqassay's container restrictions stopped it, so no "
+            "check could run. The server logged:\n" + "\n".join(lines)
+            + "".join(f"\n\nHint: {hint}" for hint in hints))
 
 
 # --------------------------------------------------------------------------
@@ -866,22 +919,45 @@ def _run_ssh_client_probe(network: str, name: str, image: str, server_args: list
 
 def run_ssh_client_app(network: str, app: str, app_image: str,
                        app_dir: Path) -> tuple[int, str]:
-    """Run the application once against the reference server; (exit code, output)."""
+    """Run the application once against the reference server; (exit code, output).
+
+    As in the TLS client role (core.run_client_app), the container is
+    created and started first and PROBE_TIMEOUT_S counts from the moment it
+    runs: creating it and attaching it to the probe's network is docker's
+    work, which takes many seconds on a busy machine (while images build,
+    for one). The container is always removed afterwards, also when the
+    application outlives its timeout.
+    """
+    core.docker("create", "--name", app, "--network", network, *core._hardened_run_args(),
+                "--env", f"PQASSAY_HOST={SSH_SERVER_HOST}",
+                "--env", f"PQASSAY_PORT={SSH_SERVER_PORT}",
+                "--env", f"PQASSAY_SSH_USER={SSH_SERVER_USER}",
+                "--env", "PQASSAY_SSH_KEY=/pqassay/id_ed25519",
+                "--env", "PQASSAY_KNOWN_HOSTS=/pqassay/known_hosts",
+                "--volume", f"{app_dir}:/pqassay:ro", app_image,
+                timeout=core.APP_START_TIMEOUT_S)
     try:
-        proc = core.docker("run", "--rm", "--name", app, "--network", network,
-                           *core._hardened_run_args(),
-                           "--env", f"PQASSAY_HOST={SSH_SERVER_HOST}",
-                           "--env", f"PQASSAY_PORT={SSH_SERVER_PORT}",
-                           "--env", f"PQASSAY_SSH_USER={SSH_SERVER_USER}",
-                           "--env", "PQASSAY_SSH_KEY=/pqassay/id_ed25519",
-                           "--env", "PQASSAY_KNOWN_HOSTS=/pqassay/known_hosts",
-                           "--volume", f"{app_dir}:/pqassay:ro", app_image,
-                           timeout=core.PROBE_TIMEOUT_S, check=False)
-        return proc.returncode, proc.stdout + proc.stderr
-    except core.InfraError:
-        # A timed-out `docker run` leaves the container running.
-        core.docker("rm", "--force", app, check=False)
-        return -1, f"the application did not exit within {core.PROBE_TIMEOUT_S}s"
+        started = time.monotonic()
+        start = core.docker("start", app, timeout=core.APP_START_TIMEOUT_S, check=False)
+        start_s = time.monotonic() - started
+        if start.returncode != 0:
+            # For example an entrypoint that does not exist: the
+            # application's problem, reported like a failed run.
+            return start.returncode, (start.stdout + start.stderr).strip()
+        try:
+            waited = core.docker("wait", app, timeout=core.PROBE_TIMEOUT_S)
+            exit_code = int(waited.stdout.strip())
+        except core.DockerTimeout:
+            exit_code = core.APP_TIMED_OUT
+        logs = core.docker("logs", app, check=False)
+        output = logs.stdout + logs.stderr
+        if exit_code == core.APP_TIMED_OUT:
+            output = (output.rstrip() + "\n[pqassay] the application did not exit within "
+                      f"{core.PROBE_TIMEOUT_S}s (its container took {start_s:.1f}s to "
+                      "start)").strip()
+        return exit_code, output
+    finally:
+        core.docker("rm", "--force", app, timeout=30, check=False)
 
 
 # The SSH client peer matrix: reference servers other than OpenSSH.

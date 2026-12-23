@@ -1,0 +1,13 @@
+# pqassay configuration (format version 0).
+# Paths are relative to the directory of this file.
+version: 0
+server:
+  dockerfile: Dockerfile
+  context: .
+  port: 8443
+  # The distribution's nginx starts as root, writes under /run, /var/lib
+  # and /var/log and switches its workers to www-data. These two exceptions
+  # let it start; the report names them. The internal network,
+  # no-new-privileges and the memory and process limits still apply.
+  writable-root: true
+  cap-add: CHOWN DAC_OVERRIDE SETGID SETUID
