@@ -24,7 +24,9 @@ left alone, so the fix never drops a setting pqassay does not understand.
 from __future__ import annotations
 
 import difflib
+import json
 import re
+import shlex
 import shutil
 import tempfile
 import time
@@ -298,6 +300,123 @@ def _postgres_ssl_groups_default(lines: list[str], i: int, path: Path,
     return i, i, [lines[i], f"ssl_groups = '{fixed}'"], (
         "PostgreSQL 18: ssl_groups is not set, and its default (X25519:prime256v1) replaces "
         "OpenSSL's own defaults, so the hybrid group is left out. Set it: " + EXPLAIN_OPENSSL)
+
+# PostgreSQL settings given on the command line (postgres -c NAME=VALUE or
+# --NAME=VALUE), as the official image's CMD and compose files often do.
+POSTGRES_ARG_RE = re.compile(r"^(?:-c|--)?(?P<name>ssl|ssl_groups|ssl_ecdh_curve)=(?P<v>.*)$")
+POSTGRES_ON_VALUES = {"on", "true", "yes", "1"}
+# FROM the official postgres image (any registry or mirror), final stage or not.
+POSTGRES_IMAGE_RE = re.compile(r"^\s*FROM\s+(?:--\S+\s+)*(?:\S*/)?postgres(?::|@|\s|$)",
+                               re.IGNORECASE)
+DOCKERFILE_EXEC_RE = re.compile(r"^(?P<pre>\s*(?:CMD|ENTRYPOINT)\s+)(?P<json>\[.*\])\s*$",
+                                re.IGNORECASE)
+
+
+def _postgres_settings(args: list[str]) -> dict[str, tuple[int, str]]:
+    """{setting: (index of the argument holding its value, value)} for the
+    ssl settings in a postgres argument list ("-c", "ssl=on" or
+    "-cssl=on" or "--ssl=on")."""
+    found = {}
+    for i, arg in enumerate(args):
+        text = arg[2:] if arg.startswith("-c") and arg != "-c" else arg
+        if i > 0 and args[i - 1] == "-c":
+            text = arg
+        elif not (arg.startswith("--") or arg.startswith("-c")):
+            continue
+        m = POSTGRES_ARG_RE.match(text.strip("'\""))
+        if m:
+            found[m.group("name")] = (i, m.group("v"))
+    return found
+
+
+def _postgres_fixed_args(args: list[str], prefer: str, flat: bool,
+                         from_postgres: bool = False) -> list[str] | None:
+    """The postgres arguments with a hybrid ssl_groups, or None. Only for
+    commands that run postgres with ssl on; ssl_ecdh_curve means PostgreSQL
+    17 or older, which has no ssl_groups, and is left alone. from_postgres:
+    the Dockerfile builds on the official postgres image, whose entrypoint
+    runs postgres with a CMD that starts with an option ("-c", ...)."""
+    if not any(Path(a).name == "postgres" for a in args) and not (
+            from_postgres and args and args[0].startswith("-")):
+        return None
+    settings = _postgres_settings(args)
+    ssl = settings.get("ssl")
+    if ssl is None or ssl[1].strip("'\"").lower() not in POSTGRES_ON_VALUES:
+        return None
+    if "ssl_ecdh_curve" in settings:
+        return None
+    # No spaces: the value must stay one argument in a shell command too.
+    if "ssl_groups" in settings:
+        index, value = settings["ssl_groups"]
+        fixed = fix_openssl_groups(value.strip("'\""), spaced=False, prefer=prefer, flat=flat)
+        if fixed is None:
+            return None
+        out = list(args)
+        out[index] = out[index].replace(value, fixed)
+        return out
+    fixed = fix_openssl_groups(POSTGRES_DEFAULT_GROUPS, spaced=False, prefer=prefer, flat=flat)
+    if fixed is None:
+        return None
+    index = ssl[0] + 1
+    return [*args[:index], "-c", f"ssl_groups={fixed}", *args[index:]]
+
+
+EXPLAIN_POSTGRES_COMMAND = (
+    "PostgreSQL 18: the command line turns ssl on, and ssl_groups (not set, or set "
+    "without the hybrid) replaces OpenSSL's own defaults; its default, "
+    "X25519:prime256v1, leaves the hybrid group out. " + EXPLAIN_OPENSSL)
+
+
+def _postgres_command_ssl_groups(lines: list[str], i: int, path: Path,
+                                 prefer: str = HYBRID, flat: bool = False) -> Match | None:
+    """postgres started with -c ssl=on on its command line: a Dockerfile's
+    exec-form CMD or ENTRYPOINT, or a one-line shell command (a shell form
+    CMD, a script, a compose command) -> set ssl_groups there too."""
+    line = lines[i]
+    if "ssl" not in line:
+        return None
+    m = DOCKERFILE_EXEC_RE.match(line)
+    if m and (path.name == "Dockerfile" or path.name.endswith(".Dockerfile")):
+        try:
+            args = json.loads(m.group("json"))
+        except ValueError:
+            return None
+        if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+            return None
+        from_postgres = any(POSTGRES_IMAGE_RE.match(l) for l in lines[:i])
+        fixed = _postgres_fixed_args(args, prefer, flat, from_postgres)
+        if fixed is None:
+            return None
+        return i, i, [m.group("pre") + json.dumps(fixed)], EXPLAIN_POSTGRES_COMMAND
+    dockerfile = path.name == "Dockerfile" or path.name.endswith(".Dockerfile")
+    if not (dockerfile or path.suffix.lower() in (".sh", ".yml", ".yaml")):
+        return None
+    if line.rstrip().endswith("\\") or (i > 0 and lines[i - 1].rstrip().endswith("\\")):
+        return None  # continued lines: left alone rather than half-parsed
+    try:
+        args = shlex.split(line, comments=True)
+    except ValueError:
+        return None
+    fixed = _postgres_fixed_args(args, prefer, flat)
+    if fixed is None:
+        return None
+    # Change only the setting's text, so quoting and spacing stay the
+    # user's own.
+    settings = _postgres_settings(args)
+    if "ssl_groups" in settings:
+        old = settings["ssl_groups"][1].strip("'\"")
+        new_value = _postgres_settings(fixed)["ssl_groups"][1]
+        if line.count(old) != 1:
+            return None
+        return i, i, [line.replace(old, new_value)], EXPLAIN_POSTGRES_COMMAND
+    ssl_text = args[settings["ssl"][0]]
+    at = line.find(ssl_text)
+    if at < 0 or line.count(ssl_text) != 1:
+        return None
+    end = at + len(ssl_text)
+    added = _postgres_settings(fixed)["ssl_groups"][1]
+    return i, i, [f"{line[:end]} -c ssl_groups={added}{line[end:]}"], EXPLAIN_POSTGRES_COMMAND
+
 
 # OpenLDAP: TLSECName (slapd.conf) and olcTLSECName (cn=config LDIF) hand
 # their value to OpenSSL as the group list. slapd.conf splits arguments on
@@ -973,6 +1092,7 @@ TLS_TEMPLATES: dict[str, Template] = {
     "erlang-supported-groups": _erlang_supported_groups,
     "postgres-ssl-groups": _postgres_ssl_groups,
     "postgres-ssl-groups-default": _postgres_ssl_groups_default,
+    "postgres-command-ssl-groups": _postgres_command_ssl_groups,
     "openldap-tls-ecname": _openldap_tls_ecname,
     "dovecot-ssl-curve-list": _dovecot_curve_list,
 }
@@ -984,6 +1104,7 @@ OPENSSL_LIST_TEMPLATES = {"nginx-ssl-ecdh-curve", "nginx-ssl-conf-command",
                           "apache-sslopensslconfcmd", "haproxy-curves", "openssl-cnf-groups",
                           "openssl-source-group-list", "python-set-ecdh-curve",
                           "postgres-ssl-groups", "postgres-ssl-groups-default",
+                          "postgres-command-ssl-groups",
                           "perl-ssl-ecdh-curve",
                           "openldap-tls-ecname", "dovecot-ssl-curve-list"}
 

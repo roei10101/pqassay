@@ -1,0 +1,1 @@
+The report names the GnuTLS package of the application image, and a failed interop check says when that GnuTLS is built without ML-KEM (as on Ubuntu 26.04), so that no setting can add X25519MLKEM768 to an application that uses it.

@@ -66,6 +66,7 @@ nginx (Ubuntu 26.04 package, system OpenSSL 3.5), configured with
 | `openssl-server-broken-rhel9-own-groups` | OpenSSL 3.5 `s_server -groups P-256:P-384` on AlmaLinux 9: the crypto policy `DEFAULT` also leaves ML-KEM out, but the server's own list decides; the report says the policy is not the cause, and `--suggest-fixes` does not propose the crypto-policy change | interop and downgrade fail |
 | `openssl-server-good-rhel9-pq-subpolicy` | the same server after `update-crypto-policies --set DEFAULT:PQ` | pass |
 | `openssl-server-env-groups` | OpenSSL 3.5 `s_server` that takes its group list from `$TLS_GROUPS`, set to a hybrid-first list with `env` in pqassay.yml; `pqassay.broken.yml` sets `X25519:P-256` | passes, naming `TLS_GROUPS` but not its value; the broken config fails interop and downgrade |
+| `openssl-server-command` | OpenSSL 3.5 `s_server` as the image's entrypoint, its options given with `command:` in `pqassay.yml` (hybrid first) and `pqassay.broken.yml` (classical only); the report shows only the number of arguments | `pqassay.yml` passes; `pqassay.broken.yml` fails interop and downgrade |
 
 Other TLS-terminating proxies and web servers, each with its defaults and
 the setting that most often undoes the migration:
@@ -120,6 +121,7 @@ reached over STARTTLS (`starttls: postgres`):
 | `postgres-good` | `'X25519MLKEM768 / X25519:P-256'` | all pass |
 | `postgres-broken-groups` | `'X25519:prime256v1'` (PostgreSQL 18's default, written out) | interop and downgrade fail; verified fix `'X25519MLKEM768 / X25519:prime256v1'` |
 | `postgres-broken-default-groups` | no `ssl_groups`: PostgreSQL 18's default (`X25519:prime256v1`) replaces OpenSSL's | interop and downgrade fail; verified fix adds `ssl_groups = 'X25519MLKEM768 / X25519:prime256v1'` |
+| `postgres-broken-default-groups-cmd` | the official image with TLS turned on in `CMD` (`-c ssl=on`) and no `ssl_groups` | interop and downgrade fail; verified fix adds `-c ssl_groups=X25519MLKEM768/X25519:prime256v1` to the same command line |
 | `postgres-broken-17` | PostgreSQL 17 on the same OpenSSL 3.5: no `ssl_groups`, and `ssl_ecdh_curve` takes one curve (default `prime256v1`) | interop and downgrade fail |
 
 MySQL and MariaDB from their official images, reached over STARTTLS
@@ -275,6 +277,7 @@ the migration goes wrong in that stack (summary per stack in
 | `python-client-broken-bookworm` | the same client on `python:3.15-slim-bookworm` (OpenSSL 3.0) | interop and downgrade fail |
 | `curl-client-good` | curl 8.18 on Ubuntu 26.04 (OpenSSL 3.5), default groups | all pass |
 | `curl-client-broken-ubuntu24` | the same curl call on Ubuntu 24.04 (OpenSSL 3.0, no post-quantum groups) | interop and downgrade fail |
+| `wget-client-broken-gnutls-ubuntu26` | GNU wget on Ubuntu 26.04: built with GnuTLS 3.8.12, which Ubuntu builds without ML-KEM, so the image's OpenSSL 3.5 does not help; the report names GnuTLS as the root cause | interop and downgrade fail, `client.psk-modes` warns |
 | `deno-good` | Deno 2.9 `Deno.serve` (rustls); Deno has no group setting and offers `X25519MLKEM768` from 2.4.2 | passes with a key-share preference warning: Deno accepts a client's first `X25519` key share |
 | `deno-broken-2.4.1` | the same server on Deno 2.4.1, the last release without the hybrid (2.0.6 to 2.4.1 checked) | interop and downgrade fail |
 | `bun-good` | Bun 1.4 `Bun.serve` (BoringSSL); hybrid by default from Bun 1.4.1 (1.4.0 and 1.3 have none) | all pass |
