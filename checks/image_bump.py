@@ -330,6 +330,26 @@ UPGRADES: dict[str, Upgrade] = {
 }
 
 
+def up_to_stage(lines: list[str], target: str | None) -> list[str]:
+    """The lines of a Dockerfile that a build of stage target (docker build
+    --target) can use: those up to the end of that stage. The stages after
+    it are not built, so neither their FROM lines nor their images matter.
+    All the lines when target is None or names no stage."""
+    if target is None:
+        return lines
+    start = None
+    for i, line in enumerate(lines):
+        m = FROM_RE.match(line)
+        if not m:
+            continue
+        if start is not None:
+            return lines[:i]
+        alias = m.group("post").split()
+        if len(alias) == 2 and alias[1].lower() == target.lower():
+            start = i
+    return lines
+
+
 def runtime_stages(lines: list[str]) -> set[int]:
     """Line indexes of the FROM lines whose image the built image runs on:
     the final stage, plus the stages it is built FROM by name, recursively.

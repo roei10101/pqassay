@@ -1145,17 +1145,19 @@ def _source_files(root: Path, extra: Callable[[Path], bool] = lambda path: False
 
 
 def find_changes_in_file(path: Path, rel: str, templates: dict[str, Template],
-                         prefer: str = HYBRID) -> list[Change]:
+                         prefer: str = HYBRID, target: str | None = None) -> list[Change]:
     """Changes the templates propose for one file. prefer is the group a
     policy requires first; only OpenSSL group lists can express such a
-    policy, so with one the other templates are not used."""
+    policy, so with one the other templates are not used. For a Dockerfile
+    built with --target, target limits the search to that stage and the
+    stages before it: the templates then see the target as the final stage."""
     if prefer != HYBRID:
         templates = {k: v for k, v in templates.items() if k in OPENSSL_LIST_TEMPLATES}
     try:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return []
-    lines = text.splitlines()
+    lines = image_bump.up_to_stage(text.splitlines(), target)
     changes: list[Change] = []
     i = 0
     while i < len(lines):
@@ -1242,15 +1244,17 @@ def find_changes(cfg: "pqassay.Config", result: dict) -> list[Change]:
             except ValueError:
                 continue
             prefer = getattr(role, "require_group", None) or HYBRID
-            for change in find_changes_in_file(path, rel, templates, prefer):
+            # In the role's Dockerfile, only the stage built and those before it.
+            stage = role.target if path == role.dockerfile else None
+            for change in find_changes_in_file(path, rel, templates, prefer, stage):
                 key = (change.path, change.start_line)
                 if key not in seen:
                     seen.add(key)
                     changes.append(change)
     for role, _ in roles:
-        for change in image_changes(role.dockerfile, cfg.source_root) + \
+        for change in image_changes(role.dockerfile, cfg.source_root, role.target) + \
                 pin_changes(role.context, cfg.source_root) + \
-                cargo_changes(role.context, role.dockerfile, cfg.source_root):
+                cargo_changes(role.context, role.dockerfile, cfg.source_root, role.target):
             key = (change.path, change.start_line)
             if key not in seen:
                 seen.add(key)
@@ -1258,8 +1262,11 @@ def find_changes(cfg: "pqassay.Config", result: dict) -> list[Change]:
     return changes[:MAX_CHANGES]
 
 
-def image_changes(dockerfile: Path, source_root: Path) -> list[Change]:
-    """Base image upgrades for the FROM lines of a role's Dockerfile."""
+def image_changes(dockerfile: Path, source_root: Path,
+                  target: str | None = None) -> list[Change]:
+    """Base image upgrades for the FROM lines of a role's Dockerfile: those
+    of the stage that is built (target, else the last) and of the stages
+    before it."""
     try:
         if dockerfile.is_symlink():
             return []
@@ -1269,7 +1276,8 @@ def image_changes(dockerfile: Path, source_root: Path) -> list[Change]:
         return []
     defaults = image_bump.arg_defaults(lines)
     changes = []
-    for i, template, new_line, explanation, image in image_bump.find_upgrades(lines):
+    for i, template, new_line, explanation, image in image_bump.find_upgrades(
+            image_bump.up_to_stage(lines, target)):
         lookup = None
         if image.digest:
             tagged = image_bump.ImageRef(image.name, image.tag, None)
@@ -1299,13 +1307,15 @@ def pin_changes(context: Path, source_root: Path) -> list[Change]:
     return changes
 
 
-def cargo_changes(context: Path, dockerfile: Path, source_root: Path) -> list[Change]:
+def cargo_changes(context: Path, dockerfile: Path, source_root: Path,
+                  target: str | None = None) -> list[Change]:
     """The rustls ring -> aws-lc-rs switch for each Cargo.toml of a build
     context that selects ring (cargo_bump.py): the manifest line, the
     rustls::crypto::ring paths of the crate's sources and, if the crate has
     a Cargo.lock, a pending lock file change resolved later."""
     try:
-        docker_lines = dockerfile.read_text(encoding="utf-8").splitlines() \
+        docker_lines = image_bump.up_to_stage(
+            dockerfile.read_text(encoding="utf-8").splitlines(), target) \
             if not dockerfile.is_symlink() else []
     except (OSError, UnicodeDecodeError):
         docker_lines = []
