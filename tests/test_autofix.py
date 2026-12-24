@@ -882,6 +882,13 @@ class ImageBumpTest(unittest.TestCase):
         self.assertIsNone(f("eclipse-temurin", "latest"))
         self.assertEqual(f("maven", "3.10.3-eclipse-temurin-21"), "3.10.3-eclipse-temurin-25")
         self.assertEqual(f("gradle", "9.1-jdk21"), "9.1-jdk25")
+        # Tomcat images carry their Temurin JDK or JRE in the tag.
+        self.assertEqual(f("tomcat", "10.1-jdk21-temurin-noble"), "10.1-jdk25-temurin-noble")
+        self.assertEqual(f("tomcat", "9.0-jre17"), "9.0-jre25")
+        self.assertIsNone(f("tomcat", "10.1-jdk25-temurin-noble"))
+        self.assertIsNone(f("tomcat", "10.1"))
+        # Another vendor's JDK: its 25.0.5 build was not checked.
+        self.assertIsNone(f("tomcat", "10.1-jdk21-corretto"))
         # A build stage's JDK is left alone: only the final stage runs.
         self.assertIsNone(f("maven", "3.10.3-eclipse-temurin-21", False))
         self.assertIsNone(f("maven", "3.10.3-eclipse-temurin-27"))

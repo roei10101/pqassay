@@ -95,7 +95,8 @@ def _java_version(version: str) -> tuple[int, ...]:
 
 def temurin_25(name: str, tag: str, final: bool = True) -> str | None:
     """eclipse-temurin before 25.0.5 -> the 25 line of the same variant
-    (jre/jdk, OS). Also the JDK inside maven and gradle tags, but only for
+    (jre/jdk, OS). Also the JDK or JRE in tomcat tags, and the JDK inside
+    maven and gradle tags, the last two only for
     the final stage, which is what runs: a build stage's JDK does not
     change the application's TLS, and upgrading it could break the build."""
     if name == "eclipse-temurin":
@@ -103,6 +104,16 @@ def temurin_25(name: str, tag: str, final: bool = True) -> str | None:
         if not m or _java_version(m.group("version")) >= TEMURIN_HYBRID:
             return None
         return "25" + (m.group("rest") or "")
+    if name == "tomcat":
+        # The official Tomcat images carry their Temurin JDK or JRE in the
+        # tag (10.1-jdk21-temurin-noble, 9.0-jre17); the image is what
+        # runs, so there is no build stage to leave alone.
+        # Temurin only (the default when the tag names no vendor): other
+        # vendors' 25.0.5 builds were not checked.
+        m = re.search(r"(?<![\w.])(?:jdk|jre)(?P<major>\d+)(?:$|-temurin(?![\w.]))", tag)
+        if m and int(m.group("major")) < 25:
+            return tag[:m.start("major")] + "25" + tag[m.end("major"):]
+        return None
     if name in ("maven", "gradle") and final:
         m = re.search(r"(?<![\w.])(?:eclipse-temurin-|jdk-?)(?P<major>\d+)(?![\w.])", tag)
         if m and int(m.group("major")) < 25:
