@@ -203,7 +203,9 @@ def find_upstream(copied: list[Path], root: Path, dockerfiles: list[Path],
             chosen = (target, build, why)
         elif target.host != chosen[0].host and target.host not in others:
             others.append(target.host)
-    if chosen is None:
+    # Two applications behind the proxy: pqassay starts one upstream, and
+    # which one the user means is a guess, so init proposes none.
+    if chosen is None or others:
         return None
     target, (dockerfile, context), why = chosen
     path = target.location if target.location not in (None, "/") else None
@@ -216,8 +218,4 @@ def find_upstream(copied: list[Path], root: Path, dockerfiles: list[Path],
         up.notes.append(f"the proxy_pass to {target.url} is in a regular-expression or named "
                         "location, so 'path' stays '/'; set it to a path that the proxy "
                         "forwards to the application")
-    if others:
-        up.notes.append(f"{target.config.as_posix()} also forwards to "
-                        f"{', '.join(others)}; pqassay checks one application behind the "
-                        "proxy")
     return up

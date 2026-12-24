@@ -608,18 +608,39 @@ class InitUpstreamTest(unittest.TestCase):
             self.assertIsNone(init_config.proxied_application(
                 directory, chosen, init_config.scan(directory)), example)
 
+    def test_links_in_a_copied_directory_are_not_read(self):
+        """A link inside a directory the Dockerfile copies may point outside
+        the repository: init reads neither a linked file nor a linked
+        directory's files."""
+        outside = self.repo({"nginx.conf": "server { location /api/ { proxy_pass "
+                                           "http://api:8000/; } }\n",
+                             "conf/x.conf": "proxy_pass http://api:8000/;\n"})
+        root = self.mono(nginx="server { listen 8443 ssl; }")
+        server = root / "services/edge/Dockerfile"
+        conf_dir = server.parent / "linked"
+        conf_dir.mkdir()
+        (conf_dir / "edge.conf").symlink_to(outside / "nginx.conf")
+        (conf_dir / "sub").symlink_to(outside / "conf", target_is_directory=True)
+        server.write_text(server.read_text() + "COPY linked/ /etc/nginx/conf.d/\n")
+        copied = init_config._copied_files(server.read_text(), server.parent)
+        self.assertFalse([p for p in copied if "linked" in p.parts], copied)
+        self.assertIsNone(self.upstream_of(root))
+
     def test_a_build_outside_the_repository_is_ignored(self):
         compose = "services:\n  api:\n    build: ../elsewhere\n"
         self.assertIsNone(self.upstream_of(self.mono(compose=compose)))
 
-    def test_a_second_proxied_service_is_noted(self):
+    def test_two_proxied_services_give_no_upstream(self):
         nginx = ("server { location /api/ { proxy_pass http://api:8000/; }\n"
                  "location /admin/ { proxy_pass http://admin:7000/; } }")
         compose = COMPOSE + "  admin:\n    build: services/admin\n"
         up = self.upstream_of(self.mono(nginx=nginx, compose=compose,
                                         **{"services/admin/Dockerfile": "FROM busybox\n"}))
-        self.assertEqual(up.host, "api")
-        self.assertIn("also forwards to admin; pqassay checks one application", up.notes[0])
+        self.assertIsNone(up)
+        # The same service under two locations is not ambiguous.
+        nginx = ("server { location /api/ { proxy_pass http://api:8000/; }\n"
+                 "location /api2/ { proxy_pass http://api:8000/v2/; } }")
+        self.assertEqual(self.upstream_of(self.mono(nginx=nginx)).host, "api")
 
 
 if __name__ == "__main__":

@@ -25,7 +25,9 @@ configuration forwards (`proxy_pass`) to a service that the repository's
 compose file builds (or, without a compose file, to a directory of that
 name with a Dockerfile), init adds an `upstream:` section for it, with
 `path` set to the location that forwards, so the proxy starts next to its
-application and the request through it reaches the application *(unreleased)*.
+application and the request through it reaches the application. When it
+forwards to two or more such services, init cannot tell which one is meant
+and adds no `upstream:` section *(unreleased)*.
 It builds and runs nothing, and does not overwrite an existing
 file without `--force` (`--stdout` prints the file instead):
 
