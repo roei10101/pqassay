@@ -926,6 +926,33 @@ class DockerTimeoutTest(unittest.TestCase):
         self.assertNotIn("last output", message)
 
 
+class BinaryOutputTest(unittest.TestCase):
+    """A container may print bytes that are not UTF-8: with ALPN h2
+    negotiated, s_client prints the server's HTTP/2 SETTINGS frame (seen with
+    nginx and etcd behind server.alpn-route). The probe is still read."""
+
+    def test_probe_reads_output_with_binary_frames(self):
+        import tempfile
+        from unittest import mock
+        summary = (b"New, TLSv1.3, Cipher is TLS_AES_256_GCM_SHA384\n"
+                   b"Negotiated TLS1.3 group: X25519MLKEM768\n"
+                   b"ALPN protocol: h2\n"
+                   # An HTTP/2 SETTINGS frame and a WINDOW_UPDATE.
+                   b"\x00\x00\x12\x04\x00\x00\x00\x00\x00\x00\x03\x00\x00\x00\x80"
+                   b"\x00\x04\x00\x01\x00\x00\x00\x05\x00\xff\xff\xff"
+                   b"\x00\x00\x04\x08\x00\x00\x00\x00\x00\x7f\xff\x00\x00\n")
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "out").write_bytes(summary)
+            fake = Path(d) / "docker"
+            fake.write_text(f"#!/bin/sh\ncat '{d}/out'\n")
+            fake.chmod(0o755)
+            with mock.patch.dict(os.environ, {"PATH": f"{d}:{os.environ['PATH']}"}):
+                probe = pq_probes.run_probe("net", "img", "reference", "h", 443,
+                                            ["-alpn", "h2,http/1.1"])
+        self.assertEqual(probe.group, "X25519MLKEM768")
+        self.assertEqual(probe.cipher, "TLS_AES_256_GCM_SHA384")
+
+
 class ProbeRetryTest(unittest.TestCase):
     """docker_run_probe retries a timed-out probe once and removes it."""
 
