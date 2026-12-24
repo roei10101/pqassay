@@ -417,7 +417,7 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
 
 TOOL_REPOSITORY = "roei10101/pqassay"
 # Newest release; a test keeps it equal to the newest CHANGELOG version.
-TOOL_VERSION = "0.3.0"
+TOOL_VERSION = "0.4.0"
 # Version of the JSON result format (schema/result.schema.json). Bump only
 # when a field is removed or changes meaning.
 RESULT_SCHEMA_VERSION = 1
