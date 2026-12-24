@@ -25,7 +25,7 @@ Application as a server:
 | Rejects invalid hybrid key shares (warning; failure with `strict: true`; only if interoperability passes) | hand-built ClientHellos offering only `X25519MLKEM768`: a valid share (control), an ML-KEM key with a coefficient of 4095, and a share one byte short | the server answers both invalid shares with an alert |
 | Fresh key exchange on every connection (warning; failure with `strict: true`; only if interoperability passes) | two OpenSSL 3.5 connections: the second resumes the first's session ticket and also allows resumption without a key exchange (`psk_ke`) | a resumed connection still runs a key exchange, and the server's ephemeral X25519 share differs between the connections |
 | Clients that send ALPN *(unreleased)* (reported only when it fails; not over STARTTLS) | OpenSSL 3.5 client, default settings, offering ALPN `h2,http/1.1` as browsers and HTTP libraries do | when the same client without ALPN gets `X25519MLKEM768`, this one gets it too. A handshake refused for its ALPN (`no_application_protocol`, a server without HTTP) is not judged |
-| Other TLS ports *(unreleased)* (reported only when another port speaks TLS; warning, failure with `strict: true`) | OpenSSL 3.5 client, default settings, to every other TCP port the application listens on outside loopback (at most 10, each given up after 10 seconds) | every other port that completes a TLS handshake gives an ML-KEM group |
+| Other TLS ports *(unreleased)* (reported only when another port speaks TLS or QUIC; warning, failure with `strict: true`) | OpenSSL 3.5 client, default settings, to every other TCP port the application listens on outside loopback, and with QUIC (`s_client -quic`, ALPN `h3`) to every UDP port other than `quic-port` (at most 10 ports, each given up after 10 seconds) | every other port that completes a TLS or QUIC handshake gives an ML-KEM group |
 | Proxy forwarding (only with an `upstream:` section, see [Behind a reverse proxy](#behind-a-reverse-proxy-optional)) | OpenSSL 3.5 client offering only `X25519MLKEM768`, sending one HTTP/1.1 request | the proxy answers with something other than a gateway error (502, 503, 504) |
 | Proxy upstream group (only with `upstream:`; warning, failure with `strict: true`) | OpenSSL 3.5 server with default groups in the application's place | the proxy's ClientHello to the application offers a post-quantum group |
 
@@ -47,10 +47,14 @@ when the run judged the route and found the hybrid group.
 The probes connect to the one port in `pqassay.yml`, but an application can
 listen on more: an admin or metrics endpoint with TLS of its own, a second
 nginx `server` block (nginx's `ssl_ecdh_curve` is per listening socket),
-a second daemon. *(unreleased)* After the probes, a helper container that
-shares the application's network namespace reads `/proc/net/tcp` and
-`/proc/net/tcp6`, and every other port bound outside loopback gets one
-handshake. `server.other-ports` (`ssh-server.other-ports` for the SSH server
+a second daemon, an HTTP/3 listener (Caddy turns one on by default; browsers
+switch to it after an `Alt-Svc` header). *(unreleased)* After the probes, a
+helper container that shares the application's network namespace reads
+`/proc/net/tcp`, `tcp6`, `udp` and `udp6`, and every other port bound
+outside loopback gets one handshake: TLS for TCP ports, QUIC for UDP ports
+other than `quic-port`. A UDP port that answers QUIC gets the advice to set
+`quic-port` (`examples/nginx-weak-quic-listener`: the TCP listener is
+migrated, the HTTP/3 one is not). `server.other-ports` (`ssh-server.other-ports` for the SSH server
 role, with the OpenSSH 10.2 client) lists each port that speaks the
 protocol and warns when one gives a classical key exchange
 (`examples/nginx-weak-second-port`, `examples/ssh-weak-second-daemon`). It
