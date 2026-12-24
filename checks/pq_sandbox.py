@@ -82,10 +82,11 @@ DEPENDENCY_REFUSED_RE = re.compile(
 # the network blocks on purpose, and applications often only warn about it
 # (Mattermost's product notices fetch, logged before it ran out of memory).
 DEPENDENCY_DNS_RE = re.compile(
-    r"\blookup (?P<host>[\w.-]+)[^\n]*no such host|getaddrinfo (?:ENOTFOUND|EAI_AGAIN) "
+    r"\blookup (?P<host>[\w.-]+(?=[^\n]*no such host)"
+    r"|[\w-]+(?= on [^\s:]+:\d+: server misbehaving))"
+    r"|getaddrinfo (?:ENOTFOUND|EAI_AGAIN) "
     r"(?P<host2>[\w.-]+)|could not translate host name \"(?P<host3>[\w.-]+)\""
-    r"|host not found in upstream \"(?P<host4>[\w.-]+)"
-    r"|\blookup (?P<host5>[\w-]+) on [^\s:]+:\d+: server misbehaving", re.I)
+    r"|host not found in upstream \"(?P<host4>[\w.-]+)", re.I)
 NGINX_UPSTREAM_RE = re.compile(r'host not found in upstream "([\w.-]+)')
 # Services applications usually expect next to them, by their default port.
 DEPENDENCY_PORTS = {5432: "PostgreSQL", 3306: "MySQL or MariaDB", 6379: "Redis",
@@ -114,7 +115,7 @@ def _dependency(output: str) -> tuple[str, bool] | None:
     dns = DEPENDENCY_DNS_RE.search(output)
     if dns:
         host = (dns.group("host") or dns.group("host2") or dns.group("host3")
-                or dns.group("host4") or dns.group("host5"))
+                or dns.group("host4"))
         return f"the host {pq_text._clean_line(host)[:60]}", False
     return None
 
