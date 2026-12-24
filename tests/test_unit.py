@@ -3235,10 +3235,17 @@ class StartupHintsTest(unittest.TestCase):
         }
         for output, what in cases.items():
             with self.subTest(output=output[:40]):
-                [hint] = pqassay.startup_hints(output, "1", False)
+                hint = pqassay.startup_hints(output, "1", False)[0]
                 self.assertIn(f"could not reach {what}, a service it needs", hint)
                 self.assertIn("pqassay starts only the application's own container", hint)
                 self.assertNotIn("writable-root", hint)
+        # nginx in front of a compose service is pointed at 'upstream:',
+        # which starts that service next to it.
+        nginx = '[emerg] 1#1: host not found in upstream "api" in /etc/nginx/edge.conf:18'
+        hints = pqassay.startup_hints(nginx, "1", False)
+        self.assertEqual(len(hints), 2)
+        self.assertIn("an 'upstream:' section with 'host: api'", hints[1])
+        self.assertEqual(len(pqassay.startup_hints(nginx, "1", False, "ssh-server")), 1)
         # Other failures are not read as a missing service.
         for output in ("dial tcp 10.0.0.1:443: i/o timeout", self.NGINX_READ_ONLY,
                        'psql: error: connection to server on socket "/var/run/postgresql/'

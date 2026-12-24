@@ -27,6 +27,7 @@ __all__ = [
     "DEPENDENCY_REFUSED_RE",
     "DEPENDENCY_DNS_RE",
     "DEPENDENCY_PORTS",
+    "NGINX_UPSTREAM_RE",
     "missing_dependency",
     "EXEC_PATH",
     "EXEC_NOT_PERMITTED_RE",
@@ -75,6 +76,7 @@ DEPENDENCY_DNS_RE = re.compile(
     r"\blookup (?P<host>[\w.-]+)[^\n]*no such host|getaddrinfo (?:ENOTFOUND|EAI_AGAIN) "
     r"(?P<host2>[\w.-]+)|could not translate host name \"(?P<host3>[\w.-]+)\""
     r"|host not found in upstream \"(?P<host4>[\w.-]+)", re.I)
+NGINX_UPSTREAM_RE = re.compile(r'host not found in upstream "([\w.-]+)')
 # Services applications usually expect next to them, by their default port.
 DEPENDENCY_PORTS = {5432: "PostgreSQL", 3306: "MySQL or MariaDB", 6379: "Redis",
                     27017: "MongoDB", 5672: "RabbitMQ", 9200: "Elasticsearch",
@@ -270,6 +272,15 @@ def startup_hints(output: str, exit_code: str, oom_killed: bool,
                      "other service (an embedded store such as SQLite, or a setting that "
                      "defers the connection), set through 'env' or 'command' in the "
                      f"{section}: section, or check an image that contains what it needs.")
+        proxied = NGINX_UPSTREAM_RE.search(output)
+        if proxied and section == "server":
+            host = pq_text._clean_line(proxied.group(1))[:60]
+            hints.append(f"nginx resolves the host names of proxy_pass when it starts. If "
+                         f"{host} is the application behind this proxy, describe it in an "
+                         f"'upstream:' section with 'host: {host}' and its Dockerfile and "
+                         "port: pqassay then starts it next to the proxy under that name "
+                         "and also checks the second leg (docs/checks.md, Behind a reverse "
+                         "proxy).")
     if exit_code == "0" and not hints:
         # nghttpx with Ubuntu's packaged nghttpx.conf (errorlog-syslog=yes)
         # exits with 0 after a listener error it logs only to syslog
