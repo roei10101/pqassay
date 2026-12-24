@@ -107,6 +107,17 @@ class ClientServerNameRunTest(unittest.TestCase):
             pq_client_role.run_client_app("net", "app", Path("/c"))
         return next(c for c in calls if c[0] == "create")
 
+    def test_the_classical_retry_middlebox_answers_to_the_name(self):
+        calls = []
+        with mock.patch.object(dockerops, "docker", fake_docker(calls)), \
+                mock.patch.object(ssh_kex, "wait_for_sshd"):
+            ssh_kex.run_ssh_client_cut_probe("cut", "app", Path("/k"), "git.example.com")
+        server = next(c for c in calls if "-cut" in c)
+        aliases = [server[i + 1] for i, a in enumerate(server) if a == "--network-alias"]
+        self.assertEqual(aliases, [ssh_kex.SSH_SERVER_HOST, "git.example.com"])
+        app = next(c for c in calls if c[0] == "create" and "-cut" not in c)
+        self.assertIn("PQASSAY_HOST=git.example.com", app)
+
     def test_ssh_client_gets_the_name_and_a_known_hosts_line_for_it(self):
         calls = []
         with mock.patch.object(dockerops, "docker", fake_docker(calls)):
@@ -171,6 +182,15 @@ class UntestedClientNamesTest(unittest.TestCase):
         cfg.ssh_client.server_name = None
         failed = [pqassay.CheckResult("ssh-client.interop", "t", "fail", "s", "d", {})]
         self.assertEqual(self.run_note(cfg, failed, hints), (failed, []))
+        # A classical retry already explains the classical-only list
+        # (examples/ssh-client-broken-classical-retry).
+        retried = checks + [pqassay.CheckResult("ssh-client.no-classical-retry", "t", "warn",
+                                                "s", "d", {})]
+        self.assertEqual(self.run_note(cfg, retried, hints), (retried, []))
+        passed = checks + [pqassay.CheckResult("ssh-client.no-classical-retry", "t", "pass",
+                                               "s", "", {})]
+        self.assertEqual(self.run_note(cfg, passed, hints)[1],
+                         ["ssh_config:5: KexAlgorithms curve25519-sha256"])
 
     def test_a_passing_tls_client_gets_the_note_for_group_lines(self):
         cfg = pqassay.Config(server=None,

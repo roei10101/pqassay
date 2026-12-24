@@ -249,21 +249,25 @@ def untested_server_names(cfg: Config, checks: list[CheckResult],
     by the name it connects to (an ssh_config Host block) uses the ones it
     has for that name. A classical-only list left in the configuration may
     still apply to a real host name. Said on the role's interop check when it
-    passed, where nothing else would point at it."""
-    roles = (("server", cfg.server, "server.interop", classical_only_lines,
+    passed, where nothing else would point at it. Not said for a client
+    whose no-classical-retry check warned or failed: that check already
+    explains a classical-only list (the retry's)."""
+    roles = (("server", cfg.server, "server.interop", None, classical_only_lines,
               lambda: untested_names_note(cfg.server.host)),
-             ("client", cfg.client, "client.interop", classical_only_lines,
+             ("client", cfg.client, "client.interop", "client.no-classical-retry",
+              classical_only_lines,
               lambda: untested_client_names_note("client", SERVER_HOST, ssh=False)),
-             ("ssh-client", cfg.ssh_client, "ssh-client.interop", classical_only_kex_lines,
+             ("ssh-client", cfg.ssh_client, "ssh-client.interop",
+              "ssh-client.no-classical-retry", classical_only_kex_lines,
               lambda: untested_client_names_note("ssh-client", ssh_kex.SSH_SERVER_HOST,
                                                  ssh=True)))
+    status = {c.id: c.status for c in checks}
     notes: dict[str, str] = {}
     untested: list[str] = []
-    for _section, role, check_id, lines_of, note in roles:
+    for _section, role, check_id, retry_id, lines_of, note in roles:
         if role is None or role.server_name is not None:
             continue
-        interop = next((c for c in checks if c.id == check_id), None)
-        if interop is None or interop.status != "pass":
+        if status.get(check_id) != "pass" or status.get(retry_id, "pass") != "pass":
             continue
         lines = lines_of(hints)
         if not lines:

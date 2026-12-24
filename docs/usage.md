@@ -143,7 +143,9 @@ classical-only setting for its real server is never read
 server section, and it cannot be combined with `quic`, `grpc` or
 `profile: cnsa2-exclusive` yet. A client that passes without it while its
 configuration still has a classical-only group list or `KexAlgorithms`
-line gets the same "Server names not tested" section.
+line gets the same "Server names not tested" section, unless its
+`no-classical-retry` check warned or failed: that check already points at
+the retry's classical-only list.
 `max-handshake-bytes` and `max-handshake-ms` (TLS server role only) set a
 performance budget and turn on the check `server.performance`; see
 [Performance budget](checks.md#performance-budget-optional).
