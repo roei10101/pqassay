@@ -365,7 +365,7 @@ An image that starts as root and drops privileges, or unpacks libraries to
 `/tmp`, stops under pqassay's restrictions; the error names the restriction.
 The same narrow exceptions as in the `server:` section are flags here:
 `--writable-root`, `--cap-add CAPS` (comma-separated, from
-the same allowed list) and `--exec-tmp`. The report and the reproduce
+the same allowed list), `--exec-tmp` and `--memory-mb MB` *(unreleased)*. The report and the reproduce
 command name them, for example:
 
 ```sh
@@ -878,8 +878,9 @@ service-db:
   that was used.
 - Each service runs with the same restrictions as the application (internal
   network, every capability dropped, read-only root, the same limits), and
-  may lift the same three, `writable-root`, `cap-add` and `exec-tmp`; the
-  report lists what each service lifted. `env` and `command` follow the
+  may lift the same three, `writable-root`, `cap-add` and `exec-tmp`, and
+  raise its memory limit with `memory-mb` (below); the report lists what
+  each service lifted. `env` and `command` follow the
   `server:` rules: literal values from this file, kept out of the report,
   so use test credentials for a throwaway container, never a real secret.
 - The services start once for each run (the pull request, the base branch
@@ -908,7 +909,20 @@ TLS to P-256).
   read-only root filesystem (with a writable `/tmp`), and limits of 512 MB of
   memory and 256 processes. Files written to `/tmp` are kept in memory and
   count against the limit, so a database that keeps its data there needs
-  small buffers (see `examples/mysql-good/my.cnf`). No secrets are passed
+  small buffers (see `examples/mysql-good/my.cnf`). An application or
+  service that needs more memory can raise its own limit with `memory-mb`
+  *(unreleased)* in its `server:`, `ssh-server:` or `service-NAME:` section,
+  from 512 up to 2048 (MB). A raised limit is the container's whole
+  allowance: it gets no swap on top. The default keeps Docker's swap
+  allowance, as in earlier versions: where the host has swap (GitHub's
+  runners do), a container may use as much swap again. The application and its services together may use at
+  most 4096, counting each container at its limit (the application behind
+  a proxy and a client role's container at 512), which leaves room for the
+  runner on a standard GitHub-hosted runner (8 GB for private
+  repositories). The report names a raised limit like the other
+  exceptions, and a container that Docker reports killed for memory gets a
+  hint that names the setting (`examples/python-memory-good`); exit code
+  137 without that report gets a hedged version. No secrets are passed
   to it, and no environment variables except the ones its `server:`
   section sets with `env` (below).
 - A server image that cannot be changed (a vendor's or a distribution's

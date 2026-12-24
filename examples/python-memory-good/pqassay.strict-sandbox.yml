@@ -1,0 +1,7 @@
+# The same service with the default 512 MB: the kernel kills it while it
+# loads its cache, and the error names memory-mb.
+version: 0
+server:
+  dockerfile: Dockerfile
+  context: .
+  port: 8443

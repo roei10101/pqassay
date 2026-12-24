@@ -83,7 +83,8 @@
         },
         "writable-root": {"$ref": "#/$defs/writableRoot"},
         "exec-tmp": {"$ref": "#/$defs/execTmp"},
-        "cap-add": {"$ref": "#/$defs/capAdd"}
+        "cap-add": {"$ref": "#/$defs/capAdd"},
+        "memory-mb": {"$ref": "#/$defs/memoryMb"}
       }
     },
     "loadBalancers": {
@@ -142,6 +143,12 @@
       "type": "boolean",
       "description": "Mount the server's (TLS or SSH) /tmp without noexec, so programs and shared libraries unpacked there can run (Java, Netty and JNA unpack native libraries to /tmp). For stock images that cannot be changed; the report names it."
     },
+    "memoryMb": {
+      "type": "integer",
+      "minimum": 512,
+      "maximum": 2048,
+      "description": "The container's memory limit in MB, raised from the default 512 for a heavy application or service (at most 2048; the application and its services together at most 4096). Files written to /tmp count against it. The report names it."
+    },
     "capAdd": {
       "type": "string",
       "pattern": "^\\[?\\s*(?:(?:CAP_)?(?:AUDIT_WRITE|CHOWN|DAC_OVERRIDE|FOWNER|FSETID|KILL|NET_BIND_SERVICE|SETFCAP|SETGID|SETPCAP|SETUID|SYS_CHROOT)[\\s,]*)+\\]?$",
@@ -166,7 +173,8 @@
         "startup-timeout": {"$ref": "#/$defs/startupTimeout"},
         "writable-root": {"$ref": "#/$defs/writableRoot"},
         "exec-tmp": {"$ref": "#/$defs/execTmp"},
-        "cap-add": {"$ref": "#/$defs/capAdd"}
+        "cap-add": {"$ref": "#/$defs/capAdd"},
+        "memory-mb": {"$ref": "#/$defs/memoryMb"}
       }
     },
     "clientRole": {
@@ -237,6 +245,7 @@
         "writable-root": {"$ref": "#/$defs/writableRoot"},
         "exec-tmp": {"$ref": "#/$defs/execTmp"},
         "cap-add": {"$ref": "#/$defs/capAdd"},
+        "memory-mb": {"$ref": "#/$defs/memoryMb"},
         "env": {
           "type": "string",
           "description": "Environment variables for the server container, as NAME=value pairs separated by spaces (quote a value that has spaces), e.g. 'MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1 TLS_GROUPS=X25519MLKEM768:X25519'. Values are literal text from this file: never put a real secret here. The report names the variables, never the values. Names starting with PQASSAY_ are reserved."
