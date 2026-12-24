@@ -50,6 +50,8 @@ class ParseTest(unittest.TestCase):
             self.assertEqual(pq_ports.listening_ports("app-1", "ref"), [3306, 6667, 8443, 9419])
         args = run.call_args.args
         self.assertEqual(args[args.index("--network") + 1], "container:app-1")
+        for flag in ("--read-only", "no-new-privileges", "65534:65534"):
+            self.assertIn(flag, args)
         self.assertIn("/proc/net/tcp6", args)
         empty = subprocess.CompletedProcess([], 1, "", "no such container")
         with mock.patch.object(dockerops, "docker_run_probe", return_value=empty), \
@@ -88,7 +90,8 @@ class CheckTest(unittest.TestCase):
         check = pq_ports.check_other_ports("server", 8443, ports, probes, False)
         self.assertIn(f"not probed (more than {pq_ports.MAX_OTHER_PORTS} ports): 9010, 9011",
                       check.details)
-        self.assertIn("9010 (not probed)", pq_ports.other_ports_summary(ports, probes))
+        self.assertIn(f"9010 (not probed: more than {pq_ports.MAX_OTHER_PORTS} ports)",
+                      pq_ports.other_ports_summary(ports, probes))
 
     def test_ssh_ports(self):
         classical = SshProbe(peer="openssh-10", peer_args=[], handshake_ok=True,
@@ -105,7 +108,26 @@ class CheckTest(unittest.TestCase):
         self.assertIn("mlkem768x25519-sha256 first", check.details)
         self.assertEqual(pq_ports.other_ports_summary([2223, 8080], {2223: classical,
                                                                      8080: not_ssh}),
-                         "2223 (curve25519-sha256), 8080 (not SSH)")
+                         "2223 (curve25519-sha256), 8080 (not SSH); listening sockets read "
+                         "once, after the probes: a port opened later or only on demand is "
+                         "not seen")
+
+    def test_summary_says_what_was_not_seen(self):
+        self.assertTrue(pq_ports.other_ports_summary(None, {}).startswith(
+            "not judged: the application's listening sockets could not be read"))
+        self.assertTrue(pq_ports.other_ports_summary([], {}).startswith("none; "))
+
+    def test_a_port_that_asks_for_a_client_certificate_is_judged_by_its_group(self):
+        # The key exchange is chosen before the certificate is asked for
+        # (TLS 1.3): its clients get that group.
+        probe = tls("prime256v1")
+        probe.client_certificate_requested = True
+        check = pq_ports.check_other_ports("server", 8443, [9443], {9443: probe}, False)
+        self.assertEqual(check.status, "warn")
+        self.assertIn("- port 9443: prime256v1 (no post-quantum group); it asks for a client "
+                      "certificate", check.details)
+        self.assertIn("9443 (prime256v1, asks for a client certificate)",
+                      pq_ports.other_ports_summary([9443], {9443: probe}))
 
 
 class TlsPortProbeTest(unittest.TestCase):
@@ -133,14 +155,20 @@ class RoleTest(unittest.TestCase):
         with mock.patch.object(pq_ports, "listening_ports", return_value=[8443, 9443, 9901]), \
                 mock.patch.object(pq_ports, "run_tls_port_probe", side_effect=probe), \
                 mock.patch.object(dockerops, "log"):
+            environment: dict = {}
             [check] = pq_server_role.other_tls_ports("net", "ref", "app", "app.example.com",
-                                                     8443, False)
+                                                     8443, False, environment)
         self.assertEqual(sorted(seen), [("net", "app.example.com", 9443),
                                         ("net", "app.example.com", 9901)])
         self.assertEqual(check.status, "warn")
-        with mock.patch.object(pq_ports, "listening_ports", return_value=None):
+        self.assertTrue(environment["server_other_ports"].startswith(
+            "9443 (X25519), 9901 (not TLS); "))
+        # Sockets that could not be read: no check, but the report says so.
+        with mock.patch.object(pq_ports, "listening_ports", return_value=None), \
+                mock.patch.object(dockerops, "log"):
             self.assertEqual(pq_server_role.other_tls_ports("net", "ref", "app", "h", 8443,
-                                                            False), [])
+                                                            False, environment), [])
+        self.assertTrue(environment["server_other_ports"].startswith("not judged"))
 
     def test_ssh_server_role_probes_other_ports(self):
         seen = []
@@ -153,8 +181,11 @@ class RoleTest(unittest.TestCase):
         with mock.patch.object(pq_ports, "listening_ports", return_value=[22, 2222]), \
                 mock.patch.object(ssh_kex, "run_ssh_probe", side_effect=probe), \
                 mock.patch.object(dockerops, "log"):
-            [check] = ssh_kex.other_ssh_ports("net", "modern", "app", "host", 2222, True)
+            environment: dict = {}
+            [check] = ssh_kex.other_ssh_ports("net", "modern", "app", "host", 2222, True,
+                                              environment)
         self.assertEqual(seen, [("modern", "host", 22, [])])
+        self.assertIn("22 (curve25519-sha256)", environment["ssh_server_other_ports"])
         self.assertEqual((check.id, check.status), ("ssh-server.other-ports", "fail"))
 
 

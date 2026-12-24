@@ -73,10 +73,12 @@ def listening_ports(app: str, image: str) -> list[int] | None:
     """The TCP ports the application container listens on, other than on
     loopback, or None when they could not be read. image is any reference
     image with `cat`; it joins the container's network namespace only."""
+    # Like the other helper containers: no capabilities, nobody's user, a
+    # read-only root. It only reads; the application gains nothing from it.
     proc = dockerops.docker_run_probe(
         "--network", f"container:{app}", "--cap-drop", "ALL",
-        "--security-opt", "no-new-privileges", "--entrypoint", "cat", image,
-        "/proc/net/tcp", "/proc/net/tcp6", timeout=30)
+        "--security-opt", "no-new-privileges", "--user", "65534:65534", "--read-only",
+        "--entrypoint", "cat", image, "/proc/net/tcp", "/proc/net/tcp6", timeout=30)
     # tcp6 is missing when the kernel has no IPv6, so cat can fail with
     # tcp read: the output is what counts.
     if "local_address" not in proc.stdout:
@@ -108,11 +110,15 @@ def _probe_all(ports: list[int], probe) -> dict[int, Probe]:
         return dict(zip(ports, pool.map(probe, ports)))
 
 
-def probe_other_ports(app: str, image: str, port: int,
-                      probe: Callable[[int], Probe]) -> tuple[list[int], dict[int, Probe]]:
-    """(every port the application listens on other than port, probe(p) for
-    each of the first MAX_OTHER_PORTS of them). image reads the sockets."""
-    ports = [p for p in listening_ports(app, image) or [] if p != port]
+def probe_other_ports(app: str, image: str, port: int, probe: Callable[[int], Probe]
+                      ) -> tuple[list[int] | None, dict[int, Probe]]:
+    """(every port the application listens on other than port, or None when
+    the sockets could not be read; probe(p) for each of the first
+    MAX_OTHER_PORTS of them). image reads the sockets."""
+    found = listening_ports(app, image)
+    if found is None:
+        return None, {}
+    ports = [p for p in found if p != port]
     return ports, _probe_all(ports[:MAX_OTHER_PORTS], probe)
 
 
@@ -122,20 +128,30 @@ def _speaks(probe: Probe) -> bool:
     return probe.handshake_ok or bool(getattr(probe, "server_kex", None))
 
 
-def other_ports_summary(ports: list[int], probes: dict[int, Probe]) -> str:
-    """One line for the environment: each other port and what it gave."""
+def _client_certificate(probe: Probe) -> str:
+    return (", asks for a client certificate"
+            if getattr(probe, "client_certificate_requested", False) else "")
+
+
+def other_ports_summary(ports: list[int] | None, probes: dict[int, Probe]) -> str:
+    """One line for the environment: each other port and what it gave, and
+    the limits of the search, so that a report says what was not seen."""
+    if ports is None:
+        return ("not judged: the application's listening sockets could not be read, so "
+                "its other ports were not probed")
     parts = []
     for p in ports:
         probe = probes.get(p)
         if probe is None:
-            parts.append(f"{p} (not probed)")
+            parts.append(f"{p} (not probed: more than {MAX_OTHER_PORTS} ports)")
         elif probe.handshake_ok:
-            parts.append(f"{p} ({probe.group or 'unknown group'})")
+            parts.append(f"{p} ({probe.group or 'unknown group'}{_client_certificate(probe)})")
         elif _speaks(probe):
             parts.append(f"{p} (no common key exchange)")
         else:
             parts.append(f"{p} (not {'SSH' if hasattr(probe, 'server_kex') else 'TLS'})")
-    return ", ".join(parts) or "none"
+    return ((", ".join(parts) or "none") + "; listening sockets read once, after the probes: "
+            "a port opened later or only on demand is not seen")
 
 
 def check_other_ports(section: str, port: int, ports: list[int], probes: dict[int, Probe],
@@ -157,8 +173,12 @@ def check_other_ports(section: str, port: int, ports: list[int], probes: dict[in
     for p, probe in sorted(speaking.items()):
         if probe.handshake_ok:
             got = probe.group or f"an unknown {method}"
+            # A port that asks for a client certificate still chose its key
+            # exchange before it asked: the group is what its clients get.
             lines.append(f"- port {p}: {got}" + ("" if _is_pq(probe.group) else
-                                                 f" (no post-quantum {method})"))
+                                                 f" (no post-quantum {method})")
+                         + ("; it asks for a client certificate"
+                            if getattr(probe, "client_certificate_requested", False) else ""))
         else:
             lines.append(f"- port {p}: no {method} in common with the client")
     unprobed = [p for p in ports if p not in probes]

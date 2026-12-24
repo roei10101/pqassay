@@ -718,7 +718,8 @@ def check_ssh_peer(profile: SshPeerProfile, p: SshProbe) -> CheckResult:
 # --------------------------------------------------------------------------
 
 def run_ssh_server_role(role: RoleConfig, peer_images: dict[str, str], app_image: str,
-                        strict: bool) -> tuple[list[CheckResult], str]:
+                        strict: bool, environment: dict | None = None
+                        ) -> tuple[list[CheckResult], str]:
     """Start the application and run all SSH server checks against it.
 
     peer_images maps each key of SSH_PEERS to a local image tag.
@@ -750,7 +751,8 @@ def run_ssh_server_role(role: RoleConfig, peer_images: dict[str, str], app_image
         peers = [(prof, run_ssh_peer_probe(network, peer_images[prof.image], prof, host,
                                            role.port))
                  for prof in SSH_SERVER_PEER_PROFILES]
-        other_ports = other_ssh_ports(network, modern, app, host, role.port, strict)
+        other_ports = other_ssh_ports(network, modern, app, host, role.port, strict,
+                                      environment)
         app_logs = dockerops.docker("logs", "--tail", "50", app, check=False)
         probe_logs = dockerops.docker("logs", "--since", ready_at, "--tail", "200", app,
                                       check=False)
@@ -771,16 +773,17 @@ def run_ssh_server_role(role: RoleConfig, peer_images: dict[str, str], app_image
 
 
 def other_ssh_ports(network: str, image: str, app: str, host: str, port: int,
-                    strict: bool) -> list[CheckResult]:
+                    strict: bool, environment: dict | None = None) -> list[CheckResult]:
     """ssh-server.other-ports, when the application listens on another port
     that speaks SSH (pq_ports.py): a second daemon, or a Git server's own
     SSH listener next to OpenSSH."""
     ports, probes = pq_ports.probe_other_ports(app, image, port, lambda p: (
         run_ssh_probe(network, image, "openssh-10", host, p, [])))
-    if ports:
-        dockerops.log("ssh-server role: other listening ports: "
-                      + pq_ports.other_ports_summary(ports, probes))
-    check = pq_ports.check_other_ports("ssh-server", port, ports, probes, strict)
+    summary = pq_ports.other_ports_summary(ports, probes)
+    dockerops.log("ssh-server role: other listening ports: " + summary)
+    if environment is not None:
+        environment["ssh_server_other_ports"] = summary
+    check = pq_ports.check_other_ports("ssh-server", port, ports or [], probes, strict)
     return [check] if check else []
 
 

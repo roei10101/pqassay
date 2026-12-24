@@ -342,7 +342,8 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
         if cfg.server is not None:
             server_checks, app_log = run_server_role(cfg.server, ref_image, legacy_image,
                                                      app_images["server"], cfg.strict,
-                                                     cfg.upstream, app_images.get("upstream"))
+                                                     cfg.upstream, app_images.get("upstream"),
+                                                     environment=role_environment)
             server_checks, alpn_found = split_alpn_route(server_checks)
             checks += server_checks
             roles.append("server")
@@ -404,7 +405,8 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
     if cfg.ssh_server is not None or cfg.ssh_client is not None:
         if cfg.ssh_server is not None:
             ssh_checks, ssh_log = ssh_kex.run_ssh_server_role(
-                cfg.ssh_server, ssh_images, app_images["ssh-server"], cfg.strict)
+                cfg.ssh_server, ssh_images, app_images["ssh-server"], cfg.strict,
+                environment=role_environment)
             checks += ssh_checks
             app_log = "\n".join(filter(None, [app_log, ssh_log]))
             ssh_roles.append("SSH server")
