@@ -362,7 +362,10 @@ on the command line). It knows these key exchange settings:
   (`tls_maximum_protocol_version`)
 - Traefik: `curvePreferences`
 - Go: `CurvePreferences`, `MaxVersion` below TLS 1.3, a `go.mod` go line older than 1.24,
-  `tlsmlkem=0` in `go.mod`, `//go:debug` or a Dockerfile `ENV GODEBUG`
+  `tlsmlkem=0` in `go.mod`, `//go:debug` or a Dockerfile `ENV GODEBUG`; *(unreleased)* when the
+  report finds that the program the container starts is a Go binary built with `tlsmlkem=0` as its
+  default (a prebuilt program whose `go.mod` is older than 1.24), `GODEBUG=tlsmlkem=1` in the
+  Dockerfile's final stage
 - Node: `ecdhCurve`
 - Python: `set_ecdh_curve`, `set_groups`, `maximum_version` below TLS 1.3; *(unreleased)* if `set_groups` (Python 3.15+) does not verify, the `set_ecdh_curve` call is removed instead
 - Perl: `SSL_ecdh_curve`

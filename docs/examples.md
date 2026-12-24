@@ -239,6 +239,7 @@ the migration goes wrong in that stack (summary per stack in
 | `go-net-http-good` | Go 1.27 `net/http` server, default `tls.Config` | all pass |
 | `go-net-http-broken-curve-preferences` | Go, `CurvePreferences: []tls.CurveID{tls.CurveP256, tls.X25519}` left over from older hardening | interop and downgrade fail |
 | `go-net-http-broken-gomod-1.23` | Go 1.27 `net/http` server with default `tls.Config`, but `go.mod` still says `go 1.23`, so `tlsmlkem` defaults to 0 | interop and downgrade fail |
+| `etcd-broken-go-tlsmlkem` | etcd 3.5.16 from the Ubuntu 26.04 packages: built with Go 1.25, but its `go.mod` says `go 1.22`, so the binary defaults to `tlsmlkem=0` | interop and downgrade fail, and the report names the program and its build default; the verified fix adds `ENV GODEBUG=tlsmlkem=1` |
 | `go-net-http-broken-godebug-env` | Go 1.27 `net/http` server with default `tls.Config`, deployed with `ENV GODEBUG=tlsmlkem=0` | interop and downgrade fail |
 | `go-net-http-broken-max-tls12` | Go 1.27 `net/http` server with default curves but `MaxVersion: tls.VersionTLS12` | interop and downgrade fail (post-quantum key exchange needs TLS 1.3) |
 | `cpp-asio-good` | C++ on Boost.Asio (`asio::ssl`, Ubuntu 26.04 packages, OpenSSL 3.5), no groups call | all pass |
