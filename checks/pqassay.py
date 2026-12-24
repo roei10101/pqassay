@@ -157,6 +157,14 @@ def explain_old_openssl(cfg: Config, app_images: dict[str, str],
                 if go.version >= tls_library.GO_FIRST_MLKEM:
                     cause = tls_library.GO_TLSMLKEM_OFF
         hint = "\n\n".join(h for h in hints if h)
+        if gnutls is not None and gnutls.users:
+            # A program that uses GnuTLS points at its psk_ke setting.
+            for i, check in enumerate(checks):
+                if check.id == f"{role_name}.psk-modes":
+                    checks[i] = replace(check, details=(
+                        f"{check.details} The application image ships {gnutls.describe()}: "
+                        "if the application is one of those programs, the GnuTLS priority "
+                        "string is the setting to change.").strip())
         for i, check in enumerate(checks):
             if check.id == f"{role_name}.interop" and check.status == "fail":
                 # root_cause tells suggest-fixes which changes can help.

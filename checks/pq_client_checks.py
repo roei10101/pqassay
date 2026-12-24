@@ -320,6 +320,19 @@ def check_client_fallback(p: Probe) -> CheckResult:
     return CheckResult("client.fallback", title, status, summary, details, asdict(p))
 
 
+# Where a client's psk_ke offer comes from, by TLS library. GnuTLS: its
+# client offers psk_ke and psk_dhe_ke for resumption whenever the priority
+# string enables no PSK key exchange, which is the default (3.8.12,
+# lib/ext/psk_ke_modes.c); lftp with ssl:priority NORMAL:+ECDHE-PSK offered
+# psk_dhe_ke alone and still connected (Ubuntu 26.04, 2026-12-24).
+PSK_KE_LIBRARY_ADVICE = (
+    "In OpenSSL the psk_ke offer comes from SSL_OP_ALLOW_NO_DHE_KEX, set in code or by "
+    "'Options = AllowNoDHEKEX' in openssl.cnf; remove it. GnuTLS offers psk_ke by "
+    "default, whenever its priority string enables no PSK key exchange: add +ECDHE-PSK, "
+    "and not +PSK, to the priority string (NORMAL:+ECDHE-PSK; in lftp, "
+    "'set ssl:priority NORMAL:+ECDHE-PSK'), so that it offers psk_dhe_ke alone.")
+
+
 def check_client_psk_modes(p: Probe, strict: bool = False) -> CheckResult | None:
     """The client must not offer TLS 1.3 session resumption without a key
     exchange (psk_ke). Reported only when it does: almost every client
@@ -338,8 +351,7 @@ def check_client_psk_modes(p: Probe, strict: bool = False) -> CheckResult | None
         "only as quantum-resistant as that first handshake, and it has no forward secrecy: "
         "whoever later learns the resumption secret or the server's ticket key can decrypt "
         "it. Servers that prefer psk_ke exist (OpenSSL: PreferNoDHEKEX). Offer psk_dhe_ke "
-        "only. In OpenSSL the psk_ke offer comes from SSL_OP_ALLOW_NO_DHE_KEX, set in code "
-        "or by 'Options = AllowNoDHEKEX' in openssl.cnf; remove it. "
+        f"only. {PSK_KE_LIBRARY_ADVICE} "
         + ("This repository sets 'strict: true', so it is a failure." if strict else
            "It is a warning; set 'strict: true' in pqassay.yml to fail on it."))
     probe = replace(p, errors=["the first ClientHello offered psk_ke"])
