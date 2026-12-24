@@ -30,7 +30,8 @@ from pq_errors import InfraError
 from pq_matrix import check_peer
 from pq_perf import check_performance, measure_handshake_time
 from pq_probes import MTLS_PEER_IMAGES, QUIC_PEER_PROFILES, run_quic_probe
-from pq_proxy import (check_proxy_forwarding, check_proxy_upstream_group, run_forwarding_probe,
+from pq_proxy import (check_proxy_forwarding, check_proxy_upstream_group,
+                      forwarding_answered_by_proxy, run_forwarding_probe,
                       run_proxy_upstream_probe, upstream_log_lines)
 from pq_refserver import make_client_certificates
 from pq_result import CheckResult, _is_hybrid, _is_mldsa, policy_offer
@@ -160,6 +161,8 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
                 mtls_tmp.cleanup()
     if upstream is not None:
         trace = run_proxy_upstream_probe(role, upstream, ref_image, app_image)
+        checks = [forwarding_answered_by_proxy(c, trace, upstream)
+                  if c.id == "server.proxy-forwarding" else c for c in checks]
         checks.append(check_proxy_upstream_group(trace, upstream, strict))
     return checks, log_text
 

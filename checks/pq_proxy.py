@@ -36,6 +36,8 @@ __all__ = [
     "upstream_log_lines",
     "_clip_line",
     "check_proxy_forwarding",
+    "reached_upstream",
+    "forwarding_answered_by_proxy",
 ]
 
 
@@ -149,9 +151,42 @@ def check_proxy_upstream_group(trace: str, upstream: UpstreamConfig,
         "server.proxy-upstream-group", title, "warn",
         "The proxy did not open a connection to the application during the probe, so "
         "its upstream groups are unknown.",
-        how + " The reference server received no ClientHello. The proxy may route this "
-        f"path ({upstream.path}) elsewhere, or reach the application under another "
-        "name than 'upstream.host'.", probe)
+        how + " The reference server received no ClientHello. The proxy may answer this "
+        f"path ({upstream.path}) itself or route it elsewhere (set 'path:' in the "
+        "upstream: section to a path it forwards to the application), or reach the "
+        "application under another name than 'upstream.host'.", probe)
+
+
+def reached_upstream(trace: str) -> bool:
+    """Whether anything connected to the reference server that stood in the
+    application's place: a TLS handshake, or an error such as the plain
+    HTTP request that s_server reports as ':http request:'."""
+    return bool(parse_server_trace(trace)) or ":error:" in trace
+
+
+def forwarding_answered_by_proxy(forwarding: CheckResult, trace: str,
+                                 upstream: UpstreamConfig) -> CheckResult:
+    """server.proxy-forwarding passes on any answer that is not a gateway
+    error, and the application's container cannot tell whether the request
+    reached it. The upstream probe can: when the same request through the
+    proxy left the reference server untouched, the proxy answered it itself
+    (a location with 'return', static files, a health endpoint), so the pass
+    proved nothing about the second leg."""
+    if forwarding.status != "pass" or reached_upstream(trace):
+        return forwarding
+    target = f"{upstream.host}:{upstream.role.port}"
+    status = forwarding.probe.get("http_status") if forwarding.probe else None
+    return CheckResult(
+        forwarding.id, forwarding.title, "warn",
+        f"GET {upstream.path} through the proxy got \"{status}\", but the proxy answered "
+        f"it without connecting to the application at {target}.",
+        "When pqassay put an OpenSSL 3.5 server in the application's place, the same "
+        "request was answered again and no connection reached that server: the proxy "
+        f"serves {upstream.path} itself or routes it elsewhere. So this check could not "
+        "show that requests reach the application. Set 'path:' in the upstream: section "
+        "to a path that the proxy forwards to the application (for nginx, one under a "
+        "location with proxy_pass), and server.proxy-forwarding and "
+        "server.proxy-upstream-group then test the second leg.", forwarding.probe)
 
 
 # What a reverse proxy answers when it cannot get a response from upstream.
