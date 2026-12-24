@@ -158,6 +158,9 @@ def explain_old_openssl(cfg: Config, app_images: dict[str, str],
                                     getattr(role, "env", ()))
         if go is not None:
             environment[f"{role_name}_app_go"] = go.describe()
+            # The container starts a Go program, so Erlang's ssl application
+            # is not the TLS stack under test.
+            hints = [h for h in hints if h != tls_library.erlang_hint(erlang)]
             if not go.has_pq:
                 hints = [tls_library.go_hint(go)] + [h for h in hints if h]
                 if go.version >= tls_library.GO_FIRST_MLKEM:

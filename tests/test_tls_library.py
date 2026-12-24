@@ -592,8 +592,6 @@ class HintTest(unittest.TestCase):
                 "P:libcurl\nV:8.0\nD:so:libgnutls.so.30\n")
             self.assertEqual(tls_library.gnutls_users(root), ("curl",))
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class ErlangRuntimeTest(unittest.TestCase):
@@ -648,6 +646,26 @@ class ErlangRuntimeTest(unittest.TestCase):
         self.assertTrue(details.startswith("x\n\nRoot cause to check first if the application "
                                            "runs on Erlang or Elixir"), details)
         self.assertLess(details.index("Erlang/OTP 29"), details.index("ships OpenSSL 3.0.13"))
+
+
+    def test_no_erlang_note_when_the_container_starts_a_go_program(self):
+        """An image that has Erlang/OTP but starts a Go program: the Go
+        program is the TLS stack, so the Erlang note would mislead."""
+        cfg = pqassay.Config(server=None, client=pqassay.RoleConfig(dockerfile=Path("D"),
+                                                                    context=Path(".")))
+        old = tls_library.ErlangRuntime("27.3.4.6", "/usr/lib/erlang/releases/27/OTP_VERSION")
+        for go in (tls_library.GoProgram("/app", "go1.26.0", "tlsmlkem=0", None),
+                   tls_library.GoProgram("/app", "go1.26.0", "", None)):
+            checks = [pqassay.CheckResult("client.interop", "t", "fail", "s", "x", {})]
+            environment = {}
+            with unittest.mock.patch.object(tls_library, "system_libraries",
+                                            return_value=(None, None, None)), \
+                    unittest.mock.patch.object(tls_library, "erlang_runtime", return_value=old), \
+                    unittest.mock.patch.object(tls_library, "go_program", return_value=go):
+                pqassay.explain_old_openssl(cfg, {"client": "app"}, checks, environment)
+            with self.subTest(go=go):
+                self.assertIn("Erlang/OTP 27.3.4.6", environment["client_app_erlang"])
+                self.assertNotIn("runs on Erlang or Elixir", checks[0].details)
 
 
 class JavaRuntimeTest(unittest.TestCase):
@@ -710,3 +728,7 @@ class JavaRuntimeTest(unittest.TestCase):
         self.assertLess(details.index("JDK 25.0.5"), details.index("ships OpenSSL 3.0.13"))
         # A Java runtime with post-quantum key exchange adds no note.
         self.assertEqual(tls_library.java_hint(tls_library.JavaRuntime("25.0.5", "x")), "")
+
+
+if __name__ == "__main__":
+    unittest.main()
