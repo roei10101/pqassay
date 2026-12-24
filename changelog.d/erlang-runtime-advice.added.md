@@ -1,0 +1,1 @@
+A failed interop check names the image's Erlang/OTP when it predates X25519MLKEM768 (before Erlang/OTP 28.3, ssl 11.5) and asks for Erlang/OTP 29, which offers it first: Erlang's ssl application does not take its groups from the system OpenSSL, so the image's OpenSSL 3.5 does not help. Found in Ubuntu 26.04 (Erlang/OTP 27.3) and the rabbitmq 4.1 images.

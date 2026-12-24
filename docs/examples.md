@@ -286,6 +286,7 @@ the migration goes wrong in that stack (summary per stack in
 | `python-client-broken-bookworm` | the same client on `python:3.15-slim-bookworm` (OpenSSL 3.0) | interop and downgrade fail |
 | `curl-client-good` | curl 8.18 on Ubuntu 26.04 (OpenSSL 3.5), default groups | all pass |
 | `curl-client-broken-ubuntu24` | the same curl call on Ubuntu 24.04 (OpenSSL 3.0, no post-quantum groups) | interop and downgrade fail |
+| `erlang-httpc-client-broken-otp27` | Erlang `httpc` on the Ubuntu 26.04 packages: Erlang/OTP 27.3 (ssl 11.2), which has no X25519MLKEM768 although the image ships OpenSSL 3.5; the report names Erlang/OTP as the root cause | interop and downgrade fail *(unreleased)* |
 | `wget-client-broken-gnutls-ubuntu26` | GNU wget on Ubuntu 26.04: built with GnuTLS 3.8.12, which Ubuntu builds without ML-KEM, so the image's OpenSSL 3.5 does not help; the report names GnuTLS as the root cause | interop and downgrade fail, `client.psk-modes` warns |
 | `deno-good` | Deno 2.9 `Deno.serve` (rustls); Deno has no group setting and offers `X25519MLKEM768` from 2.4.2 | passes with a key-share preference warning: Deno accepts a client's first `X25519` key share |
 | `deno-broken-2.4.1` | the same server on Deno 2.4.1, the last release without the hybrid (2.0.6 to 2.4.1 checked) | interop and downgrade fail |
