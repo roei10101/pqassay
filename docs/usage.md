@@ -123,6 +123,12 @@ a migration of the default alone passes while the real site keeps its old
 groups (`examples/traefik-broken-sni-options`). It must be a host name, not
 an IP address, and not the name of a service or of `upstream.host`. The
 report's "How this was tested" names the server name the probes sent.
+Without `server-name`, a server that passes while its configuration still
+has a group list with only classical groups (found by the same text search
+as "Where to look", nginx's `proxy_ssl_*` settings for its upstream left
+out) gets a "Server names not tested" section with those lines: they may
+be the settings of a real host name. It is a note, not a warning, since the
+lines can also be unrelated (a TLS 1.2 fallback, a file not in use).
 `max-handshake-bytes` and `max-handshake-ms` (TLS server role only) set a
 performance budget and turn on the check `server.performance`; see
 [Performance budget](checks.md#performance-budget-optional).

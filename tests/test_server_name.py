@@ -60,9 +60,9 @@ class ServerNameConfigTest(unittest.TestCase):
                 ("192.0.2.10", "not an IP address"),
                 ("localhost", "a name other than app-under-test, localhost"),
                 ("app-under-test", "a name other than"),
-                ("'*.example.com'", "must be a host name or IPv4 address"),
-                ("'-servername'", "must be a host name or IPv4 address"),
-                ("'a b'", "must be a host name or IPv4 address")):
+                ("'*.example.com'", "must be a host name such as app.example.com"),
+                ("'-servername'", "must be a host name such as app.example.com"),
+                ("'a b'", "must be a host name such as app.example.com")):
             with self.subTest(value=value):
                 self.assertIn(message, self.error(SERVER + f"  server-name: {value}\n"))
         for section in ("client:\n  image: app:1\n", "ssh-server:\n  image: app:1\n  port: 22\n"):
@@ -149,6 +149,54 @@ class ServerNameRunTest(unittest.TestCase):
         args, kwargs = calls[0]
         self.assertEqual(args[args.index("-servername") + 1], "app.example.com")
         self.assertIn("Host: app.example.com\r\n", kwargs["stdin"])
+
+
+class UntestedServerNamesTest(unittest.TestCase):
+    """Without server-name, a passing server whose configuration still lists
+    only classical groups gets a note: those may be the settings of its real
+    host name (Traefik 3.8.2, examples/traefik-broken-sni-options without
+    server-name, 2026-12-24: a full pass)."""
+
+    hints = ["dynamic.yml:35: curvePreferences: [X25519, CurveP256]",
+             "nginx.conf:12: ssl_ecdh_curve X25519MLKEM768:X25519;",
+             "nginx.conf:3: # ssl_ecdh_curve X25519:prime256v1;",
+             "sshd_config:4: KexAlgorithms curve25519-sha256",
+             "nginx.conf:13: ssl_protocols TLSv1.3;",
+             # nginx's own connections to its upstream, not what it serves.
+             "nginx.conf:33: proxy_ssl_conf_command Groups X25519:P-256;"]
+
+    def test_classical_only_lines(self):
+        self.assertEqual(pqassay.classical_only_lines(self.hints),
+                         ["dynamic.yml:35: curvePreferences: [X25519, CurveP256]"])
+        self.assertEqual(pqassay.classical_only_lines(
+            ["app.go:9: CurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.X25519}"]), [])
+
+    def run_note(self, server_name=None, status="pass"):
+        cfg = pqassay.Config(server=pqassay.RoleConfig(dockerfile=Path("D"), context=Path("."),
+                                                       server_name=server_name), client=None)
+        checks = [pqassay.CheckResult("server.interop", "t", status, "s", "Handshake ok.", {}),
+                  pqassay.CheckResult("server.downgrade", "t", "pass", "s", "d", {})]
+        return pqassay.untested_server_names(cfg, checks, self.hints)
+
+    def test_a_pass_under_the_default_name_gets_the_note(self):
+        checks, untested = self.run_note()
+        self.assertEqual(untested, ["dynamic.yml:35: curvePreferences: [X25519, CurveP256]"])
+        self.assertIn("Only the server name app-under-test was tested", checks[0].details)
+        self.assertEqual(checks[0].status, "pass")
+        self.assertEqual(checks[1].details, "d")
+        report = pqassay.render_markdown({"overall": "pass", "checks": [], "environment": {},
+                                          "scope": "x", "server_name_hints": untested})
+        self.assertIn("### Server names not tested", report)
+        self.assertIn("```\ndynamic.yml:35: curvePreferences: [X25519, CurveP256]\n```", report)
+
+    def test_no_note_with_server_name_or_without_a_pass(self):
+        self.assertEqual(self.run_note("app.example.com")[1], [])
+        checks, untested = self.run_note(status="fail")
+        self.assertEqual(untested, [])
+        self.assertEqual(checks[0].details, "Handshake ok.")
+        report = pqassay.render_markdown({"overall": "pass", "checks": [], "environment": {},
+                                          "scope": "x"})
+        self.assertNotIn("Server names not tested", report)
 
 
 if __name__ == "__main__":

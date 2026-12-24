@@ -240,6 +240,26 @@ def check_load_balancers(root: Path, source_root: Path, strict: bool) -> CheckRe
     return CheckResult("load-balancer.tls-policy", title, status, summary, details, probe)
 
 
+def untested_server_names(cfg: Config, checks: list[CheckResult],
+                          hints: list[str]) -> tuple[list[CheckResult], list[str]]:
+    """(checks, the result's server_name_hints). Without 'server-name' every
+    probe sent pqassay's own name, which a server that picks its settings by
+    name (SNI) answers with its defaults: a classical-only group list left in
+    the configuration may still apply to the real host name. Said when the
+    server passed interop, where nothing else would point at it."""
+    if cfg.server is None or cfg.server.server_name is not None:
+        return checks, []
+    interop = next((c for c in checks if c.id == "server.interop"), None)
+    if interop is None or interop.status != "pass":
+        return checks, []
+    untested = classical_only_lines(hints)
+    if not untested:
+        return checks, []
+    note = untested_names_note(cfg.server.host)
+    return ([replace(c, details=f"{c.details} {note}") if c is interop else c for c in checks],
+            untested[:5])
+
+
 def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                app_images: dict[str, str], build: bool, allow_pull: bool = True,
                ssh_images: dict[str, str] | None = None, ensure_peers: bool = True,
@@ -423,6 +443,7 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
     for h in sorted((h for per in found for h in per), key=hint_rank):
         if h not in hints:
             hints.append(h)
+    checks, untested = untested_server_names(cfg, checks, hints)
     return {
         "schema_version": RESULT_SCHEMA_VERSION,
         "tool": "pqassay",
@@ -433,6 +454,7 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
         "checks": [{**asdict(c), "level": parameter_level(c.probe)} for c in checks],
         "environment": environment,
         "config_hints": hints[:15],
+        **({"server_name_hints": untested} if untested else {}),
         "app_log_tail": app_log[-4000:],
         **({"endpoint": cfg.endpoint.address} if cfg.endpoint is not None else {}),
         **({"policy": policy} if policy else {}),
