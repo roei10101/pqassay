@@ -251,7 +251,7 @@ def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
         dockerops.log("server role: handshake timing finished in "
                       f"{time.monotonic() - started:.1f}s")
     has_hybrid = interop.handshake_ok
-    checks = [check_interop(interop, mtls=mtls), check_fallback(fallback),
+    checks = [check_interop(interop, mtls=mtls, fallback=fallback), check_fallback(fallback),
               check_downgrade(downgrade, has_hybrid),
               check_keyshare_preference(keyshare, strict, has_hybrid)]
     if quic is not None:
