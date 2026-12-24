@@ -861,14 +861,15 @@ def _shebang_is_shell(data: bytes) -> bool:
     return bool(words) and words[0].rsplit("/", 1)[-1] in SHELLS
 
 
-def go_program(image: str, command: tuple[str, ...] = (),
-               env: tuple[tuple[str, str], ...] = ()) -> GoProgram | None:
-    """The Go program image starts (with command in place of its CMD and
-    env added to its environment, as pqassay.yml does), or None if the
-    program cannot be found or is not a Go program with build information.
-    A shell start script (`sh /start.sh`, `sh -c "exec prog"`, or a script
-    with a shell #! line) is followed to the program its last `exec` line
-    starts (script_handover)."""
+def _started_binary(image: str, command: tuple[str, ...] = (),
+                    env: tuple[tuple[str, str], ...] = ()
+                    ) -> tuple[str, bytes, dict[str, str]] | None:
+    """(path, contents, environment) of the program image starts (with
+    command in place of its CMD and env added to its environment, as
+    pqassay.yml does), or None if it cannot be found. A shell start script
+    (`sh /start.sh`, `sh -c "exec prog"`, or a script with a shell #! line)
+    is followed to the program its last `exec` line starts
+    (script_handover)."""
     inspected = dockerops.docker("image", "inspect", "--format", "{{json .Config}}", image,
                                  check=False)
     if inspected.returncode != 0:
@@ -919,15 +920,27 @@ def go_program(image: str, command: tuple[str, ...] = (),
                     argv = _program_argv({"Entrypoint": script_handover(
                         data.decode("utf-8", "replace"), argv[1:])}, ())
                     continue
-                info = parse_go_buildinfo(data)
-                if info is None or GO_TLS_MARKER not in data:
-                    return None
-                default = next((line.split("=", 1)[1] for line in info[1].splitlines()
-                                if line.startswith("build\tDefaultGODEBUG=")), "")
-                return GoProgram(path, info[0], default, environment.get("GODEBUG"))
+                return path, data, environment
     finally:
         dockerops.docker("rm", "--force", container, check=False)
     return None
+
+
+def go_program(image: str, command: tuple[str, ...] = (),
+               env: tuple[tuple[str, str], ...] = ()) -> GoProgram | None:
+    """The Go program image starts (_started_binary), or None if the
+    program cannot be found or is not a Go program with build information
+    that uses crypto/tls."""
+    started = _started_binary(image, command, env)
+    if started is None:
+        return None
+    path, data, environment = started
+    info = parse_go_buildinfo(data)
+    if info is None or GO_TLS_MARKER not in data:
+        return None
+    default = next((line.split("=", 1)[1] for line in info[1].splitlines()
+                    if line.startswith("build\tDefaultGODEBUG=")), "")
+    return GoProgram(path, info[0], default, environment.get("GODEBUG"))
 
 
 def go_hint(found: GoProgram | None) -> str:
