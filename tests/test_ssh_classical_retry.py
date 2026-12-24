@@ -71,9 +71,16 @@ class ClassicalRetryCheckTest(unittest.TestCase):
                 self.assertEqual(check(connections, strict=True).status, "fail")
 
     def test_not_reported_for_a_client_without_post_quantum(self):
-        # Nothing post-quantum to break: ssh-client.interop already fails.
+        # Nothing post-quantum to break.
         self.assertIsNone(check([CLASSICAL, CLASSICAL], kex=CLASSICAL))
         self.assertIsNone(check([], kex=[]))
+
+    def test_reported_for_an_sntrup_only_client(self):
+        # OpenSSH 9.6 (examples/ssh-client-baseline) fails ssh-client.interop
+        # for lack of ML-KEM, but a reset can still downgrade its sntrup offer.
+        sntrup = ["sntrup761x25519-sha512@openssh.com", "curve25519-sha256"]
+        self.assertEqual(check([sntrup], kex=sntrup).status, "pass")
+        self.assertEqual(check([sntrup, CLASSICAL], kex=sntrup).status, "warn")
 
 
 class CutProbeTest(unittest.TestCase):

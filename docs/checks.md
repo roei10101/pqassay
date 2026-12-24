@@ -944,7 +944,10 @@ only has to reset the first connection. The TLS client role checks this with
 the application's connection right after its KEXINIT and reads what the
 next connection offers (`examples/ssh-client-broken-classical-retry`). A
 client that does not connect again passes; one that never offered the middlebox
-a post-quantum method gets an inconclusive warning, as for TLS.
+a post-quantum method gets an inconclusive warning, as for TLS. It is
+reported for every client that offers a post-quantum method, also
+`sntrup761x25519` alone (OpenSSH 9.x, `examples/ssh-client-baseline`): a
+reset can downgrade that offer too. A client that offers none gets no row.
 
 The SSH client also connects to Go `golang.org/x/crypto/ssh`, Dropbear and
 libssh servers, one report row each:
