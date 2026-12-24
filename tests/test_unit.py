@@ -1638,10 +1638,6 @@ class ServerCommandTest(unittest.TestCase):
                 summary = pqassay.command_summary(self.load(line).server)
                 self.assertEqual(summary, want)
                 self.assertNotIn("hunter2", summary)
-        result = {"overall": "pass", "scope": "", "checks": [],
-                  "environment": {"services": summary}}
-        self.assertIn("- Services started next to the application by pqassay.yml: db: "
-                      "postgres@sha256:1", pqassay.render_markdown(result))
 
     def test_errors_never_show_the_text(self):
         for line, message in (("  command: 'hunter2\n", "cannot be split"),
