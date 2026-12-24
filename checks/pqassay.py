@@ -235,10 +235,11 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                 tasks.append((use_prebuilt_image, app_images[role_name], role.image,
                               allow_pull))
             elif role is not None:
-                tasks.append((build_app, app_images[role_name], role.context, role.dockerfile))
+                tasks.append((build_app, app_images[role_name], role.context, role.dockerfile,
+                              role.target))
         if cfg.upstream is not None:
             tasks.append((build_app, app_images["upstream"], cfg.upstream.role.context,
-                          cfg.upstream.role.dockerfile))
+                          cfg.upstream.role.dockerfile, cfg.upstream.role.target))
         local_tags = {"reference": ref_image, "legacy": legacy_image, **ssh_images}
         if ensure_peers:
             for name in required_reference_images(cfg):

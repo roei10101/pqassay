@@ -12,6 +12,7 @@
     "nginx-broken-tls12-only": "verified",
     "redis-broken-tls12": "verified",
     "ldap-broken-noble": "verified",
+    "openssl-server-target/pqassay.broken.yml": "verified",
     "ssh-baseline": "verified",
     "rabbitmq-broken-4.1": "verified",
     "redis-broken-7.4": "verified",
@@ -443,6 +444,16 @@
         "new": [
           "FROM ${PQASSAY_BASE_REGISTRY}/almalinux:9@sha256:02df05719ef287ebd0df0a1eedb9172a00bd70703aed7b25660e426b8e0d6047",
           "RUN update-crypto-policies --set DEFAULT:PQ"
+        ]
+      }
+    ],
+    "openssl-server-target/pqassay.broken.yml": [
+      {
+        "path": "examples/openssl-server-target/Dockerfile",
+        "line": 14,
+        "template": "image-ubuntu-26.04",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/ubuntu:26.04@sha256:<new digest> AS noble"
         ]
       }
     ],

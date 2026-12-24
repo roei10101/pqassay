@@ -22,6 +22,7 @@ from pathlib import Path
 
 import iac_lb
 from pq_config import _inside, load_config
+from pq_dockerfile import instructions
 from pq_errors import ConfigError
 
 # Directories that hold dependencies or build output, not the application's
@@ -78,6 +79,10 @@ class Candidate:
     notes: list[str] = field(default_factory=list)
     # The comment init writes next to the port.
     port_comment: str = "guessed from EXPOSE"
+    # The build stage to check when it is not the last one (pqassay.yml
+    # "target"), and the comment init writes next to it.
+    target: str | None = None
+    target_comment: str = ""
 
     @property
     def score(self) -> int:
@@ -90,6 +95,13 @@ class Candidate:
 
 # Variants that are copies kept aside, not files anyone builds.
 BACKUP_VARIANTS = {"old", "bak", "backup", "orig", "save", "tmp", "swp"}
+# Templates that a script turns into the real Dockerfiles: nginx's official
+# repository (nginxinc/docker-nginx) has Dockerfile-alpine-slim.template
+# with "FROM alpine:%%ALPINE_VERSION%%", and builds mainline/*/Dockerfile.
+TEMPLATE_SUFFIXES = (".template", ".tmpl", ".tpl", ".j2", ".jinja", ".in", ".erb")
+# Placeholders of common template tools in a FROM line: %%VAR%%, {{ var }},
+# @VAR@ and <var>.
+FROM_PLACEHOLDER_RE = re.compile(r"%%\w+%%|\{\{|@\w+@|<\w+>")
 
 
 def is_dockerfile_name(name: str) -> bool:
@@ -97,8 +109,10 @@ def is_dockerfile_name(name: str) -> bool:
     <variant>.dockerfile, and Podman's Containerfile, in any case: real
     repositories use all of them (pqassay.yml names the file, so the name
     need not be the default). Backup copies (Dockerfile.old, Dockerfile-bak)
-    are left out."""
+    and templates (Dockerfile.template, Dockerfile.in) are left out."""
     lower = name.lower()
+    if lower.endswith(TEMPLATE_SUFFIXES):
+        return False
     for base in ("dockerfile", "containerfile"):
         if lower == base:
             return True
@@ -134,66 +148,6 @@ def find_dockerfiles(root: Path) -> list[Path]:
     return found
 
 
-@dataclass
-class Instruction:
-    keyword: str                # upper case: FROM, ENV, EXPOSE, ...
-    args: str                   # continuation lines joined
-    comments: list[str]         # the comment lines right above it
-
-
-def instructions(text: str, read_heredocs: bool = True) -> list[Instruction]:
-    """The Dockerfile's instructions, with continuation lines joined and
-    each one's comment block (comment lines directly above it, no blank
-    line between). Heredoc bodies (RUN <<EOF ... EOF) are skipped; parser
-    directives are read as comments, which is all init needs."""
-    out: list[Instruction] = []
-    comments: list[str] = []
-    pending: list[str] = []
-    heredocs: list[str] = []
-    for raw in text.splitlines():
-        line = raw.strip()
-        if heredocs:
-            if (raw if not raw.startswith("\t") else raw.lstrip("\t")) == heredocs[0]:
-                heredocs.pop(0)
-            continue
-        if pending:
-            if not line or line.startswith("#"):
-                continue            # Docker drops these inside a continuation
-            if line.endswith("\\"):
-                pending.append(line[:-1].strip())
-                continue
-            pending.append(line)
-            line = " ".join(pending)
-            pending = []
-        elif not line:
-            comments = []
-            continue
-        elif line.startswith("#"):
-            comments.append(line.lstrip("#").strip())
-            continue
-        elif line.endswith("\\"):
-            pending = [line[:-1].strip()]
-            continue
-        keyword, _, args = line.partition(" ")
-        out.append(Instruction(keyword.upper(), args.strip(), comments))
-        comments = []
-        if read_heredocs and keyword.upper() in HEREDOC_KEYWORDS:
-            heredocs = HEREDOC_RE.findall(args)
-    if pending:
-        keyword, _, args = " ".join(pending).partition(" ")
-        out.append(Instruction(keyword.upper(), args.strip(), comments))
-    if heredocs:
-        # A heredoc that never ends was not one (a "<<" Docker does not
-        # read as a heredoc): read the file again without skipping, rather
-        # than lose every instruction after it.
-        return instructions(text, read_heredocs=False)
-    return out
-
-
-# Only RUN, COPY and ADD take heredocs, and only as a word of their own:
-# not a shell here-string (<<<word) or "<<" inside a word.
-HEREDOC_KEYWORDS = {"RUN", "COPY", "ADD"}
-HEREDOC_RE = re.compile(r"(?:^|(?<=\s))<<-?[\"']?([A-Za-z_][A-Za-z0-9_]*)[\"']?")
 VARIABLE_RE = re.compile(r"\$(?:\{(?P<braced>[A-Za-z_][A-Za-z0-9_]*)"
                          r"(?:(?P<op>:?[-+])(?P<word>[^}]*))?\}|(?P<bare>[A-Za-z_][A-Za-z0-9_]*))")
 
@@ -248,13 +202,30 @@ class Exposed:
     labels: dict[int, str] = field(default_factory=dict)
 
 
-def exposed(text: str) -> Exposed:
+@dataclass
+class Stages:
+    last: Exposed                   # the last stage, what a plain build makes
+    named: dict[str, Exposed]       # each named stage (lower case)
+    # Named stages with an EXPOSE line of their own, in order.
+    exposing: list[str]
+
+
+def exposed(text: str, target: str | None = None) -> Exposed:
     """The ports the built image exposes: EXPOSE lines of the last stage
-    and of the earlier stages it is built FROM, with ARG and ENV variables
-    substituted as Docker does (ENV values carry over to a stage built
-    FROM another, ARG values do not; an ARG without a default inside a
-    stage takes the default of the same ARG before the first FROM)."""
+    (or of stage target) and of the earlier stages it is built FROM, with
+    ARG and ENV variables substituted as Docker does (ENV values carry over
+    to a stage built FROM another, ARG values do not; an ARG without a
+    default inside a stage takes the default of the same ARG before the
+    first FROM)."""
+    stages = stage_exposure(text)
+    return stages.named.get(target.lower(), Exposed()) if target else stages.last
+
+
+def stage_exposure(text: str) -> Stages:
+    """What exposed() reports, for every stage."""
     global_args: dict[str, str] = {}
+    exposing: list[str] = []
+    stage = ""
     stages: dict[str, tuple[dict[str, str], Exposed]] = {}
     env: dict[str, str] = {}          # this stage's ENV values
     args: dict[str, str] = {}         # this stage's ARG values
@@ -266,8 +237,9 @@ def exposed(text: str) -> Exposed:
             parent_env, parent = stages.get(base, ({}, Exposed()))
             env, args = dict(parent_env), {}
             current = Exposed(list(parent.ports), list(parent.unresolved), dict(parent.labels))
-            if len(words) >= 3 and words[1].lower() == "as":
-                stages[words[2].lower()] = (env, current)
+            stage = words[2].lower() if len(words) >= 3 and words[1].lower() == "as" else ""
+            if stage:
+                stages[stage] = (env, current)
             continue
         if current is None:
             if ins.keyword == "ARG":
@@ -292,6 +264,8 @@ def exposed(text: str) -> Exposed:
                 (env if ins.keyword == "ENV" else args)[name] = value
                 values = {**args, **env}
         elif ins.keyword == "EXPOSE":
+            if stage and stage not in exposing:
+                exposing.append(stage)
             label = " ".join(ins.comments)
             for token in ins.args.split():
                 resolved, missing = substitute(token, values)
@@ -305,7 +279,34 @@ def exposed(text: str) -> Exposed:
                         current.ports.append(port)
                         if label:
                             current.labels[port] = label
-    return current or Exposed()
+    return Stages(current or Exposed(), {n: ex for n, (_, ex) in stages.items()}, exposing)
+
+
+# Stage names that say "this is the image that ships".
+SHIPPING_STAGE_RE = re.compile(r"(?:release|prod|production|runtime|final|server|app)",
+                               re.IGNORECASE)
+
+
+def pick_stage(stages: Stages) -> tuple[str | None, str]:
+    """The stage to check when the last stage exposes no port, as (name,
+    reason), or (None, note) when the Dockerfile does not make it clear.
+    A Dockerfile whose last stage exports files or runs tests (uptime-kuma's
+    last stage uploads build artifacts; its server is the "release" stage)
+    builds an image with no server in it. Only a clear sign picks a stage:
+    the only stage with an EXPOSE line of its own, or the only one of those
+    with a release-like name."""
+    if stages.last.ports or stages.last.unresolved or not stages.exposing:
+        return None, ""
+    if len(stages.exposing) == 1:
+        return stages.exposing[0], (f"guessed: the last stage exposes no port; stage "
+                                    f"{stages.exposing[0]} is the only one that does")
+    listed = ", ".join(stages.exposing)
+    shipping = [n for n in stages.exposing if SHIPPING_STAGE_RE.fullmatch(n)]
+    if len(shipping) == 1:
+        return shipping[0], (f"guessed: the last stage exposes no port; of the stages that "
+                             f"do ({listed}), {shipping[0]} is named like the image that ships")
+    return None, (f"the last stage exposes no port, but stages {listed} do: set 'target:' "
+                  "to the stage of the image you ship")
 
 
 def _context_for(dockerfile: Path, text: str, root: Path) -> Path:
@@ -377,9 +378,12 @@ def inspect(dockerfile: Path, root: Path) -> Candidate | None:
         text = dockerfile.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
-    if not FROM_RE.search(text):
+    if not FROM_RE.search(text) or any(FROM_PLACEHOLDER_RE.search(image)
+                                       for image in FROM_RE.findall(text)):
         return None
-    ex = exposed(text)
+    stages = stage_exposure(text)
+    target, target_note = pick_stage(stages)
+    ex = stages.named[target] if target else stages.last
     ports = ex.ports
     rel = dockerfile.relative_to(root)
     context = _context_for(dockerfile, text, root).relative_to(root)
@@ -406,7 +410,7 @@ def inspect(dockerfile: Path, root: Path) -> Candidate | None:
                               f"{program[1]} is assumed")
         if cand.port is None:
             _no_port(cand, ex, "SSH", 22)
-        return cand
+        return _with_stage(cand, target, target_note)
     ranked = sorted(ports, key=lambda p: TLS_PORTS.index(p) if p in TLS_PORTS else len(TLS_PORTS))
     cand = Candidate(rel, context, "server", ranked[0] if ranked else None)
     if cand.port is None:
@@ -424,6 +428,14 @@ def inspect(dockerfile: Path, root: Path) -> Candidate | None:
                 starttls = protocol
                 break
     cand.starttls = starttls
+    return _with_stage(cand, target, target_note)
+
+
+def _with_stage(cand: Candidate, target: str | None, note: str) -> Candidate:
+    if target:
+        cand.target, cand.target_comment = target, note
+    elif note:
+        cand.notes.append(note)
     return cand
 
 
@@ -487,6 +499,8 @@ def render(chosen: list[Candidate], others: list[Candidate],
         out.append(f"  dockerfile: {_yaml_path(cand.dockerfile)}")
         if cand.context != Path("."):
             out.append(f"  context: {_yaml_path(cand.context)}")
+        if cand.target:
+            out.append(f"  target: {cand.target}  # {cand.target_comment}")
         out.append(f"  port: {cand.port or default_port}  # {cand.port_comment}")
         if cand.starttls:
             out.append(f"  starttls: {cand.starttls}  # guessed: the server upgrades to TLS "

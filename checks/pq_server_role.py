@@ -42,7 +42,8 @@ from pq_server_checks import (_blame_mldsa_only_certificate, check_cert_fallback
                               check_policy_group, check_policy_signature, check_quic_downgrade,
                               check_quic_fallback, check_quic_interop, cipher_offer)
 from pq_shares import check_hybrid_share_validation
-from pq_starttls import not_tls_reply, server_greeting, starttls_args, starttls_refusal
+from pq_starttls import (http_reply, not_tls_reply, server_greeting, starttls_args,
+                         starttls_refusal)
 from pq_text import _clean_line
 
 __all__ = [
@@ -174,7 +175,10 @@ def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
     refusal = starttls_refusal(starttls, first)
     if refusal is None and not starttls and not_tls_reply(port, first):
         # Only now, to name the protocol: what the server sends unprompted.
-        refusal = not_tls_reply(port, first, server_greeting(network, ref_image, host, port))
+        greeting = server_greeting(network, ref_image, host, port)
+        # Nothing unprompted: maybe a plain HTTP server, which answers a request.
+        http = "" if greeting else http_reply(network, ref_image, host, port)
+        refusal = not_tls_reply(port, first, greeting, http)
     if refusal:
         raise InfraError(refusal)
     if not interop.handshake_ok:

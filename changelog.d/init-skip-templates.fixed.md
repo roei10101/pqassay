@@ -1,0 +1,1 @@
+`pqassay init` no longer picks a Dockerfile template that cannot be built. It skips names such as `Dockerfile.template`, `.tmpl`, `.j2` and `.in`, and FROM lines with placeholders such as `%%VERSION%%` or `{{ }}`. nginx's official repository picked `Dockerfile-alpine-slim.template` instead of a generated `mainline/*/Dockerfile`.
