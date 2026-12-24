@@ -678,7 +678,8 @@ load-balancers:
 `.terraform`, `node_modules` and similar directories) and finds the HTTPS and
 TLS listeners in:
 
-- Terraform: `aws_lb_listener` and `aws_alb_listener` resources (`ssl_policy`),
+- Terraform, in `.tf` files and *(unreleased)* Terraform JSON (`.tf.json`, as
+  written by CDK for Terraform): `aws_lb_listener` and `aws_alb_listener` resources (`ssl_policy`),
   and the `listeners` map of the `terraform-aws-modules/alb` module, whose
   listeners default to `ELBSecurityPolicy-TLS13-1-3-2021-06` (no
   post-quantum group) when they set no `ssl_policy`;

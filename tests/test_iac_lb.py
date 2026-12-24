@@ -552,6 +552,38 @@ class ScanTest(unittest.TestCase):
                  "}\n")
         self.assertEqual([s[4] for s in self.scan({"fd.bicep": bicep})], ["classical"])
 
+    def test_terraform_json(self):
+        # CDK for Terraform writes cdk.tf.json: the same resources as .tf
+        # files, in either the object or the array form.
+        tf_json = json.dumps({
+            "resource": {
+                "aws_lb_listener": {
+                    "https": {"protocol": "HTTPS", "ssl_policy": "ELBSecurityPolicy-2016-08"},
+                    "pq": [{"protocol": "TLS", "ssl_policy": PQ}],
+                    "plain": {"protocol": "HTTP"},
+                    "var": {"protocol": "HTTPS", "ssl_policy": "${var.policy}"},
+                    "nopolicy": {"protocol": "HTTPS", "certificate_arn": "arn:x"}},
+                "google_compute_ssl_policy": {"deferred": {"post_quantum_key_exchange": "DEFERRED"}}},
+            "module": {"alb": {"source": "terraform-aws-modules/alb/aws",
+                               "listeners": {"web": {"protocol": "HTTPS"}, "http": {"port": 80}}}},
+        }, indent=2)
+        listeners = self.scan({"cdktf.out/stacks/app/cdk.tf.json": tf_json,
+                               "array.tf.json": json.dumps(
+                                   [{"resource": [{"aws_alb_listener": [{"a": [
+                                       {"protocol": "HTTPS"}]}]}]}])})
+        self.assertEqual(sorted(((p, pol, status) for p, _, pol, _, status in listeners),
+                                key=str), sorted([
+            ("array.tf.json", "ELBSecurityPolicy-2016-08", "classical"),
+            ("cdktf.out/stacks/app/cdk.tf.json", None, "unknown"),
+            ("cdktf.out/stacks/app/cdk.tf.json", "DEFERRED", "classical"),
+            ("cdktf.out/stacks/app/cdk.tf.json", "ELBSecurityPolicy-2016-08", "classical"),
+            ("cdktf.out/stacks/app/cdk.tf.json", "ELBSecurityPolicy-2016-08", "classical"),
+            ("cdktf.out/stacks/app/cdk.tf.json", "ELBSecurityPolicy-TLS13-1-3-2021-06", "classical"),
+            ("cdktf.out/stacks/app/cdk.tf.json", PQ, "pq")], key=str))
+        # Not read as CloudFormation or ARM templates.
+        self.assertEqual(self.scan({"x.tf.json": "{\"Resources\": {}}"}), [])
+
+
     def test_blank_comments_keeps_strings_and_lines(self):
         text = 'a = "x#y//z/*w*/" # c\n/* q\n r */ b // d\nc = "e\\"#" # f\n'
         blanked = iac_lb._blank_comments(text, '"', hash_comments=True)

@@ -363,36 +363,114 @@ def _terraform(text: str, rel: str) -> list[Listener]:
             if depth <= 0 and j > i:
                 break
         i = j + 1
-        if m.group(1).startswith("az"):
-            kind = f"Terraform {m.group(1)}.{safe(m.group(2))}"
-            if m.group(1) == "azurerm_cdn_frontdoor_custom_domain":
-                # azurerm has no key exchange setting: the default applies.
-                found.append(Listener(rel, start + 1, kind, AZURE_DEFAULT, False, "", "azure"))
-            elif _is_azure_domain_type((_literal(attrs.get("type", '""')) or "")
-                                       .split("@", 1)[0]):
-                found.append(_azure_listener(rel, start + 1, kind,
-                                             "\n".join(lines[start:j + 1]), "="))
+        found += _tf_resource(m.group(1), m.group(2), attrs, rel, start + 1,
+                              "\n".join(lines[start:j + 1]), "=")
+    return found
+
+
+def _tf_resource(rtype: str, name: str, attrs: dict[str, str], rel: str, line: int,
+                 block: str, sep: str) -> list[Listener]:
+    """The setting of one Terraform resource, from its top-level attributes
+    as written (HCL expressions, or JSON values in Terraform JSON). block is
+    its whole text, read for Azure's nested TLS settings, with sep between
+    keys and values."""
+    kind = f"Terraform {rtype}.{safe(name)}"
+    if rtype.startswith("az"):
+        if rtype == "azurerm_cdn_frontdoor_custom_domain":
+            # azurerm has no key exchange setting: the default applies.
+            return [Listener(rel, line, kind, AZURE_DEFAULT, False, "", "azure")]
+        if _is_azure_domain_type((_literal(attrs.get("type", '""')) or "").split("@", 1)[0]):
+            return [_azure_listener(rel, line, kind, block, sep)]
+        return []
+    if rtype.startswith("google_"):
+        if "post_quantum_key_exchange" in attrs:
+            value = _literal(attrs["post_quantum_key_exchange"])
+            return [Listener(rel, line, kind, value, True,
+                             "" if value else safe(attrs["post_quantum_key_exchange"]), "gcp")]
+        return [Listener(rel, line, kind, GCP_DEFAULT, False, "", "gcp")]
+    if not _is_tls_listener(attrs.get("protocol"), "ssl_policy" in attrs,
+                            "certificate_arn" in attrs):
+        return []
+    if "ssl_policy" in attrs:
+        policy = _literal(attrs["ssl_policy"])
+        return [Listener(rel, line, kind, policy, True,
+                         "" if policy else safe(attrs["ssl_policy"]))]
+    return [Listener(rel, line, kind, DEFAULT_POLICY, False)]
+
+
+TF_RESOURCE_TYPES = ("aws_lb_listener", "aws_alb_listener", "google_compute_ssl_policy",
+                     "google_compute_region_ssl_policy", "azurerm_cdn_frontdoor_custom_domain",
+                     "azapi_resource")
+
+
+def _json_blocks(value: object):
+    """The objects of a Terraform JSON block value: an object, or an array of
+    objects (both forms are allowed at every level)."""
+    for item in value if isinstance(value, list) else [value]:
+        if isinstance(item, dict):
+            yield item
+
+
+def _terraform_json(text: str, rel: str) -> list[Listener]:
+    """The settings in a Terraform JSON file (*.tf.json, as written by CDK
+    for Terraform and other generators): the same resources as in .tf files,
+    with "${...}" template strings read as expressions."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return []
+    lines = text.splitlines()
+    found = []
+    for top in _json_blocks(data):
+        for resources in _json_blocks(top.get("resource")):
+            for rtype in TF_RESOURCE_TYPES:
+                for named in _json_blocks(resources.get(rtype)):
+                    for name, bodies in named.items():
+                        for body in _json_blocks(bodies):
+                            attrs = {k: json.dumps(v) for k, v in body.items()
+                                     if k in ("protocol", "ssl_policy", "certificate_arn",
+                                              "post_quantum_key_exchange", "type")}
+                            line = next((n + 1 for n, l in enumerate(lines)
+                                         if f'"{name}"' in l), 1)
+                            found += _tf_resource(rtype, name, attrs, rel, line,
+                                                  json.dumps(body, indent=1), ":")
+        for modules in _json_blocks(top.get("module")):
+            for name, bodies in modules.items():
+                for body in _json_blocks(bodies):
+                    found += _alb_module_json(name, body, rel, lines)
+    return found
+
+
+def _alb_module_json(name: str, body: dict, rel: str, lines: list[str]) -> list[Listener]:
+    """The listeners of a terraform-aws-modules/alb module block in
+    Terraform JSON (see _terraform_alb_modules)."""
+    if not ALB_MODULE_SOURCE_RE.search(str(body.get("source", ""))) or "listeners" not in body:
+        return []
+    module = f"Terraform module.{safe(name)}"
+    line = next((n + 1 for n, l in enumerate(lines) if f'"{name}"' in l), 1)
+    listeners = body["listeners"]
+    if not isinstance(listeners, dict):  # "${var.listeners}" or similar
+        return [Listener(rel, line, f"{module} listeners", None, True,
+                         safe(json.dumps(listeners)))]
+    default_protocol = body.get("default_protocol")
+    found = []
+    for key, listener in listeners.items():
+        if not isinstance(listener, dict):
             continue
-        if m.group(1).startswith("google_"):
-            kind = f"Terraform {m.group(1)}.{safe(m.group(2))}"
-            if "post_quantum_key_exchange" in attrs:
-                value = _literal(attrs["post_quantum_key_exchange"])
-                found.append(Listener(rel, start + 1, kind, value, True,
-                                      "" if value else safe(attrs["post_quantum_key_exchange"]),
-                                      "gcp"))
-            else:
-                found.append(Listener(rel, start + 1, kind, GCP_DEFAULT, False, "", "gcp"))
+        attrs = {k: json.dumps(v) for k, v in listener.items()
+                 if k in ("protocol", "ssl_policy", "certificate_arn")}
+        protocol = attrs.get("protocol", None if default_protocol is None
+                             else json.dumps(default_protocol))
+        if not _is_tls_listener(protocol, "ssl_policy" in attrs, "certificate_arn" in attrs):
             continue
-        if not _is_tls_listener(attrs.get("protocol"), "ssl_policy" in attrs,
-                                "certificate_arn" in attrs):
-            continue
-        kind = f"Terraform {m.group(1)}.{safe(m.group(2))}"
+        at = next((n + 1 for n, l in enumerate(lines) if f'"{key}"' in l), line)
+        kind = f"{module} listener {safe(key)}"
         if "ssl_policy" in attrs:
             policy = _literal(attrs["ssl_policy"])
-            found.append(Listener(rel, start + 1, kind, policy, True,
+            found.append(Listener(rel, at, kind, policy, True,
                                   "" if policy else safe(attrs["ssl_policy"])))
         else:
-            found.append(Listener(rel, start + 1, kind, DEFAULT_POLICY, False))
+            found.append(Listener(rel, at, kind, ALB_MODULE_DEFAULT_POLICY, False))
     return found
 
 
@@ -972,6 +1050,8 @@ def scan(root: Path) -> list[Listener]:
         if suffix == ".tf":
             code = _blank_comments(text, '"', hash_comments=True)
             found += _terraform(code, rel) + _terraform_alb_modules(code, rel)
+        elif path.name.lower().endswith(".tf.json"):
+            found += _terraform_json(text, rel)
         elif suffix == ".json":
             found += _cfn_json(text, rel) + _arm_json(text, rel)
         elif suffix == ".bicep":
