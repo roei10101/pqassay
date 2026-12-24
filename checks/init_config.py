@@ -95,6 +95,13 @@ class Candidate:
 
 # Variants that are copies kept aside, not files anyone builds.
 BACKUP_VARIANTS = {"old", "bak", "backup", "orig", "save", "tmp", "swp"}
+# Templates that a script turns into the real Dockerfiles: nginx's official
+# repository (nginxinc/docker-nginx) has Dockerfile-alpine-slim.template
+# with "FROM alpine:%%ALPINE_VERSION%%", and builds mainline/*/Dockerfile.
+TEMPLATE_SUFFIXES = (".template", ".tmpl", ".tpl", ".j2", ".jinja", ".in", ".erb")
+# Placeholders of common template tools in a FROM line: %%VAR%%, {{ var }},
+# @VAR@ and <var>.
+FROM_PLACEHOLDER_RE = re.compile(r"%%\w+%%|\{\{|@\w+@|<\w+>")
 
 
 def is_dockerfile_name(name: str) -> bool:
@@ -102,8 +109,10 @@ def is_dockerfile_name(name: str) -> bool:
     <variant>.dockerfile, and Podman's Containerfile, in any case: real
     repositories use all of them (pqassay.yml names the file, so the name
     need not be the default). Backup copies (Dockerfile.old, Dockerfile-bak)
-    are left out."""
+    and templates (Dockerfile.template, Dockerfile.in) are left out."""
     lower = name.lower()
+    if lower.endswith(TEMPLATE_SUFFIXES):
+        return False
     for base in ("dockerfile", "containerfile"):
         if lower == base:
             return True
@@ -369,7 +378,8 @@ def inspect(dockerfile: Path, root: Path) -> Candidate | None:
         text = dockerfile.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
-    if not FROM_RE.search(text):
+    if not FROM_RE.search(text) or any(FROM_PLACEHOLDER_RE.search(image)
+                                       for image in FROM_RE.findall(text)):
         return None
     stages = stage_exposure(text)
     target, target_note = pick_stage(stages)
