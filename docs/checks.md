@@ -1072,6 +1072,16 @@ source is in the build context). Found with etcd 3.5.16 from the Ubuntu
 started by a script. Examples: `etcd-broken-go-tlsmlkem`,
 `rclone-client-broken-go-tlsmlkem` *(unreleased)*.
 
+Rust programs that use rustls are read from the same program *(unreleased)*.
+A release build keeps the source paths of its crates, so the program names
+its rustls version and crypto provider (`ring` or `aws-lc-rs`). The `ring`
+provider has no ML-KEM in any version, and rustls has X25519MLKEM768 in its
+default groups only from 0.23.22, with `aws-lc-rs` (preferred from 0.23.27).
+When interop fails for a program that uses rustls with `ring` only, or a
+rustls older than 0.23.22, the failure says so first and names the change.
+A program packed with UPX, or one that links two rustls versions, is not
+guessed. Found with static-web-server (rustls 0.23.49 on ring 0.17.14).
+
 GnuTLS is read too. The report names its package next to the
 system OpenSSL, and when interop fails and the GnuTLS library does not know
 the X25519-MLKEM768 group at all, the failure says that no setting can add
