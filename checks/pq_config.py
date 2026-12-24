@@ -817,10 +817,10 @@ ROLE_KEYS = {"server": {"dockerfile", "context", "target", "image", "port", "req
                         "writable-root", "cap-add", "exec-tmp", "env", "command",
                         "server-name"},
              "client": {"dockerfile", "context", "target", "image", "require-group", "require-signature",
-                        "client-certificate", "quic", "grpc"},
+                        "client-certificate", "quic", "grpc", "server-name"},
              "ssh-server": {"dockerfile", "context", "target", "image", "port", "startup-timeout",
                             "writable-root", "cap-add", "exec-tmp"},
-             "ssh-client": {"dockerfile", "context", "target", "image"},
+             "ssh-client": {"dockerfile", "context", "target", "image", "server-name"},
              "kat": {"dockerfile", "context", "target", "image"},
              "upstream": {"dockerfile", "context", "target", "port", "startup-timeout", "host", "path"},
              "load-balancers": {"path"},
@@ -853,8 +853,11 @@ IPV4_RE = re.compile(r"[0-9.]+")
 
 
 def _server_name(section: dict, name: str) -> str | None:
-    """pqassay.yml "server.server-name": a DNS name, sent as SNI. TLS
-    forbids an IP address there (RFC 6066, section 3)."""
+    """pqassay.yml "server-name" (server, client and ssh-client sections): a
+    DNS name. The server role sends it as SNI, which TLS forbids for an IP
+    address (RFC 6066, section 3); the client roles connect to it, so a
+    client that picks its settings by the name it connects to uses the ones
+    it has for that name."""
     if "server-name" not in section:
         return None
     value = str(section["server-name"])
@@ -869,6 +872,8 @@ def _server_name(section: dict, name: str) -> str | None:
         raise ConfigError(f"{where} must be a name other than "
                           f"{', '.join(sorted(RESERVED_HOSTS))}, got {value!r}")
     return host
+
+
 # An HTTP request path: no spaces, control characters or a second line.
 REQUEST_PATH_RE = re.compile(r"/[A-Za-z0-9._~!$&'()*+,;=:@%/?-]{0,199}")
 
@@ -955,17 +960,24 @@ def _load_services(data: dict, upstream: "UpstreamConfig | None") -> tuple[Servi
 
 
 def _check_server_name(server: RoleConfig | None, upstream: "UpstreamConfig | None",
-                       services: tuple[ServiceConfig, ...]) -> None:
-    """The server's name must not be another container's name on its network."""
-    name = server.server_name if server is not None else None
-    if name is None:
-        return
-    if upstream is not None and upstream.host.lower() == name:
-        raise ConfigError("'server.server-name' and 'upstream.host' use the same name; "
-                          "give one of them another")
-    if name in {s.name for s in services}:
-        raise ConfigError(f"'server.server-name' and 'service-{name}' use the same name; "
-                          "give one of them another")
+                       services: tuple[ServiceConfig, ...],
+                       clients: tuple[tuple[str, RoleConfig | None], ...] = ()) -> None:
+    """A server-name must not be another container's name on its network,
+    and the client roles support it only where pqassay can give the
+    reference servers that name."""
+    for section, role in (("server", server), *clients):
+        name = role.server_name if role is not None else None
+        if name is None:
+            continue
+        if section == "server" and upstream is not None and upstream.host.lower() == name:
+            raise ConfigError("'server.server-name' and 'upstream.host' use the same name; "
+                              "give one of them another")
+        if name in {s.name for s in services}:
+            raise ConfigError(f"'{section}.server-name' and 'service-{name}' use the same name; "
+                              "give one of them another")
+        if section == "client" and (role.quic or role.grpc or role.exclusive):
+            raise ConfigError("'client.server-name' cannot be combined with quic, grpc or "
+                              "profile: cnsa2-exclusive yet")
 
 
 def _check_require_group(name: str, value: str | None) -> None:
@@ -1142,7 +1154,8 @@ def load_config(path: Path, source_root: Path | None = None) -> Config:
     load_balancers = (_load_load_balancers(base, root, data["load-balancers"])
                       if "load-balancers" in data else None)
     services = _load_services(data, upstream)
-    _check_server_name(server, upstream, services)
+    _check_server_name(server, upstream, services,
+                       (("client", client), ("ssh-client", ssh_client)))
     return Config(server=server, client=client, strict=strict_raw == "true",
                   source_root=root, ssh_server=ssh_server, ssh_client=ssh_client, kat=kat,
                   upstream=upstream, profile=profile, load_balancers=load_balancers,
