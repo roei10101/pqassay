@@ -33,7 +33,7 @@ from pq_constants import (CLASSICAL_SIGALGS, HYBRID_GROUP, OTHER_HYBRID_GROUPS, 
 from pq_errors import InfraError
 from pq_matrix import check_peer
 from pq_perf import check_performance, measure_handshake_time
-from pq_probes import MTLS_PEER_IMAGES, QUIC_PEER_PROFILES, run_quic_probe
+from pq_probes import MTLS_PEER_IMAGES, QUIC_PEER_PROFILES
 from pq_proxy import (check_proxy_forwarding, check_proxy_upstream_group,
                       forwarding_answered_by_proxy, run_forwarding_probe,
                       run_proxy_upstream_probe, upstream_log_lines)
@@ -152,7 +152,8 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
                               f"{time.monotonic() - started:.1f}s")
                 checks = probe_tls_server(network, host, role.port, role, ref_image, legacy_image,
                                           strict, profiles=profiles, mtls=mtls_tmp is not None)
-                checks += other_tls_ports(network, ref_image, app, host, role.port, strict)
+                checks += other_tls_ports(network, ref_image, app, host, role.port, strict,
+                                          role.quic_port)
                 if upstream is not None:
                     forwarding = run_forwarding_probe(network, ref_image, host, role.port,
                                                       upstream.path)
@@ -181,11 +182,15 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
 
 
 def other_tls_ports(network: str, ref_image: str, app: str, host: str, port: int,
-                    strict: bool) -> list[CheckResult]:
-    """server.other-ports, when the application listens on another port
-    that speaks TLS (pq_ports.py)."""
-    ports, probes = pq_ports.probe_other_ports(app, ref_image, port, lambda p: (
-        pq_ports.run_tls_port_probe(network, ref_image, host, p)))
+                    strict: bool, quic_port: int | None = None) -> list[CheckResult]:
+    """server.other-ports, when the application listens on another TCP port
+    that speaks TLS, or a UDP port other than quic_port that speaks QUIC
+    (pq_ports.py)."""
+    ports, probes = pq_ports.probe_other_ports(
+        app, ref_image, port,
+        lambda p: pq_ports.run_tls_port_probe(network, ref_image, host, p),
+        quic_probe=lambda p: pq_probes.run_quic_probe(network, ref_image, host, p, []),
+        quic_port=quic_port)
     if ports:
         dockerops.log("server role: other listening ports: "
                       + pq_ports.other_ports_summary(ports, probes))
@@ -276,7 +281,7 @@ def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
     quic = None
     if role.quic_port:
         # Over QUIC: hybrid only, the default offer, and classical only.
-        quic = [run_quic_probe(network, ref_image, host, role.quic_port, args)
+        quic = [pq_probes.run_quic_probe(network, ref_image, host, role.quic_port, args)
                 for args in (["-groups", HYBRID_GROUP], [], ["-groups", "X25519:P-256"])]
         # quic-go cannot present a client certificate: none in mTLS mode.
         quic_profiles = [] if mtls else QUIC_PEER_PROFILES

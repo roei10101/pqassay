@@ -9,8 +9,10 @@ socket, for example), so a migration of the named port alone passed while
 clients of the other port still got a classical key exchange.
 
 After the probes, a helper container that shares the application's network
-namespace reads /proc/net/tcp and /proc/net/tcp6, the kernel's own list of
-the sockets in that namespace. Ports bound only to a loopback address are
+namespace reads /proc/net/tcp, tcp6, udp and udp6, the kernel's own list of
+the sockets in that namespace. A UDP port is probed with QUIC (HTTP/3),
+which many servers turn on next to their TCP listener (Caddy does by
+default) and which pqassay tests only with quic-port. Ports bound only to a loopback address are
 left out: no client outside the container reaches them. Each other port
 gets one handshake from the reference client with its default offer
 (X25519MLKEM768 first), given up after TLS_PORT_TIMEOUT_S: a port that does not speak the role's protocol
@@ -33,7 +35,7 @@ from pq_result import CheckResult, _is_pq
 __all__ = [
     "MAX_OTHER_PORTS",
     "parse_proc_net_tcp",
-    "listening_ports",
+    "listening_sockets",
     "probe_other_ports",
     "run_tls_port_probe",
     "check_other_ports",
@@ -43,13 +45,15 @@ __all__ = [
 # More listeners than this are listed, not probed.
 MAX_OTHER_PORTS = 10
 LISTEN_STATE = "0A"
+# A UDP socket that receives from anyone: bound, not connected (TCP_CLOSE).
+UNBOUND_UDP_STATE = "07"
 # An address in /proc/net/tcp is the hexadecimal IPv4 address in host byte
 # order (little endian on every runner): 0100007F is 127.0.0.1. In
 # /proc/net/tcp6 it is four such words: ::1 and ::ffff:127.x.y.z.
 LOOPBACK_V4_RE = re.compile(r"^[0-9A-F]{6}7F$")
 LOOPBACK_V6 = "00000000000000000000000001000000"
 MAPPED_LOOPBACK_V6_RE = re.compile(r"^0000000000000000FFFF0000[0-9A-F]{6}7F$")
-PROC_LINE_RE = re.compile(r"^\s*\d+:\s+([0-9A-F]+):([0-9A-F]{4})\s+[0-9A-F]+:[0-9A-F]{4}\s+"
+PROC_LINE_RE = re.compile(r"^\s*\d+:\s+([0-9A-F]+):([0-9A-F]{4})\s+([0-9A-F]+:[0-9A-F]{4})\s+"
                           r"([0-9A-F]{2})\s")
 
 
@@ -58,31 +62,42 @@ def _loopback(address: str) -> bool:
                 or MAPPED_LOOPBACK_V6_RE.match(address))
 
 
-def parse_proc_net_tcp(text: str) -> list[int]:
-    """The ports of the listening sockets in /proc/net/tcp or /proc/net/tcp6
-    text that are bound to an address other than loopback, sorted."""
+def parse_proc_net_tcp(text: str, state: str = LISTEN_STATE) -> list[int]:
+    """The ports of the sockets in state in /proc/net/tcp or tcp6 text
+    (LISTEN), or /proc/net/udp or udp6 text (UNBOUND_UDP_STATE), bound to an
+    address other than loopback and connected to no peer, sorted."""
     ports = set()
     for line in text.upper().splitlines():
         m = PROC_LINE_RE.match(line)
-        if m and m.group(3) == LISTEN_STATE and not _loopback(m.group(1)):
+        if m and m.group(4) == state and not _loopback(m.group(1)) \
+                and m.group(3).endswith(":0000"):
             ports.add(int(m.group(2), 16))
     return sorted(ports)
 
 
-def listening_ports(app: str, image: str) -> list[int] | None:
-    """The TCP ports the application container listens on, other than on
-    loopback, or None when they could not be read. image is any reference
-    image with `cat`; it joins the container's network namespace only."""
+def listening_sockets(app: str, image: str) -> tuple[list[int], list[int]] | None:
+    """(the TCP ports the application container listens on, the UDP ports
+    it receives on), other than on loopback, or None when they could not be
+    read. image is any reference image with sh and cat; it joins the
+    container's network namespace only."""
     proc = dockerops.docker_run_probe(
         "--network", f"container:{app}", "--cap-drop", "ALL",
-        "--security-opt", "no-new-privileges", "--entrypoint", "cat", image,
-        "/proc/net/tcp", "/proc/net/tcp6", timeout=30)
-    # tcp6 is missing when the kernel has no IPv6, so cat can fail with
-    # tcp read: the output is what counts.
+        "--security-opt", "no-new-privileges", "--entrypoint", "sh", image, "-c",
+        # tcp6 and udp6 are missing when the kernel has no IPv6.
+        'for f in tcp tcp6 udp udp6; do echo "== $f"; cat /proc/net/$f 2>/dev/null; done',
+        timeout=30)
     if "local_address" not in proc.stdout:
         dockerops.log("other ports: could not read the application's listening sockets")
         return None
-    return parse_proc_net_tcp(proc.stdout)
+    sections = {"tcp": "", "udp": ""}
+    kind = "tcp"
+    for line in proc.stdout.splitlines(keepends=True):
+        if line.startswith("== "):
+            kind = line[3:6]
+            continue
+        sections[kind] += line
+    return (parse_proc_net_tcp(sections["tcp"]),
+            parse_proc_net_tcp(sections["udp"], UNBOUND_UDP_STATE))
 
 
 # A port that does not speak TLS can wait for more bytes forever (a server
@@ -103,17 +118,24 @@ def run_tls_port_probe(network: str, image: str, host: str, port: int) -> Probe:
     return probe
 
 
-def _probe_all(ports: list[int], probe) -> dict[int, Probe]:
+def probe_other_ports(app: str, image: str, port: int, probe: Callable[[int], Probe],
+                      quic_probe: Callable[[int], Probe] | None = None,
+                      quic_port: int | None = None) -> tuple[list[str], dict[str, Probe]]:
+    """(every other port the application listens on, as "9443" or, with
+    quic_probe, "8443/udp"; the probe of each of the first MAX_OTHER_PORTS).
+    TCP ports other than port get probe(p); UDP ports other than quic_port
+    get quic_probe(p). image reads the sockets."""
+    sockets = listening_sockets(app, image)
+    if sockets is None:
+        return [], {}
+    tcp, udp = sockets
+    todo = [(str(p), probe, p) for p in tcp if p != port]
+    if quic_probe is not None:
+        todo += [(f"{p}/udp", quic_probe, p) for p in udp if p != quic_port]
     with ThreadPoolExecutor(max_workers=4) as pool:
-        return dict(zip(ports, pool.map(probe, ports)))
-
-
-def probe_other_ports(app: str, image: str, port: int,
-                      probe: Callable[[int], Probe]) -> tuple[list[int], dict[int, Probe]]:
-    """(every port the application listens on other than port, probe(p) for
-    each of the first MAX_OTHER_PORTS of them). image reads the sockets."""
-    ports = [p for p in listening_ports(app, image) or [] if p != port]
-    return ports, _probe_all(ports[:MAX_OTHER_PORTS], probe)
+        probes = dict(zip((label for label, _, _ in todo[:MAX_OTHER_PORTS]),
+                          pool.map(lambda t: t[1](t[2]), todo[:MAX_OTHER_PORTS])))
+    return [label for label, _, _ in todo], probes
 
 
 def _speaks(probe: Probe) -> bool:
@@ -122,8 +144,12 @@ def _speaks(probe: Probe) -> bool:
     return probe.handshake_ok or bool(getattr(probe, "server_kex", None))
 
 
-def other_ports_summary(ports: list[int], probes: dict[int, Probe]) -> str:
-    """One line for the environment: each other port and what it gave."""
+def _protocol(label: str, probe: Probe) -> str:
+    return "QUIC" if label.endswith("/udp") else "SSH" if hasattr(probe, "server_kex") else "TLS"
+
+
+def other_ports_summary(ports: list[str], probes: dict[str, Probe]) -> str:
+    """One line for the log: each other port and what it gave."""
     parts = []
     for p in ports:
         probe = probes.get(p)
@@ -134,17 +160,22 @@ def other_ports_summary(ports: list[int], probes: dict[int, Probe]) -> str:
         elif _speaks(probe):
             parts.append(f"{p} (no common key exchange)")
         else:
-            parts.append(f"{p} (not {'SSH' if hasattr(probe, 'server_kex') else 'TLS'})")
+            parts.append(f"{p} (not {_protocol(p, probe)})")
     return ", ".join(parts) or "none"
 
 
-def check_other_ports(section: str, port: int, ports: list[int], probes: dict[int, Probe],
+def _port_key(label: str) -> tuple[int, str]:
+    number, _, proto = label.partition("/")
+    return int(number), proto
+
+
+def check_other_ports(section: str, port: int, ports: list[str], probes: dict[str, Probe],
                       strict: bool) -> CheckResult | None:
     """section.other-ports: every other port that speaks the role's protocol
-    gives the reference client (post-quantum method first) a post-quantum
-    key exchange. None when no other port speaks it. A warning, or a failure
-    with strict: true, since pqassay cannot tell whether clients reach the
-    port in production."""
+    (TLS, QUIC for "N/udp" ports, or SSH) gives the reference client
+    (post-quantum method first) a post-quantum key exchange. None when no
+    other port speaks it. A warning, or a failure with strict: true, since
+    pqassay cannot tell whether clients reach the port in production."""
     ssh = section == "ssh-server"
     what = "SSH" if ssh else "TLS"
     method = "key exchange method" if ssh else "group"
@@ -154,18 +185,25 @@ def check_other_ports(section: str, port: int, ports: list[int], probes: dict[in
     classical = {p: probe for p, probe in speaking.items() if not _is_pq(probe.group)}
     title = f"{'SSH server' if ssh else 'Server'}: Other {what} ports"
     lines = []
-    for p, probe in sorted(speaking.items()):
+    for p in sorted(speaking, key=_port_key):
+        probe = speaking[p]
+        quic = " (QUIC)" if p.endswith("/udp") else ""
         if probe.handshake_ok:
             got = probe.group or f"an unknown {method}"
-            lines.append(f"- port {p}: {got}" + ("" if _is_pq(probe.group) else
-                                                 f" (no post-quantum {method})"))
+            lines.append(f"- port {p}{quic}: {got}" + ("" if _is_pq(probe.group) else
+                                                       f" (no post-quantum {method})"))
         else:
-            lines.append(f"- port {p}: no {method} in common with the client")
+            lines.append(f"- port {p}{quic}: no {method} in common with the client")
     unprobed = [p for p in ports if p not in probes]
     if unprobed:
-        lines.append(f"- not probed (more than {MAX_OTHER_PORTS} ports): "
-                     + ", ".join(map(str, unprobed)))
-    worst = min(classical) if classical else min(speaking)
+        lines.append(f"- not probed (more than {MAX_OTHER_PORTS} ports): " + ", ".join(unprobed))
+    quic_ports = [p for p in sorted(speaking, key=_port_key) if p.endswith("/udp")]
+    if quic_ports:
+        lines.append(f"Port {quic_ports[0]} answers QUIC (HTTP/3), which browsers switch to "
+                     f"after an Alt-Svc header: set 'quic-port: {_port_key(quic_ports[0])[0]}' "
+                     "in the server: section to run the QUIC checks and the quic-go peers "
+                     "on it.")
+    worst = sorted(classical or speaking, key=_port_key)[0]
     probe_data = asdict(speaking[worst])
     if not classical:
         return CheckResult(f"{section}.other-ports", title, "pass",
@@ -173,7 +211,8 @@ def check_other_ports(section: str, port: int, ports: list[int], probes: dict[in
                            "key exchange too.", "\n".join(lines), probe_data)
     client = ("The reference OpenSSH 10 client, offering mlkem768x25519-sha256 first,"
               if ssh else "The reference client (OpenSSL 3.5), offering X25519MLKEM768 first,")
-    names = ", ".join(map(str, sorted(classical)))
+    names = ", ".join(sorted(classical, key=_port_key))
+    one = len(classical) == 1
     return CheckResult(
         f"{section}.other-ports", title, "fail" if strict else "warn",
         f"The application also listens on port {names}, which gives a classical key "
@@ -181,9 +220,8 @@ def check_other_ports(section: str, port: int, ports: list[int], probes: dict[in
         f"{client} connected to every other port the application listens on (outside "
         "loopback):\n" + "\n".join(lines) + "\n"
         f"Each listener can have its own {what} settings (a second server block, an admin "
-        f"or metrics endpoint, a second daemon), so migrating port {port} left "
-        f"{'these' if len(classical) > 1 else 'this one'} classical. Give "
-        f"{'it' if len(classical) == 1 else 'them'} the same key exchange settings as port "
-        f"{port}. pqassay cannot tell whether clients reach "
-        f"{'it' if len(classical) == 1 else 'them'} in production, so this is a warning (a "
-        "failure with strict: true).", probe_data)
+        "or metrics endpoint, an HTTP/3 listener, a second daemon), so migrating port "
+        f"{port} left {'this one' if one else 'these'} classical. Give "
+        f"{'it' if one else 'them'} the same key exchange settings as port {port}. pqassay "
+        f"cannot tell whether clients reach {'it' if one else 'them'} in production, so this "
+        "is a warning (a failure with strict: true).", probe_data)
