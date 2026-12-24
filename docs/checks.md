@@ -931,7 +931,7 @@ Application as an SSH client:
 | Interoperability | OpenSSH 10.2 sshd accepting only `mlkem768x25519-sha256` | the client logs in after a key exchange with `mlkem768x25519-sha256` |
 | Classic fallback | OpenSSH 8.9 sshd without `sntrup761x25519` | the client logs in after a classical key exchange |
 | Prefers post-quantum | OpenSSH 10.2 sshd, default settings | the negotiated method is post-quantum |
-| No classical retry after a reset connection *(unreleased)* (warning; failure with `strict: true`; reported only when the client connects again) | Go `x/crypto/ssh` playing a middlebox: it reads each connection's KEXINIT and resets the connection | every connection after the reset still offers a post-quantum method |
+| No classical retry after a reset connection *(unreleased)* (warning; failure with `strict: true`; for a client that offers a post-quantum method) | Go `x/crypto/ssh` playing a middlebox: it sends its own KEXINIT, reads each connection's KEXINIT and resets the connection | every connection after the reset still offers a post-quantum method; inconclusive (a warning) when the middlebox saw no post-quantum offer |
 
 For the SSH client role, the method, the completion of the key exchange and
 the login are read from sshd's own debug log. As for TLS, the client's exit
@@ -943,7 +943,8 @@ only has to reset the first connection. The TLS client role checks this with
 `client.no-classical-retry`; for SSH, `ssh-client.no-classical-retry` resets
 the application's connection right after its KEXINIT and reads what the
 next connection offers (`examples/ssh-client-broken-classical-retry`). A
-client that does not connect again is not reported.
+client that does not connect again passes; one that never offered the middlebox
+a post-quantum method gets an inconclusive warning, as for TLS.
 
 The SSH client also connects to Go `golang.org/x/crypto/ssh`, Dropbear and
 libssh servers, one report row each:
