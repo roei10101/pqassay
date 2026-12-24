@@ -297,8 +297,8 @@ MAX_MARKER_BYTES = 64 * 1024 * 1024
 def unread_files(root: Path) -> list[str]:
     """The files under root that scan() leaves out although they may hold a
     load balancer setting: those over MAX_FILE_BYTES that contain a setting's
-    name (or are too large to search), and a note when more than MAX_FILES
-    files were found."""
+    name (or are too large to search), Terraform JSON files that do not
+    parse, and a note when more than MAX_FILES files were found."""
     unread, count = [], 0
     for entry, size in _candidates(root):
         rel = safe(entry.relative_to(root).as_posix(), 200)
@@ -306,6 +306,11 @@ def unread_files(root: Path) -> list[str]:
             count += 1
             if count == MAX_FILES + 1:
                 unread.append(f"the files after the first {MAX_FILES}")
+            elif count <= MAX_FILES and entry.name.lower().endswith(".tf.json"):
+                try:
+                    json.loads(entry.read_text(encoding="utf-8"))
+                except (OSError, UnicodeDecodeError, ValueError):
+                    unread.append(f"{rel} (not valid JSON)")
             continue
         if size > MAX_MARKER_BYTES:
             unread.append(rel)
@@ -316,7 +321,8 @@ def unread_files(root: Path) -> list[str]:
             continue
         if any(marker in data for marker in SETTING_MARKERS):
             unread.append(rel)
-    return unread
+    notes = [u for u in unread if u.startswith("the files after")]
+    return sorted(u for u in unread if u not in notes) + notes
 
 
 HEREDOC_RE = re.compile(r"<<-?([A-Za-z_][A-Za-z0-9_-]*)[ \t]*\n")

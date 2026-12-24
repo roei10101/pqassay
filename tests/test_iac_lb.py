@@ -740,6 +740,26 @@ class CheckTest(unittest.TestCase):
                 Path(tmp, f"{n}.yaml").write_text("a: b\n")
             self.assertEqual(iac_lb.unread_files(Path(tmp)), ["the files after the first 2"])
 
+    def test_terraform_json_that_does_not_parse_is_named(self):
+        pq_tf = (f'resource "aws_lb_listener" "a" {{\n  protocol = "HTTPS"\n'
+                 f'  ssl_policy = "{PQ}"\n}}\n')
+        code, result = self.run_pqassay({"infra/a.tf": pq_tf,
+                                         "infra/gen.tf.json": '{"resource": {"aws_lb_listener":'})
+        [check] = result["checks"]
+        self.assertEqual((code, check["status"]), (0, "warn"))
+        self.assertIn("infra/gen.tf.json (not valid JSON)", check["details"])
+
+    def test_many_unread_files_are_named_only_up_to_a_limit(self):
+        shown = pqassay.UNREAD_FILES_SHOWN
+        big = ('resource "aws_lb_listener" "big" {\n  protocol = "HTTPS"\n}\n'
+               + "#" * iac_lb.MAX_FILE_BYTES)
+        _code, result = self.run_pqassay({f"infra/big{n:02}.tf": big for n in range(shown + 5)})
+        [check] = result["checks"]
+        self.assertIn("infra/big00.tf", check["details"])
+        self.assertNotIn(f"infra/big{shown:02}.tf", check["details"])
+        self.assertIn(", 5 more.", check["details"])
+        self.assertEqual(len(check["probe"]["unread_files"]), shown + 1)
+
 
     def test_config_errors(self):
         for section, message in (("load-balancers:\n  path: missing\n", "not a directory"),

@@ -181,7 +181,7 @@
               "unread_files": {
                 "type": "array",
                 "items": {"type": "string"},
-                "description": "load-balancer.tls-policy only: files under the path that may hold a load balancer setting but were too large to read (over 512 KB), relative to the root of the code under test, or a note that the file limit was reached."
+                "description": "load-balancer.tls-policy only: files under the path that may hold a load balancer setting but were too large to read (over 512 KB), or Terraform JSON files that do not parse (marked \"(not valid JSON)\"), relative to the root of the code under test, sorted; then a note that the file limit was reached. At most 10 names, then \"N more\"."
               },
               "accepted_pq_groups": {
                 "type": "array",

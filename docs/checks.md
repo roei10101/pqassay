@@ -735,7 +735,8 @@ those listeners take one.
   Terraform variable, a CloudFormation `Ref`, a Bicep parameter, an ARM
   expression), so its value is unknown here;
   or no listener was found under `path`; or *(unreleased)* a file over 512 KB
-  that names a load balancer setting was not read (the report names it).
+  that names a load balancer setting, or a `.tf.json` file that does not
+  parse, was not read (the report names up to 10 of them).
 
 The check reads code; it deploys and contacts nothing. It says what the code
 configures, not what is running: to test a deployed load balancer, use

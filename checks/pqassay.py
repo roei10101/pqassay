@@ -184,6 +184,10 @@ def explain_old_openssl(cfg: Config, app_images: dict[str, str],
                 checks[i] = replace(check, details=details, probe=probe)
 
 
+# load-balancer.tls-policy: unread files named in the details and the probe.
+UNREAD_FILES_SHOWN = 10
+
+
 def check_load_balancers(root: Path, source_root: Path, strict: bool) -> CheckResult:
     """load-balancer.tls-policy: the AWS ALB/NLB listeners, Google Cloud SSL
     policies, Azure Front Door custom domains and Kubernetes ingress or
@@ -197,10 +201,13 @@ def check_load_balancers(root: Path, source_root: Path, strict: bool) -> CheckRe
         where = str(root)
     unread = [f if f.startswith("the files after") else (Path(where) / f).as_posix()
               for f in iac_lb.unread_files(root)]
+    # A repository decides how many files there are: name a few.
+    shown = unread[:UNREAD_FILES_SHOWN] + (
+        [f"{len(unread) - UNREAD_FILES_SHOWN} more"] if len(unread) > UNREAD_FILES_SHOWN else [])
     unread_note = ("\nNot read, so not in this verdict (files over "
                    f"{iac_lb.MAX_FILE_BYTES // 1024} KB that may hold a load balancer "
-                   "setting, or more files than pqassay reads): "
-                   + ", ".join(unread) + ". Check their settings by hand, or point "
+                   "setting, Terraform JSON that does not parse, or more files than pqassay "
+                   "reads): " + ", ".join(shown) + ". Check their settings by hand, or point "
                    "'path' at a smaller directory." if unread else "")
     title = "Load balancers: TLS policy (from infrastructure code)"
     probe = {"peer": "none (read from infrastructure code)", "role": "load-balancer",
@@ -210,7 +217,7 @@ def check_load_balancers(root: Path, source_root: Path, strict: bool) -> CheckRe
                             "explicit": l.explicit, "status": l.status,
                             **({"groups": list(l.groups)} if l.groups is not None else {})}
                            for l in listeners],
-             **({"unread_files": unread} if unread else {})}
+             **({"unread_files": shown} if unread else {})}
     if not listeners:
         return CheckResult("load-balancer.tls-policy", title, "fail" if strict else "warn",
                            f"No load balancer TLS setting found under {where}.",
