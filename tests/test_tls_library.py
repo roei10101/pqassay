@@ -103,6 +103,8 @@ class GoProgramTest(unittest.TestCase):
         self.assertEqual(etcd.describe(), "/usr/bin/etcd, a Go program built with go1.25.0 "
                          "(no X25519MLKEM768, built with tlsmlkem=0 as its default)")
         self.assertIn("Set GODEBUG=tlsmlkem=1", tls_library.go_hint(etcd))
+        self.assertTrue(etcd.old_go_line)
+        self.assertIn("declares a Go version older than 1.24", tls_library.go_hint(etcd))
         # The environment wins over the build's default, and the last
         # setting in GODEBUG wins.
         self.assertTrue(tls_library.GoProgram("p", "go1.25.0", "tlsmlkem=0",
@@ -117,6 +119,38 @@ class GoProgramTest(unittest.TestCase):
         old = tls_library.GoProgram("p", "go1.23.4", "", "tlsmlkem=1")
         self.assertFalse(old.has_pq)
         self.assertIn("built with Go 1.24 or later", tls_library.go_hint(old))
+
+    def test_go_hint_names_a_godebug_directive(self):
+        """A module on a current go line that sets tlsmlkem=0 itself (a
+        godebug line in go.mod, checked 2026-12-24 with miniflux on go 1.27
+        built by go1.27.5) records only that setting; the note must not
+        blame the go line, and raising it would change nothing."""
+        own = tls_library.GoProgram("/usr/bin/miniflux", "go1.27.5", "tlsmlkem=0", None)
+        self.assertFalse(own.has_pq)
+        self.assertFalse(own.old_go_line)
+        hint = tls_library.go_hint(own)
+        self.assertIn("its main module sets tlsmlkem=0 itself", hint)
+        self.assertIn("`godebug tlsmlkem=0` line in go.mod", hint)
+        self.assertIn("remove that setting or set it to 1", hint)
+        self.assertIn("Set GODEBUG=tlsmlkem=1", hint)
+        self.assertNotIn("older than 1.24 in go.mod", hint)
+        self.assertNotIn("raise the go line", hint)
+        # Another setting of a current go line next to it changes nothing.
+        self.assertFalse(tls_library.GoProgram("p", "go1.27.5", "tlsmlkem=0,tlssha1=1",
+                                               None).old_go_line)
+        # Ubuntu 26.04 rclone 1.60 (Go 1.26.0, checked 2026-12-24) records the
+        # whole set of an old go line, among them randseednop=0.
+        rclone = tls_library.GoProgram(
+            "/usr/bin/rclone", "go1.26.0",
+            "asynctimerchan=1,gotestjsonbuildtext=1,panicnil=1,randseednop=0,tlsmlkem=0,"
+            "x509rsacrt=0,x509usepolicies=0", None)
+        self.assertTrue(rclone.old_go_line)
+        hint = tls_library.go_hint(rclone)
+        self.assertIn("raise the go line", hint)
+        # An old go line can hide the module's own tlsmlkem=0 (both give the
+        # same DefaultGODEBUG entry), and raising the line keeps that one.
+        self.assertIn("and remove any `godebug tlsmlkem=0` line or `//go:debug tlsmlkem=0` "
+                      "directive", hint)
 
     def test_go_hint_does_not_call_a_client_the_server(self):
         """The note goes on the server and the client role alike (Ubuntu
