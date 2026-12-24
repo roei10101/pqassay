@@ -599,9 +599,11 @@ hybrid TLS 1.3 handshake through it:
   handshake.
 - **Warning** *(unreleased)*: the proxy answered, but the run with a
   reference server in the application's place (below) shows that the same
-  request never connected to it: the proxy serves `path` itself (a `return`,
-  static files, a health endpoint) or routes it elsewhere. Set `path` to one
-  that the proxy forwards to the application.
+  request never reached it: no request arrived after a handshake, no
+  handshake failed, and no plain HTTP arrived. A handshake that carries no
+  request, such as a proxy's health check, does not count. The proxy serves
+  `path` itself (a `return`, static files, a health endpoint) or routes it
+  elsewhere. Set `path` to one that the proxy forwards to the application.
 
 The request is plain HTTP/1.1, so proxies for other protocols (gRPC, raw TCP)
 are not supported yet.

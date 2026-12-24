@@ -3988,6 +3988,19 @@ class ProxyForwardingTest(unittest.TestCase):
             self.assertIs(pqassay.forwarding_answered_by_proxy(passed, trace, self.upstream()),
                           passed, name)
         self.assertFalse(pqassay.reached_upstream(silent))
+        # A completed handshake that carried no request is not a forwarded
+        # request: a health check (HAProxy check-ssl) connects that way while
+        # the proxy answers the path itself. Recorded with OpenSSL 3.5
+        # s_client closing at EOF on stdin right after the handshake.
+        bare = (FIXTURES / "s_server-3.5-proxy-upstream-handshake-only.txt").read_text()
+        self.assertEqual([h["completed"] for h in pqassay.parse_server_trace(bare)], [True])
+        self.assertFalse(pqassay.reached_upstream(bare))
+        self.assertEqual(pqassay.forwarding_answered_by_proxy(passed, bare,
+                                                              self.upstream()).status, "warn")
+        # A connection that sends nothing at all and an error that is not a
+        # plain HTTP request are not enough either.
+        self.assertFalse(pqassay.reached_upstream(
+            silent + "4097:error:0A000126:SSL routines::unexpected eof while reading\n"))
         # A failure stays as it is: its own message already explains it.
         failed = self.outcome("HTTP/1.1 502 Bad Gateway\r\n")
         self.assertIs(pqassay.forwarding_answered_by_proxy(failed, silent, self.upstream()),

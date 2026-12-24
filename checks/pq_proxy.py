@@ -157,11 +157,36 @@ def check_proxy_upstream_group(trace: str, upstream: UpstreamConfig,
         "application under another name than 'upstream.host'.", probe)
 
 
+def _received_application_data(trace: str) -> bool:
+    """Whether s_server -trace shows a record it received that carries
+    application data: in TLS 1.3 its inner content type, in TLS 1.2 (no
+    inner type) its content type. A TLS 1.3 client's Finished also comes
+    as an ApplicationData record, with Handshake as its inner type."""
+    blocks = re.split(r"^(?=(?:Received|Sent) TLS Record)", trace, flags=re.M)
+    for block in blocks:
+        if not block.startswith("Received TLS Record"):
+            continue
+        outer = re.search(r"^\s*Content Type = \w+ \((\d+)\)", block, re.M)
+        inner = re.search(r"^\s*Inner Content Type = \w+ \((\d+)\)", block, re.M)
+        if (inner.group(1) if inner else outer.group(1) if outer else None) == "23":
+            return True
+    return False
+
+
 def reached_upstream(trace: str) -> bool:
-    """Whether anything connected to the reference server that stood in the
-    application's place: a TLS handshake, or an error such as the plain
-    HTTP request that s_server reports as ':http request:'."""
-    return bool(parse_server_trace(trace)) or ":error:" in trace
+    """Whether the request went to the reference server that stood in the
+    application's place: it arrived as application data after a handshake,
+    a TLS handshake was tried and failed (the proxy could not forward it),
+    or it arrived as plain HTTP, which s_server reports as ':http request:'.
+    A completed handshake that carried no data is not enough (a health check
+    such as HAProxy's check-ssl connects that way), and neither is a
+    connection that sent nothing."""
+    if ":http request:" in trace:
+        return True
+    handshakes = parse_server_trace(trace)
+    if any(not h.get("completed") for h in handshakes):
+        return True
+    return bool(handshakes) and _received_application_data(trace)
 
 
 def forwarding_answered_by_proxy(forwarding: CheckResult, trace: str,
