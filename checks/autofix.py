@@ -678,8 +678,9 @@ def _nghttpx_conf(lines: list[str], i: int, path: Path,
 
 
 def _nghttpx_conf_elsewhere(path: Path) -> bool:
-    """Whether an nghttpx configuration file next to the Dockerfile (or
-    below its directory) sets the groups: that file is fixed instead."""
+    """Whether there is an nghttpx configuration file next to the Dockerfile
+    (or below its directory). nghttpx-groups-conf fixes its groups line, or
+    adds one, so the command line gets no second list."""
     for other in sorted(path.parent.rglob("*.conf"))[:LIGHTTPD_INCLUDE_SCAN_LIMIT]:
         try:
             if other.is_symlink() or not other.is_file() or other.stat().st_size > 512 * 1024:
@@ -687,8 +688,7 @@ def _nghttpx_conf_elsewhere(path: Path) -> bool:
             text = other.read_text(errors="replace")
         except OSError:
             continue
-        if _nghttpx_conf_file(text) and any(NGHTTPX_CONF_GROUPS_RE.match(line)
-                                            for line in text.splitlines()):
+        if _nghttpx_conf_file(text):
             return True
     return False
 

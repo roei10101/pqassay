@@ -1564,11 +1564,17 @@ class NghttpxTemplatesTest(unittest.TestCase):
     def test_command_left_alone_when_the_configuration_sets_groups(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / "nghttpx.conf").write_text("frontend=*,443\nbackend=b,80\ngroups=P-256\n")
             (root / "Dockerfile").write_text('FROM x\nCMD ["nghttpx"]\n')
-            self.assertEqual(autofix.find_changes_in_file(
-                root / "Dockerfile", "Dockerfile",
-                {"nghttpx-groups-command": autofix.TLS_TEMPLATES["nghttpx-groups-command"]}), [])
+            # With or without a groups line: nghttpx-groups-conf fixes or
+            # adds it there, so the command line gets no second list.
+            for conf in ("frontend=*,443\nbackend=b,80\ngroups=P-256\n",
+                         "frontend=*,443\nbackend=b,80\n"):
+                (root / "nghttpx.conf").write_text(conf)
+                with self.subTest(conf=conf):
+                    self.assertEqual(autofix.find_changes_in_file(
+                        root / "Dockerfile", "Dockerfile",
+                        {"nghttpx-groups-command":
+                         autofix.TLS_TEMPLATES["nghttpx-groups-command"]}), [])
 
 
 class StunnelTemplateTest(unittest.TestCase):
