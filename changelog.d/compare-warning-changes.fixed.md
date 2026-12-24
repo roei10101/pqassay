@@ -1,0 +1,1 @@
+The base-branch comparison no longer says "no check changed its result" when a check went from pass to warning or back. Such a check now carries `warning_change` (`new-warning` or `warning-cleared`) in the JSON result, the opening line counts it ("adds 1 new warning(s)", "clears 1 warning(s)"), and its row is marked "(new in this PR)" or "(fixed by this PR)".

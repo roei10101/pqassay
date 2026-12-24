@@ -36,6 +36,8 @@ __all__ = [
     "upstream_log_lines",
     "_clip_line",
     "check_proxy_forwarding",
+    "reached_upstream",
+    "forwarding_answered_by_proxy",
 ]
 
 
@@ -149,9 +151,67 @@ def check_proxy_upstream_group(trace: str, upstream: UpstreamConfig,
         "server.proxy-upstream-group", title, "warn",
         "The proxy did not open a connection to the application during the probe, so "
         "its upstream groups are unknown.",
-        how + " The reference server received no ClientHello. The proxy may route this "
-        f"path ({upstream.path}) elsewhere, or reach the application under another "
-        "name than 'upstream.host'.", probe)
+        how + " The reference server received no ClientHello. The proxy may answer this "
+        f"path ({upstream.path}) itself or route it elsewhere (set 'path:' in the "
+        "upstream: section to a path it forwards to the application), or reach the "
+        "application under another name than 'upstream.host'.", probe)
+
+
+def _received_application_data(trace: str) -> bool:
+    """Whether s_server -trace shows a record it received that carries
+    application data: in TLS 1.3 its inner content type, in TLS 1.2 (no
+    inner type) its content type. A TLS 1.3 client's Finished also comes
+    as an ApplicationData record, with Handshake as its inner type."""
+    blocks = re.split(r"^(?=(?:Received|Sent) TLS Record)", trace, flags=re.M)
+    for block in blocks:
+        if not block.startswith("Received TLS Record"):
+            continue
+        outer = re.search(r"^\s*Content Type = \w+ \((\d+)\)", block, re.M)
+        inner = re.search(r"^\s*Inner Content Type = \w+ \((\d+)\)", block, re.M)
+        if (inner.group(1) if inner else outer.group(1) if outer else None) == "23":
+            return True
+    return False
+
+
+def reached_upstream(trace: str) -> bool:
+    """Whether the request went to the reference server that stood in the
+    application's place: it arrived as application data after a handshake,
+    a TLS handshake was tried and failed (the proxy could not forward it),
+    or it arrived as plain HTTP, which s_server reports as ':http request:'.
+    A completed handshake that carried no data is not enough (a health check
+    such as HAProxy's check-ssl connects that way), and neither is a
+    connection that sent nothing."""
+    if ":http request:" in trace:
+        return True
+    handshakes = parse_server_trace(trace)
+    if any(not h.get("completed") for h in handshakes):
+        return True
+    return bool(handshakes) and _received_application_data(trace)
+
+
+def forwarding_answered_by_proxy(forwarding: CheckResult, trace: str,
+                                 upstream: UpstreamConfig) -> CheckResult:
+    """server.proxy-forwarding passes on any answer that is not a gateway
+    error, and the application's container cannot tell whether the request
+    reached it. The upstream probe can: when the same request through the
+    proxy left the reference server untouched, the proxy answered it itself
+    (a location with 'return', static files, a health endpoint), so the pass
+    proved nothing about the second leg."""
+    if forwarding.status != "pass" or reached_upstream(trace):
+        return forwarding
+    target = f"{upstream.host}:{upstream.role.port}"
+    status = forwarding.probe.get("http_status") if forwarding.probe else None
+    return CheckResult(
+        forwarding.id, forwarding.title, "warn",
+        f"GET {upstream.path} through the proxy got \"{status}\", but the proxy answered "
+        f"it without connecting to the application at {target}.",
+        "When pqassay put an OpenSSL 3.5 server in the application's place, the same "
+        "request was answered again and no connection reached that server: the proxy "
+        f"serves {upstream.path} itself or routes it elsewhere. So this check could not "
+        "show that requests reach the application. Set 'path:' in the upstream: section "
+        "to a path that the proxy forwards to the application (for nginx, one under a "
+        "location with proxy_pass), and server.proxy-forwarding and "
+        "server.proxy-upstream-group then test the second leg.", forwarding.probe)
 
 
 # What a reverse proxy answers when it cannot get a response from upstream.

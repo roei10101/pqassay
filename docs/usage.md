@@ -469,7 +469,9 @@ the same checks on it and compare:
 The report then opens with a line such as "Compared with the base branch, this
 PR introduces 1 new failure(s), fixes 2 failure(s)" and adds a Base branch
 column to the table. Failures that already exist on the base branch are listed
-as such, so a reviewer can tell a regression from an old problem. Where a
+as such, so a reviewer can tell a regression from an old problem. A check
+that goes from pass to warning, or back, is counted too ("adds 1 new
+warning(s)") and marked in its row *(unreleased)*. Where a
 peer still connects but agrees on a different group or SSH method than on
 the base branch, the row says so, for example "✅ Pass (now classical:
 `X25519`)" next to "✅ Pass, `X25519MLKEM768`", and the opening line counts
@@ -834,13 +836,17 @@ run and says how to replace them: see
   `examples/python-pyinstaller-exec-tmp-good`). So does an SSH server that
   starts but drops every client before the key exchange because of one
   (OpenSSH started as root needs `cap-add: SYS_CHROOT SETGID SETUID` for its
-  privilege separation, `examples/openssh-stock-root-good`). Prefer changing the image to run
+  privilege separation, `examples/openssh-stock-root-good`). pqassay starts only the
+  application's own container: when a server stops because a database, cache or
+  other compose service is not there (a refused connection or a host name
+  that does not resolve), the error says that instead *(unreleased)*. Prefer changing the image to run
   unprivileged where you can.
 - An image configured through its environment (a vendor image that reads
   its TLS settings or start-up options from variables) gets them from
   `env` in the `server:` section:
   `env: TLS_GROUPS='X25519MLKEM768 / X25519:P-256' MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1`.
-  Values are literal text from `pqassay.yml`, with shell-style quoting
+  The pairs go on one line: a compose file's `environment:` mapping or list
+  is not read, and the error shows the one-line form *(unreleased)*. Values are literal text from `pqassay.yml`, with shell-style quoting
   for spaces and no `#` (it starts a comment); nothing is read from the
   runner's environment, so never put a real secret there. They reach the
   container through a private env file, and the report and the evidence
@@ -853,6 +859,8 @@ run and says how to replace them: see
   from `command` in the `server:` section, as
   `docker run IMAGE ARGS...` or a compose file's `command:` would:
   `command: redis-server --port 0 --tls-port 6380 --tls-cert-file /tls/cert.pem --tls-key-file /tls/key.pem`.
+  The words go on one line; a list form (`["redis-server", ...]` or one
+  `- word` per line) is an error that shows the one-line form *(unreleased)*.
   It replaces the image's `CMD` and keeps its `ENTRYPOINT`. The words are
   split like shell words, but no shell runs them and nothing (`$VAR`,
   `*`) is expanded. The report and the evidence pack show only the
