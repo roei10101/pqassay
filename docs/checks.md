@@ -1079,8 +1079,10 @@ provider has no ML-KEM in any version, and rustls has X25519MLKEM768 in its
 default groups only from 0.23.22, with `aws-lc-rs` (preferred from 0.23.27).
 When interop fails for a program that uses rustls with `ring` only, or a
 rustls older than 0.23.22, the failure says so first and names the change.
-A program packed with UPX, or one that links two rustls versions, is not
-guessed. Found with static-web-server (rustls 0.23.49 on ring 0.17.14).
+A program packed with UPX, one that links two rustls versions, or one that
+also links another TLS library (OpenSSL, native-tls, BoringSSL, s2n-tls) is
+not guessed, and the system OpenSSL is not named as the root cause of a
+rustls program. Found with static-web-server (rustls 0.23.49 on ring 0.17.14).
 
 GnuTLS is read too. The report names its package next to the
 system OpenSSL, and when interop fails and the GnuTLS library does not know

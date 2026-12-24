@@ -950,6 +950,12 @@ def go_program(image: str, command: tuple[str, ...] = (),
 RUSTLS_CRATE_RE = re.compile(rb"[/\\]rustls-(\d+)\.(\d+)\.(\d+)[/\\]")
 RING_CRATE_RE = re.compile(rb"[/\\]ring-(\d+\.\d+\.\d+)[/\\]")
 AWS_LC_CRATE_RE = re.compile(rb"[/\\](aws-lc-(?:rs|sys|fips-sys))-(\d+\.\d+\.\d+)[/\\]")
+# Other TLS libraries a Rust program can serve TLS with. A program that
+# links one of them as well as rustls (an OpenSSL server with a rustls HTTP
+# client, say) gives no result: which library serves TLS is unknown.
+OTHER_TLS_CRATE_RE = re.compile(
+    rb"[/\\](?:openssl|openssl-sys|native-tls|boring|boring-sys|s2n-tls|s2n-tls-sys|"
+    rb"wolfssl|wolfssl-sys|mbedtls|mbedtls-sys-auto)-\d+\.\d+\.\d+[/\\]")
 # rustls versions (crate sources, checked 2026-12-24): the aws-lc-rs provider
 # has X25519MLKEM768 in its default groups from 0.23.22, after the classical
 # ones until 0.23.27 makes "prefer-post-quantum" a default feature. The ring
@@ -990,9 +996,10 @@ class RustProgram:
 
 def parse_rust_program(path: str, data: bytes) -> RustProgram | None:
     """The rustls version and providers of a Rust program's contents, or
-    None when it names no rustls crate (or several rustls versions)."""
+    None when it names no rustls crate, several rustls versions, or another
+    TLS library's crate as well (OTHER_TLS_CRATE_RE)."""
     versions = {tuple(int(x) for x in m.groups()) for m in RUSTLS_CRATE_RE.finditer(data)}
-    if len(versions) != 1:
+    if len(versions) != 1 or OTHER_TLS_CRATE_RE.search(data):
         return None
     ring = sorted({m.group(1).decode() for m in RING_CRATE_RE.finditer(data)}, key=_numeric)
     aws_lc = sorted({(m.group(1).decode(), m.group(2).decode())

@@ -177,6 +177,9 @@ def explain_old_openssl(cfg: Config, app_images: dict[str, str],
                 hints = [h for h in hints if h != tls_library.erlang_hint(erlang)]
                 if not rust.has_pq:
                     hints = [tls_library.rust_hint(rust)] + [h for h in hints if h]
+                    # The system OpenSSL is not the cause either, so a newer
+                    # base image is not a fix to try (root_cause).
+                    cause = ""
         hint = "\n\n".join(h for h in hints if h)
         if gnutls is not None and gnutls.users:
             # A program that uses GnuTLS points at its psk_ke setting.

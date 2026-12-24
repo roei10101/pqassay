@@ -321,6 +321,34 @@ class RustProgramTest(unittest.TestCase):
         self.assertIsNone(tls_library.parse_rust_program(
             "/app", self.binary("rustls-0.21.12", "rustls-0.23.49", "ring-0.17.14")))
 
+    def test_another_tls_library_gives_no_result(self):
+        # An OpenSSL (or native-tls, BoringSSL...) server with a rustls HTTP
+        # client: rustls may not be what serves TLS, so it is not blamed.
+        for other in ("openssl-0.10.75", "openssl-sys-0.9.111", "native-tls-0.2.14",
+                      "boring-sys-4.18.0", "s2n-tls-0.3.20"):
+            with self.subTest(other=other):
+                self.assertIsNone(tls_library.parse_rust_program("/app", self.binary(
+                    "rustls-0.23.49", "ring-0.17.14", other)))
+        # openssl-probe (certificate paths, used by rustls-native-certs) is
+        # not a TLS library.
+        self.assertIsNotNone(tls_library.parse_rust_program("/app", self.binary(
+            "rustls-0.23.49", "ring-0.17.14", "openssl-probe-0.1.6")))
+
+    def test_rust_note_clears_an_openssl_root_cause(self):
+        # rustls on ring in an image whose system OpenSSL is old: a newer base
+        # image would not help, so root_cause does not say old-openssl.
+        cfg = pqassay.Config(server=pqassay.RoleConfig(dockerfile=Path("D"), context=Path(".")),
+                             client=None)
+        checks = [pqassay.CheckResult("server.interop", "t", "fail", "s", "x", {})]
+        old = tls_library.SystemOpenSSL("libssl3", "3.0.17-1~deb12u2", "dpkg")
+        sws = tls_library.RustProgram("/app", (0, 23, 49), "0.17.14", None)
+        with unittest.mock.patch.object(tls_library, "system_libraries",
+                                        return_value=(old, None, None)), \
+                unittest.mock.patch.object(tls_library, "rust_program", return_value=sws):
+            pqassay.explain_old_openssl(cfg, {"server": "app"}, checks, {})
+        self.assertNotIn("root_cause", checks[0].probe)
+        self.assertIn("ring has no ML-KEM", checks[0].details)
+
     def test_rust_note_comes_first(self):
         cfg = pqassay.Config(server=pqassay.RoleConfig(dockerfile=Path("D"), context=Path(".")),
                              client=None)
