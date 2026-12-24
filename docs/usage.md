@@ -880,8 +880,9 @@ TLS to P-256).
   service that needs more memory can raise its own limit with `memory-mb`
   *(unreleased)* in its `server:`, `ssh-server:` or `service-NAME:` section,
   from 512 up to 2048 (MB). A raised limit is the container's whole
-  allowance: it gets no swap on top, as Docker would otherwise allow where
-  the host has swap. The application and its services together may use at
+  allowance: it gets no swap on top. The default keeps Docker's swap
+  allowance, as in earlier versions: where the host has swap (GitHub's
+  runners do), a container may use as much swap again. The application and its services together may use at
   most 4096, counting each container at its limit (the application behind
   a proxy and a client role's container at 512), which leaves room for the
   runner on a standard GitHub-hosted runner (8 GB for private
