@@ -19,6 +19,7 @@
     "openssl-cnf-broken-groups": "verified",
     "openssl-server-broken-rhel9-crypto-policy": "verified",
     "php-apache-broken-curves": "verified",
+    "stunnel-broken-curves": "verified",
     "lighttpd-broken-default": "verified",
     "lighttpd-broken-curves": "verified",
     "java-openjdk-broken-21": "verified",
@@ -579,6 +580,16 @@
         "template": "apache-sslprotocol",
         "new": [
           "    SSLProtocol -all +TLSv1.2 +TLSv1.3"
+        ]
+      }
+    ],
+    "stunnel-broken-curves": [
+      {
+        "path": "examples/stunnel-broken-curves/stunnel.conf",
+        "line": 10,
+        "template": "stunnel-curves",
+        "new": [
+          "curves = X25519MLKEM768/X25519:prime256v1:secp384r1"
         ]
       }
     ],

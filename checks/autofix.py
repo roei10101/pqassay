@@ -626,6 +626,27 @@ def _haproxy(lines: list[str], i: int, path: Path,
     return i, i, [f"{m.group('pre')}{fixed}{m.group('post')}"], "HAProxy: " + explanation
 
 
+STUNNEL_CURVES_RE = re.compile(r"^(?P<pre>\s*curves?\s*=\s*)(?P<v>[^\s#;]+)(?P<post>\s*(?:[#;].*)?)$",
+                               re.IGNORECASE)
+STUNNEL_ACCEPT_RE = re.compile(r"^\s*accept\s*=", re.IGNORECASE | re.MULTILINE)
+
+
+def _stunnel(lines: list[str], i: int, path: Path,
+             prefer: str = HYBRID, flat: bool = False) -> Match | None:
+    """stunnel: "curves = X25519:prime256v1" (or the older "curve") in a
+    configuration with an "accept =" service line. stunnel hands the value
+    to OpenSSL's SSL_CTX_set1_groups_list. Without the option, stunnel 5.76
+    and later offer X25519MLKEM768 first on OpenSSL 3.5; an explicit list
+    replaces that default."""
+    m = STUNNEL_CURVES_RE.match(lines[i])
+    if not m or not STUNNEL_ACCEPT_RE.search("\n".join(lines)):
+        return None
+    fixed = fix_openssl_groups(m.group("v"), spaced=False, prefer=prefer, flat=flat)
+    if fixed is None:
+        return None
+    return i, i, [f"{m.group('pre')}{fixed}{m.group('post')}"], "stunnel: " + EXPLAIN_OPENSSL
+
+
 LIGHTTPD_GROUPS_RE = re.compile(
     r'^(?P<pre>.*(?P<kq>["\'])(?:Curves|Groups)(?P=kq)\s*=>\s*)(?P<q>["\'])(?P<v>[^"\']+)(?P=q)'
     r'(?P<post>.*)$')
@@ -1319,6 +1340,7 @@ TLS_TEMPLATES: dict[str, Template] = {
     "apache-sslopensslconfcmd": _apache,
     "apache-sslprotocol": _apache_ssl_protocol,
     "haproxy-curves": _haproxy,
+    "stunnel-curves": _stunnel,
     "lighttpd-ssl-conf-cmd": _lighttpd,
     "lighttpd-default-groups": _lighttpd_default,
     "openssl-cnf-groups": _openssl_cnf,
@@ -1354,6 +1376,7 @@ SSH_TEMPLATES: dict[str, Template] = {"openssh-kexalgorithms": _ssh_kex}
 OPENSSL_LIST_TEMPLATES = {"nginx-ssl-ecdh-curve", "nginx-ssl-conf-command",
                           "nginx-proxy-ssl-conf-command",
                           "apache-sslopensslconfcmd", "haproxy-curves", "openssl-cnf-groups",
+                          "stunnel-curves",
                           "lighttpd-ssl-conf-cmd", "lighttpd-default-groups",
                           "openssl-source-group-list", "python-set-ecdh-curve",
                           "postgres-ssl-groups", "postgres-ssl-groups-default",

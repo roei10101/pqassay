@@ -1521,6 +1521,26 @@ class ForkCommentTest(unittest.TestCase):
 
 
 
+class StunnelTemplateTest(unittest.TestCase):
+    def changes(self, text, name="stunnel.conf"):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / name
+            path.write_text(text)
+            return [(c.template, c.new, c.alternative) for c in
+                    autofix.find_changes_in_file(path, name, autofix.TLS_TEMPLATES)]
+
+    def test_curves(self):
+        self.assertEqual(self.changes("[https]\naccept = 8443\nconnect = 127.0.0.1:8080\n"
+                                      "curves = X25519:prime256v1\n"),
+                         [("stunnel-curves", ["curves = X25519MLKEM768/X25519:prime256v1"],
+                           ["curves = X25519MLKEM768:X25519:prime256v1"])])
+        # The older single-curve name, with a comment kept.
+        self.assertEqual(self.changes("[a]\naccept=443\nexec=/bin/cat\ncurve = prime256v1 # old\n"
+                                      )[0][1], ["curve = X25519MLKEM768/X25519:prime256v1 # old"])
+        # Without a service line it is not a stunnel configuration.
+        self.assertEqual(self.changes("curves = X25519:prime256v1\n"), [])
+
+
 class LighttpdTemplatesTest(unittest.TestCase):
     def changes(self, text, name="lighttpd.conf"):
         with tempfile.TemporaryDirectory() as tmp:
