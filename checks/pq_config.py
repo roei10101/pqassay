@@ -37,6 +37,9 @@ __all__ = [
     "EndpointConfig",
     "Config",
     "_parse_scalar",
+    "ONE_LINE_FORMS",
+    "_nested_value_message",
+    "_flow_collection",
     "parse_config_text",
     "_unknown_keys_message",
     "_inside",
@@ -248,6 +251,39 @@ def _parse_scalar(raw: str) -> str:
     return raw
 
 
+# One-line forms of the keys that compose files write as a mapping or a list.
+ONE_LINE_FORMS = {
+    "env": "NAME=value pairs separated by spaces, for example "
+           "'env: LISTEN_ADDR=:8443 CERT_FILE=/tls/cert.pem'",
+    "command": "shell words, for example 'command: nginx -c /etc/nginx/pq.conf'",
+}
+
+
+def _nested_value_message(section: str, key: str) -> str:
+    """The error for a key in a section with nothing after its colon: a
+    mapping or list below it, which format version 0 does not read."""
+    form = ONE_LINE_FORMS.get(key)
+    if form:
+        return (f"'{section}.{key}' must be on one line, as {form}. A mapping or list "
+                "below it, as in a compose file, is not supported.")
+    return (f"'{section}.{key}' has no value on its line; nesting deeper than one level "
+            "is not supported")
+
+
+def _flow_collection(text: str) -> bool:
+    """A YAML flow list or mapping ([...] or {...}), as compose files write
+    command and environment; read as words it would be split wrongly."""
+    text = text.strip()
+    if len(text) < 2 or (text[0], text[-1]) not in (("[", "]"), ("{", "}")):
+        return False
+    inner = text[1:-1].strip()
+    # "[ -f /x ]" is the test program with its arguments, not a list: a
+    # flow collection quotes its items, separates them with commas, or is
+    # a single plain item.
+    return text[0] == "{" or not inner or inner[0] in "\"'" or "," in inner \
+        or not any(c.isspace() for c in inner)
+
+
 def parse_config_text(text: str) -> dict:
     """Parse the small YAML subset used by pqassay.yml format version 0.
 
@@ -257,6 +293,7 @@ def parse_config_text(text: str) -> dict:
     """
     data: dict = {}
     current: dict | None = None
+    section = ""
     for lineno, line in enumerate(text.splitlines(), start=1):
         stripped = line.split("#", 1)[0].rstrip() if "#" in line else line.rstrip()
         if not stripped.strip():
@@ -277,6 +314,7 @@ def parse_config_text(text: str) -> dict:
             if value == "":
                 current = {}
                 data[key] = current
+                section = key
             else:
                 data[key] = _parse_scalar(value)
                 current = None
@@ -284,7 +322,7 @@ def parse_config_text(text: str) -> dict:
             if current is None:
                 raise ConfigError(f"line {lineno}: unexpected indentation")
             if value == "":
-                raise ConfigError(f"line {lineno}: nesting deeper than one level is not supported")
+                raise ConfigError(f"line {lineno}: " + _nested_value_message(section, key))
             current[key] = _parse_scalar(value)
     return data
 
@@ -480,6 +518,9 @@ def _load_env(name: str, raw: object) -> tuple[tuple[str, str], ...]:
     never its value."""
     if raw is None:
         return ()
+    if _flow_collection(str(raw)):
+        raise ConfigError(f"'{name}.env' is a YAML list or mapping; write it as "
+                          + ONE_LINE_FORMS["env"])
     try:
         words = shlex.split(str(raw))
     except ValueError as exc:
@@ -516,6 +557,9 @@ def _load_command(name: str, raw: object) -> tuple[str, ...]:
     text = str(raw)
     if len(text.encode("utf-8")) > MAX_COMMAND_BYTES:
         raise ConfigError(f"'{name}.command' is longer than {MAX_COMMAND_BYTES} bytes")
+    if _flow_collection(text):
+        raise ConfigError(f"'{name}.command' is a YAML list; write it as "
+                          + ONE_LINE_FORMS["command"])
     try:
         words = shlex.split(text)
     except ValueError as exc:

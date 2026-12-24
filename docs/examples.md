@@ -98,6 +98,7 @@ application that was migrated to accept only `X25519MLKEM768`:
 | `proxy-broken-upstream-groups` | `proxy_ssl_conf_command Groups X25519:P-256` | every check of the proxy itself passes; proxy forwarding fails with 502 Bad Gateway, and the upstream group check warns |
 | `proxy-broken-upstream-tls12` | `proxy_ssl_protocols TLSv1.2` | every check of the proxy itself passes; proxy forwarding fails with 502 Bad Gateway, and the upstream group check warns |
 | `proxy-weak-upstream-classical` | `proxy_ssl_conf_command Groups X25519:P-256`, with an application that also accepts classical groups | requests work; the upstream group check warns (fails with `strict: true`) |
+| `proxy-weak-path-answered-by-proxy` | as `proxy-broken-upstream-groups`, but the application is under `/api/` and nginx answers `/` itself | proxy forwarding warns that the proxy answered the default path without reaching the application, and says to set `upstream.path` |
 
 The same with HAProxy 3.2 LTS (`haproxy:3.2-trixie`, OpenSSL 3.5) as the proxy:
 
