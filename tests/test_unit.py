@@ -1702,6 +1702,101 @@ class ServerCommandTest(unittest.TestCase):
         self.assertNotIn("hunter2", markdown)
 
 
+class ServiceConfigTest(unittest.TestCase):
+    """pqassay.yml "service-NAME:": a prebuilt image the application needs."""
+
+    server = "version: 0\nserver:\n  image: miniflux:2.2\n  port: 8443\n"
+    db = "service-db:\n  image: postgres:18.7\n  port: 5432\n"
+
+    def load(self, text):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "pqassay.yml"
+            path.write_text(text)
+            return pqassay.load_config(path)
+
+    def error(self, text):
+        with self.assertRaises(pqassay.ConfigError) as ctx:
+            self.load(text)
+        return str(ctx.exception)
+
+    def test_a_service_is_parsed(self):
+        cfg = self.load(self.server + self.db
+                        + "  env: POSTGRES_PASSWORD=hunter2 POSTGRES_DB=miniflux\n"
+                          "  writable-root: true\n  cap-add: CHOWN SETUID SETGID\n"
+                          "  startup-timeout: 90\n  command: postgres -c fsync=off\n")
+        (db,) = cfg.services
+        self.assertEqual((db.name, db.image, db.port, db.startup_timeout),
+                         ("db", "postgres:18.7", 5432, 90))
+        self.assertEqual(db.env, (("POSTGRES_PASSWORD", "hunter2"), ("POSTGRES_DB", "miniflux")))
+        self.assertEqual(db.command, ("postgres", "-c", "fsync=off"))
+        self.assertEqual(pqassay.sandbox_exceptions(db),
+                         "writable container file system (writable-root); capabilities "
+                         "CHOWN, SETGID, SETUID (cap-add)")
+        self.assertNotIn("hunter2", repr(db))
+        self.assertEqual(self.load(self.server).services, ())
+        # Defaults: the strict sandbox and the usual readiness wait.
+        (db,) = self.load(self.server + self.db).services
+        self.assertEqual((db.writable_root, db.exec_tmp, db.cap_add, db.startup_timeout),
+                         (False, False, (), pqassay.READY_TIMEOUT_S))
+
+    def test_config_errors(self):
+        for text, message in (
+                ("service-DB:\n  image: x\n  port: 1\n", "lowercase letters"),
+                ("service-:\n  image: x\n  port: 1\n", "for example 'service-db:'"),
+                ("service-db:\n  port: 5432\n", "'service-db.image' is required"),
+                ("service-db:\n  dockerfile: Dockerfile\n  image: x\n  port: 1\n",
+                 "unknown keys in 'service-db'"),
+                ("service-db:\n  image: postgres\n", "'service-db.port' must be an integer"),
+                ("service-db:\n  image: '-x'\n  port: 1\n", "not a Docker image reference"),
+                ("service-db:\n  image: x\n  port: 1\n  cap-add: NET_RAW\n",
+                 "cannot be granted"),
+                ("service-db:\n  image: x\n  port: 1\n  env: PASS\n",
+                 "PASS is not NAME=value"),
+                ("service-localhost:\n  image: x\n  port: 1\n", "a name pqassay uses"),
+                ("service-db: postgres\n", "must be a section")):
+            with self.subTest(text=text):
+                self.assertIn(message, self.error(self.server + text))
+        four = "".join(f"service-s{i}:\n  image: x\n  port: 1\n" for i in range(4))
+        self.assertIn("at most 3 service sections", self.error(self.server + four))
+        self.assertIn("next to the 'server:' or 'client:' application",
+                      self.error("version: 0\nkat:\n  image: k\n" + self.db))
+        self.assertIn("cannot be combined with service-db",
+                      self.error("version: 0\nendpoint:\n  host: example.com\n" + self.db))
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "Dockerfile").write_text("FROM x\n")
+            path = Path(d) / "pqassay.yml"
+            path.write_text(self.server + "upstream:\n  port: 1\n  host: db\n" + self.db)
+            with self.assertRaises(pqassay.ConfigError) as ctx:
+                pqassay.load_config(path)
+        self.assertIn("'service-db' and 'upstream.host' use the same name", str(ctx.exception))
+
+    def test_a_run_with_services_stops_with_a_clear_error(self):
+        # The runtime that starts services is not in this version: a
+        # configuration that needs them must not run without them.
+        cfg = self.load(self.server + self.db)
+        with self.assertRaises(pqassay.ConfigError) as ctx:
+            pqassay.run_checks(cfg, "ref", "legacy", {}, build=False)
+        self.assertIn("service-db: this version of pqassay reads service sections but "
+                      "cannot start services yet", str(ctx.exception))
+
+    def test_the_schema_agrees(self):
+        import json
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import schema_check
+        schema = json.loads((ROOT / "schema" / "pqassay.schema.json").read_text())
+        self.assertEqual(set(schema["$defs"]["service"]["properties"]), pqassay.SERVICE_KEYS)
+        good = {"version": 0, "server": {"image": "x", "port": 1},
+                "service-db": {"image": "postgres:18.7", "port": 5432, "env": "A=b",
+                               "writable-root": True}}
+        self.assertEqual(schema_check.validate(good, schema), [])
+        for bad in ({**good, "service-db": {"port": 5432}},
+                    {**good, "service-db": {"image": "x", "port": 1, "dockerfile": "D"}},
+                    {**good, "service-DB": {"image": "x", "port": 1}}):
+            self.assertNotEqual(schema_check.validate(bad, schema), [], bad)
+
+
 class ServerEnvTest(unittest.TestCase):
     """server.env: variables for images configured through the environment."""
 

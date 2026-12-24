@@ -24,6 +24,14 @@ import pq_dockerfile
 from pq_errors import ConfigError, InfraError
 
 __all__ = [
+    "_load_services",
+    "_load_service",
+    "_is_service_key",
+    "MAX_SERVICES",
+    "SERVICE_KEYS",
+    "SERVICE_SECTION_RE",
+    "_startup_timeout",
+    "ServiceConfig",
     "RoleConfig",
     "UpstreamConfig",
     "EndpointConfig",
@@ -165,6 +173,24 @@ class UpstreamConfig:
 
 
 @dataclass
+class ServiceConfig:
+    """A service the application needs at start-up, such as its database
+    (pqassay.yml "service-NAME:"): a prebuilt image started on the same
+    internal network under NAME, with the same restrictions as the
+    application. Read from the trusted configuration only."""
+
+    name: str
+    image: str
+    port: int
+    startup_timeout: int = READY_TIMEOUT_S
+    writable_root: bool = False
+    exec_tmp: bool = False
+    cap_add: tuple[str, ...] = ()
+    env: tuple[tuple[str, str], ...] = field(default=(), repr=False)
+    command: tuple[str, ...] = field(default=(), repr=False)
+
+
+@dataclass
 class EndpointConfig:
     """A live TLS server to check (pqassay.yml "endpoint:" or --endpoint),
     for monitoring a deployment rather than testing a pull request."""
@@ -211,6 +237,8 @@ class Config:
     # Kubernetes ingress/gateway TLS key exchange settings are checked
     # (pqassay.yml "load-balancers", iac_lb.py).
     load_balancers: Path | None = None
+    # Services started next to the application (pqassay.yml "service-NAME:").
+    services: tuple[ServiceConfig, ...] = ()
 
 
 def _parse_scalar(raw: str) -> str:
@@ -329,17 +357,7 @@ def _load_role(base: Path, root: Path, name: str, section: object,
     if quic and grpc:
         raise ConfigError(f"'{name}': quic and grpc cannot both be true (gRPC over HTTP/3 "
                           "is not covered)")
-    startup_timeout = READY_TIMEOUT_S
-    if "startup-timeout" in section:
-        raw = section["startup-timeout"]
-        try:
-            startup_timeout = int(raw)
-        except ValueError:
-            raise ConfigError(f"'{name}.startup-timeout' must be a whole number of seconds, "
-                              f"got {raw!r}") from None
-        if not 1 <= startup_timeout <= MAX_STARTUP_TIMEOUT_S:
-            raise ConfigError(f"'{name}.startup-timeout' must be between 1 and "
-                              f"{MAX_STARTUP_TIMEOUT_S} seconds, got {startup_timeout}")
+    startup_timeout = _startup_timeout(section, name)
     max_bytes = _budget(section, name, "max-handshake-bytes", int, 500, 1_000_000)
     max_ms = _budget(section, name, "max-handshake-ms", float, 0.1, 60_000)
     starttls = section.get("starttls")
@@ -371,6 +389,22 @@ def _load_role(base: Path, root: Path, name: str, section: object,
                       exec_tmp=_bool_key(section, name, "exec-tmp"),
                       env=_load_env(name, section.get("env")),
                       command=_load_command(name, section.get("command")))
+
+
+def _startup_timeout(section: dict, name: str) -> int:
+    """pqassay.yml "startup-timeout": seconds to wait for the port."""
+    if "startup-timeout" not in section:
+        return READY_TIMEOUT_S
+    raw = section["startup-timeout"]
+    try:
+        startup_timeout = int(raw)
+    except ValueError:
+        raise ConfigError(f"'{name}.startup-timeout' must be a whole number of seconds, "
+                          f"got {raw!r}") from None
+    if not 1 <= startup_timeout <= MAX_STARTUP_TIMEOUT_S:
+        raise ConfigError(f"'{name}.startup-timeout' must be between 1 and "
+                          f"{MAX_STARTUP_TIMEOUT_S} seconds, got {startup_timeout}")
+    return startup_timeout
 
 
 # Capabilities a server role may get back with "cap-add": the ones Docker
@@ -759,6 +793,71 @@ def _load_upstream(base: Path, root: Path, section: object) -> UpstreamConfig:
     return UpstreamConfig(role=role, host=host, path=path)
 
 
+# pqassay.yml "service-NAME:" sections: NAME is the service's host name on
+# the application's network (one lowercase DNS label).
+SERVICE_SECTION_RE = re.compile(r"service-([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)")
+SERVICE_KEYS = {"image", "port", "startup-timeout", "env", "command", "writable-root",
+                "cap-add", "exec-tmp"}
+MAX_SERVICES = 3
+
+
+def _is_service_key(key: str) -> bool:
+    return key.startswith("service-")
+
+
+def _load_service(key: str, section: object) -> ServiceConfig:
+    m = SERVICE_SECTION_RE.fullmatch(key)
+    if not m:
+        raise ConfigError(f"'{key}': a service section is 'service-' followed by the "
+                          "service's host name in lowercase letters, digits and '-', "
+                          "for example 'service-db:'")
+    name = m.group(1)
+    if not isinstance(section, dict):
+        raise ConfigError(f"'{key}' must be a section with indented keys")
+    unknown = set(section) - SERVICE_KEYS
+    if unknown:
+        raise ConfigError(_unknown_keys_message(f"in '{key}'", unknown, SERVICE_KEYS))
+    if name in RESERVED_HOSTS:
+        raise ConfigError(f"'{key}': {name!r} is a name pqassay uses itself; choose another")
+    image = section.get("image")
+    if image is None:
+        raise ConfigError(f"'{key}.image' is required: a service is started from a prebuilt "
+                          "image (pqassay does not build services)")
+    if not IMAGE_RE.fullmatch(image):
+        raise ConfigError(f"'{key}.image' is not a Docker image reference: {image!r}")
+    try:
+        port = int(section.get("port", ""))
+    except ValueError:
+        raise ConfigError(f"'{key}.port' must be an integer: pqassay waits until the "
+                          "service accepts connections on it") from None
+    if not 1 <= port <= 65535:
+        raise ConfigError(f"'{key}.port' must be between 1 and 65535")
+    writable_root = _bool_key(section, key, "writable-root")
+    return ServiceConfig(name=name, image=image, port=port,
+                         startup_timeout=_startup_timeout(section, key),
+                         writable_root=writable_root,
+                         exec_tmp=_bool_key(section, key, "exec-tmp"),
+                         cap_add=_cap_add(f"'{key}.cap-add'", section.get("cap-add")),
+                         env=_load_env(key, section.get("env")),
+                         command=_load_command(key, section.get("command")))
+
+
+def _load_services(data: dict, upstream: "UpstreamConfig | None") -> tuple[ServiceConfig, ...]:
+    services = tuple(_load_service(key, data[key]) for key in data if _is_service_key(key))
+    if not services:
+        return ()
+    if len(services) > MAX_SERVICES:
+        raise ConfigError(f"at most {MAX_SERVICES} service sections are supported, got "
+                          f"{len(services)}")
+    if "server" not in data and "client" not in data:
+        raise ConfigError("service sections start next to the 'server:' or 'client:' "
+                          "application; this configuration has neither")
+    if upstream is not None and upstream.host.lower() in {s.name for s in services}:
+        raise ConfigError(f"'service-{upstream.host.lower()}' and 'upstream.host' use the "
+                          "same name; give one of them another")
+    return services
+
+
 def _check_require_group(name: str, value: str | None) -> None:
     if value is not None and value not in POLICY_GROUPS:
         close = difflib.get_close_matches(value, POLICY_GROUPS, n=1, cutoff=0.6)
@@ -870,7 +969,7 @@ def load_config(path: Path, source_root: Path | None = None) -> Config:
     if not path.is_file():
         raise ConfigError(f"configuration file not found: {path}")
     data = parse_config_text(path.read_text(encoding="utf-8"))
-    unknown = set(data) - TOP_LEVEL_KEYS
+    unknown = {k for k in data if not _is_service_key(k)} - TOP_LEVEL_KEYS
     if unknown:
         raise ConfigError(_unknown_keys_message("at the top level", unknown, TOP_LEVEL_KEYS))
     if str(data.get("version")) != "0":
@@ -880,8 +979,8 @@ def load_config(path: Path, source_root: Path | None = None) -> Config:
         raise ConfigError("'strict' must be true or false")
     profile = _load_profile(data)
     if "endpoint" in data:
-        others = {"server", "client", "ssh-server", "ssh-client", "kat", "upstream",
-                  "load-balancers"} & set(data)
+        others = ({"server", "client", "ssh-server", "ssh-client", "kat", "upstream",
+                   "load-balancers"} & set(data)) | {k for k in data if _is_service_key(k)}
         if others:
             raise ConfigError("'endpoint:' checks a live server and cannot be combined with "
                               f"{', '.join(sorted(others))}; use a separate configuration "
@@ -932,9 +1031,11 @@ def load_config(path: Path, source_root: Path | None = None) -> Config:
             raise ConfigError(f"'profile: {profile}' cannot be combined with 'upstream:' yet")
     load_balancers = (_load_load_balancers(base, root, data["load-balancers"])
                       if "load-balancers" in data else None)
+    services = _load_services(data, upstream)
     return Config(server=server, client=client, strict=strict_raw == "true",
                   source_root=root, ssh_server=ssh_server, ssh_client=ssh_client, kat=kat,
-                  upstream=upstream, profile=profile, load_balancers=load_balancers)
+                  upstream=upstream, profile=profile, load_balancers=load_balancers,
+                  services=services)
 
 
 def _load_load_balancers(base: Path, root: Path, section: object) -> Path:
