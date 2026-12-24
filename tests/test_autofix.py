@@ -1610,6 +1610,46 @@ class LighttpdTemplatesTest(unittest.TestCase):
                 included, "conf-enabled/10-ssl.conf", autofix.TLS_TEMPLATES), [])
 
 
+class GoProgramGodebugTest(unittest.TestCase):
+    def change(self, dockerfile, target=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Dockerfile").write_text(dockerfile)
+            role = pqassay.RoleConfig(dockerfile=root / "Dockerfile", context=root, target=target)
+            change = autofix.godebug_env_change(role, root)
+            return change and (change.start_line, change.new)
+
+    def test_added_after_the_built_stage_from_line(self):
+        self.assertEqual(self.change("FROM ubuntu:26.04\nRUN apt-get install -y etcd-server\n"),
+                         (1, ["FROM ubuntu:26.04", "ENV GODEBUG=tlsmlkem=1"]))
+        self.assertEqual(self.change("FROM golang AS build\nRUN go build\n"
+                                     "FROM debian AS run\nCOPY --from=build /x /x\n"
+                                     "FROM run AS debug\n", target="run"),
+                         (3, ["FROM debian AS run", "ENV GODEBUG=tlsmlkem=1"]))
+
+    def test_joined_to_an_existing_godebug(self):
+        self.assertEqual(self.change('FROM x\nENV GODEBUG="http2client=0"\n'),
+                         (2, ['ENV GODEBUG="http2client=0,tlsmlkem=1"']))
+        self.assertEqual(self.change("FROM x\nENV GODEBUG http2client=0\n"),
+                         (2, ["ENV GODEBUG http2client=0,tlsmlkem=1"]))
+        # tlsmlkem already set (the dockerfile-godebug-tlsmlkem template's
+        # case), or a form not understood: no change.
+        self.assertIsNone(self.change("FROM x\nENV GODEBUG=tlsmlkem=0\n"))
+        self.assertIsNone(self.change("FROM x\nENV A=1 GODEBUG=x=1\n"))
+
+    def test_only_when_the_run_found_it(self):
+        cfg = example_config("etcd-broken-go-tlsmlkem")
+        failed = failed_result({"server.interop": "fail"})
+        self.assertEqual(autofix.find_changes(cfg, failed), [])
+        found = failed_result({"server.interop": "fail"}, {"server.interop": "go-tlsmlkem-off"})
+        self.assertEqual([c.template for c in autofix.find_changes(cfg, found)],
+                         ["dockerfile-env-godebug-tlsmlkem"])
+        # A go.mod in the build context is fixed there instead.
+        cfg = example_config("go-net-http-broken-gomod-1.23")
+        self.assertEqual([c.template for c in autofix.find_changes(cfg, found)],
+                         ["go-mod-tlsmlkem"])
+
+
 class OpenJdkPackageTemplateTest(unittest.TestCase):
     def changes(self, text):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1699,7 +1739,7 @@ class HintsCoverFixesTest(unittest.TestCase):
     # image, a toolchain or a dependency, or change a structure that a
     # one-line pattern cannot recognise.
     NOT_A_SETTING_LINE = {"dockerfile-crypto-policy-pq", "dockerfile-openjdk-25",
-                          "dockerfile-openjdk-25-home",
+                          "dockerfile-openjdk-25-home", "dockerfile-env-godebug-tlsmlkem",
                           "envoy-upstream-tls13",
                           "go-mod-tlsmlkem", "pip-cryptography",
                           "cargo-lock-aws-lc-rs", "cargo-rustls-aws-lc-rs",
