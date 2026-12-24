@@ -1292,7 +1292,100 @@ def check_ssh_client_peer(profile: SshPeerProfile, p: SshProbe) -> CheckResult:
                        " ".join(details.split()), asdict(p))
 
 
-def run_ssh_client_role(peer_images: dict[str, str], app_image: str) -> list[CheckResult]:
+# The image whose -cut mode plays a middlebox that resets connections.
+SSH_CUT_IMAGE = "go-ssh"
+
+
+def run_ssh_client_cut_probe(image: str, app_image: str,
+                             app_dir: Path) -> tuple[SshProbe, list[list[str]]]:
+    """Let the application connect to a server that resets every connection
+    after the client's KEXINIT (go-ssh -cut). Returns the probe and the key
+    exchange methods of every connection, in order: a client that tries
+    again after the reset shows up as a second list."""
+    probe = SshProbe(peer="cut", peer_args=["-cut"], role="ssh-client")
+    probe.peer_desc = ("Go x/crypto/ssh playing a middlebox that resets every connection "
+                       "after the client's KEXINIT")
+    run_id = uuid.uuid4().hex[:12]
+    name, network = f"pqassay-sshd-{run_id}", f"pqassay-{run_id}"
+    dockerops.docker("network", "create", "--internal", network)
+    try:
+        dockerops.docker("run", "--detach", "--name", name, "--network", network,
+                         "--network-alias", SSH_SERVER_HOST, "--user", "10001:10001",
+                         "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                         "--read-only", image, "-cut", "-port", str(SSH_SERVER_PORT),
+                         # Longer than the application may run: it stops only when removed.
+                         "-timeout", f"{PROBE_TIMEOUT_S + APP_START_TIMEOUT_S}s",
+                         timeout=60)
+        wait_for_sshd(name, GO_SERVER_READY)
+        app_exit, app_output = run_ssh_client_app(network, f"{name}-app", app_image, app_dir)
+        logs = dockerops.docker("logs", name, check=False)
+    finally:
+        dockerops.docker("rm", "--force", name, check=False)
+        dockerops.docker("network", "rm", network, check=False)
+    probe.app_exit = app_exit
+    probe.app_output = "\n".join(app_output.strip().splitlines()[-25:])
+    probe.raw_tail = "\n".join((logs.stdout + logs.stderr).strip().splitlines()[-40:])
+    connections = []
+    for line in logs.stdout.splitlines():
+        try:
+            data = json.loads(line) if line.startswith("{") else None
+        except ValueError:
+            data = None
+        if not isinstance(data, dict):
+            continue
+        probe.peer_version = str(data.get("peer", ""))
+        if data.get("client_version"):
+            probe.client_software = str(data["client_version"]).removeprefix("SSH-2.0-")[:200]
+        connections.append([str(k) for k in data.get("client_kex") or []
+                            if not PSEUDO_KEX_RE.match(str(k))])
+    if connections:
+        probe.client_kex = connections[0]
+    return probe, connections
+
+
+def check_ssh_client_classical_retry(probe: SshProbe, connections: list[list[str]],
+                                     strict: bool = False) -> CheckResult | None:
+    """After a connection that offered a post-quantum key exchange is reset,
+    the client must not connect again without one: anyone on the network
+    path could then force a classical key exchange. Reported only when the
+    client did: None when it did not, or when its first connection offered
+    no post-quantum method (ssh-client.interop already fails then). A
+    client that connected again and still offered one passes; one that did
+    not connect again is not reported, so most runs show nothing here."""
+    title = "SSH client: No classical retry after a reset connection"
+    if not connections or not any(is_pq_kex(k) for k in connections[0]):
+        return None
+    retried = [(n, kex) for n, kex in enumerate(connections[1:], start=2)
+               if not any(is_pq_kex(k) for k in kex)]
+    if not retried and len(connections) == 1:
+        return None
+    if not retried:
+        return CheckResult("ssh-client.no-classical-retry", title, "pass",
+                           f"After its connection was reset, the application connected "
+                           f"{len(connections) - 1} more time(s) and still offered a "
+                           "post-quantum key exchange.", "", asdict(probe))
+    n, kex = retried[0]
+    status = "fail" if strict else "warn"
+    summary = ("The application connected again without offering a post-quantum key exchange "
+               "after its connection was reset.")
+    offered = ", ".join(kex) if kex else "no method"
+    details = (f"pqassay reset the application's connection right after its KEXINIT, which "
+               f"offered {', '.join(k for k in connections[0] if is_pq_kex(k))}, as a "
+               f"middlebox or an attacker could. Connection {n} then offered only: {offered}. "
+               "A client that falls back to classical key exchange when a post-quantum one "
+               "fails can be downgraded by anyone on the network path: resetting the first "
+               "connection is enough to get a key exchange that a future quantum computer can "
+               f"break. Report the failure instead of retrying, or retry with {MLKEM_KEX} "
+               "still offered. "
+               + ("This repository sets 'strict: true', so it is a failure." if strict else
+                  "It is a warning; set 'strict: true' in pqassay.yml to fail on it."))
+    probe.errors.append(f"connection {n} offered no post-quantum method after a reset")
+    return CheckResult("ssh-client.no-classical-retry", title, status, summary, details,
+                       asdict(probe))
+
+
+def run_ssh_client_role(peer_images: dict[str, str], app_image: str,
+                        strict: bool = False) -> list[CheckResult]:
     modern, legacy = peer_images["openssh-10"], peer_images["openssh-8.9"]
     with tempfile.TemporaryDirectory(prefix="pqassay-ssh-") as tmp:
         server_dir, app_dir = Path(tmp) / "server", Path(tmp) / "app"
@@ -1310,9 +1403,13 @@ def run_ssh_client_role(peer_images: dict[str, str], app_image: str) -> list[Che
         peers = [(prof, run_ssh_client_peer_probe(peer_images[prof.image], prof, app_image,
                                                   server_dir, app_dir))
                  for prof in SSH_CLIENT_PEER_PROFILES]
+        cut = run_ssh_client_cut_probe(peer_images[SSH_CUT_IMAGE], app_image, app_dir)
         dockerops.log(f"ssh-client role: probes finished in {time.monotonic() - started:.1f}s")
     checks = [check_ssh_client_interop(interop), check_ssh_client_fallback(fallback),
               check_ssh_client_downgrade(downgrade)]
+    retry = check_ssh_client_classical_retry(*cut, strict)
+    if retry is not None:
+        checks.append(retry)
     return checks + [check_ssh_client_peer(prof, probe) for prof, probe in peers]
 
 

@@ -354,7 +354,8 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
             app_log = "\n".join(filter(None, [app_log, ssh_log]))
             ssh_roles.append("SSH server")
         if cfg.ssh_client is not None:
-            checks += ssh_kex.run_ssh_client_role(ssh_images, app_images["ssh-client"])
+            checks += ssh_kex.run_ssh_client_role(ssh_images, app_images["ssh-client"],
+                                                 cfg.strict)
             ssh_roles.append("SSH client")
         for name in SSH_PEER_NAMES:
             if name.startswith("openssh-"):
