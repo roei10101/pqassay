@@ -57,7 +57,10 @@ pull request. They do not control the base branch.
   system becomes writable), `cap-add` (named capabilities from Docker's
   default set only, never `NET_RAW` or `MKNOD`) and `exec-tmp: true`
   (`/tmp` without `noexec`; the application can already run any program
-  in its image, so this adds running what it writes to `/tmp`). All are in the
+  in its image, so this adds running what it writes to `/tmp`). The memory
+  limit can be raised with `memory-mb` *(unreleased)*, to at most 2048 MB
+  per container and 4096 MB for the application and its services
+  together, so a run still fits a standard GitHub-hosted runner. All are in the
   configuration file, which secure mode reads from the base branch, so
   there a pull request cannot grant them to itself. In simple mode a pull
   request can, as it can change anything else in the configuration; this

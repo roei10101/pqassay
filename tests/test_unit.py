@@ -1734,6 +1734,155 @@ class ServerCommandTest(unittest.TestCase):
         self.assertNotIn("hunter2", markdown)
 
 
+class MemoryLimitTest(unittest.TestCase):
+    """pqassay.yml "memory-mb": an explicit, bounded memory limit for a
+    heavy application or service (Mattermost 11 with its plugins needs more
+    than 512 MB, recorded 2026-12-24)."""
+
+    server = "version: 0\nserver:\n  image: mattermost:11\n  port: 8443\n"
+
+    def load(self, text):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "pqassay.yml"
+            path.write_text(text)
+            (Path(d) / "Dockerfile").write_text("FROM scratch\n")
+            return pqassay.load_config(path)
+
+    def error(self, text):
+        with self.assertRaises(pqassay.ConfigError) as ctx:
+            self.load(text)
+        return str(ctx.exception)
+
+    def test_default_and_raised_limit(self):
+        cfg = self.load(self.server)
+        self.assertEqual(cfg.server.memory_mb, 512)
+        self.assertIn("512m", pqassay._hardened_run_args(cfg.server))
+        self.assertEqual(pqassay.sandbox_exceptions(cfg.server), "")
+        cfg = self.load(self.server + "  memory-mb: 1536\n")
+        self.assertEqual(cfg.server.memory_mb, 1536)
+        args = pqassay._hardened_run_args(cfg.server)
+        self.assertEqual(args[args.index("--memory") + 1], "1536m")
+        self.assertEqual(pqassay.sandbox_exceptions(cfg.server),
+                         "memory limit 1536 MB instead of 512 MB (memory-mb)")
+        self.assertEqual(pqassay.role_sandboxes(cfg),
+                         {"server_sandbox": "memory limit 1536 MB instead of 512 MB (memory-mb)"})
+        # Containers without a role keep the default.
+        self.assertIn("512m", pqassay._hardened_run_args())
+        ssh = self.load("version: 0\nssh-server:\n  image: sshd:1\n  port: 22\n"
+                        "  memory-mb: 768\n")
+        self.assertEqual(ssh.ssh_server.memory_mb, 768)
+
+    def test_bounds(self):
+        self.assertIn("'server.memory-mb' must be between 512 (the default) and 2048, got 4096",
+                      self.error(self.server + "  memory-mb: 4096\n"))
+        self.assertIn("between 512 (the default) and 2048, got 256",
+                      self.error(self.server + "  memory-mb: 256\n"))
+        self.assertIn("'server.memory-mb' must be a whole number of megabytes, got '1g'",
+                      self.error(self.server + "  memory-mb: 1g\n"))
+        for role in ("client", "kat", "ssh-client"):
+            with self.subTest(role=role):
+                self.assertIn(f"unknown keys in '{role}': 'memory-mb'", self.error(
+                    f"version: 0\n{role}:\n  image: x:1\n  memory-mb: 1024\n"))
+        self.assertIn("'memory-mb'", self.error(
+            "version: 0\nserver:\n  image: proxy:1\n  port: 8443\nupstream:\n"
+            "  dockerfile: Dockerfile\n  port: 8080\n  memory-mb: 1024\n"))
+
+    def test_services_and_the_total(self):
+        db = "service-db:\n  image: postgres:18.7\n  port: 5432\n"
+        cfg = self.load(self.server + "  memory-mb: 2048\n" + db + "  memory-mb: 1024\n")
+        (service,) = cfg.services
+        self.assertEqual(service.memory_mb, 1024)
+        self.assertIn("1024m", pqassay._hardened_run_args(service))
+        self.assertEqual(pqassay.sandbox_exceptions(service),
+                         "memory limit 1024 MB instead of 512 MB (memory-mb)")
+        # The application and three services at the same time: 4096 MB.
+        three = "".join(f"service-s{i}:\n  image: redis:8\n  port: 6379\n  memory-mb: 1024\n"
+                        for i in range(3))
+        self.load(self.server + "  memory-mb: 1024\n" + three)
+        message = self.error(self.server + "  memory-mb: 1536\n" + three)
+        self.assertIn("may use at most 4096 MB together", message)
+        self.assertIn("got 4608", message)
+
+    def test_the_oom_hint_names_the_setting(self):
+        [hint] = pqassay.startup_hints("", "137", True, "server")
+        self.assertIn("limits the application to 512 MB", hint)
+        self.assertIn("raise the limit with 'memory-mb' in the server: section, at most 2048",
+                      hint)
+        [hint] = pqassay.startup_hints("", "137", True, "service-db", memory_mb=1024)
+        self.assertIn("limits the service to 1024 MB", hint)
+        self.assertIn("'memory-mb' in the service-db: section", hint)
+        [hint] = pqassay.startup_hints("", "137", True, "server", memory_mb=2048)
+        self.assertIn("That is the highest limit pqassay allows (2048 MB)", hint)
+        self.assertNotIn("raise the limit", hint)
+        [hint] = pqassay.startup_hints("", "137", True, "client")
+        self.assertIn("pqassay has no setting that raises it for the client: section", hint)
+
+    def test_a_raised_limit_gets_no_swap_on_top(self):
+        from types import SimpleNamespace
+        def role(mb):
+            return SimpleNamespace(writable_root=False, exec_tmp=False, cap_add=(), memory_mb=mb)
+        self.assertNotIn("--memory-swap", pqassay._hardened_run_args())
+        self.assertNotIn("--memory-swap", pqassay._hardened_run_args(role(512)))
+        args = pqassay._hardened_run_args(role(1536))
+        self.assertEqual(args[args.index("--memory") + 1], "1536m")
+        self.assertEqual(args[args.index("--memory-swap") + 1], "1536m")
+
+    def test_exit_137_without_an_oom_kill_is_not_called_one(self):
+        [hint] = pqassay.startup_hints("", "137", False, "server", memory_mb=1024)
+        self.assertIn("killed with SIGKILL (exit code 137), and Docker did not report "
+                      "an out-of-memory kill", hint)
+        self.assertIn("1024 MB", hint)
+        self.assertNotIn("most likely for running out of memory", hint)
+
+    def test_the_total_counts_the_application_behind_a_proxy(self):
+        proxy = ("version: 0\nserver:\n  image: proxy:1\n  port: 8443\n  memory-mb: 1536\n"
+                 "upstream:\n  dockerfile: Dockerfile\n  port: 8080\n")
+        two = "".join(f"service-s{i}:\n  image: redis:8\n  port: 6379\n  memory-mb: 1280\n"
+                      for i in range(2))
+        self.load(proxy.replace("1536", "1024") + two)          # 1024 + 512 + 2560 = 4096
+        self.assertIn("got 4608", self.error(proxy + two))     # 1536 + 512 + 2560 = 4608
+
+    def test_the_limit_comes_from_the_container(self):
+        import subprocess
+        from unittest import mock
+        for answer, limit in (("1610612736", 1536), ("536870912", 512), ("0", 512),
+                              ("", 512), ("<no value>", 512)):
+            fake = lambda *a, **k: subprocess.CompletedProcess(a, 0, answer + "\n", "")
+            with self.subTest(answer=answer), mock.patch.object(dockerops, "docker", fake):
+                self.assertEqual(pqassay.container_memory_mb("app"), limit)
+
+        def fake_docker(*args, **kwargs):
+            if args[0] == "inspect":
+                out = ("1610612736\n" if "{{.HostConfig.Memory}}" in args
+                       else "false 137 true 1000\n")
+                return subprocess.CompletedProcess(args, 0, out, "")
+            return subprocess.CompletedProcess(args, 0, "loading plugins\n", "")
+        with mock.patch.object(dockerops, "docker", fake_docker), \
+                self.assertRaises(pqassay.InfraError) as ctx:
+            pqassay.wait_until_ready("net", "img", "app", "host", 8443, 5)
+        self.assertIn("limits the application to 1536 MB", str(ctx.exception))
+        # The general note names the container's own limit too.
+        [hint] = pqassay.startup_hints("Error: x", "1", False, memory_mb=1536)
+        self.assertIn("memory is limited to 1536 MB", hint)
+
+    def test_image_flag(self):
+        cfg = pqassay.image_config("mattermost:11", 8443, None, memory_mb=1024)
+        self.assertEqual(cfg.server.memory_mb, 1024)
+
+    def test_a_service_killed_for_memory_gets_the_hint(self):
+        import subprocess
+        from unittest import mock
+        import pq_services
+        service = pqassay.ServiceConfig(name="db", image="postgres:18.7", port=5432)
+        running = [pq_services.RunningService(service, "c1", "postgres:18.7")]
+        fake = lambda *a, **k: subprocess.CompletedProcess(a, 0, "out of memory\n", "")
+        with mock.patch.object(dockerops, "docker", fake):
+            error = pq_services._stopped_error(["db (killed for memory)"], running)
+        self.assertIn("Hint: the container was killed", str(error))
+        self.assertIn("'memory-mb' in the service-db: section", str(error))
+
+
 class ServiceConfigTest(unittest.TestCase):
     """pqassay.yml "service-NAME:": a prebuilt image the application needs."""
 
@@ -3543,6 +3692,20 @@ class StartupHintsTest(unittest.TestCase):
     NGINX_NO_CAPS = ('nginx: [emerg] chown("/var/cache/nginx/client_temp", 101) failed '
                      '(1: Operation not permitted)')
 
+    def test_a_defined_service_is_not_advised_again(self):
+        """service-db is in pqassay.yml and was ready, yet the application
+        could not reach db: the advice is to check the address and port it
+        uses, not to add the section it already has."""
+        output = 'could not translate host name "db" to address'
+        hints = pqassay.startup_hints(output, "1", False, services=(("db", 5432),))
+        self.assertIn("'service-db:' is in pqassay.yml and was accepting connections on port "
+                      "5432", hints[0])
+        self.assertNotIn("Describe it", hints[0])
+        # Another host still gets the advice to describe it.
+        hints = pqassay.startup_hints('could not translate host name "cache" to address', "1",
+                                      False, services=(("db", 5432),))
+        self.assertIn("'service-cache:' section", hints[0])
+
     def test_read_only_root(self):
         hints = pqassay.startup_hints(self.NGINX_READ_ONLY, "1", False)
         self.assertEqual(len(hints), 1)
@@ -3598,8 +3761,28 @@ class StartupHintsTest(unittest.TestCase):
             with self.subTest(output=output[:40]):
                 hint = pqassay.startup_hints(output, "1", False)[0]
                 self.assertIn(f"could not reach {what}, a service it needs", hint)
-                self.assertIn("pqassay starts only the application's own container", hint)
+                self.assertIn("next to it only the services that pqassay.yml names in "
+                              "'service-NAME:' sections", hint)
                 self.assertNotIn("writable-root", hint)
+        # What a service section should be called: the host name the
+        # application asked for, or, for its own loopback address, any name
+        # the application is then pointed at.
+        def hint(output, section="server"):
+            return pqassay.startup_hints(output, "1", False, section)[0]
+        self.assertIn("Describe it in a 'service-redis:' section",
+                      hint("Error: getaddrinfo EAI_AGAIN redis"))
+        local = hint("dial tcp 127.0.0.1:5432: connect: connection refused")
+        self.assertIn("point the application at NAME instead of the loopback address, through "
+                      "'env' in the server: section", local)
+        self.assertIn("with NAME the host name the application uses",
+                      hint("dial tcp 10.0.0.5:5432: connect: connection refused"))
+        # The client and upstream sections have no env: the image carries it.
+        self.assertIn("in its image (ENV in its Dockerfile)",
+                      hint("dial tcp 127.0.0.1:5432: connect: connection refused", "client"))
+        # SSH servers get no services: the earlier wording stays.
+        ssh = hint("Error: getaddrinfo EAI_AGAIN redis", "ssh-server")
+        self.assertIn("pqassay starts only the application's own container", ssh)
+        self.assertNotIn("service-", ssh)
         # nginx in front of a compose service is pointed at 'upstream:',
         # which starts that service next to it.
         nginx = '[emerg] 1#1: host not found in upstream "api" in /etc/nginx/edge.conf:18'
@@ -3689,6 +3872,46 @@ class StartupHintsTest(unittest.TestCase):
         self.assertIn("Hint: the root file system is read-only", message)
         self.assertNotIn("one of pqassay's restrictions may have stopped it", message)
         self.assertNotIn("core: step 9\n", message)
+
+    def test_the_general_note_suggests_only_what_is_not_set(self):
+        # Mattermost 11 with writable-root, recorded 2026-12-24: the note said
+        # the root was read-only and to "try 'writable-root: true' first".
+        note = lambda lifted, section="server": pqassay.startup_hints(
+            "Error: something failed", "1", False, section, lifted=frozenset(lifted))[0]
+        plain = note(())
+        self.assertIn("the root file system is read-only (only /tmp is writable, and noexec), "
+                      "every Linux capability is dropped and memory is limited to 512 MB.",
+                      plain)
+        self.assertIn("try 'writable-root: true' first, then 'cap-add' or 'exec-tmp', in the "
+                      "server: section", plain)
+        writable = note(("writable-root",))
+        self.assertNotIn("read-only", writable)
+        self.assertNotIn("try 'writable-root", writable)
+        self.assertIn("/tmp is noexec, every Linux capability is dropped and memory", writable)
+        self.assertIn("The server: section already sets 'writable-root'.", writable)
+        self.assertIn("try 'cap-add' or 'exec-tmp', in the server: section", writable)
+        everything = note(("writable-root", "exec-tmp", "cap-add"), "service-db")
+        self.assertIn("so: every Linux capability is dropped except those in 'cap-add' and "
+                      "memory is limited to 512 MB.", everything)
+        self.assertIn("already sets 'writable-root' and 'exec-tmp'.", everything)
+        self.assertIn("For a service image you cannot change, try more capabilities in "
+                      "'cap-add', in the service-db: section", everything)
+        self.assertIn("(only /tmp is writable)", note(("exec-tmp",)))
+        # A section without these settings keeps its own ending.
+        self.assertIn("pqassay has no setting that lifts these for the client: section",
+                      note((), "client"))
+
+    def test_the_lifted_restrictions_come_from_the_container(self):
+        import subprocess
+        from unittest import mock
+        answers = {"readonly=true caps=0 tmp=": set(),
+                   "readonly=false caps=2 tmp=exec": {"writable-root", "cap-add", "exec-tmp"},
+                   "readonly=false caps=0 tmp=rw,exec,size=64m": {"writable-root", "exec-tmp"},
+                   "false 1 false 65534": set(), "": set()}
+        for answer, lifted in answers.items():
+            fake = lambda *a, **k: subprocess.CompletedProcess(a, 0, answer + "\n", "")
+            with self.subTest(answer=answer), mock.patch.object(dockerops, "docker", fake):
+                self.assertEqual(pqassay.lifted_restrictions("app"), lifted)
 
     def test_exit_during_start_up_passes_the_image_user_to_the_hints(self):
         import subprocess
