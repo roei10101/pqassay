@@ -49,6 +49,7 @@ import dockerops
 import iac_lb
 import init_config
 import kat
+import pq_services
 import ssh_kex
 import tls_library
 
@@ -78,6 +79,7 @@ from pq_proxy import *  # noqa: F401,F403  reverse proxy checks
 from pq_server_role import *  # noqa: F401,F403  server role, live endpoints
 from pq_client_role import *  # noqa: F401,F403  client role
 from pq_go_client import *  # noqa: F401,F403  HTTP/3 and gRPC client roles
+from pq_services import *  # noqa: F401,F403  services the application needs
 from pq_report import *  # noqa: F401,F403  the Markdown report
 
 
@@ -247,11 +249,6 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
     reference images already present (the verification run of autofix.py).
     build_contexts go to every application build (docker build
     --build-context NAME=DIR)."""
-    if cfg.services:
-        names = ", ".join(f"service-{s.name}" for s in cfg.services)
-        raise ConfigError(f"{names}: this version of pqassay reads service sections but "
-                          "cannot start services yet, so the application would run without "
-                          "them; remove the section to run the checks")
     tls = cfg.server is not None or cfg.client is not None or cfg.endpoint is not None
     ssh_images = ssh_images or ssh_peer_images("pqassay/ssh")
     if build:
@@ -298,29 +295,32 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
         if cfg.client is not None:
             control_summaries.append(
                 "client role: " + controls.run_client_controls(ref_image, legacy_image))
-    if cfg.server is not None:
-        server_checks, app_log = run_server_role(cfg.server, ref_image, legacy_image,
-                                                 app_images["server"], cfg.strict,
-                                                 cfg.upstream, app_images.get("upstream"))
-        checks += server_checks
-        roles.append("server")
-    if cfg.client is not None and (cfg.client.quic or cfg.client.grpc):
-        checks += run_go_server_client_role("quic" if cfg.client.quic else "grpc",
-                                            app_images["client"], ref_image)
-        roles.append("client")
-    elif cfg.client is not None and cfg.client.exclusive:
-        checks += cnsa_exclusive.run_client(ref_image, app_images["client"])
-        roles.append("client")
-    elif cfg.client is not None:
-        checks += run_client_role(ref_image, legacy_image, app_images["client"],
-                                  cfg.client.require_group, cfg.strict,
-                                  cfg.client.require_group_source,
-                                  cfg.client.require_signature,
-                                  cfg.client.client_certificate,
-                                  cfg.client.require_signature_source,
-                                  cfg.client.require_cipher_suite,
-                                  environment=role_environment)
-        roles.append("client")
+    # Services start once for this phase, before the application, and are
+    # removed when its roles are done.
+    with pq_services.services_started(cfg.services, ref_image, allow_pull) as service_sources:
+        if cfg.server is not None:
+            server_checks, app_log = run_server_role(cfg.server, ref_image, legacy_image,
+                                                     app_images["server"], cfg.strict,
+                                                     cfg.upstream, app_images.get("upstream"))
+            checks += server_checks
+            roles.append("server")
+        if cfg.client is not None and (cfg.client.quic or cfg.client.grpc):
+            checks += run_go_server_client_role("quic" if cfg.client.quic else "grpc",
+                                                app_images["client"], ref_image)
+            roles.append("client")
+        elif cfg.client is not None and cfg.client.exclusive:
+            checks += cnsa_exclusive.run_client(ref_image, app_images["client"])
+            roles.append("client")
+        elif cfg.client is not None:
+            checks += run_client_role(ref_image, legacy_image, app_images["client"],
+                                      cfg.client.require_group, cfg.strict,
+                                      cfg.client.require_group_source,
+                                      cfg.client.require_signature,
+                                      cfg.client.client_certificate,
+                                      cfg.client.require_signature_source,
+                                      cfg.client.require_cipher_suite,
+                                      environment=role_environment)
+            roles.append("client")
     scope = []
     if cfg.endpoint is not None:
         checks += run_endpoint(cfg.endpoint, ref_image, legacy_image, cfg.strict)
@@ -332,6 +332,8 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
         environment["legacy"] = openssl_version(legacy_image)
     if control_summaries:
         environment["controls"] = "; ".join(control_summaries)
+    if cfg.services:
+        environment["services"] = pq_services.service_summary(cfg.services, service_sources)
     # As reported by each peer matrix client or server itself.
     peers = {c.id: c.probe["peer_version"] for c in checks
              if ".peer." in c.id and c.probe["peer_version"]}

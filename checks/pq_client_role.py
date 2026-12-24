@@ -17,6 +17,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import dockerops
+import pq_services
 import pq_refserver
 from dockerops import DockerTimeout
 from pq_client_checks import (_blame_missing_client_certificate, check_client_certificate,
@@ -65,6 +66,11 @@ def run_client_app(network: str, app_image: str, ca_dir: Path) -> tuple[int, str
     afterwards, also when the application outlives its timeout (stopping a
     docker CLI does not stop its container).
     """
+    with pq_services.reachable_from(network):
+        return _run_client_app_on(network, app_image, ca_dir)
+
+
+def _run_client_app_on(network: str, app_image: str, ca_dir: Path) -> tuple[int, str]:
     name = f"pqassay-app-{uuid.uuid4().hex[:12]}"
     dockerops.docker("create", "--name", name, "--network", network, *_hardened_run_args(),
                      "--env", f"PQASSAY_HOST={SERVER_HOST}",
