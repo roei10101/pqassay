@@ -584,6 +584,34 @@ class ScanTest(unittest.TestCase):
         self.assertEqual(self.scan({"x.tf.json": "{\"Resources\": {}}"}), [])
 
 
+    def test_cloudformation_yaml_flow_mapping(self):
+        yaml = ("Resources:\n"
+                "  Flow:\n"
+                "    Type: \"AWS::ElasticLoadBalancingV2::Listener\"\n"
+                "    Properties: {Protocol: HTTPS, Port: 443, SslPolicy: ELBSecurityPolicy-2016-08,\n"
+                "                 Certificates: [{CertificateArn: \"arn:x,y\"}]}\n"
+                "  Pq:\n"
+                "    Properties: {Protocol: TLS, SslPolicy: '" + PQ + "'}\n"
+                "    Type: AWS::ElasticLoadBalancingV2::Listener\n"
+                "  Http:\n"
+                "    Type: AWS::ElasticLoadBalancingV2::Listener\n"
+                "    Properties: {Protocol: HTTP, Port: 80}\n"
+                "  Expression:\n"
+                "    Type: AWS::ElasticLoadBalancingV2::Listener\n"
+                "    Properties:\n"
+                "      Protocol: HTTPS\n"
+                "      SslPolicy:\n"
+                "        Fn::If: [IsProd, " + PQ + ", ELBSecurityPolicy-2016-08]\n")
+        self.assertEqual(self.scan({"t.yaml": yaml}),
+                         [("t.yaml", 2, "ELBSecurityPolicy-2016-08", True, "classical"),
+                          ("t.yaml", 6, PQ, True, "pq"),
+                          ("t.yaml", 12, None, True, "unknown")])
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "t.yaml").write_text(yaml)
+            unknown = iac_lb.scan(Path(tmp))[-1]
+        self.assertIn("Fn::If", unknown.describe())
+
+
     def test_blank_comments_keeps_strings_and_lines(self):
         text = 'a = "x#y//z/*w*/" # c\n/* q\n r */ b // d\nc = "e\\"#" # f\n'
         blanked = iac_lb._blank_comments(text, '"', hash_comments=True)

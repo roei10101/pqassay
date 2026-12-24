@@ -627,6 +627,18 @@ def _cfn_yaml(text: str, rel: str) -> list[Listener]:
                 break
             if k in CFN_LISTENER_KEYS and k not in props:
                 props[k] = v
+        flow = None
+        for side in (entries[idx + 1:], list(reversed(entries[:idx]))):
+            for ln, ind, k, v in side:
+                if ind <= owner[1]:
+                    break
+                if k == "Properties" and ind == indent and v.startswith("{"):
+                    flow = flow or ln
+        if flow is not None:
+            # Properties: {Protocol: HTTPS, SslPolicy: ..., ...}, on one or more lines
+            for k, v in _flow_mapping(text.splitlines(), flow).items():
+                if k in CFN_LISTENER_KEYS:
+                    props.setdefault(k, v)
         if not _is_tls_listener(props.get("Protocol"), "SslPolicy" in props,
                                 "Certificates" in props):
             continue
@@ -635,11 +647,41 @@ def _cfn_yaml(text: str, rel: str) -> list[Listener]:
             policy = _literal(props["SslPolicy"])
             if policy is not None and not POLICY_RE.match(policy):
                 policy = None
-            found.append(Listener(rel, owner[0], kind, policy, True,
-                                  "" if policy else safe(props["SslPolicy"])))
+            raw = safe(props["SslPolicy"]) or "a mapping on the next lines, such as Fn::If"
+            found.append(Listener(rel, owner[0], kind, policy, True, "" if policy else raw))
         else:
             found.append(Listener(rel, owner[0], kind, DEFAULT_POLICY, False))
     return found
+
+
+def _flow_mapping(lines: list[str], line: int) -> dict[str, str]:
+    """The top-level `key: value` pairs of a YAML flow mapping that starts
+    after the first ": {" on line (1-based) and may go on over the next
+    lines; values are kept as written."""
+    text = "\n".join(lines[line - 1:line + 199])
+    text = text[text.index("{", text.index(":")):]
+    pairs, depth, quote, item = {}, 0, "", []
+    for c in text:
+        if quote:
+            quote = "" if c == quote else quote
+        elif c in "'\"":
+            quote = c
+        elif c in "{[":
+            depth += 1
+            if depth == 1:
+                continue
+        elif c in "}]":
+            depth -= 1
+        if depth == 0 or (depth == 1 and not quote and c == ","):
+            key, sep, value = "".join(item).partition(":")
+            if sep:
+                pairs.setdefault(key.strip().strip("\"'"), value.strip())
+            item = []
+            if depth == 0:
+                break
+            continue
+        item.append(c)
+    return pairs
 
 
 @dataclass
