@@ -993,8 +993,11 @@ def wait_for_sshd(name: str, marker: str = "Server listening on") -> None:
                      f"{READY_TIMEOUT_S} seconds")
 
 
-def make_ssh_keys(image: str, server_dir: Path, app_dir: Path) -> None:
-    """Create a throwaway host key and client key, plus authorized_keys and known_hosts."""
+def make_ssh_keys(image: str, server_dir: Path, app_dir: Path,
+                  host: str | None = None) -> None:
+    """Create a throwaway host key and client key, plus authorized_keys and
+    known_hosts. known_hosts names SSH_SERVER_HOST, and host too when the
+    ssh-client section's server-name sets another name."""
     owner = f"{os.getuid()}:{os.getgid()}"
     for directory, name in ((server_dir, "ssh_host_ed25519_key"), (app_dir, "id_ed25519")):
         # ssh-keygen refuses to run under a uid without a passwd entry (such
@@ -1011,12 +1014,21 @@ def make_ssh_keys(image: str, server_dir: Path, app_dir: Path) -> None:
                          timeout=60)
     (server_dir / "authorized_keys").write_bytes((app_dir / "id_ed25519.pub").read_bytes())
     host_key = (server_dir / "ssh_host_ed25519_key.pub").read_text().split()
-    (app_dir / "known_hosts").write_text(
-        f"[{SSH_SERVER_HOST}]:{SSH_SERVER_PORT} {host_key[0]} {host_key[1]}\n")
+    names = ",".join(f"[{name}]:{SSH_SERVER_PORT}"
+                     for name in (SSH_SERVER_HOST, *([host] if host else [])))
+    (app_dir / "known_hosts").write_text(f"{names} {host_key[0]} {host_key[1]}\n")
+
+
+def ssh_server_aliases(host: str | None = None) -> list[str]:
+    """docker run arguments that name an ssh-client reference server on its
+    network: SSH_SERVER_HOST, and host (the ssh-client server-name)."""
+    names = [SSH_SERVER_HOST, *([host] if host else [])]
+    return [arg for name in names for arg in ("--network-alias", name)]
 
 
 def run_ssh_client_probe(image: str, peer: str, server_args: list[str],
-                         app_image: str, server_dir: Path, app_dir: Path) -> SshProbe:
+                         app_image: str, server_dir: Path, app_dir: Path,
+                         host: str | None = None) -> SshProbe:
     """Start a reference sshd, let the application connect once, read sshd's log.
 
     Every probe gets its own network. When probes shared one, the server name
@@ -1030,7 +1042,7 @@ def run_ssh_client_probe(image: str, peer: str, server_args: list[str],
     dockerops.docker("network", "create", "--internal", network)
     try:
         _run_ssh_client_probe(network, name, image, server_args, app_image, server_dir,
-                              app_dir, probe)
+                              app_dir, probe, host)
     finally:
         dockerops.docker("rm", "--force", name, check=False)
         dockerops.docker("network", "rm", network, check=False)
@@ -1039,9 +1051,9 @@ def run_ssh_client_probe(image: str, peer: str, server_args: list[str],
 
 def _run_ssh_client_probe(network: str, name: str, image: str, server_args: list[str],
                           app_image: str, server_dir: Path, app_dir: Path,
-                          probe: SshProbe) -> None:
+                          probe: SshProbe, host: str | None = None) -> None:
     dockerops.docker("run", "--detach", "--name", name, "--network", network,
-                     "--network-alias", SSH_SERVER_HOST, "--user", "10001:10001",
+                     *ssh_server_aliases(host), "--user", "10001:10001",
                      "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                      "--read-only", "--tmpfs", "/tmp", "--volume", f"{server_dir}:/pqassay:ro",
                      "--entrypoint", "/usr/sbin/sshd", image,
@@ -1053,13 +1065,13 @@ def _run_ssh_client_probe(network: str, name: str, image: str, server_args: list
                      "-o", "LogLevel=DEBUG2", *server_args,
                      timeout=60)
     wait_for_sshd(name)
-    app_exit, app_output = run_ssh_client_app(network, f"{name}-app", app_image, app_dir)
+    app_exit, app_output = run_ssh_client_app(network, f"{name}-app", app_image, app_dir, host)
     logs = dockerops.docker("logs", name, check=False)
     fill_ssh_client_probe(probe, logs.stdout + logs.stderr, app_exit, app_output)
 
 
 def run_ssh_client_app(network: str, app: str, app_image: str,
-                       app_dir: Path) -> tuple[int, str]:
+                       app_dir: Path, host: str | None = None) -> tuple[int, str]:
     """Run the application once against the reference server; (exit code, output).
 
     As in the TLS client role (core.run_client_app), the container is
@@ -1070,7 +1082,7 @@ def run_ssh_client_app(network: str, app: str, app_image: str,
     application outlives its timeout.
     """
     dockerops.docker("create", "--name", app, "--network", network, *_hardened_run_args(),
-                     "--env", f"PQASSAY_HOST={SSH_SERVER_HOST}",
+                     "--env", f"PQASSAY_HOST={host or SSH_SERVER_HOST}",
                      "--env", f"PQASSAY_PORT={SSH_SERVER_PORT}",
                      "--env", f"PQASSAY_SSH_USER={SSH_SERVER_USER}",
                      "--env", "PQASSAY_SSH_KEY=/pqassay/id_ed25519",
@@ -1138,7 +1150,8 @@ RELAY_READY = "ssh-relay: listening on"
 
 
 def run_ssh_client_peer_probe(image: str, profile: SshPeerProfile, app_image: str,
-                              server_dir: Path, app_dir: Path) -> SshProbe:
+                              server_dir: Path, app_dir: Path,
+                              host: str | None = None) -> SshProbe:
     """Let the application connect once to an ssh-probe server (JSON output)."""
     probe = SshProbe(peer=profile.id, peer_args=list(profile.args), role="ssh-client")
     settings = " ".join(profile.args) or "default settings"
@@ -1158,12 +1171,13 @@ def run_ssh_client_peer_probe(image: str, profile: SshPeerProfile, app_image: st
     dockerops.docker("network", "create", "--internal", network)
     try:
         dockerops.docker("run", "--detach", "--name", name, "--network", network,
-                         "--network-alias", SSH_SERVER_HOST, "--user", "10001:10001",
+                         *ssh_server_aliases(host), "--user", "10001:10001",
                          "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                          "--read-only", "--volume", f"{server_dir}:/pqassay:ro", *args,
                          timeout=60)
         wait_for_sshd(name, ready)
-        app_exit, app_output = run_ssh_client_app(network, f"{name}-app", app_image, app_dir)
+        app_exit, app_output = run_ssh_client_app(network, f"{name}-app", app_image, app_dir,
+                                                  host)
         # The server prints its result once the connection ends; if the
         # application never connected, it would wait for its own timeout.
         try:
@@ -1292,23 +1306,29 @@ def check_ssh_client_peer(profile: SshPeerProfile, p: SshProbe) -> CheckResult:
                        " ".join(details.split()), asdict(p))
 
 
-def run_ssh_client_role(peer_images: dict[str, str], app_image: str) -> list[CheckResult]:
+def run_ssh_client_role(peer_images: dict[str, str], app_image: str,
+                        server_name: str | None = None) -> list[CheckResult]:
+    """The ssh-client checks. With server_name (the section's server-name)
+    the reference servers also answer to that name and $PQASSAY_HOST is
+    it, so a client that picks its settings by host name (an ssh_config
+    Host block) uses the ones it has for that name."""
     modern, legacy = peer_images["openssh-10"], peer_images["openssh-8.9"]
+    host = server_name
     with tempfile.TemporaryDirectory(prefix="pqassay-ssh-") as tmp:
         server_dir, app_dir = Path(tmp) / "server", Path(tmp) / "app"
         server_dir.mkdir()
         app_dir.mkdir()
-        make_ssh_keys(modern, server_dir, app_dir)
+        make_ssh_keys(modern, server_dir, app_dir, host)
         started = time.monotonic()
         interop = run_ssh_client_probe(modern, "openssh-10",
                                        ["-o", f"KexAlgorithms={MLKEM_KEX}"],
-                                       app_image, server_dir, app_dir)
+                                       app_image, server_dir, app_dir, host)
         fallback = run_ssh_client_probe(legacy, "openssh-8.9", LEGACY_CLASSICAL_ONLY,
-                                        app_image, server_dir, app_dir)
+                                        app_image, server_dir, app_dir, host)
         downgrade = run_ssh_client_probe(modern, "openssh-10", [], app_image,
-                                         server_dir, app_dir)
+                                         server_dir, app_dir, host)
         peers = [(prof, run_ssh_client_peer_probe(peer_images[prof.image], prof, app_image,
-                                                  server_dir, app_dir))
+                                                  server_dir, app_dir, host))
                  for prof in SSH_CLIENT_PEER_PROFILES]
         dockerops.log(f"ssh-client role: probes finished in {time.monotonic() - started:.1f}s")
     checks = [check_ssh_client_interop(interop), check_ssh_client_fallback(fallback),

@@ -30,8 +30,8 @@ from pq_constants import (APP_TIMED_OUT, CLIENT_PEER_PROFILES, HYBRID_GROUP, PRO
                           SERVER_HOST, SERVER_PORT, PeerProfile)
 from pq_matrix import check_peer
 from pq_probes import Probe, fill_client_probe, parse_probe_json, peer_image_tag
-from pq_refserver import (make_client_certificates, mtls_server_args, start_openssl_trace_server,
-                          start_peer_server)
+from pq_refserver import (make_client_certificates, mtls_server_args, reference_aliases,
+                          start_openssl_trace_server, start_peer_server)
 from pq_result import CheckResult
 from pq_sandbox import _hardened_run_args
 from pq_shares import (CLIENT_MIDDLEBOX_MODES, CLIENT_SHARE_MODES, check_client_classical_retry,
@@ -56,7 +56,8 @@ __all__ = [
 APP_START_TIMEOUT_S = 120
 
 
-def run_client_app(network: str, app_image: str, ca_dir: Path) -> tuple[int, str]:
+def run_client_app(network: str, app_image: str, ca_dir: Path,
+                   host: str = SERVER_HOST) -> tuple[int, str]:
     """Run the application once against the reference server; (exit code, output).
 
     The container is created and started first, and PROBE_TIMEOUT_S counts
@@ -67,13 +68,14 @@ def run_client_app(network: str, app_image: str, ca_dir: Path) -> tuple[int, str
     docker CLI does not stop its container).
     """
     with pq_services.reachable_from(network):
-        return _run_client_app_on(network, app_image, ca_dir)
+        return _run_client_app_on(network, app_image, ca_dir, host)
 
 
-def _run_client_app_on(network: str, app_image: str, ca_dir: Path) -> tuple[int, str]:
+def _run_client_app_on(network: str, app_image: str, ca_dir: Path,
+                       host: str = SERVER_HOST) -> tuple[int, str]:
     name = f"pqassay-app-{uuid.uuid4().hex[:12]}"
     dockerops.docker("create", "--name", name, "--network", network, *_hardened_run_args(),
-                     "--env", f"PQASSAY_HOST={SERVER_HOST}",
+                     "--env", f"PQASSAY_HOST={host}",
                      "--env", f"PQASSAY_PORT={SERVER_PORT}",
                      "--env", "PQASSAY_CA_FILE=/pqassay/ca.pem",
                      *_client_identity_env(ca_dir),
@@ -111,7 +113,8 @@ def _client_identity_env(ca_dir: Path) -> list[str]:
 
 
 def run_client_probe(peer_image: str, peer: str, server_args: list[str],
-                     app_image: str, server_dir: Path, ca_dir: Path) -> Probe:
+                     app_image: str, server_dir: Path, ca_dir: Path,
+                     host: str = SERVER_HOST) -> Probe:
     """Start a reference server, let the application connect once, read the trace.
 
     Every probe gets its own network. The reference server always has the
@@ -125,7 +128,7 @@ def run_client_probe(peer_image: str, peer: str, server_args: list[str],
     dockerops.docker("network", "create", "--internal", network)
     try:
         return _run_client_probe_on(network, name, probe, peer_image, server_args,
-                                    app_image, server_dir, ca_dir)
+                                    app_image, server_dir, ca_dir, host)
     finally:
         dockerops.docker("rm", "--force", name, check=False)
         dockerops.docker("network", "rm", network, check=False)
@@ -133,9 +136,9 @@ def run_client_probe(peer_image: str, peer: str, server_args: list[str],
 
 def _run_client_probe_on(network: str, name: str, probe: Probe, peer_image: str,
                          server_args: list[str], app_image: str, server_dir: Path,
-                         ca_dir: Path) -> Probe:
-    start_openssl_trace_server(network, name, peer_image, server_args, server_dir)
-    app_exit, app_output = run_client_app(network, app_image, ca_dir)
+                         ca_dir: Path, host: str = SERVER_HOST) -> Probe:
+    start_openssl_trace_server(network, name, peer_image, server_args, server_dir, host)
+    app_exit, app_output = run_client_app(network, app_image, ca_dir, host)
     trace = dockerops.docker("logs", name, check=False)
     fill_client_probe(probe, trace.stdout + trace.stderr, app_exit, app_output)
     return probe
@@ -173,7 +176,7 @@ def fill_client_peer_probe(probe: Probe, server_output: str, app_exit: int,
 
 
 def run_client_peer_probe(profile: PeerProfile, app_image: str,
-                          server_dir: Path, ca_dir: Path) -> Probe:
+                          server_dir: Path, ca_dir: Path, host: str = SERVER_HOST) -> Probe:
     """Start a peer matrix server, let the application connect once, read its report.
 
     Like run_client_probe, every probe gets its own network.
@@ -185,8 +188,8 @@ def run_client_peer_probe(profile: PeerProfile, app_image: str,
     network, name = f"pqassay-{run_id}", f"pqassay-server-{run_id}"
     dockerops.docker("network", "create", "--internal", network)
     try:
-        start_peer_server(network, name, profile, server_dir)
-        app_exit, app_output = run_client_app(network, app_image, ca_dir)
+        start_peer_server(network, name, profile, server_dir, host)
+        app_exit, app_output = run_client_app(network, app_image, ca_dir, host)
         output = dockerops.docker("logs", name, check=False)
         fill_client_peer_probe(probe, output.stdout + output.stderr, app_exit, app_output)
     finally:
@@ -195,7 +198,8 @@ def run_client_peer_probe(profile: PeerProfile, app_image: str,
     return probe
 
 
-def run_client_share_probe(mode: str, app_image: str, ca_dir: Path) -> tuple[str, dict, int, str]:
+def run_client_share_probe(mode: str, app_image: str, ca_dir: Path,
+                           host: str = SERVER_HOST) -> tuple[str, dict, int, str]:
     """Start the hand-built ServerHello server (reference/go-tls/servershare.go)
     for one share mode, let the application run once, and return (mode, the
     server's answer for the first connection with "retries" listing the
@@ -205,14 +209,14 @@ def run_client_share_probe(mode: str, app_image: str, ca_dir: Path) -> tuple[str
     dockerops.docker("network", "create", "--internal", network)
     try:
         dockerops.docker("run", "--detach", "--name", name, "--network", network,
-                         "--network-alias", SERVER_HOST, "--cap-drop", "ALL",
+                         *reference_aliases(host), "--cap-drop", "ALL",
                          "--security-opt", "no-new-privileges", "--read-only",
                          peer_image_tag("go-tls"), "-accept", str(SERVER_PORT),
                          "-hybrid-share", mode, timeout=60)
         pq_refserver.wait_for_listening_server(name)
         # The handshake never reaches the certificate, but the application
         # gets the same CA file as in every other probe.
-        app_exit, app_output = run_client_app(network, app_image, ca_dir)
+        app_exit, app_output = run_client_app(network, app_image, ca_dir, host)
         output = dockerops.docker("logs", name, check=False)
     finally:
         dockerops.docker("rm", "--force", name, check=False)
@@ -251,13 +255,18 @@ def run_client_role(ref_image: str, legacy_image: str, app_image: str,
                     client_certificate: bool = False,
                     require_signature_source: str = "require-signature",
                     require_cipher_suite: str | None = None,
-                    environment: dict | None = None
+                    environment: dict | None = None,
+                    server_name: str | None = None
                     ) -> list[CheckResult]:
+    # The name the application connects to ($PQASSAY_HOST): the client
+    # section's server-name, so that a client that picks its settings by
+    # that name uses the ones it has for it.
+    host = server_name or SERVER_HOST
     with tempfile.TemporaryDirectory(prefix="pqassay-") as tmp:
         server_dir, ca_dir = Path(tmp) / "server", Path(tmp) / "ca"
         server_dir.mkdir()
         ca_dir.mkdir()
-        pq_refserver.make_server_certificate(ref_image, server_dir, ca_dir)
+        pq_refserver.make_server_certificate(ref_image, server_dir, ca_dir, host=host)
         # mTLS: every OpenSSL server requires a client certificate from the
         # P-256 client CA, and the application gets one. A further probe
         # gives it an ML-DSA-65 certificate instead.
@@ -292,14 +301,15 @@ def run_client_role(ref_image: str, legacy_image: str, app_image: str,
         started = time.monotonic()
         with ThreadPoolExecutor(max_workers=4) as pool:
             probes = list(pool.map(
-                lambda p: run_client_probe(p[0], p[1], p[2], app_image, server_dir, ca_dir),
+                lambda p: run_client_probe(p[0], p[1], p[2], app_image, server_dir, ca_dir,
+                                           host),
                 openssl_probes))
         interop, fallback, downgrade = probes[:3]
         policy = tuple(probes[3:5]) if require_group else None
         mldsa_auth = None
         if mldsa_dir is not None:
             mldsa_auth = run_client_probe(ref_image, "reference", mtls_server_args("mldsa"),
-                                          app_image, server_dir, mldsa_dir)
+                                          app_image, server_dir, mldsa_dir, host)
             mldsa_auth.peer_desc = ("OpenSSL 3.5 `s_server` that requires a client certificate "
                                     "from an ML-DSA-65 CA; the application gets an ML-DSA-65 "
                                     "certificate")
@@ -307,14 +317,14 @@ def run_client_role(ref_image: str, legacy_image: str, app_image: str,
         started = time.monotonic()
         with ThreadPoolExecutor(max_workers=4) as pool:
             peer_probes = list(pool.map(
-                lambda prof: run_client_peer_probe(prof, app_image, server_dir, ca_dir),
+                lambda prof: run_client_peer_probe(prof, app_image, server_dir, ca_dir, host),
                 CLIENT_PEER_PROFILES))
         dockerops.log(f"client role: peer matrix finished in {time.monotonic() - started:.1f}s")
         started = time.monotonic()
         share_modes = CLIENT_SHARE_MODES + CLIENT_MIDDLEBOX_MODES
         with ThreadPoolExecutor(max_workers=len(share_modes)) as pool:
-            share_runs = list(pool.map(lambda m: run_client_share_probe(m, app_image, ca_dir),
-                                       share_modes))
+            share_runs = list(pool.map(
+                lambda m: run_client_share_probe(m, app_image, ca_dir, host), share_modes))
         dockerops.log("client role: hybrid share and middlebox probes finished in "
                       f"{time.monotonic() - started:.1f}s")
         signature_probe = None
@@ -324,10 +334,10 @@ def run_client_role(ref_image: str, legacy_image: str, app_image: str,
             ml_server, ml_ca = Path(tmp) / "mldsa-server", Path(tmp) / "mldsa-ca"
             ml_server.mkdir()
             ml_ca.mkdir()
-            pq_refserver.make_server_certificate(ref_image, ml_server, ml_ca,
+            pq_refserver.make_server_certificate(ref_image, ml_server, ml_ca, host=host,
                                                  key=(require_signature,))
             signature_probe = run_client_probe(ref_image, "reference", [], app_image,
-                                               ml_server, ml_ca)
+                                               ml_server, ml_ca, host)
             signature_probe.peer_desc = (f"OpenSSL 3.5 `s_server` with a {require_signature} "
                                          f"certificate issued by a {require_signature} CA")
         cipher_probe = None
@@ -336,7 +346,7 @@ def run_client_role(ref_image: str, legacy_image: str, app_image: str,
             # OpenSSL's default groups, so that only the cipher suite decides.
             cipher_probe = run_client_probe(ref_image, "reference",
                                             ["-ciphersuites", require_cipher_suite, *verify],
-                                            app_image, server_dir, ca_dir)
+                                            app_image, server_dir, ca_dir, host)
             cipher_probe.peer_desc = ("OpenSSL 3.5 `s_server` that accepts only the TLS 1.3 "
                                       f"cipher suite {require_cipher_suite}")
     share_probe = Probe(peer="go-hybrid-share", role="client",

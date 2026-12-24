@@ -339,7 +339,8 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                                       cfg.client.client_certificate,
                                       cfg.client.require_signature_source,
                                       cfg.client.require_cipher_suite,
-                                      environment=role_environment)
+                                      environment=role_environment,
+                                      server_name=cfg.client.server_name)
             roles.append("client")
     scope = []
     if cfg.endpoint is not None:
@@ -380,7 +381,8 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
             app_log = "\n".join(filter(None, [app_log, ssh_log]))
             ssh_roles.append("SSH server")
         if cfg.ssh_client is not None:
-            checks += ssh_kex.run_ssh_client_role(ssh_images, app_images["ssh-client"])
+            checks += ssh_kex.run_ssh_client_role(ssh_images, app_images["ssh-client"],
+                                                 cfg.ssh_client.server_name)
             ssh_roles.append("SSH client")
         for name in SSH_PEER_NAMES:
             if name.startswith("openssh-"):
