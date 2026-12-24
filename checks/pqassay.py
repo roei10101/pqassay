@@ -342,6 +342,12 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
     if roles:
         scope.append(f"TLS 1.3, {_tls_scope(cfg.server or cfg.client)}, application as "
                      f"{' and '.join(roles)}")
+        if cfg.server is not None:
+            # A server can pick its TLS settings by name (SNI), so the name
+            # tested is part of what a pass covers.
+            scope.append(f"every server probe sent the server name {cfg.server.host}"
+                         + ("" if cfg.server.server_name else
+                            " (set server-name to the name clients use)"))
         if cfg.server is not None and cfg.server.starttls:
             scope.append(f"server reached over STARTTLS ({cfg.server.starttls}): OpenSSL "
                          "clients only, no peer matrix or invalid key share probes")

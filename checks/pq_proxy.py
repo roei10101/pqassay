@@ -19,7 +19,8 @@ from pathlib import Path
 import dockerops
 import pq_refserver
 import pq_services
-from pq_config import RoleConfig, UpstreamConfig, command_kept_out, server_env_args
+from pq_config import (RoleConfig, UpstreamConfig, command_kept_out, network_aliases,
+                       server_env_args)
 from pq_constants import HYBRID_GROUP, PROBE_TIMEOUT_S
 from pq_probes import Probe, _mtls_identity_args, parse_s_client, parse_server_trace
 from pq_result import CheckResult, _is_pq, _join
@@ -75,11 +76,11 @@ def run_proxy_upstream_probe(role: RoleConfig, upstream: UpstreamConfig, ref_ima
                 # the file when the container is created).
                 with server_env_args(role) as env_args, command_kept_out(role):
                     dockerops.docker("run", "--detach", "--name", proxy, "--network", network,
-                                     "--network-alias", "app-under-test", *_hardened_run_args(role),
+                                     *network_aliases(role), *_hardened_run_args(role),
                                      *env_args, proxy_image, *role.command, timeout=120)
-                wait_until_ready(network, ref_image, proxy, "app-under-test", role.port,
+                wait_until_ready(network, ref_image, proxy, role.host, role.port,
                                  role.startup_timeout, services=pq_services.ready_services())
-                run_forwarding_probe(network, ref_image, "app-under-test", role.port,
+                run_forwarding_probe(network, ref_image, role.host, role.port,
                                      upstream.path)
                 logs = dockerops.docker("logs", reference, check=False)
                 return logs.stdout + logs.stderr
