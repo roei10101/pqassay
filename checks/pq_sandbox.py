@@ -44,6 +44,10 @@ __all__ = [
     "_lift",
     "runs_as_root",
     "startup_hints",
+    "LIFTABLE",
+    "LIFTED_FORMAT",
+    "LIFTED_RE",
+    "lifted_restrictions",
     "wait_until_ready",
     "READY_TIMEOUT_LOG_LINES",
     "APP_MEMORY_LIMIT_MB",
@@ -236,15 +240,17 @@ def runs_as_root(user: str | None) -> bool:
 def startup_hints(output: str, exit_code: str, oom_killed: bool,
                   section: str = "server", fallback: bool = True,
                   user: str | None = None,
+                  lifted: frozenset[str] = frozenset(),
                   services: tuple[tuple[str, int], ...] = ()) -> list[str]:
     """Why a container that exits during start-up may have been stopped by
     pqassay's restrictions rather than by a bug, so the report says what to
     change instead of leaving users to guess. section is the pqassay.yml
     section the container belongs to; fallback=False leaves out the general
     note for an output that names no restriction. user is the container's
-    Config.User (the image's USER), when known. services are the (name,
-    port) of the service-NAME sections that were running and accepting
-    connections when the container started."""
+    Config.User (the image's USER), when known. lifted names the
+    restrictions pqassay.yml lifts for the container (lifted_restrictions).
+    services are the (name, port) of the service-NAME sections that were
+    running and accepting connections when the container started."""
     hints = []
     # The general note on root images does not fit OpenSSH, whose exact
     # needs the capability hint already names.
@@ -410,18 +416,66 @@ def startup_hints(output: str, exit_code: str, oom_killed: bool,
         # Many programs do not say why a write failed (SQLite: "unable to
         # open database file: no such file or directory"), so a start-up
         # failure under the restrictions can look like any other crash.
-        hints.append("if the image starts with a plain `docker run`, one of pqassay's "
-                     "restrictions may have stopped it even though the output does not say "
-                     "so: the root file system is read-only (only /tmp is writable, and "
-                     "noexec), every Linux capability is dropped and memory is limited to "
-                     f"{APP_MEMORY_LIMIT_MB} MB. A database, cache or pid file that cannot be "
-                     "created is the most common cause. "
-                     + (_lift(section, "try 'writable-root: true' first, then 'cap-add' or "
-                                       "'exec-tmp',")
-                        if can_lift(section) else
-                        f"pqassay has no setting that lifts these for the {section}: "
-                        "section, so the image has to write only to /tmp."))
+        hints.append(_restrictions_note(section, lifted))
     return hints
+
+
+def _restrictions_note(section: str, lifted: frozenset[str]) -> str:
+    """The general note for a start-up failure whose output names no
+    restriction. It describes only the restrictions still in force and
+    suggests only the settings pqassay.yml does not set yet: with
+    writable-root already set (Mattermost 11, 2026-12-24), "try
+    'writable-root: true' first" sent the user back to what they had."""
+    writable, exec_tmp, caps = (name in lifted for name in LIFTABLE)
+    restrictions = []
+    if not writable:
+        restrictions.append("the root file system is read-only (only /tmp is writable"
+                            + ("" if exec_tmp else ", and noexec") + ")")
+    elif not exec_tmp:
+        restrictions.append("/tmp is noexec")
+    restrictions.append("every Linux capability is dropped"
+                        + (" except those in 'cap-add'" if caps else ""))
+    restrictions.append(f"memory is limited to {APP_MEMORY_LIMIT_MB} MB")
+    text = ("if the image starts with a plain `docker run`, one of pqassay's restrictions may "
+            "have stopped it even though the output does not say so: "
+            f"{', '.join(restrictions[:-1])} and {restrictions[-1]}.")
+    if not writable:
+        text += " A database, cache or pid file that cannot be created is the most common cause."
+    if not can_lift(section):
+        return (f"{text} pqassay has no setting that lifts these for the {section}: section, "
+                "so the image has to write only to /tmp.")
+    more_caps = "more capabilities in 'cap-add'" if caps else "'cap-add'"
+    if not writable:
+        steps = f"try 'writable-root: true' first, then {more_caps}" + (
+            "" if exec_tmp else " or 'exec-tmp'") + ","
+    else:
+        steps = f"try {more_caps}" + ("" if exec_tmp else " or 'exec-tmp'") + ","
+    already = [name for name in LIFTABLE if name in lifted and name != "cap-add"]
+    if already:
+        text += (f" The {section}: section already sets "
+                 f"{' and '.join(repr(name) for name in already)}.")
+    return f"{text} {_lift(section, steps)}"
+
+
+# The settings that lift a restriction, in the order of _restrictions_note.
+LIFTABLE = ("writable-root", "exec-tmp", "cap-add")
+LIFTED_FORMAT = ("readonly={{.HostConfig.ReadonlyRootfs}} caps={{len .HostConfig.CapAdd}} "
+                 'tmp={{index .HostConfig.Tmpfs "/tmp"}}')
+LIFTED_RE = re.compile(r"readonly=(true|false) caps=(\d+) tmp=(\S*)")
+
+
+def lifted_restrictions(container: str) -> frozenset[str]:
+    """Which restrictions the container runs without, read from its own
+    settings (_hardened_run_args): writable-root, exec-tmp, cap-add. Empty
+    when docker does not say."""
+    state = dockerops.docker("inspect", "--format", LIFTED_FORMAT, container, check=False)
+    found = LIFTED_RE.fullmatch(state.stdout.strip()) if state.returncode == 0 else None
+    if found is None:
+        return frozenset()
+    readonly, caps, tmp = found.groups()
+    return frozenset(name for name, on in (("writable-root", readonly == "false"),
+                                           ("exec-tmp", "exec" in tmp.split(",")),
+                                           ("cap-add", caps != "0")) if on)
 
 
 def wait_until_ready(network: str, probe_image: str, app: str, host: str, port: int,
@@ -440,7 +494,7 @@ def wait_until_ready(network: str, probe_image: str, app: str, host: str, port: 
             exit_code, _, rest = rest.partition(" ")
             oom, _, user = rest.partition(" ")
             hints = startup_hints(output, exit_code, oom == "true", section, user=user,
-                                  services=services)
+                                  lifted=lifted_restrictions(app), services=services)
             raise InfraError(f"{what} container exited during start-up "
                              f"(exit code {exit_code or 'unknown'}):\n{output}"
                              + "".join(f"\n\nHint: {hint}" for hint in hints))
