@@ -61,6 +61,7 @@ client:                    # optional; the client role
   # client-certificate: required         # optional; mutual TLS (see below)
   # quic: true             # optional; the application is an HTTP/3 (QUIC) client
   # grpc: true             # optional; the application is a gRPC client
+  # server-name: api.example.com   # optional; the name it connects to in production (see below)
 ssh-server:                # optional; the application as an SSH server
   dockerfile: Dockerfile.ssh
   context: .
@@ -68,6 +69,7 @@ ssh-server:                # optional; the application as an SSH server
 ssh-client:                # optional; the application as an SSH client
   dockerfile: Dockerfile.ssh-client
   context: .
+  # server-name: git.example.com   # optional; the name it connects to in production (see below)
 kat:                       # optional; known-answer test harness
   dockerfile: Dockerfile.kat
   context: .
@@ -129,6 +131,19 @@ as "Where to look", nginx's `proxy_ssl_*` settings for its upstream left
 out) gets a "Server names not tested" section with those lines: they may
 be the settings of a real host name. It is a note, not a warning, since the
 lines can also be unrelated (a TLS 1.2 fallback, a file not in use).
+In the `client:` and `ssh-client:` sections, `server-name` *(unreleased)* is
+the host name the application connects to in production. `$PQASSAY_HOST`
+is then that name, and the reference servers answer to it: their TLS
+certificate names it, and `$PQASSAY_KNOWN_HOSTS` lists the SSH host key
+under it. Set it when the client picks its settings by the name it
+connects to, such as an ssh_config `Host` block: without it the application
+connects to `pqassay-server` (TLS) or `pqassay-ssh-server` (SSH), and a
+classical-only setting for its real server is never read
+(`examples/ssh-client-broken-host-block`). The same rules apply as in the
+server section, and it cannot be combined with `quic`, `grpc` or
+`profile: cnsa2-exclusive` yet. A client that passes without it while its
+configuration still has a classical-only group list or `KexAlgorithms`
+line gets the same "Server names not tested" section.
 `max-handshake-bytes` and `max-handshake-ms` (TLS server role only) set a
 performance budget and turn on the check `server.performance`; see
 [Performance budget](checks.md#performance-budget-optional).
