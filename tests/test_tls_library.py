@@ -200,6 +200,26 @@ class GoProgramTest(unittest.TestCase):
             with self.subTest(script=script):
                 self.assertIsNone(found)
 
+    def test_a_script_with_exec_lines_for_different_programs_gives_nothing(self):
+        """Which branch of an if or case runs is only known at run time: when
+        the exec lines start different programs, pqassay names none."""
+        rclone = go_executable("go1.26.0", ETCD_MODINFO) + b"crypto/tls.(*Conn).Handshake"
+        files = {"/usr/bin/rclone": rclone, "/usr/bin/other": rclone}
+        for script in (b"#!/bin/sh\nif [ -n \"$DEBUG\" ]; then\n  exec other serve\nelse\n"
+                       b"  exec rclone serve\nfi\n",
+                       b"#!/bin/sh\ncase \"$1\" in\n  serve)\n    exec other\n    ;;\nesac\n"
+                       b"exec rclone serve\n",
+                       b"#!/bin/sh\nif [ $# -gt 0 ]; then\n  exec \"$@\"\nfi\nexec rclone serve\n",
+                       b"#!/bin/sh\nif [ -n \"$APP\" ]; then\n  exec \"$APP\"\nfi\nexec rclone\n"):
+            found, _ = self.go_program_in_image('{"Entrypoint": ["/start.sh"]}',
+                                                {**files, "/start.sh": script})
+            with self.subTest(script=script):
+                self.assertIsNone(found)
+        same = b"#!/bin/sh\nif [ -n \"$V\" ]; then\n  exec rclone -vv serve\nfi\nexec rclone serve\n"
+        found, _ = self.go_program_in_image('{"Entrypoint": ["/start.sh"]}',
+                                            {**files, "/start.sh": same})
+        self.assertEqual(found.path, "/usr/bin/rclone")
+
     def test_scripts_that_start_each_other_end(self):
         loop = b"#!/bin/sh\nexec /a.sh\n"
         found, copied = self.go_program_in_image('{"Entrypoint": ["/a.sh"]}', {"/a.sh": loop})

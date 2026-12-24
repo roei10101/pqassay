@@ -1035,8 +1035,10 @@ reads the build information of the program the container starts (its
 switchers such as `gosu` skipped), when it is a Go program that uses
 `crypto/tls`. A shell start script (`sh /app/start.sh`, `sh -c "..."`, or a
 script with a shell `#!` line) is followed to the program its last `exec`
-line starts, and `exec "$@"` to the command after it; a program named
-through a variable is not guessed *(unreleased)*. Go
+line starts, and `exec "$@"` to the command after it. A program named
+through a variable is not guessed, and neither is one in a script whose
+`exec` lines (in the branches of an `if` or `case`) start different
+programs *(unreleased)*. Go
 offers X25519MLKEM768 by default from Go 1.24, but only when the program's
 `go.mod` declares go 1.24 or later: a program built with a newer toolchain
 from an older `go.mod` records `tlsmlkem=0` as its default. When interop

@@ -699,33 +699,58 @@ ASSIGNMENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 REDIRECTION_RE = re.compile(r"\d*[<>]")
 
 
+def _exec_words(line: str) -> list[str] | None:
+    """The command words of a line that starts with `exec`, after the
+    assignments, `env` and exec's own options before the program; [] for an
+    `exec` that only redirects (`exec >log 2>&1`, the script goes on), None
+    when the line cannot be split."""
+    try:
+        words = shlex.split(line, comments=True)[1:]
+    except ValueError:
+        return None
+    while words and (words[0] in ("env", "-c", "-l") or ASSIGNMENT_RE.match(words[0])):
+        words = words[1:]
+    if words and words[0] == "-a":
+        words = words[2:]
+    if not words or REDIRECTION_RE.match(words[0]):
+        return []
+    return words
+
+
 def script_handover(script: str, args: list[str]) -> list[str] | None:
     """The command a start script hands its process to: the arguments of
     its last `exec` line that starts a program (`exec "$@"` gives the
-    script's own arguments). None when there is no such line or the
-    program is named through a variable. Variable assignments, `env` and
-    exec's own options before the program are skipped."""
+    script's own arguments). Variable assignments, `env` and exec's own
+    options before the program are skipped.
+
+    None when pqassay cannot be sure: there is no such line, the program is
+    named through a variable, or an earlier `exec` line (another branch of
+    an `if` or `case`) starts a different program, a variable or "$@"
+    while the last one names a program. Earlier lines do not matter when
+    the last one is `exec "$@"`: that is the docker-entrypoint.sh pattern,
+    where earlier lines re-run the script as another user or start the
+    default command when there are no arguments."""
     joined = re.sub(r"\\\r?\n", " ", script)   # continuation lines
-    for raw in reversed(joined.splitlines()):
+    handovers: list[list[str]] = []
+    for raw in joined.splitlines():
         line = raw.strip()
         if not line.startswith("exec "):
             continue
-        try:
-            words = shlex.split(line, comments=True)[1:]
-        except ValueError:
+        words = _exec_words(line)
+        if words is None:
             return None
-        while words and (words[0] in ("env", "-c", "-l") or ASSIGNMENT_RE.match(words[0])):
-            words = words[1:]
-        if words and words[0] == "-a":
-            words = words[2:]
-        if not words or REDIRECTION_RE.match(words[0]):
-            continue  # `exec >log 2>&1` only redirects; the script goes on
-        if words[0] in ("$@", "${@}"):
-            return list(args) + words[1:]
-        if "$" in words[0] or "`" in words[0]:
-            return None
-        return words
-    return None
+        if words:
+            handovers.append(words)
+    if not handovers:
+        return None
+    last = handovers[-1]
+    if last[0] in ("$@", "${@}"):
+        return list(args) + last[1:]
+    if "$" in last[0] or "`" in last[0]:
+        return None
+    if any(words[0] != last[0] for words in handovers[:-1]):
+        return None
+    return last
 
 
 def _copy_out(container: str, candidates: list[str], tmp: str) -> tuple[str, bytes] | None:
