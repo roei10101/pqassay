@@ -3662,6 +3662,34 @@ class StartupHintsTest(unittest.TestCase):
                 [hint] = pqassay.startup_hints(output, "1", False, user=user)
                 self.assertIn("If the server runs as root, it lacks DAC_OVERRIDE", hint)
 
+    def test_the_hints_read_past_the_lines_shown(self):
+        # Vault 2.2 in dev mode (recorded 2026-12-24): the error comes before
+        # 40 lines of shutdown, and the hint was the general one.
+        import subprocess
+        from unittest import mock
+        error = ("Error initializing Dev mode: open /home/vault/.vault-token.tmp: read-only "
+                 "file system")
+        log = "\n".join(["==> Vault server configuration:", error]
+                        + [f"2026-12-24T21:29:53Z [INFO]  core: step {i}" for i in range(40)])
+        shown, earlier = pqassay.exit_output(log)
+        self.assertEqual(len(shown.splitlines()), 30)
+        self.assertEqual(earlier, error)
+        self.assertEqual(pqassay.exit_output("a\nb"), ("a\nb", ""))
+
+        def fake_docker(*args, **kwargs):
+            if args[0] == "inspect":
+                return subprocess.CompletedProcess(args, 0, "false 1 false 100\n", "")
+            self.assertEqual(args[:3], ("logs", "--tail", "300"))
+            return subprocess.CompletedProcess(args, 0, log + "\n", "")
+        with mock.patch.object(pqassay.dockerops, "docker", fake_docker), \
+                self.assertRaises(pqassay.InfraError) as ctx:
+            pqassay.wait_until_ready("net", "img", "app", "host", 8200, 5)
+        message = str(ctx.exception)
+        self.assertIn(f"(exit code 1):\n[earlier in its output]\n{error}\n[...]\n", message)
+        self.assertIn("Hint: the root file system is read-only", message)
+        self.assertNotIn("one of pqassay's restrictions may have stopped it", message)
+        self.assertNotIn("core: step 9\n", message)
+
     def test_exit_during_start_up_passes_the_image_user_to_the_hints(self):
         import subprocess
         from unittest import mock
