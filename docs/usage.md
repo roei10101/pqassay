@@ -469,7 +469,9 @@ the same checks on it and compare:
 The report then opens with a line such as "Compared with the base branch, this
 PR introduces 1 new failure(s), fixes 2 failure(s)" and adds a Base branch
 column to the table. Failures that already exist on the base branch are listed
-as such, so a reviewer can tell a regression from an old problem. Where a
+as such, so a reviewer can tell a regression from an old problem. A check
+that goes from pass to warning, or back, is counted too ("adds 1 new
+warning(s)") and marked in its row *(unreleased)*. Where a
 peer still connects but agrees on a different group or SSH method than on
 the base branch, the row says so, for example "✅ Pass (now classical:
 `X25519`)" next to "✅ Pass, `X25519MLKEM768`", and the opening line counts
