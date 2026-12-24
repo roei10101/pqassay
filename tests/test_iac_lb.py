@@ -6,6 +6,7 @@ import json
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -687,6 +688,38 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(self.run_pqassay({})[1]["checks"][0]["status"], "warn")
         code, result = self.run_pqassay({}, strict=True)
         self.assertEqual((code, result["checks"][0]["status"]), (1, "fail"))
+
+    def test_large_files_with_settings_are_named_and_warn(self):
+        pq_tf = (f'resource "aws_lb_listener" "a" {{\n  protocol = "HTTPS"\n'
+                 f'  ssl_policy = "{PQ}"\n}}\n')
+        padding = "#" * iac_lb.MAX_FILE_BYTES
+        big_tf = ('resource "aws_lb_listener" "big" {\n  protocol = "HTTPS"\n'
+                  '  ssl_policy = "ELBSecurityPolicy-2016-08"\n}\n' + padding)
+        big_lock = '{"lockfileVersion": 3, "x": "' + "a" * iac_lb.MAX_FILE_BYTES + '"}'
+        code, result = self.run_pqassay({"infra/a.tf": pq_tf, "infra/big.tf": big_tf,
+                                         "infra/package-lock.json": big_lock})
+        [check] = result["checks"]
+        self.assertEqual((code, check["status"]), (0, "warn"))
+        self.assertIn("1 file(s) were not read", check["summary"])
+        self.assertIn("infra/big.tf", check["details"])
+        self.assertNotIn("package-lock", check["details"])
+        self.assertEqual(check["probe"]["unread_files"], ["infra/big.tf"])
+        code, result = self.run_pqassay({"infra/a.tf": pq_tf, "infra/big.tf": big_tf},
+                                        strict=True)
+        self.assertEqual((code, result["checks"][0]["status"]), (1, "fail"))
+        # Without large files the result is unchanged.
+        code, result = self.run_pqassay({"infra/a.tf": pq_tf,
+                                         "infra/package-lock.json": big_lock})
+        self.assertEqual(result["checks"][0]["status"], "pass")
+        self.assertNotIn("unread_files", result["checks"][0]["probe"])
+
+    def test_file_limit_is_named(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.object(iac_lb, "MAX_FILES", 2):
+            for n in range(3):
+                Path(tmp, f"{n}.yaml").write_text("a: b\n")
+            self.assertEqual(iac_lb.unread_files(Path(tmp)), ["the files after the first 2"])
+
 
     def test_config_errors(self):
         for section, message in (("load-balancers:\n  path: missing\n", "not a directory"),

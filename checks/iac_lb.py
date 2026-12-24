@@ -246,8 +246,9 @@ def safe(text: str, limit: int = 80) -> str:
     return re.sub(r"[^A-Za-z0-9._/:@${}()-]", "?", text)[:limit]
 
 
-def _files(root: Path):
-    count = 0
+def _candidates(root: Path):
+    """(path, size) of every file under root that may hold a setting, in a
+    stable order, without the limits of _files."""
     stack = [root]
     while stack:
         directory = stack.pop()
@@ -265,14 +266,57 @@ def _files(root: Path):
             if entry.suffix.lower() not in {".tf", ".json", ".bicep", *YAML_SUFFIXES}:
                 continue
             try:
-                if entry.stat().st_size > MAX_FILE_BYTES:
-                    continue
+                size = entry.stat().st_size
             except OSError:
                 continue
+            yield entry, size
+
+
+def _files(root: Path):
+    count = 0
+    for entry, size in _candidates(root):
+        if size > MAX_FILE_BYTES:
+            continue
+        count += 1
+        if count > MAX_FILES:
+            return
+        yield entry
+
+
+# Text that every file with a setting scan() reads contains.
+SETTING_MARKERS = (b"aws_lb_listener", b"aws_alb_listener", b"terraform-aws-modules",
+                   b"google_compute_ssl_policy", b"google_compute_region_ssl_policy",
+                   b"azurerm_cdn_frontdoor_custom_domain", b"customDomains",
+                   b"AWS::ElasticLoadBalancingV2::Listener", b"alb.ingress.kubernetes.io",
+                   b"aws-load-balancer-ssl", b"IngressClassParams", b"ssl-ecdh-curve",
+                   b"ecdhCurves", b"curvePreferences", b"ssl-protocols", b"maxVersion",
+                   b"maxProtocolVersion")
+MAX_MARKER_BYTES = 64 * 1024 * 1024
+
+
+def unread_files(root: Path) -> list[str]:
+    """The files under root that scan() leaves out although they may hold a
+    load balancer setting: those over MAX_FILE_BYTES that contain a setting's
+    name (or are too large to search), and a note when more than MAX_FILES
+    files were found."""
+    unread, count = [], 0
+    for entry, size in _candidates(root):
+        rel = safe(entry.relative_to(root).as_posix(), 200)
+        if size <= MAX_FILE_BYTES:
             count += 1
-            if count > MAX_FILES:
-                return
-            yield entry
+            if count == MAX_FILES + 1:
+                unread.append(f"the files after the first {MAX_FILES}")
+            continue
+        if size > MAX_MARKER_BYTES:
+            unread.append(rel)
+            continue
+        try:
+            data = entry.read_bytes()
+        except OSError:
+            continue
+        if any(marker in data for marker in SETTING_MARKERS):
+            unread.append(rel)
+    return unread
 
 
 def _blank_comments(text: str, quote: str, hash_comments: bool) -> str:

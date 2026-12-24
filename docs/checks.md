@@ -734,7 +734,8 @@ those listeners take one.
 - **Warning** (failure with `strict: true`): a policy is not a literal (a
   Terraform variable, a CloudFormation `Ref`, a Bicep parameter, an ARM
   expression), so its value is unknown here;
-  or no listener was found under `path`.
+  or no listener was found under `path`; or *(unreleased)* a file over 512 KB
+  that names a load balancer setting was not read (the report names it).
 
 The check reads code; it deploys and contacts nothing. It says what the code
 configures, not what is running: to test a deployed load balancer, use
