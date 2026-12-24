@@ -1225,6 +1225,41 @@ def application_sets_groups(result: dict, role_name: str) -> bool:
                for c in result.get("checks", []))
 
 
+# Test code is not part of the server that runs: Go never builds *_test.go
+# or testdata/ into a binary, and test directories hold fixtures that set
+# old protocol versions on purpose (ghostunnel: MaxVersion TLS 1.2 in
+# certloader/session_generation_test.go and a Python test client).
+TEST_DIRS = {"test", "tests", "testdata", "__tests__", "spec"}
+TEST_FILE_RE = re.compile(r"(?:_test\.go|_test\.py|^test_[^/]*\.py|\.test\.[jt]s|"
+                          r"\.spec\.[jt]s)$")
+
+
+def is_test_source(rel: str, dockerfile_dir: str = ".") -> bool:
+    """Whether a path relative to the build context is test code.
+
+    dockerfile_dir is the Dockerfile's directory relative to the same
+    context. Below it, only the directories under it count: an application
+    built from tests/docker/Dockerfile keeps its configuration next to it,
+    and that is not test code (tests/unit/ beside it still is).
+    """
+    parts = PurePosixPath(rel).parts
+    built_from = PurePosixPath(dockerfile_dir).parts
+    dirs = parts[:-1]
+    if dirs[:len(built_from)] == built_from:
+        dirs = dirs[len(built_from):]
+    return any(part.lower() in TEST_DIRS for part in dirs) or \
+        bool(TEST_FILE_RE.search(parts[-1]))
+
+
+def _dockerfile_dir(role) -> str:
+    """The role's Dockerfile directory relative to its build context, or "."
+    when the Dockerfile is outside the context."""
+    try:
+        return role.dockerfile.parent.relative_to(role.context).as_posix()
+    except (AttributeError, ValueError):
+        return "."
+
+
 def find_changes(cfg: "pqassay.Config", result: dict) -> list[Change]:
     kinds = failing_kinds(result)
     roles = []
@@ -1244,10 +1279,13 @@ def find_changes(cfg: "pqassay.Config", result: dict) -> list[Change]:
     changes: list[Change] = []
     seen: set[tuple[str, int]] = set()
     for role, templates in roles:
+        dockerfile_dir = _dockerfile_dir(role)
         for path in _source_files(role.context):
             try:
                 rel = path.relative_to(cfg.source_root).as_posix()
             except ValueError:
+                continue
+            if is_test_source(path.relative_to(role.context).as_posix(), dockerfile_dir):
                 continue
             prefer = getattr(role, "require_group", None) or HYBRID
             for change in find_changes_in_file(path, rel, templates, prefer):
@@ -1255,6 +1293,12 @@ def find_changes(cfg: "pqassay.Config", result: dict) -> list[Change]:
                 if key not in seen:
                     seen.add(key)
                     changes.append(change)
+    # Upgrades are capped on their own: found after every setting, they
+    # used to be cut off whenever the build context held MAX_CHANGES
+    # setting-like lines (the haproxy source tree on Ubuntu 24.04: eight
+    # lines of its own C sources, and the base image upgrade that fixes it
+    # was never tried).
+    upgrades: list[Change] = []
     for role, _ in roles:
         for change in image_changes(role.dockerfile, cfg.source_root) + \
                 pin_changes(role.context, cfg.source_root) + \
@@ -1262,8 +1306,8 @@ def find_changes(cfg: "pqassay.Config", result: dict) -> list[Change]:
             key = (change.path, change.start_line)
             if key not in seen:
                 seen.add(key)
-                changes.append(change)
-    return changes[:MAX_CHANGES]
+                upgrades.append(change)
+    return changes[:MAX_CHANGES] + upgrades[:MAX_CHANGES]
 
 
 def image_changes(dockerfile: Path, source_root: Path) -> list[Change]:
@@ -1551,8 +1595,8 @@ def propose(cfg: "pqassay.Config", result: dict, run_checks: RunChecks,
     deadline, or None without one. resolve_digest(name:tag) returns the
     registry digest of an image, for upgraded base images that were pinned.
 
-    Configuration changes are tried first, alone; base image and library
-    upgrades are added only if the configuration alone does not verify.
+    Configuration changes are tried first, alone; then base image and
+    library upgrades alone, and both together only if neither verifies.
     """
     if result.get("overall") != "fail":
         return {"status": "not-needed"}
@@ -1581,12 +1625,24 @@ def propose(cfg: "pqassay.Config", result: dict, run_checks: RunChecks,
                                      explanation=c.explanation + FLAT_NOTE)
                              if c.alternative else c for c in config])
     if images:
+        # The upgrade alone first: when it is enough, the patch holds no
+        # setting change that did not help on its own (in the haproxy source
+        # tree those were lines of haproxy's C sources).
+        if config:
+            attempts.append(images)
         attempts.append(config + images)
     if not attempts:
         return {"status": "none", "message": "pqassay found an image or library to upgrade "
                 "but " + "; ".join(dropped) + "."}
     fixes: dict = {}
-    for number, attempt in enumerate(attempts, start=1):
+    number = 0
+    for attempt in attempts:
+        if attempt is images and config and not _time_for_runs(time_left(), estimated_run_s, 2):
+            # Without time for both, only the combined attempt is run: it
+            # verifies whenever the upgrade alone would, and spending the
+            # last run on the upgrade alone could lose a fix that needs both.
+            continue
+        number += 1
         fixes = _try(cfg, result, attempt, run_checks, time_left, estimated_run_s)
         fixes["attempt"] = number
         if fixes["status"] in ("verified", "skipped"):
@@ -1602,6 +1658,12 @@ FLAT_NOTE = (" Written as one plain list: the version with group tuples did not 
 ERROR_OUTPUT_LINES = 15
 
 
+def _time_for_runs(left: float | None, estimated_run_s: float, runs: int) -> bool:
+    """Whether runs more verification runs fit in left seconds (None: no
+    deadline)."""
+    return left is None or left >= estimated_run_s * 1.2 * runs + SAFETY_MARGIN_S
+
+
 def _try(cfg: "pqassay.Config", result: dict, changes: list[Change], run_checks: RunChecks,
          time_left: Callable[[], float | None], estimated_run_s: float) -> dict:
     """Verify one set of changes."""
@@ -1610,7 +1672,7 @@ def _try(cfg: "pqassay.Config", result: dict, changes: list[Change], run_checks:
                           if k not in ("alternative", "lookup", "pending")} for c in changes],
              "patch": patch}
     left = time_left()
-    if left is not None and left < estimated_run_s * 1.2 + SAFETY_MARGIN_S:
+    if not _time_for_runs(left, estimated_run_s, 1):
         return {**entry, "status": "skipped",
                 "message": (f"not enough time left to verify the change ({left:.0f}s left, "
                             f"a run took {estimated_run_s:.0f}s); raise timeout-minutes.")}

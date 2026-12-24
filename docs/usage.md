@@ -397,8 +397,11 @@ reviewer can apply it with one click. pqassay never commits anything.
   report's patch, not posted as suggestions. A line pinned by digest stays pinned: pqassay
   looks up the digest of the new tag in the registry (`docker buildx
   imagetools inspect`) and drops the upgrade if it cannot. Configuration
-  changes are always tried first; the image is upgraded only if they are
-  not enough.
+  changes are always tried first; if they are not enough, the upgrade is
+  tried alone, and then both together *(unreleased)*, so a verified patch
+  holds no configuration change it does not need. When `timeout-minutes`
+  leaves time for only one more run, the upgrade alone is skipped and both
+  are tried together.
 - Verifying adds one more run of the checks, only when they fail. It is
   skipped, and the report says so, when not enough of `timeout-minutes` is
   left.
