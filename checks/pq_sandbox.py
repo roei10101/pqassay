@@ -244,7 +244,8 @@ def startup_hints(output: str, exit_code: str, oom_killed: bool,
 
 
 def wait_until_ready(network: str, probe_image: str, app: str, host: str, port: int,
-                     timeout_s: int = READY_TIMEOUT_S, section: str = "server") -> None:
+                     timeout_s: int = READY_TIMEOUT_S, section: str = "server",
+                     what: str = "the application") -> None:
     deadline = time.monotonic() + timeout_s
     attempts = 0
     while time.monotonic() < deadline:
@@ -257,7 +258,7 @@ def wait_until_ready(network: str, probe_image: str, app: str, host: str, port: 
             exit_code, _, rest = rest.partition(" ")
             oom, _, user = rest.partition(" ")
             hints = startup_hints(output, exit_code, oom == "true", section, user=user)
-            raise InfraError(f"the application container exited during start-up "
+            raise InfraError(f"{what} container exited during start-up "
                              f"(exit code {exit_code or 'unknown'}):\n{output}"
                              + "".join(f"\n\nHint: {hint}" for hint in hints))
         name = f"pqassay-ready-{uuid.uuid4().hex[:12]}"
@@ -285,7 +286,7 @@ def wait_until_ready(network: str, probe_image: str, app: str, host: str, port: 
     logs = dockerops.docker("logs", "--tail", str(READY_TIMEOUT_LOG_LINES), app, check=False)
     output = (logs.stdout + logs.stderr).strip()
     tried = f" ({attempts} connection attempt{'s' if attempts != 1 else ''})" if attempts else ""
-    raise InfraError(f"the application did not accept TCP connections on port {port} "
+    raise InfraError(f"{what} did not accept TCP connections on port {port} "
                      f"within {timeout_s} seconds{tried}{hint}"
                      + (f":\n{output}" if output else ""))
 
