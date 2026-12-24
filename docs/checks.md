@@ -1033,7 +1033,10 @@ Go programs do not use the system OpenSSL either. pqassay
 reads the build information of the program the container starts (its
 `ENTRYPOINT` and command, with init wrappers such as `tini` and user
 switchers such as `gosu` skipped), when it is a Go program that uses
-`crypto/tls`. Go
+`crypto/tls`. A shell start script (`sh /app/start.sh`, `sh -c "..."`, or a
+script with a shell `#!` line) is followed to the program its last `exec`
+line starts, and `exec "$@"` to the command after it; a program named
+through a variable is not guessed *(unreleased)*. Go
 offers X25519MLKEM768 by default from Go 1.24, but only when the program's
 `go.mod` declares go 1.24 or later: a program built with a newer toolchain
 from an older `go.mod` records `tlsmlkem=0` as its default. When interop
@@ -1041,7 +1044,9 @@ fails for such a program, the failure says so first, the check's
 `probe.root_cause` is `go-tlsmlkem-off`, and `--suggest-fixes` proposes
 `GODEBUG=tlsmlkem=1` in the Dockerfile (or the `go.mod` change, when the
 source is in the build context). Found with etcd 3.5.16 from the Ubuntu
-26.04 packages (Go 1.25, `go 1.22`). Example: `etcd-broken-go-tlsmlkem`.
+26.04 packages (Go 1.25, `go 1.22`) and with rclone, a Go 1.26 client
+started by a script. Examples: `etcd-broken-go-tlsmlkem`,
+`rclone-client-broken-go-tlsmlkem` *(unreleased)*.
 
 GnuTLS is read too. The report names its package next to the
 system OpenSSL, and when interop fails and the GnuTLS library does not know
