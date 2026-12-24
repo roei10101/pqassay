@@ -704,6 +704,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--exec-tmp", action="store_true",
                     help="with --image: let the server run programs from /tmp (see "
                          "'exec-tmp' in docs/usage.md)")
+    ap.add_argument("--memory-mb", type=int, default=None, metavar="MB",
+                    help="with --image: raise the server's memory limit from 512 MB, at "
+                         "most 2048 (see 'memory-mb' in docs/usage.md)")
     ap.add_argument("--source", type=Path, default=None,
                     help="secure mode: directory with a checkout of the code under test; "
                          "the config file is read from the current (trusted) checkout")
@@ -802,9 +805,10 @@ def main(argv: list[str] | None = None) -> int:
         if getattr(args, "compliance_error", None):
             raise ConfigError(args.compliance_error)
         if (args.port is not None or args.starttls is not None or args.writable_root
-                or args.cap_add is not None or args.exec_tmp) and not args.image:
-            raise ConfigError("--port, --starttls, --writable-root, --cap-add and "
-                              "--exec-tmp go with --image")
+                or args.cap_add is not None or args.exec_tmp
+                or args.memory_mb is not None) and not args.image:
+            raise ConfigError("--port, --starttls, --writable-root, --cap-add, --exec-tmp "
+                              "and --memory-mb go with --image")
         if args.endpoint and args.image:
             raise ConfigError("use either --endpoint (a live server) or --image (a "
                               "prebuilt image), not both")
@@ -816,7 +820,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.source or args.compare_base:
                 raise ConfigError("--image cannot be combined with --source or --compare-base")
             cfg = image_config(args.image, args.port, args.starttls, args.writable_root,
-                               args.cap_add, args.exec_tmp)
+                               args.cap_add, args.exec_tmp, args.memory_mb)
         else:
             cfg = load_config(args.config, args.source)
             if args.compare_base and any(
@@ -931,6 +935,8 @@ def image_arguments(args: argparse.Namespace) -> list[str]:
         out += ["--cap-add", args.cap_add]
     if getattr(args, "exec_tmp", False):
         out.append("--exec-tmp")
+    if getattr(args, "memory_mb", None) is not None:
+        out += ["--memory-mb", str(args.memory_mb)]
     return out
 
 
