@@ -1,0 +1,11 @@
+# pqassay configuration (format version 0).
+# Paths are relative to the directory of this file.
+version: 0
+server:
+  dockerfile: Dockerfile
+  context: .
+  port: 8443
+  # The service fills a 1200 MB cache before it listens; the default limit
+  # is 512 MB (plus as much swap where the host has swap). A raised limit
+  # gets no swap on top. The report names this exception.
+  memory-mb: 1536
