@@ -14,7 +14,7 @@ Java 27 and 21, BoringSSL (Chrome's TLS library), OpenSSH 10.2, 9.6 and 8.9,
 Dropbear, PuTTY and libssh. The verdict, the reason and, when it can find
 one, a fix that it has already tested land in the pull request.
 
-> **Status: beta (v0.3.0).** The checks work and are tested, but the
+> **Status: beta (v0.4.0).** The checks work and are tested, but the
 > configuration format and the report layout may still change before 1.0.
 > Everything this page claims is backed by an example in [`examples/`](examples) that the
 > self-test runs on every change; anything not listed under
@@ -177,7 +177,7 @@ the two rows read from source only (Zig, Node.js `ssh2`).
 3. Try it locally (Docker and Python 3.10+):
 
    ```sh
-   git clone --depth 1 --branch v0.3.0 https://github.com/roei10101/pqassay /tmp/pqassay
+   git clone --depth 1 --branch v0.4.0 https://github.com/roei10101/pqassay /tmp/pqassay
    python3 /tmp/pqassay/checks/pqassay.py --config pqassay.yml
    ```
 

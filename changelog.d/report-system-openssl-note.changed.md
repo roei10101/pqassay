@@ -1,1 +1,0 @@
-The report's "How this was tested" section now adds a line under the system OpenSSL line: Go, Java and rustls programs, and the official Node.js builds, bring their own TLS library and do not use the system OpenSSL.

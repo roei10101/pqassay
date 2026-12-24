@@ -1,1 +1,0 @@
-When a server does not accept TCP connections within `startup-timeout`, the error now names the number of connection attempts and shows the application's last 30 lines of output, which usually say whether it was still starting or listens on another port.

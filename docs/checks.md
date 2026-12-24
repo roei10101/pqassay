@@ -1029,7 +1029,7 @@ change. Found with the official `mysql:9` image (MySQL 9.7 on Oracle Linux 9),
 which negotiated `prime256v1` where the policy gives X25519. Example:
 `openssl-server-broken-rhel9-own-groups`.
 
-*(unreleased)* Go programs do not use the system OpenSSL either. pqassay
+Go programs do not use the system OpenSSL either. pqassay
 reads the build information of the program the container starts (its
 `ENTRYPOINT` and command, with init wrappers such as `tini` and user
 switchers such as `gosu` skipped), when it is a Go program that uses
@@ -1043,7 +1043,7 @@ fails for such a program, the failure says so first, the check's
 source is in the build context). Found with etcd 3.5.16 from the Ubuntu
 26.04 packages (Go 1.25, `go 1.22`). Example: `etcd-broken-go-tlsmlkem`.
 
-*(unreleased)* GnuTLS is read too. The report names its package next to the
+GnuTLS is read too. The report names its package next to the
 system OpenSSL, and when interop fails and the GnuTLS library does not know
 the X25519-MLKEM768 group at all, the failure says that no setting can add
 it to an application that uses GnuTLS. The note needs evidence that a program
