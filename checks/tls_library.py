@@ -741,8 +741,9 @@ def go_hint(found: GoProgram | None) -> str:
             "declares a Go version older than 1.24 in go.mod, so Go keeps that version's "
             "defaults (the build records DefaultGODEBUG tlsmlkem=0). Go's TLS stack does not "
             "use the system OpenSSL, so the base image does not matter. Set GODEBUG=tlsmlkem=1 "
-            "in the program's environment, for example `ENV GODEBUG=tlsmlkem=1` in the "
-            "Dockerfile; for your own program, raise the go line in go.mod to 1.24 or later or "
+            "in the program's environment, added to any GODEBUG settings it already has "
+            "(in a Dockerfile: `ENV GODEBUG=${GODEBUG:+$GODEBUG,}tlsmlkem=1`); for your own "
+            "program, raise the go line in go.mod to 1.24 or later or "
             "add `godebug tlsmlkem=1` there.")
 
 

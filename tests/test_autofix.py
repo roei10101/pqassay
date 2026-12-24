@@ -1621,11 +1621,15 @@ class GoProgramGodebugTest(unittest.TestCase):
 
     def test_added_after_the_built_stage_from_line(self):
         self.assertEqual(self.change("FROM ubuntu:26.04\nRUN apt-get install -y etcd-server\n"),
-                         (1, ["FROM ubuntu:26.04", "ENV GODEBUG=tlsmlkem=1"]))
+                         (1, ["FROM ubuntu:26.04", autofix.GODEBUG_ENV_LINE]))
         self.assertEqual(self.change("FROM golang AS build\nRUN go build\n"
                                      "FROM debian AS run\nCOPY --from=build /x /x\n"
                                      "FROM run AS debug\n", target="run"),
-                         (3, ["FROM debian AS run", "ENV GODEBUG=tlsmlkem=1"]))
+                         (3, ["FROM debian AS run", autofix.GODEBUG_ENV_LINE]))
+        # The new line keeps a GODEBUG inherited from the base image or an
+        # earlier stage (BuildKit expands ${GODEBUG:+$GODEBUG,} to it).
+        self.assertEqual(autofix.GODEBUG_ENV_LINE,
+                         "ENV GODEBUG=${GODEBUG:+$GODEBUG,}tlsmlkem=1")
 
     def test_joined_to_an_existing_godebug(self):
         self.assertEqual(self.change('FROM x\nENV GODEBUG="http2client=0"\n'),
@@ -1636,6 +1640,19 @@ class GoProgramGodebugTest(unittest.TestCase):
         # case), or a form not understood: no change.
         self.assertIsNone(self.change("FROM x\nENV GODEBUG=tlsmlkem=0\n"))
         self.assertIsNone(self.change("FROM x\nENV A=1 GODEBUG=x=1\n"))
+        # The last ENV GODEBUG of the stage is the one in effect.
+        self.assertEqual(self.change("FROM x\nENV GODEBUG=a=1\nRUN y\nENV GODEBUG=b=0\n"),
+                         (4, ["ENV GODEBUG=b=0,tlsmlkem=1"]))
+
+    def test_not_when_pqassay_yml_sets_godebug(self):
+        # The server's env from pqassay.yml replaces the image's GODEBUG at
+        # run time, so a Dockerfile change could not help.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Dockerfile").write_text("FROM x\n")
+            role = pqassay.RoleConfig(dockerfile=root / "Dockerfile", context=root,
+                                      env=(("GODEBUG", "http2client=0"),))
+            self.assertIsNone(autofix.godebug_env_change(role, root))
 
     def test_only_when_the_run_found_it(self):
         cfg = example_config("etcd-broken-go-tlsmlkem")

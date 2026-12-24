@@ -1547,10 +1547,21 @@ EXPLAIN_GO_PROGRAM = (
     "or later does the same.")
 
 
+# A new ENV line keeps a GODEBUG the stage inherits (from its base image or
+# an earlier stage): ${GODEBUG:+$GODEBUG,} expands to that value and a
+# comma, or to nothing when there is none (checked with BuildKit).
+GODEBUG_ENV_LINE = "ENV GODEBUG=${GODEBUG:+$GODEBUG,}tlsmlkem=1"
+
+
 def godebug_env_change(role, source_root: Path) -> Change | None:
     """GODEBUG=tlsmlkem=1 for the stage of the role's Dockerfile that is
-    built: added to its ENV GODEBUG line, or as a new ENV line after its FROM
-    line. Used only when the run found a Go program built with tlsmlkem=0."""
+    built: added to the last ENV GODEBUG line of that stage (the one in
+    effect), or as a new ENV line after its FROM line that keeps any
+    inherited value. Used only when the run found a Go program built with
+    tlsmlkem=0, and not when pqassay.yml gives the server a GODEBUG of its
+    own: that replaces the image's at run time, so no image change helps."""
+    if any(name == "GODEBUG" for name, _ in getattr(role, "env", ())):
+        return None
     dockerfile = role.dockerfile
     try:
         if dockerfile is None or dockerfile.is_symlink():
@@ -1564,7 +1575,7 @@ def godebug_env_change(role, source_root: Path) -> Change | None:
                   if DOCKERFILE_FROM_RE.match(lines[i])), None)
     if stage is None or lines[stage].rstrip().endswith("\\"):
         return None
-    for i in range(stage + 1, len(lines)):
+    for i in range(len(lines) - 1, stage, -1):
         if not re.match(r"^\s*ENV\s.*\bGODEBUG\b", lines[i], re.IGNORECASE):
             continue
         m = ENV_GODEBUG_RE.match(lines[i])
@@ -1575,7 +1586,7 @@ def godebug_env_change(role, source_root: Path) -> Change | None:
                       [f"{m.group('pre')}{m.group('q')}{value}{m.group('q')}"],
                       "dockerfile-env-godebug-tlsmlkem", EXPLAIN_GO_PROGRAM)
     return Change(rel, stage + 1, stage + 1, [lines[stage]],
-                  [lines[stage], "ENV GODEBUG=tlsmlkem=1"],
+                  [lines[stage], GODEBUG_ENV_LINE],
                   "dockerfile-env-godebug-tlsmlkem", EXPLAIN_GO_PROGRAM)
 
 
