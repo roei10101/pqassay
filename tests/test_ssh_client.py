@@ -111,6 +111,8 @@ class SshClientChecksTest(unittest.TestCase):
             "russh_0.54.5": "russh added mlkem768x25519-sha256 in 0.54.6 and 0.55",
             "paramiko_5.0.1": "paramiko added mlkem768x25519-sha256 in 5.1.0",
             "paramiko_5.1.0": "upgrade cryptography",
+            "Erlang/5.2.11.4": "ssh added mlkem768x25519-sha256 in 5.5 (Erlang/OTP 28.4)",
+            "Erlang/5.5": "put it first with the option {modify_algorithms",
         }
         for software, expected in cases.items():
             with self.subTest(software=software):
@@ -128,6 +130,26 @@ class SshClientChecksTest(unittest.TestCase):
         classical = ssh_kex.check_ssh_client_downgrade(probe("sshd-10-default-classic-ok.txt"))
         self.assertEqual(classical.status, "fail")
         self.assertIn("client's order decides", classical.details)
+
+    def test_an_application_that_never_connects_is_not_told_to_change_its_methods(self):
+        """No connection reached the server (a wrong option, a wrong host):
+        nothing is known about the client's offer, so no check may advise on
+        its key exchange list."""
+        p = ssh_kex.SshProbe(peer="openssh-8.9", peer_args=[], role="ssh-client")
+        ssh_kex.fill_ssh_client_probe(p, "Server listening on 0.0.0.0 port 2222.\n", 2,
+                                      "curl: option --pubkey: blank argument")
+        for check in (ssh_kex.check_ssh_client_interop, ssh_kex.check_ssh_client_fallback,
+                      ssh_kex.check_ssh_client_downgrade):
+            result = check(p)
+            with self.subTest(check=result.id):
+                self.assertEqual(result.status, "fail")
+                self.assertEqual(result.summary,
+                                 "The application did not connect to the reference SSH server.")
+                self.assertIn("exited with code 2", result.details)
+                self.assertIn("pqassay-ssh-server:2222", result.details)
+                self.assertNotIn("Keep a classical method", result.details)
+        p.app_exit = ssh_kex.APP_TIMED_OUT
+        self.assertIn("was stopped after", ssh_kex.check_ssh_client_fallback(p).details)
 
     def test_exit_code_must_match_the_server_log(self):
         lied = ssh_kex.check_ssh_client_interop(
@@ -212,7 +234,12 @@ class SshClientPeerMatrixTest(unittest.TestCase):
     def test_no_connection(self):
         p = go_probe("", 1)
         self.assertEqual(p.errors, ["the server never received a connection from the application"])
-        self.assertEqual(ssh_kex.check_ssh_client_peer(DEFAULT, p).status, "fail")
+        for profile in (DEFAULT, CLASSICAL):
+            result = ssh_kex.check_ssh_client_peer(profile, p)
+            with self.subTest(peer=profile.id):
+                self.assertEqual(result.status, "fail")
+                self.assertIn("did not connect", result.summary)
+                self.assertNotIn("Keep classical methods", result.details)
 
 
 if __name__ == "__main__":
