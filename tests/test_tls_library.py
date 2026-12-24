@@ -862,7 +862,7 @@ class ErlangKeyshareAdviceTest(unittest.TestCase):
     """An Erlang server that takes a classical key share is not told to use
     OpenSSL's group tuples (RabbitMQ 4 on Erlang/OTP 29.2, 2026-12-24)."""
 
-    def run_explain(self, erlang, go=None):
+    def run_explain(self, erlang, go=None, started=True):
         cfg = pqassay.Config(server=pqassay.RoleConfig(dockerfile=Path("D"), context=Path(".")),
                              client=None)
         probe = pqassay.Probe(peer="ref", peer_args="-groups X25519:X25519MLKEM768",
@@ -874,7 +874,8 @@ class ErlangKeyshareAdviceTest(unittest.TestCase):
         with unittest.mock.patch.object(tls_library, "system_libraries",
                                         return_value=(openssl, None, None)), \
                 unittest.mock.patch.object(tls_library, "erlang_runtime", return_value=erlang), \
-                unittest.mock.patch.object(tls_library, "go_program", return_value=go):
+                unittest.mock.patch.object(tls_library, "go_program", return_value=go), \
+                unittest.mock.patch.object(tls_library, "erlang_started", return_value=started):
             pqassay.explain_old_openssl(cfg, {"server": "app"}, checks, {})
         return checks[0]
 
@@ -883,9 +884,45 @@ class ErlangKeyshareAdviceTest(unittest.TestCase):
         check = self.run_explain(erlang)
         self.assertEqual(check.status, "warn")
         self.assertNotIn("own tuple", check.details)
-        self.assertIn("The application image has Erlang/OTP 29.2: Erlang's ssl server takes "
-                      "the client's key share", check.details)
-        self.assertIn("honor_ecc_order", check.details)
+        self.assertIn("The application image has Erlang/OTP 29.2. Erlang's ssl server took a "
+                      "client's X25519 key share even with x25519mlkem768 first in "
+                      "supported_groups and honor_ecc_order set to true", check.details)
+        # Only what was tried is claimed.
+        self.assertNotIn("no ssl option", check.details)
+
+    def test_erlang_behind_another_server_keeps_both(self):
+        # nginx or HAProxy in front of RabbitMQ, or a supervisor starting
+        # both: the TLS server may not be Erlang, so the OpenSSL advice stays
+        # and the Erlang note follows as an alternative.
+        erlang = tls_library.ErlangRuntime("29.2", "/opt/erlang/lib/erlang/releases/29/OTP_VERSION")
+        check = self.run_explain(erlang, started=False)
+        self.assertEqual(check.status, "warn")
+        self.assertIn(pqassay.KEYSHARE_OPENSSL_ADVICE, check.details)
+        self.assertIn("If the TLS server is Erlang's ssl application instead, it took a "
+                      "client's X25519 key share", check.details)
+        self.assertLess(check.details.index("own tuple"), check.details.index("Erlang/OTP 29.2"))
+
+    def test_erlang_started_reads_the_start_command(self):
+        import json
+        import subprocess
+        def started(config, command=()):
+            out = json.dumps(config)
+            fake = lambda *a, **k: subprocess.CompletedProcess(a, 0, out + "\n", "")
+            with unittest.mock.patch.object(tls_library.dockerops, "docker", fake):
+                return tls_library.erlang_started("img", command)
+        # The official RabbitMQ image (checked 2026-12-24).
+        rabbit = {"Entrypoint": ["docker-entrypoint.sh"], "Cmd": ["rabbitmq-server"]}
+        self.assertTrue(started(rabbit))
+        self.assertTrue(started({"Entrypoint": ["tini", "--"], "Cmd": ["/app/bin/erl"]}))
+        self.assertFalse(started({"Cmd": ["nginx", "-g", "daemon off;"]}))
+        self.assertFalse(started({"Cmd": ["sh", "-c", "rabbitmq-server & exec nginx"]}))
+        self.assertFalse(started({"Cmd": ["supervisord", "-n"]}))
+        self.assertFalse(started({"Entrypoint": ["/start.sh"]}))
+        # pqassay.yml's command replaces CMD.
+        self.assertFalse(started(rabbit, ("haproxy", "-f", "/etc/haproxy.cfg")))
+        fail = lambda *a, **k: subprocess.CompletedProcess(a, 1, "", "no such image")
+        with unittest.mock.patch.object(tls_library.dockerops, "docker", fail):
+            self.assertFalse(tls_library.erlang_started("img"))
 
     def test_other_stacks_keep_the_openssl_advice(self):
         self.assertIn("own tuple", self.run_explain(None).details)
@@ -895,6 +932,8 @@ class ErlangKeyshareAdviceTest(unittest.TestCase):
         # An Erlang without the hybrid fails interop; this note is not for it.
         old = tls_library.ErlangRuntime("27.3.4.6", "/usr/lib/erlang/releases/27/OTP_VERSION")
         self.assertIn("own tuple", self.run_explain(old).details)
+        self.assertNotIn("Erlang/OTP 27", self.run_explain(old).details)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -653,18 +653,51 @@ def erlang_hint(found: ErlangRuntime | None) -> str:
             "sets the ssl option supported_groups, add x25519mlkem768 there, first.")
 
 
-def erlang_keyshare_note(found: ErlangRuntime) -> str:
-    """What to do about a classical key share an Erlang server took, in
-    place of the OpenSSL group-tuple advice. Checked 2026-12-24 with
-    RabbitMQ 4 on Erlang/OTP 29.2: with supported_groups [x25519mlkem768,
-    x25519, ...] and honor_ecc_order true the server still took the client's
-    X25519 key share; without x25519 in the list it asked for the hybrid."""
-    return (f" The application image has Erlang/OTP {found.version}: Erlang's ssl server "
-            "takes the client's key share for any group in its supported_groups, also when "
-            "x25519mlkem768 comes first there and honor_ecc_order is true (checked with "
-            "Erlang/OTP 29.2), so the OpenSSL group tuples do not apply and no ssl option "
-            "makes it ask for the hybrid group instead. Leaving x25519 out of "
-            "supported_groups would, at the cost of clients that offer only X25519.")
+def erlang_keyshare_note(found: ErlangRuntime, started: bool = True) -> str:
+    """What to do about a classical key share an Erlang server took. started
+    is whether the container is known to start Erlang (erlang_started): the
+    note then replaces the OpenSSL group-tuple advice; otherwise it follows
+    that advice as an alternative. Checked 2026-12-24 with RabbitMQ 4 on
+    Erlang/OTP 29.2: with supported_groups [x25519mlkem768, x25519, ...] and
+    honor_ecc_order true the server still took the client's X25519 key
+    share; without x25519 in the list it asked for the hybrid."""
+    what = ("Erlang's ssl server" if started else
+            "If the TLS server is Erlang's ssl application instead, it")
+    return (f" The application image has Erlang/OTP {found.version}. {what} took a client's "
+            "X25519 key share even with x25519mlkem768 first in supported_groups and "
+            "honor_ecc_order set to true (checked with Erlang/OTP 29.2), so OpenSSL's group "
+            "tuples do not apply"
+            + (" to it" if not started else "")
+            + ". Leaving x25519 out of supported_groups made it ask for the hybrid group, at "
+            "the cost of clients that offer only X25519.")
+
+
+# Programs that start an Erlang VM as the container's server, and servers
+# (or process supervisors) that mean the TLS server may be something else,
+# such as nginx or HAProxy in front of RabbitMQ: erlang_started.
+ERLANG_STARTERS = {"rabbitmq-server", "erl", "erlexec", "beam.smp", "iex", "elixir", "mix"}
+OTHER_SERVERS = {"nginx", "openresty", "haproxy", "httpd", "apache2", "apache2ctl", "lighttpd",
+                 "stunnel", "stunnel4", "envoy", "caddy", "traefik", "supervisord",
+                 "s6-svscan", "runsvdir"}
+COMMAND_SPLIT_RE = re.compile(r"[\s;&|()]+")
+
+
+def erlang_started(image: str, command: tuple[str, ...] = ()) -> bool:
+    """Whether the container's start command (ENTRYPOINT and CMD, or
+    pqassay.yml's command) names a program that starts Erlang and no other
+    server or process supervisor. RabbitMQ: docker-entrypoint.sh
+    rabbitmq-server."""
+    inspected = dockerops.docker("image", "inspect", "--format", "{{json .Config}}", image,
+                                 check=False)
+    if inspected.returncode != 0:
+        return False
+    try:
+        config = json.loads(inspected.stdout) or {}
+    except ValueError:
+        return False
+    names = {word.rsplit("/", 1)[-1] for arg in _program_argv(config, command)
+             for word in COMMAND_SPLIT_RE.split(arg) if word}
+    return bool(names & ERLANG_STARTERS) and not names & OTHER_SERVERS
 
 
 # Go programs: crypto/tls offers X25519MLKEM768 by default from Go 1.24, but
