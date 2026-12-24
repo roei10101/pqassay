@@ -29,6 +29,7 @@ __all__ = [
     "GREETING_MAX_CHARS",
     "server_greeting",
     "quote_greeting",
+    "http_reply",
     "not_tls_reply",
 ]
 
@@ -126,19 +127,44 @@ def server_greeting(network: str, ref_image: str, host: str, port: int) -> str:
     return quote_greeting(proc.stdout)
 
 
+# For a server that sends nothing unprompted: a plain HTTP request, and the
+# first line of the answer (whoami on port 80 answers "HTTP/1.1 200 OK").
+HTTP_REQUEST_SCRIPT = ('exec 3<>"/dev/tcp/$0/$1" || exit 1; '
+                       "printf 'HEAD / HTTP/1.0\\r\\n\\r\\n' >&3; "
+                       'timeout 3 head -c 256 <&3 | head -n 1')
+
+
+def http_reply(network: str, ref_image: str, host: str, port: int) -> str:
+    """The first line of the server's answer to a plain HTTP request, made
+    safe to quote, when it is an HTTP status line; else ""."""
+    try:
+        proc = dockerops.docker_run_probe("--network", network, "--cap-drop", "ALL",
+                                          "--security-opt", "no-new-privileges", "--read-only",
+                                          "--entrypoint", "bash", ref_image, "-c",
+                                          HTTP_REQUEST_SCRIPT, host, str(port),
+                                          timeout=PROBE_TIMEOUT_S)
+    except InfraError:
+        return ""
+    line = quote_greeting(proc.stdout)
+    return line if re.match(r"HTTP/\d", line) else ""
+
+
 def quote_greeting(text: str) -> str:
     """The first line of what a server sent, safe to quote in the report."""
     lines = text.strip().splitlines()
     return GREETING_UNSAFE_RE.sub("?", lines[0].strip())[:GREETING_MAX_CHARS] if lines else ""
 
 
-def not_tls_reply(port: int, probes: list["Probe"], greeting: str = "") -> str | None:
+def not_tls_reply(port: int, probes: list["Probe"], greeting: str = "",
+                  http: str = "") -> str | None:
     """Why no check can run when the server answers a ClientHello with data
     that is not TLS (a plaintext protocol on the port), or None when any
     probe got a handshake or failed some other way. Without this, every
     check fails and the report blames the server's group list. greeting is
     what the server sent unprompted (server_greeting): an SSH server is
-    named as one, with the section that checks it."""
+    named as one, with the section that checks it. http is the server's
+    answer to a plain HTTP request (http_reply), for a server that sent
+    nothing unprompted."""
     if not probes or any(p.handshake_ok or not any(NOT_TLS_RECORD_RE.search(e)
                                                    for e in p.errors) for p in probes):
         return None
@@ -147,6 +173,14 @@ def not_tls_reply(port: int, probes: list["Probe"], greeting: str = "") -> str |
                 f"with \"{greeting}\", so no TLS check could run. Check it with an "
                 "'ssh-server:' section (port, dockerfile and context as in 'server:') "
                 "instead of 'server:', or point 'port:' at the port where it speaks TLS.")
+    if http and not greeting:
+        return (f"the server on port {port} serves plain HTTP, not TLS: it answered the TLS "
+                f"ClientHello with data that is not TLS (OpenSSL: \"wrong version number\") "
+                f"and a plain HTTP request with \"{http}\", so no check could run. Point "
+                "'port:' at the port where it serves HTTPS, or turn TLS on in the server; if "
+                "a command-line flag or an environment variable does that (a certificate "
+                "and key option, for example), set it with 'command:' or 'env:' in the "
+                "server: section.")
     said = (f" Before the client sent anything, it sent \"{greeting}\"." if greeting else "")
     return (f"the server on port {port} answered the TLS ClientHello with data that is not "
             f"TLS (OpenSSL: \"wrong version number\"), so no check could run.{said} The port is "

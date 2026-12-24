@@ -352,6 +352,23 @@ class TemplateTest(unittest.TestCase):
                 self.assertEqual(self.changes("server.pl", line + "\n"), [])
 
 
+    def test_openssl_max_proto_version_leaves_version_setter_tables_alone(self):
+        # haproxy src/ssl_sock.c (local clone, 2026-12-23): one function per
+        # configurable version sets it as the maximum or the minimum. The
+        # template rewrote all of them, so every 'ssl-max-ver' meant TLS 1.3.
+        table = ("static void ctx_set_TLSv12_func(SSL_CTX *ctx, set_context_func c) {\n"
+                 "\tc == SET_MAX ? SSL_CTX_set_max_proto_version(ctx, TLS1_2_VERSION)\n"
+                 "\t\t: SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);\n}\n")
+        self.assertEqual(self.changes("ssl_sock.c", table), [])
+        flipped = ("\tc == SET_MIN ? SSL_set_min_proto_version(ssl, TLS1_1_VERSION)\n"
+                   "\t\t: SSL_set_max_proto_version(ssl, TLS1_1_VERSION);\n")
+        self.assertEqual(self.changes("conn.c", flipped), [])
+        # A minimum and a maximum of the same version in a row is a real cap.
+        cap = ("    if (!SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION)\n"
+               "        || !SSL_CTX_set_max_proto_version(ctx, TLS1_2_VERSION))\n")
+        [c] = self.changes("server.c", cap)
+        self.assertEqual(c.new, ["        || !SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION))"])
+
     def test_openssl_max_proto_version(self):
         for old in ("TLS1_2_VERSION", "TLS1_1_VERSION", "TLS1_VERSION"):
             with self.subTest(old=old):

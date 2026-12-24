@@ -30,12 +30,50 @@ def probe_from_fixture(name, peer="reference", args=()):
     return p
 
 
+class SystemOpenSSLNoteTest(unittest.TestCase):
+    def render(self, environment):
+        return pqassay.render_markdown({
+            "overall": "pass", "scope": "MVP 0", "strict": False, "checks": [],
+            "environment": environment, "config_hints": []})
+
+    def test_note_follows_the_system_openssl_line(self):
+        # Found on Caddy (Go) on Alpine: the line showed OpenSSL 3.5.9, which
+        # Caddy does not use.
+        report = self.render({"server_app_openssl": "OpenSSL 3.5.9 (apk libssl3 3.5.9-r0)"})
+        line = "- System OpenSSL in the application image (server): OpenSSL 3.5.9"
+        self.assertIn(line, report)
+        self.assertLess(report.index(line), report.index(pqassay.SYSTEM_OPENSSL_NOTE))
+        self.assertEqual(report.count(pqassay.SYSTEM_OPENSSL_NOTE), 1)
+        self.assertNotIn(pqassay.SYSTEM_OPENSSL_NOTE, self.render({"pqassay": "0.3.0"}))
+
+
 class ParseSClientTest(unittest.TestCase):
     def test_hybrid_handshake(self):
         p = probe_from_fixture("s_client-3.5-hybrid-ok.txt")
         self.assertTrue(p.handshake_ok)
         self.assertEqual(p.protocol, "TLSv1.3")
         self.assertEqual(p.group, "X25519MLKEM768")
+
+    def test_certificate_request_is_recorded(self):
+        # Real output against `s_server -verify 1` (OpenSSL 3.5, 2026-12-23).
+        p = probe_from_fixture("s_client-3.5-hybrid-certificate-request.txt")
+        self.assertTrue(p.handshake_ok)
+        self.assertEqual(p.group, "X25519MLKEM768")
+        self.assertTrue(p.client_certificate_requested)
+        # "No client certificate CA names sent" is printed without one too.
+        self.assertFalse(probe_from_fixture("s_client-3.5-hybrid-ok.txt")
+                         .client_certificate_requested)
+
+    def test_interop_notes_an_untested_client_certificate_request(self):
+        p = probe_from_fixture("s_client-3.5-hybrid-certificate-request.txt")
+        check = pqassay.check_interop(p)
+        self.assertEqual(check.status, "pass")
+        self.assertEqual(check.details, pqassay.CLIENT_CERTIFICATE_REQUESTED_NOTE)
+        self.assertIn("'client-certificate: required'", check.details)
+        # In mTLS mode the request is expected: no note.
+        self.assertEqual(pqassay.check_interop(p, mtls=True).details, "")
+        self.assertEqual(pqassay.check_interop(
+            probe_from_fixture("s_client-3.5-hybrid-ok.txt")).details, "")
 
     def test_classical_handshake_on_3_5(self):
         p = probe_from_fixture("s_client-3.5-classic-ok.txt")
@@ -3056,6 +3094,53 @@ class StartupHintsTest(unittest.TestCase):
         self.assertIn("capability dropped", hints[0])
         self.assertIn("'cap-add: CHOWN'", hints[0])
 
+    def test_official_postgres_socket_directory(self):
+        # postgres:18 (18.7) under pqassay's flags, recorded 2026-12-23: the
+        # lock file in the read-only /var/run/postgresql, then (socket moved
+        # to /tmp) the entrypoint's psql still looking there.
+        for output in ('FATAL:  could not create lock file "/var/run/postgresql/.s.PGSQL.5432'
+                       '.lock": Read-only file system',
+                       'psql: error: connection to server on socket "/var/run/postgresql/'
+                       '.s.PGSQL.5432" failed: No such file or directory'):
+            with self.subTest(output=output[:30]):
+                [hint] = pqassay.startup_hints(output, "1", False)
+                self.assertIn("ln -s /tmp /var/run/postgresql", hint)
+                self.assertIn("ENV PGDATA=/tmp/pgdata", hint)
+                self.assertIn("'writable-root: true'", hint)
+        # Other read-only failures keep the general hint.
+        [hint] = pqassay.startup_hints(self.NGINX_READ_ONLY, "1", False)
+        self.assertNotIn("PostgreSQL", hint)
+
+    def test_permission_denied_as_a_non_root_user_names_the_image_permissions(self):
+        # Found with ghostunnel: a root-owned 0600 key read by USER 65534;
+        # reproduced with a minimal image, which fails the same way under a
+        # plain `docker run`.
+        output = "cat: /key.pem: Permission denied"
+        for user in ("65534", "nobody", "app:app", "1000:1000"):
+            with self.subTest(user=user):
+                [hint] = pqassay.startup_hints(output, "1", False, user=user)
+                self.assertIn(f"The image runs as user {user} (USER in the Dockerfile)", hint)
+                self.assertIn("same failure happens with a plain `docker run`", hint)
+                self.assertNotIn("DAC_OVERRIDE", hint)
+                self.assertNotIn("writable-root", hint)
+        for user in (None, "", "root", "0", "0:0", "root:root"):
+            with self.subTest(user=user):
+                [hint] = pqassay.startup_hints(output, "1", False, user=user)
+                self.assertIn("If the server runs as root, it lacks DAC_OVERRIDE", hint)
+
+    def test_exit_during_start_up_passes_the_image_user_to_the_hints(self):
+        import subprocess
+        from unittest import mock
+
+        def fake_docker(*args, **kwargs):
+            if args[0] == "inspect":
+                return subprocess.CompletedProcess(args, 0, "false 1 false 65534\n", "")
+            return subprocess.CompletedProcess(args, 0, "", "open /key.pem: permission denied\n")
+        with mock.patch.object(pqassay.dockerops, "docker", fake_docker), \
+                self.assertRaises(pqassay.InfraError) as ctx:
+            pqassay.wait_until_ready("net", "img", "app", "host", 8443, 5)
+        self.assertIn("The image runs as user 65534", str(ctx.exception))
+
     def test_hints_name_the_narrowest_exception(self):
         self.assertIn("'writable-root: true'",
                       pqassay.startup_hints(self.NGINX_READ_ONLY, "1", False)[0])
@@ -3407,6 +3492,30 @@ class StartTlsTest(unittest.TestCase):
             'INFO {"server_id":"N1","tls_required":true}\r\n'))
         self.assertIn('it sent "INFO ??server_id?:?N1?,?tls_required?:true?"', why)
         self.assertIn("'starttls:'", why)
+
+    def test_plain_http_port(self):
+        # Found on real software: traefik/whoami serves plain HTTP until
+        # --cert/--key are given. It sends nothing unprompted, and answers a
+        # plain request with "HTTP/1.0 200 OK" (verified in a full run).
+        probe = probe_from_fixture("s_client-3.5-not-tls-nats.txt")
+        why = pqassay.not_tls_reply(8080, [probe, probe], "", "HTTP/1.0 200 OK")
+        self.assertIn("the server on port 8080 serves plain HTTP, not TLS", why)
+        self.assertIn('a plain HTTP request with "HTTP/1.0 200 OK"', why)
+        self.assertIn("'command:' or 'env:'", why)
+        self.assertNotIn("starttls", why)
+        # A server that greets first is named by its greeting instead.
+        why = pqassay.not_tls_reply(4443, [probe], "INFO {}", "HTTP/1.0 200 OK")
+        self.assertIn('it sent "INFO {}"', why)
+
+    def test_http_reply_keeps_only_status_lines(self):
+        import subprocess
+        from unittest import mock
+        for out, expected in (("HTTP/1.1 400 Bad Request\r\nServer: x\r\n", "HTTP/1.1 400 Bad Request"),
+                              ("", ""), ("garbage\n", "")):
+            proc = subprocess.CompletedProcess([], 0, out, "")
+            with self.subTest(out=out), \
+                    mock.patch.object(pqassay.dockerops, "docker_run_probe", lambda *a, **k: proc):
+                self.assertEqual(pqassay.http_reply("net", "ref", "host", 80), expected)
 
     def test_ssh_server_on_a_tls_port(self):
         # Found on real software: `pqassay init` set up soft-serve's SSH

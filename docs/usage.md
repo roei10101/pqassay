@@ -6,7 +6,8 @@ nginx server in five minutes.
 Add `pqassay.yml` to your repository. `pqassay init`
 writes a first one from your Dockerfiles (`Dockerfile`, `Dockerfile.*`,
 `Dockerfile-*`, `*.dockerfile` and Podman's `Containerfile`, in any case,
-up to three directories deep): it picks the server's
+up to three directories deep; templates such as `Dockerfile.template` are
+skipped *(unreleased)*): it picks the server's
 Dockerfile and its TLS (or SSH) port from `EXPOSE` (with `ARG` and `ENV`
 variables filled in, and a `# SSH` comment above an `EXPOSE` line marking
 an SSH port), recognises SSH servers that are not OpenSSH (SFTPGo,
@@ -129,7 +130,10 @@ nginx: `ssl_client_certificate /pqassay/client-ca.pem;`). Every OpenSSL probe
 then presents a P-256 client certificate, two checks are added (see
 [checks.md](checks.md#mutual-tls-client-certificates-optional)), and the
 peer matrix keeps only the peers that can present a certificate (Go and
-OpenSSL 4.1).
+OpenSSL 4.1). Without the setting, a server that asks for a client
+certificate still gets every check, because the TLS 1.3 key exchange is
+complete before the request, and `server.interop` notes that mutual TLS
+was not tested *(unreleased)*.
 
 The client image is run
 once per check with these environment variables, and must connect once and
