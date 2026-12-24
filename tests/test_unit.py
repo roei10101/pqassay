@@ -3237,6 +3237,21 @@ class StartupHintsTest(unittest.TestCase):
             pqassay.wait_until_ready("net", "img", "app", "host", 8443, 5)
         self.assertIn("The image runs as user 65534", str(ctx.exception))
 
+    def test_a_program_that_exits_with_0_is_told_to_stay_in_the_foreground(self):
+        # nghttpx 1.68 with the packaged nghttpx.conf (errors to syslog),
+        # recorded 2026-12-24: one line of output, exit code 0.
+        hints = pqassay.startup_hints(
+            "2026-12-24T04:45:24.082Z 1 1 2be6ccdb NOTICE (shrpx.cc:3274) Loading "
+            "configuration from /etc/nghttpx/nghttpx.conf", "0", False)
+        self.assertEqual(len(hints), 1, hints)
+        self.assertIn("exited normally (exit code 0)", hints[0])
+        self.assertIn("run the server in the foreground", hints[0])
+        # Output that names a restriction keeps its own hint.
+        hints = pqassay.startup_hints("open() \"/run/nginx.pid\" failed (30: Read-only file "
+                                      "system)", "0", False)
+        self.assertTrue(any("read-only" in h for h in hints))
+        self.assertFalse(any("exit code 0" in h for h in hints))
+
     def test_a_program_that_is_not_found_is_not_blamed_on_the_restrictions(self):
         # Found by a fix verification: Ubuntu 24.04 -> 26.04 left a start
         # script calling PostgreSQL 16's initdb, and the report blamed the
@@ -3583,6 +3598,23 @@ class StartTlsTest(unittest.TestCase):
         why = pqassay.starttls_refusal("postgres", [ssl_off])
         self.assertIn("ssl = on", why)
         self.assertNotIn("s_client:", why)
+
+    def test_an_error_naming_a_restriction_is_not_a_plaintext_protocol(self):
+        # vsftpd 3.0.5 with every capability dropped (Ubuntu 26.04,
+        # 2026-12-24) answers the ClientHello with its fatal error.
+        why = pqassay.restriction_error(9990, "500 OOPS: setgroups")
+        self.assertTrue(why.startswith('the server on port 9990 sent an error instead of a TLS '
+                                       'handshake: "500 OOPS: setgroups"'), why)
+        self.assertIn("cap-add: SETGID SETUID", why)
+        self.assertNotIn("STARTTLS", why)
+        # A protocol greeting names no restriction.
+        for greeting in ("INFO {}", "220 mail.example ESMTP", ""):
+            self.assertIsNone(pqassay.restriction_error(4443, greeting))
+        # A plaintext service refusing the client is not a restriction: the
+        # plaintext advice fits it.
+        self.assertIsNone(pqassay.restriction_error(21, "530 Permission denied"))
+        self.assertIn("read-only", pqassay.restriction_error(
+            21, "500 OOPS: cannot open /var/log/x: Read-only file system"))
 
     def test_port_that_does_not_speak_tls(self):
         # Real s_client 3.5 output: NATS 2 with a tls block, which sends its

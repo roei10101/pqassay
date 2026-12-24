@@ -353,6 +353,7 @@ on the command line). It knows these key exchange settings:
   application
 - Apache: `SSLOpenSSLConfCmd Curves|Groups`, `SSLProtocol` without TLSv1.3
 - stunnel *(unreleased)*: `curves` (or the older `curve`) in a configuration with an `accept =` service
+- nghttpx *(unreleased)*: `groups=` (or `ecdh-curves=`) in nghttpx.conf and `--groups=` in a Dockerfile's exec-form `CMD` or `ENTRYPOINT`, and the setting added when there is none (nghttpx otherwise uses its own classical list)
 - lighttpd *(unreleased)*: `"Curves"` or `"Groups"` in `ssl.openssl.ssl-conf-cmd`, and a `Curves` command added when there is none (lighttpd 1.4.82 and older replace OpenSSL's defaults with a classical list)
 - HAProxy: `ssl-default-bind-curves`, `curves` on a `bind` line, and
   `ssl-default-server-curves` or `curves` on a `server` line for its backends
@@ -409,7 +410,8 @@ reviewer can apply it with one click. pqassay never commits anything.
   `FROM` line of the role's Dockerfile: Debian bookworm tags (OpenSSL 3.0)
   become trixie (OpenSSL 3.5); Eclipse Temurin before 25.0.5 becomes the
   Temurin 25 line of the same variant (and the JDK in a final-stage `maven`
-  or `gradle` tag); Erlang/OTP before 29 in the `elixir` and `erlang`
+  or `gradle` tag, and *(unreleased)* the Temurin JDK or JRE in a `tomcat`
+  tag such as `10.1-jdk21-temurin-noble`); Erlang/OTP before 29 in the `elixir` and `erlang`
   images becomes OTP 29; Envoy before 1.40 becomes the 1.40 line; .NET 10
   runtime images on Ubuntu 24.04, Debian or Azure Linux (OpenSSL 3.0 or
   3.3) become `10.0-resolute` (Ubuntu 26.04, OpenSSL 3.5); Deno before

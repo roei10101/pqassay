@@ -632,6 +632,108 @@ STUNNEL_CURVES_RE = re.compile(r"^(?P<pre>\s*curves?\s*=\s*)(?P<v>[^\s#;]+)(?P<p
 STUNNEL_ACCEPT_RE = re.compile(r"^\s*accept\s*=", re.IGNORECASE | re.MULTILINE)
 
 
+# nghttpx (nghttp2's proxy) sets its own groups when none are configured:
+# "X25519:P-256:P-384:P-521" (src/shrpx.cc, checked in 1.68.0, the Ubuntu
+# 26.04 package, and on master 2026-12-24), which replaces OpenSSL's
+# defaults, so it never offers a post-quantum group on its own.
+NGHTTPX_DEFAULT_GROUPS = "X25519:P-256:P-384:P-521"
+NGHTTPX_CONF_GROUPS_RE = re.compile(r"^(?P<pre>\s*(?:groups|ecdh-curves)\s*=\s*)(?P<v>[^\s#]+)"
+                                    r"(?P<post>\s*(?:#.*)?)$")
+NGHTTPX_CONF_FRONTEND_RE = re.compile(r"^\s*frontend\s*=", re.MULTILINE)
+NGHTTPX_ARG_RE = re.compile(r"^(?P<opt>--(?:groups|ecdh-curves)=)(?P<v>.+)$")
+EXPLAIN_NGHTTPX = (
+    "nghttpx: --groups (ecdh-curves in older releases) replaces OpenSSL's default groups, "
+    f"and when it is not set nghttpx uses its own list, {NGHTTPX_DEFAULT_GROUPS}, which has "
+    "no post-quantum group even with OpenSSL 3.5. ")
+
+
+def _nghttpx_conf_file(text: str) -> bool:
+    """Whether a configuration file is nghttpx's: key=value lines with a
+    frontend and a backend."""
+    return bool(NGHTTPX_CONF_FRONTEND_RE.search(text)) and \
+        bool(re.search(r"^\s*backend\s*=", text, re.MULTILINE))
+
+
+def _nghttpx_conf(lines: list[str], i: int, path: Path,
+                  prefer: str = HYBRID, flat: bool = False) -> Match | None:
+    """nghttpx.conf: a groups= (or ecdh-curves=) line -> the hybrid list; no
+    such line -> one after the first frontend= line."""
+    if path.suffix != ".conf":
+        return None
+    text = "\n".join(lines)
+    if not _nghttpx_conf_file(text):
+        return None
+    m = NGHTTPX_CONF_GROUPS_RE.match(lines[i])
+    if m:
+        fixed = fix_openssl_groups(m.group("v"), spaced=False, prefer=prefer, flat=flat)
+        if fixed is None:
+            return None
+        return i, i, [f"{m.group('pre')}{fixed}{m.group('post')}"], EXPLAIN_NGHTTPX + EXPLAIN_OPENSSL
+    first = next((j for j, line in enumerate(lines) if NGHTTPX_CONF_FRONTEND_RE.match(line)), None)
+    if first != i or any(NGHTTPX_CONF_GROUPS_RE.match(line) for line in lines):
+        return None
+    fixed = fix_openssl_groups(NGHTTPX_DEFAULT_GROUPS, spaced=False, prefer=prefer, flat=flat)
+    if fixed is None:
+        return None
+    return i, i, [lines[i], f"groups={fixed}"], EXPLAIN_NGHTTPX + EXPLAIN_OPENSSL
+
+
+def _nghttpx_conf_elsewhere(path: Path) -> bool:
+    """Whether there is an nghttpx configuration file next to the Dockerfile
+    (or below its directory). nghttpx-groups-conf fixes its groups line, or
+    adds one, so the command line gets no second list."""
+    for other in sorted(path.parent.rglob("*.conf"))[:LIGHTTPD_INCLUDE_SCAN_LIMIT]:
+        try:
+            if other.is_symlink() or not other.is_file() or other.stat().st_size > 512 * 1024:
+                continue
+            text = other.read_text(errors="replace")
+        except OSError:
+            continue
+        if _nghttpx_conf_file(text):
+            return True
+    return False
+
+
+def _nghttpx_command(lines: list[str], i: int, path: Path,
+                     prefer: str = HYBRID, flat: bool = False) -> Match | None:
+    """A Dockerfile's exec-form CMD or ENTRYPOINT that runs nghttpx: its
+    --groups (or --ecdh-curves) argument -> the hybrid list; none -> one
+    added after the program. Command-line options override nghttpx.conf."""
+    if path.name != "Dockerfile" and not path.name.endswith(".Dockerfile"):
+        return None
+    m = DOCKERFILE_EXEC_RE.match(lines[i])
+    if not m or "nghttpx" not in lines[i]:
+        return None
+    try:
+        args = json.loads(m.group("json"))
+    except ValueError:
+        return None
+    if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+        return None
+    program = next((k for k, a in enumerate(args) if a.rsplit("/", 1)[-1] == "nghttpx"), None)
+    if program is None:
+        return None
+    for k, arg in enumerate(args):
+        opt = NGHTTPX_ARG_RE.match(arg)
+        if opt:
+            fixed = fix_openssl_groups(opt.group("v"), spaced=False, prefer=prefer, flat=flat)
+            if fixed is None:
+                return None
+            new = [*args[:k], opt.group("opt") + fixed, *args[k + 1:]]
+            return i, i, [m.group("pre") + json.dumps(new)], EXPLAIN_NGHTTPX + EXPLAIN_OPENSSL
+        if arg in ("--groups", "--ecdh-curves"):
+            return None   # the value in the next argument: left alone
+    if any(("--groups" in line or "--ecdh-curves" in line) and not line.lstrip().startswith("#")
+           for line in lines) or \
+            _nghttpx_conf_elsewhere(path):
+        return None
+    fixed = fix_openssl_groups(NGHTTPX_DEFAULT_GROUPS, spaced=False, prefer=prefer, flat=flat)
+    if fixed is None:
+        return None
+    new = [*args[:program + 1], f"--groups={fixed}", *args[program + 1:]]
+    return i, i, [m.group("pre") + json.dumps(new)], EXPLAIN_NGHTTPX + EXPLAIN_OPENSSL
+
+
 def _stunnel(lines: list[str], i: int, path: Path,
              prefer: str = HYBRID, flat: bool = False) -> Match | None:
     """stunnel: "curves = X25519:prime256v1" (or the older "curve") in a
@@ -1342,6 +1444,8 @@ TLS_TEMPLATES: dict[str, Template] = {
     "apache-sslprotocol": _apache_ssl_protocol,
     "haproxy-curves": _haproxy,
     "stunnel-curves": _stunnel,
+    "nghttpx-groups-conf": _nghttpx_conf,
+    "nghttpx-groups-command": _nghttpx_command,
     "lighttpd-ssl-conf-cmd": _lighttpd,
     "lighttpd-default-groups": _lighttpd_default,
     "openssl-cnf-groups": _openssl_cnf,
@@ -1377,7 +1481,7 @@ SSH_TEMPLATES: dict[str, Template] = {"openssh-kexalgorithms": _ssh_kex}
 OPENSSL_LIST_TEMPLATES = {"nginx-ssl-ecdh-curve", "nginx-ssl-conf-command",
                           "nginx-proxy-ssl-conf-command",
                           "apache-sslopensslconfcmd", "haproxy-curves", "openssl-cnf-groups",
-                          "stunnel-curves",
+                          "stunnel-curves", "nghttpx-groups-conf", "nghttpx-groups-command",
                           "lighttpd-ssl-conf-cmd", "lighttpd-default-groups",
                           "openssl-source-group-list", "python-set-ecdh-curve",
                           "postgres-ssl-groups", "postgres-ssl-groups-default",

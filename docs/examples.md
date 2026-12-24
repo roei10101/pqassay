@@ -262,6 +262,9 @@ the migration goes wrong in that stack (summary per stack in
 | `php-apache-broken-tls12` | PHP 8.5 on Apache (trixie, OpenSSL 3.5, default groups) with `SSLProtocol -all +TLSv1.2` | interop and downgrade fail (post-quantum key exchange needs TLS 1.3) |
 | `stunnel-good` | stunnel 5.77 (Ubuntu 26.04 packages, OpenSSL 3.5) in front of a plain HTTP service, no `curves` option | passes with a key-share warning: stunnel's default list is flat, so a client whose first key share is X25519 gets X25519 |
 | `stunnel-broken-curves` | the same service with a pre-PQC hardening line, `curves = X25519:prime256v1:secp384r1` | interop and downgrade fail |
+| `nghttpx-good` | nghttpx 1.68 (Ubuntu 26.04 packages, OpenSSL 3.5) with `--groups=X25519MLKEM768/X25519:P-256:P-384` | all pass |
+| `nghttpx-broken-default` | the same server with no `--groups`: nghttpx sets `X25519:P-256:P-384:P-521` itself | interop and downgrade fail; the verified fix adds `--groups` to the `CMD` |
+| `nghttpx-broken-groups-conf` | nghttpx configured by nghttpx.conf with `groups=P-256:P-384` | interop and downgrade fail; the verified fix rewrites the `groups=` line |
 | `lighttpd-good` | lighttpd 1.4.82 with `mod_openssl` (Ubuntu 26.04 packages, OpenSSL 3.5) and `"Curves" => "X25519MLKEM768 / X25519:P-256:P-384"` in `ssl.openssl.ssl-conf-cmd` | all pass |
 | `lighttpd-broken-default` | the same server with no `Curves` command: lighttpd up to 1.4.82 sets `X25519:P-256:P-384:X448` itself | interop and downgrade fail |
 | `lighttpd-broken-curves` | the same server with a pre-PQC hardening line, `"Curves" => "X25519:prime256v1:secp384r1"` | interop and downgrade fail |
@@ -309,6 +312,7 @@ the migration goes wrong in that stack (summary per stack in
 | `kotlin-spring-boot-good` | Kotlin 2.5 + Spring Boot 4.2 (embedded Tomcat 11, SunJSSE) on Java 25.0.5 LTS: SunJSSE offers `X25519MLKEM768` by default from 25.0.5 (October 2026) and Java 27 | passes with the SunJSSE key-share preference and invalid-share warnings |
 | `kotlin-spring-boot-broken-java21` | the same jar on Java 21.0.13 LTS (no post-quantum groups in SunJSSE; 25.0.4 has none either) | interop and downgrade fail |
 | `java-openjdk-broken-21` | Java `HttpsServer` on Ubuntu 26.04 with the distribution's `openjdk-21-jdk-headless` (the image's OpenSSL 3.5 does not matter: SunJSSE is Java's own); `JAVA_HOME` names the JDK 21 directory | interop and downgrade fail; the verified fix installs `openjdk-25-jdk-headless` (25.0.5) and points `JAVA_HOME` at it |
+| `tomcat-broken-jdk21` | Apache Tomcat 10.1, official image with Temurin JDK 21, one HTTPS connector (NIO, JSSE) | interop and downgrade fail; the verified fix moves the image to `tomcat:10.1-jdk25-temurin-noble` (Java 25.0.5) |
 | `kotlin-spring-boot-good-java25-openssl` | the same service with Tomcat terminating TLS through OpenSSL 3.5 (`tomcat-coyote-ffm`, Java 22+), independent of SunJSSE | all pass, without the SunJSSE warnings |
 | `python-paramiko-client-good` | paramiko 5.1 SSH client with cryptography 51 | all pass |
 | `python-paramiko-client-broken-old-cryptography` | paramiko 5.1, but the lock file still pins cryptography 47 (no ML-KEM); paramiko then drops the hybrid without any error | interop and downgrade fail, Go and Dropbear 2025 fall back to `curve25519` |
