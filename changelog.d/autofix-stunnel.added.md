@@ -1,1 +1,0 @@
-Verified fix for stunnel: `curves = X25519:prime256v1` (or the older `curve`) gets the hybrid group first in its own tuple. stunnel 5.76 and later offer X25519MLKEM768 by default with OpenSSL 3.5, but an explicit list replaces that default. Examples: `stunnel-good`, `stunnel-broken-curves`.

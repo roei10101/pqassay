@@ -1,1 +1,0 @@
-The `server:` section takes `command`: the arguments the server container starts with, replacing the image's `CMD` (its `ENTRYPOINT` stays), so official images can be tested without a wrapper Dockerfile. No shell runs them, and the report shows only the program and the number of arguments. Example `openssl-server-command`.

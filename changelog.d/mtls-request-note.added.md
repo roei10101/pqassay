@@ -1,1 +1,0 @@
-When a server asks for a client certificate (a CertificateRequest) but `client-certificate: required` is not set, `server.interop` now says so: the key exchange results stand, because the TLS 1.3 key exchange is complete before the request, but mutual TLS was not tested.

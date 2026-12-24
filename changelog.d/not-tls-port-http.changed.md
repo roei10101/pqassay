@@ -1,1 +1,0 @@
-When the configured port serves plain HTTP (for example traefik/whoami before it is given a certificate), the not-a-TLS-port error now says so and quotes the server's answer to a plain HTTP request. It points at the HTTPS port or at `command:` and `env:` to turn TLS on, instead of suggesting STARTTLS.

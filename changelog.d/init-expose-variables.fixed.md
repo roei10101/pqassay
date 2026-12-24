@@ -1,1 +1,0 @@
-`pqassay init` reads `EXPOSE` lines that use `ARG` or `ENV` variables (`EXPOSE $HTTPS_PORT`), as Docker substitutes them, and only counts the stages the image is built from. It used to say the Dockerfile had no `EXPOSE` line; a variable with no value in the Dockerfile is now named.

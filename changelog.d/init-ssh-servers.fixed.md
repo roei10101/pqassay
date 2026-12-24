@@ -1,1 +1,0 @@
-`pqassay init` recognises SSH servers that are not OpenSSH: a `# SSH` or `# SFTP` comment above an `EXPOSE` line marks its ports as SSH (Soft Serve), and SFTPGo and Soft Serve are recognised by their image or start command, with their default port when there is no `EXPOSE` line. They used to be written as TLS servers.

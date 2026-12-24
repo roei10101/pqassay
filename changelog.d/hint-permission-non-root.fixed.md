@@ -1,1 +1,0 @@
-When an application that runs as a non-root user exits with "permission denied", the start-up hint now says that the image's own file permissions are the likely cause (the same failure happens with a plain `docker run`) and how to fix them. Before, it suggested `cap-add: DAC_OVERRIDE`, which does not help a non-root user.

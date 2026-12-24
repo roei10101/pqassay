@@ -1,1 +1,0 @@
-Verified fixes: the `SSL_CTX_set_max_proto_version` template no longer rewrites a branch of a conditional expression. Such a branch sets a version that the configuration picks: haproxy maps each `ssl-max-ver` value that way, and the rewrite made every configured version mean TLS 1.3.

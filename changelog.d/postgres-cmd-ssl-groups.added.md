@@ -1,1 +1,0 @@
-Verified fixes set PostgreSQL 18's `ssl_groups` on the command line too (`postgres -c ssl=on`, or the official image's `CMD ["-c", "ssl=on", ...]`, in a Dockerfile, a shell script or a compose file), where PostgreSQL's default leaves the hybrid group out. Example `postgres-broken-default-groups-cmd`.
