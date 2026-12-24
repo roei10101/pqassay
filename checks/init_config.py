@@ -360,8 +360,13 @@ def _copied_files(text: str, context: Path) -> list[Path]:
             if path.is_file():
                 files.append(path)
             elif path.is_dir():
-                files += sorted(f for f in path.glob("*") if f.is_file())
-                files += sorted(f for f in path.glob("*/*") if f.is_file())
+                # A link in a copied directory may point outside the
+                # repository: only regular files are read, never a link.
+                files += sorted(f for f in path.glob("*")
+                                if f.is_file() and not f.is_symlink())
+                files += sorted(f for f in path.glob("*/*")
+                                if f.is_file() and not f.is_symlink()
+                                and not f.parent.is_symlink())
             if len(files) >= MAX_CLIENT_FILES:
                 return files[:MAX_CLIENT_FILES]
     return files
