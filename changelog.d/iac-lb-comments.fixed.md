@@ -1,0 +1,1 @@
+`load-balancers:` no longer reads settings inside comments. A Terraform listener whose post-quantum `ssl_policy` was in a `/* */` comment after its real, classical one passed, since the last value read won (`examples/lb-aws-broken-commented-policy`). Comments in Terraform (`#`, `//`, `/* */`) and Bicep (`//`, `/* */`) are now left out before the settings are read.

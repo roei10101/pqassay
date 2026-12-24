@@ -350,6 +350,7 @@ AWS and Google Cloud load balancer TLS policies in infrastructure code
 | `lb-aws-broken-cloudformation` | CloudFormation (JSON) listener with `ELBSecurityPolicy-TLS13-1-2-2021-06`, TLS 1.3 but no post-quantum group | fails |
 | `lb-aws-broken-ingress` | Ingress with a certificate and no `ssl-policy`, and an NLB Service with `ELBSecurityPolicy-TLS13-1-2-2021-06` (no post-quantum group) | fails |
 | `lb-aws-broken-alb-module` | `terraform-aws-modules/alb` HTTPS listener with no `ssl_policy` (the module's default `ELBSecurityPolicy-TLS13-1-3-2021-06`), next to an NLB listener resource with a PQ policy | fails |
+| `lb-aws-broken-commented-policy` | Terraform HTTPS listener with `ELBSecurityPolicy-TLS13-1-2-2021-06`; the PQ policy after it is inside a `/* */` comment | fails |
 | `lb-aws-broken-ingress-class-params` | Ingress with the PQ `ssl-policy` annotation, overridden by its IngressClassParams `spec.sslPolicy: ELBSecurityPolicy-TLS13-1-2-2021-06` | fails |
 | `lb-aws-warn-variable` | Terraform `ssl_policy = var.ssl_policy`: the value is not known from the code | warns |
 | `lb-gcp-good` | Google Cloud SSL policy with `post_quantum_key_exchange = "ENABLED"` on an HTTPS target proxy | pass |
