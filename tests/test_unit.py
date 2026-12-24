@@ -6,6 +6,7 @@ Run with: python3 -m unittest discover -s tests
 import json
 import os
 import sys
+import dataclasses
 import unittest
 from pathlib import Path
 
@@ -74,6 +75,22 @@ class ParseSClientTest(unittest.TestCase):
         self.assertEqual(pqassay.check_interop(p, mtls=True).details, "")
         self.assertEqual(pqassay.check_interop(
             probe_from_fixture("s_client-3.5-hybrid-ok.txt")).details, "")
+
+    def test_interop_names_a_server_without_tls_1_3(self):
+        # coturn 4.6.1 (Ubuntu 26.04, 2026-12-24) serves TLS 1.2 only: the
+        # hybrid-only client fails, the OpenSSL 3.0 client gets TLS 1.2.
+        failed = probe_from_fixture("s_client-3.0-handshake-failure.txt")
+        tls12 = dataclasses.replace(probe_from_fixture("s_client-3.0-classic-ok.txt"),
+                                    protocol="TLSv1.2")
+        check = pqassay.check_interop(failed, fallback=tls12)
+        self.assertEqual(check.status, "fail")
+        self.assertIn("connected only with TLSv1.2", check.details)
+        self.assertIn("the server does not speak TLS 1.3", check.details)
+        self.assertNotIn("spelled exactly", check.details)
+        # A TLS 1.3 fallback, or none: the group list note as before.
+        for fallback in (probe_from_fixture("s_client-3.0-classic-ok.txt"), None):
+            self.assertIn("spelled exactly",
+                          pqassay.check_interop(failed, fallback=fallback).details)
 
     def test_classical_handshake_on_3_5(self):
         p = probe_from_fixture("s_client-3.5-classic-ok.txt")
