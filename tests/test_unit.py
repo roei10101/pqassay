@@ -3210,6 +3210,80 @@ class StartupHintsTest(unittest.TestCase):
         [hint] = pqassay.startup_hints(self.NGINX_READ_ONLY, "1", False)
         self.assertNotIn("PostgreSQL", hint)
 
+    def test_a_missing_dependency_is_not_blamed_on_the_restrictions(self):
+        # miniflux 2.2 (recorded 2026-12-24): no PostgreSQL next to it. The
+        # general restriction note sent users to writable-root and cap-add.
+        cases = {
+            'level=INFO msg="The default value for DATABASE_URL is used"\n'
+            'dial tcp 127.0.0.1:5432: connect: connection refused':
+                "PostgreSQL at 127.0.0.1:5432",
+            "Error: connect ECONNREFUSED 127.0.0.1:6379": "Redis at 127.0.0.1:6379",
+            # psql 18 and Node 22 with nothing listening, recorded 2026-12-24.
+            'psql: error: connection to server at "localhost" (127.0.0.1), port 5432 failed: '
+            'Connection refused': "PostgreSQL at port 5432",
+            'psql: error: could not translate host name "db" to address: Temporary failure '
+            'in name resolution': "the host db",
+            "Error: getaddrinfo EAI_AGAIN redis": "the host redis",
+            # nginx 1.28 (Ubuntu 26.04) in front of a compose service,
+            # recorded 2026-12-24.
+            '[emerg] 1#1: host not found in upstream "api" in /etc/nginx/edge.conf:18':
+                "the host api",
+            "dial tcp: lookup db on 127.0.0.11:53: no such host": "the host db",
+            "Error: getaddrinfo ENOTFOUND redis": "the host redis",
+            'could not translate host name "postgres" to address': "the host postgres",
+            "dial tcp 127.0.0.1:7000: connect: connection refused": "127.0.0.1:7000",
+        }
+        for output, what in cases.items():
+            with self.subTest(output=output[:40]):
+                hint = pqassay.startup_hints(output, "1", False)[0]
+                self.assertIn(f"could not reach {what}, a service it needs", hint)
+                self.assertIn("pqassay starts only the application's own container", hint)
+                self.assertNotIn("writable-root", hint)
+        # nginx in front of a compose service is pointed at 'upstream:',
+        # which starts that service next to it.
+        nginx = '[emerg] 1#1: host not found in upstream "api" in /etc/nginx/edge.conf:18'
+        hints = pqassay.startup_hints(nginx, "1", False)
+        self.assertEqual(len(hints), 2)
+        self.assertIn("an 'upstream:' section with 'host: api'", hints[1])
+        self.assertEqual(len(pqassay.startup_hints(nginx, "1", False, "ssh-server")), 1)
+        # Other failures are not read as a missing service.
+        for output in ("dial tcp 10.0.0.1:443: i/o timeout", self.NGINX_READ_ONLY,
+                       'psql: error: connection to server on socket "/var/run/postgresql/'
+                       '.s.PGSQL.5432" failed: No such file or directory'):
+            with self.subTest(output=output[:40]):
+                self.assertIsNone(pqassay.missing_dependency(output))
+
+    def test_a_restriction_that_stops_a_local_service_keeps_its_hint(self):
+        """An image that starts its own database next to the application
+        (supervisord, an entrypoint): the read-only root stops the database,
+        and the application then reports a refused connection to it. The
+        restriction hint stays, and the connection error is not said to be
+        unrelated to the restrictions."""
+        output = ("redis-server: Can't open the log file: Read-only file system\n"
+                  "Error: connect ECONNREFUSED 127.0.0.1:6379")
+        hints = pqassay.startup_hints(output, "1", False)
+        self.assertEqual(len(hints), 2)
+        self.assertIn("the root file system is read-only", hints[0])
+        self.assertIn("could not reach Redis at 127.0.0.1:6379. If the image starts that "
+                      "service itself", hints[1])
+        self.assertNotIn("none of pqassay's restrictions", hints[1])
+        for output in ("chown: changing ownership of '/data': Operation not permitted\n"
+                       'psql: error: connection to server at "localhost" (127.0.0.1), port '
+                       "5432 failed: Connection refused",):
+            hints = pqassay.startup_hints(output, "1", False)
+            with self.subTest(output=output[:30]):
+                self.assertIn("every Linux capability dropped", hints[0])
+                self.assertIn("If the image starts that service itself", hints[1])
+        # A host on another container cannot be stopped by a restriction in
+        # this one, and a non-root permission error is the image's own.
+        for output, user in (("mkdir /var/cache: Read-only file system\n"
+                              "dial tcp: lookup db on 127.0.0.11:53: no such host", None),
+                             ("open /etc/key.pem: permission denied\n"
+                              "dial tcp 127.0.0.1:5432: connect: connection refused", "app")):
+            hints = pqassay.startup_hints(output, "1", False, user=user)
+            with self.subTest(output=output[:30]):
+                self.assertIn("none of pqassay's restrictions causes this", hints[-1])
+
     def test_permission_denied_as_a_non_root_user_names_the_image_permissions(self):
         # Found with ghostunnel: a root-owned 0600 key read by USER 65534;
         # reproduced with a minimal image, which fails the same way under a
