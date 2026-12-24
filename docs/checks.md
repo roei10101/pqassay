@@ -488,7 +488,12 @@ application offers `psk_ke`. With default settings, the OpenSSL 3.5 and
 `psk_dhe_ke` alone (Go, without a session cache, sends no PSK modes at
 all). OpenSSL adds `psk_ke` with
 `SSL_OP_ALLOW_NO_DHE_KEX` or `Options = AllowNoDHEKEX` in `openssl.cnf`
-(example: `client-weak-psk-ke`).
+(example: `client-weak-psk-ke`). GnuTLS clients (lftp, wget and aria2 on
+Ubuntu 26.04) offer `psk_ke` by default, whenever the priority string
+enables no PSK key exchange; `+ECDHE-PSK` (not `+PSK`) in the priority
+string, such as lftp's `set ssl:priority NORMAL:+ECDHE-PSK`, leaves
+`psk_dhe_ke` alone. When a program in the image uses GnuTLS, the warning
+names it *(unreleased)* (example: `wget-client-broken-gnutls-ubuntu26`).
 
 `client.key-shares` covers the client's own key shares. The reference
 servers record a fingerprint of every key in the application's key shares
@@ -1042,7 +1047,12 @@ Go programs do not use the system OpenSSL either. pqassay
 reads the build information of the program the container starts (its
 `ENTRYPOINT` and command, with init wrappers such as `tini` and user
 switchers such as `gosu` skipped), when it is a Go program that uses
-`crypto/tls`. Go
+`crypto/tls`. A shell start script (`sh /app/start.sh`, `sh -c "..."`, or a
+script with a shell `#!` line) is followed to the program its last `exec`
+line starts, and `exec "$@"` to the command after it. A program named
+through a variable is not guessed, and neither is one in a script whose
+`exec` lines (in the branches of an `if` or `case`) start different
+programs *(unreleased)*. Go
 offers X25519MLKEM768 by default from Go 1.24, but only when the program's
 `go.mod` declares go 1.24 or later: a program built with a newer toolchain
 from an older `go.mod` records `tlsmlkem=0` as its default. When interop
@@ -1050,7 +1060,9 @@ fails for such a program, the failure says so first, the check's
 `probe.root_cause` is `go-tlsmlkem-off`, and `--suggest-fixes` proposes
 `GODEBUG=tlsmlkem=1` in the Dockerfile (or the `go.mod` change, when the
 source is in the build context). Found with etcd 3.5.16 from the Ubuntu
-26.04 packages (Go 1.25, `go 1.22`). Example: `etcd-broken-go-tlsmlkem`.
+26.04 packages (Go 1.25, `go 1.22`) and with rclone, a Go 1.26 client
+started by a script. Examples: `etcd-broken-go-tlsmlkem`,
+`rclone-client-broken-go-tlsmlkem` *(unreleased)*.
 
 GnuTLS is read too. The report names its package next to the
 system OpenSSL, and when interop fails and the GnuTLS library does not know

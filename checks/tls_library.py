@@ -50,6 +50,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 import sqlite3
 import struct
 import tempfile
@@ -775,12 +776,99 @@ def _program_argv(config: dict, command: tuple[str, ...]) -> list[str]:
     return argv
 
 
+# A start script is read up to this size, and scripts that start scripts
+# are followed this many times.
+MAX_SCRIPT_BYTES = 64 * 1024
+MAX_SCRIPT_DEPTH = 3
+ASSIGNMENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+REDIRECTION_RE = re.compile(r"\d*[<>]")
+
+
+def _exec_words(line: str) -> list[str] | None:
+    """The command words of a line that starts with `exec`, after the
+    assignments, `env` and exec's own options before the program; [] for an
+    `exec` that only redirects (`exec >log 2>&1`, the script goes on), None
+    when the line cannot be split."""
+    try:
+        words = shlex.split(line, comments=True)[1:]
+    except ValueError:
+        return None
+    while words and (words[0] in ("env", "-c", "-l") or ASSIGNMENT_RE.match(words[0])):
+        words = words[1:]
+    if words and words[0] == "-a":
+        words = words[2:]
+    if not words or REDIRECTION_RE.match(words[0]):
+        return []
+    return words
+
+
+def script_handover(script: str, args: list[str]) -> list[str] | None:
+    """The command a start script hands its process to: the arguments of
+    its last `exec` line that starts a program (`exec "$@"` gives the
+    script's own arguments). Variable assignments, `env` and exec's own
+    options before the program are skipped.
+
+    None when pqassay cannot be sure: there is no such line, the program is
+    named through a variable, or an earlier `exec` line (another branch of
+    an `if` or `case`) starts a different program, a variable or "$@"
+    while the last one names a program. Earlier lines do not matter when
+    the last one is `exec "$@"`: that is the docker-entrypoint.sh pattern,
+    where earlier lines re-run the script as another user or start the
+    default command when there are no arguments."""
+    joined = re.sub(r"\\\r?\n", " ", script)   # continuation lines
+    handovers: list[list[str]] = []
+    for raw in joined.splitlines():
+        line = raw.strip()
+        if not line.startswith("exec "):
+            continue
+        words = _exec_words(line)
+        if words is None:
+            return None
+        if words:
+            handovers.append(words)
+    if not handovers:
+        return None
+    last = handovers[-1]
+    if last[0] in ("$@", "${@}"):
+        return list(args) + last[1:]
+    if "$" in last[0] or "`" in last[0]:
+        return None
+    if any(words[0] != last[0] for words in handovers[:-1]):
+        return None
+    return last
+
+
+def _copy_out(container: str, candidates: list[str], tmp: str) -> tuple[str, bytes] | None:
+    """(path, content) of the first of candidates that is a regular file in
+    the container (a link is resolved inside the image), or None. A file
+    over MAX_PROGRAM_BYTES ends the search."""
+    for path in candidates:
+        target = Path(tempfile.mkdtemp(dir=tmp)) / "file"
+        dockerops.docker("cp", "-L", f"{container}:{path}", str(target), check=False)
+        if not _regular_file(target):
+            continue
+        if target.stat().st_size > MAX_PROGRAM_BYTES:
+            return None
+        return path, target.read_bytes()
+    return None
+
+
+def _shebang_is_shell(data: bytes) -> bool:
+    first = data[:256].split(b"\n", 1)[0].decode("latin-1")
+    words = first[2:].split() if first.startswith("#!") else []
+    if words and words[0].rsplit("/", 1)[-1] == "env":
+        words = [w for w in words[1:] if not w.startswith("-")]
+    return bool(words) and words[0].rsplit("/", 1)[-1] in SHELLS
+
+
 def go_program(image: str, command: tuple[str, ...] = (),
                env: tuple[tuple[str, str], ...] = ()) -> GoProgram | None:
     """The Go program image starts (with command in place of its CMD and
     env added to its environment, as pqassay.yml does), or None if the
     program cannot be found or is not a Go program with build information.
-    A shell or a script is not followed."""
+    A shell start script (`sh /start.sh`, `sh -c "exec prog"`, or a script
+    with a shell #! line) is followed to the program its last `exec` line
+    starts (script_handover)."""
     inspected = dockerops.docker("image", "inspect", "--format", "{{json .Config}}", image,
                                  check=False)
     if inspected.returncode != 0:
@@ -790,29 +878,47 @@ def go_program(image: str, command: tuple[str, ...] = (),
     except ValueError:
         return None
     argv = _program_argv(config, command)
-    if not argv or argv[0].rsplit("/", 1)[-1] in SHELLS:
+    if not argv:
         return None
     environment = dict(item.partition("=")[::2] for item in config.get("Env") or [])
     environment.update(dict(env))
-    program = argv[0]
-    candidates = [program] if "/" in program else [
-        f"{d.rstrip('/')}/{program}" for d in environment.get("PATH", DEFAULT_PATH).split(":")
-        if d.startswith("/")]
+    workdir = config.get("WorkingDir") or "/"
+
+    def where(program: str, search: bool) -> list[str]:
+        if "/" in program or not search:
+            return [program if program.startswith("/") else f"{workdir.rstrip('/')}/{program}"]
+        return [f"{d.rstrip('/')}/{program}"
+                for d in environment.get("PATH", DEFAULT_PATH).split(":") if d.startswith("/")]
+
     created = dockerops.docker("create", image, check=False)
     if created.returncode != 0:
         return None
     container = created.stdout.strip()
     try:
         with tempfile.TemporaryDirectory(prefix="pqassay-program-") as tmp:
-            for i, path in enumerate(candidates):
-                target = Path(tmp) / str(i)
-                # -L: /usr/bin/x is often a link; it is resolved inside the image.
-                dockerops.docker("cp", "-L", f"{container}:{path}", str(target), check=False)
-                if not _regular_file(target):
-                    continue
-                if target.stat().st_size > MAX_PROGRAM_BYTES:
+            for _ in range(MAX_SCRIPT_DEPTH + 1):
+                if not argv:
                     return None
-                data = target.read_bytes()
+                if argv[0].rsplit("/", 1)[-1] in SHELLS:
+                    if len(argv) > 2 and argv[1] == "-c":
+                        script, args = argv[2], argv[4:]
+                    elif len(argv) > 1 and not argv[1].startswith("-"):
+                        found = _copy_out(container, where(argv[1], False), tmp)
+                        if found is None or len(found[1]) > MAX_SCRIPT_BYTES:
+                            return None
+                        script, args = found[1].decode("utf-8", "replace"), argv[2:]
+                    else:
+                        return None
+                    argv = _program_argv({"Entrypoint": script_handover(script, args)}, ())
+                    continue
+                found = _copy_out(container, where(argv[0], True), tmp)
+                if found is None:
+                    return None
+                path, data = found
+                if _shebang_is_shell(data) and len(data) <= MAX_SCRIPT_BYTES:
+                    argv = _program_argv({"Entrypoint": script_handover(
+                        data.decode("utf-8", "replace"), argv[1:])}, ())
+                    continue
                 info = parse_go_buildinfo(data)
                 if info is None or GO_TLS_MARKER not in data:
                     return None
@@ -830,18 +936,18 @@ def go_hint(found: GoProgram | None) -> str:
     if found is None or found.has_pq:
         return ""
     if found.version < GO_FIRST_MLKEM:
-        return (f"Root cause to check first: the server is {found.path}, a Go program built with "
+        return (f"Root cause to check first: the container runs {found.path}, a Go program built with "
                 f"{found.go_version}. Go's TLS stack (crypto/tls) does not use the system "
                 "OpenSSL, and it has X25519MLKEM768 only from Go 1.24; no setting adds it to "
                 "an older build. The program has to be built with Go 1.24 or later: a newer "
                 "release of it, or of the distribution package.")
     if _godebug_value(found.env_godebug or "", "tlsmlkem") == "0":
-        return (f"Root cause to check first: the server is {found.path}, a Go program built with "
+        return (f"Root cause to check first: the container runs {found.path}, a Go program built with "
                 f"{found.go_version}, and GODEBUG in its environment sets tlsmlkem=0, which "
                 "removes X25519MLKEM768 from Go's default groups. Remove that setting or set "
                 "tlsmlkem=1. If it was added for a middlebox that drops large ClientHellos, "
                 "fix or test that path first.")
-    return (f"Root cause to check first: the server is {found.path}, a Go program built with "
+    return (f"Root cause to check first: the container runs {found.path}, a Go program built with "
             f"{found.go_version} but with X25519MLKEM768 off by default: its main module "
             "declares a Go version older than 1.24 in go.mod, so Go keeps that version's "
             "defaults (the build records DefaultGODEBUG tlsmlkem=0). Go's TLS stack does not "

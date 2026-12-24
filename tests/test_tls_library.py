@@ -118,6 +118,17 @@ class GoProgramTest(unittest.TestCase):
         self.assertFalse(old.has_pq)
         self.assertIn("built with Go 1.24 or later", tls_library.go_hint(old))
 
+    def test_go_hint_does_not_call_a_client_the_server(self):
+        """The note goes on the server and the client role alike (Ubuntu
+        26.04's rclone 1.60 is a Go 1.26 client built with tlsmlkem=0)."""
+        for program in (tls_library.GoProgram("/usr/bin/rclone", "go1.26.0", "tlsmlkem=0", None),
+                        tls_library.GoProgram("/app", "go1.26.0", "", "tlsmlkem=0"),
+                        tls_library.GoProgram("/app", "go1.23.4", "", None)):
+            hint = tls_library.go_hint(program)
+            with self.subTest(program=program):
+                self.assertIn(f"the container runs {program.path}, a Go program", hint)
+                self.assertNotIn("server", hint)
+
     def test_program_arguments(self):
         argv = tls_library._program_argv
         self.assertEqual(argv({"Entrypoint": ["/usr/bin/tini", "--"], "Cmd": ["etcd", "-x"]}, ()),
@@ -148,6 +159,94 @@ class GoProgramTest(unittest.TestCase):
         with unittest.mock.patch.object(tls_library.dockerops, "docker", side_effect=docker):
             return REAL_GO_PROGRAM("img")
 
+    def go_program_in_image(self, config: str, files: dict[str, bytes]):
+        """go_program on an image with this Config and these files, docker
+        faked; returns (program, the paths it copied out)."""
+        copied = []
+
+        def docker(*args, **kwargs):
+            out = unittest.mock.Mock(returncode=0, stdout="")
+            if args[:2] == ("image", "inspect"):
+                out.stdout = config
+            elif args[0] == "create":
+                out.stdout = "cid\n"
+            elif args[0] == "cp":
+                path = args[-2].split(":", 1)[1]
+                copied.append(path)
+                if path in files:
+                    Path(args[-1]).write_bytes(files[path])
+            return out
+        with unittest.mock.patch.object(tls_library.dockerops, "docker", side_effect=docker):
+            return REAL_GO_PROGRAM("img"), copied
+
+    def test_a_start_script_is_followed_to_the_program_it_execs(self):
+        # Ubuntu 26.04 rclone (Go 1.26, tlsmlkem=0) started by a script, as
+        # client images usually are (examples/rclone-client-broken-go-tlsmlkem).
+        rclone = go_executable("go1.26.0", ETCD_MODINFO) + b"crypto/tls.(*Conn).Handshake"
+        script = (b"#!/bin/sh\nset -eu\n# exec is used below\n"
+                  b"exec rclone copyurl --ca-cert \"$PQASSAY_CA_FILE\" \\\n"
+                  b"  \"https://$PQASSAY_HOST:$PQASSAY_PORT/\" /tmp/page.html\n")
+        for config, files in (
+                ('{"Entrypoint": ["/bin/sh", "/app/fetch.sh"]}', {"/app/fetch.sh": script}),
+                ('{"Entrypoint": ["sh", "fetch.sh"], "WorkingDir": "/app"}',
+                 {"/app/fetch.sh": script}),
+                ('{"Entrypoint": ["/app/fetch.sh"]}', {"/app/fetch.sh": script}),
+                ('{"Cmd": ["sh", "-c", "exec rclone copyurl x y"]}', {}),
+                # docker-entrypoint.sh: exec "$@" hands over to the CMD.
+                ('{"Entrypoint": ["docker-entrypoint.sh"], "Cmd": ["rclone", "serve"]}',
+                 {"/usr/local/bin/docker-entrypoint.sh":
+                  b"#!/usr/bin/env bash\nif [ \"$1\" = x ]; then exec gosu app \"$@\"; fi\n"
+                  b"exec >/tmp/log 2>&1\nexec \"$@\"\n"})):
+            files = {**files, "/usr/bin/rclone": rclone}
+            found, _ = self.go_program_in_image(config, files)
+            with self.subTest(config=config):
+                self.assertEqual((found.path, found.go_version, found.has_pq),
+                                 ("/usr/bin/rclone", "go1.26.0", False))
+
+    def test_a_start_script_that_names_its_program_by_a_variable_gives_nothing(self):
+        rclone = go_executable("go1.26.0", ETCD_MODINFO) + b"crypto/tls.(*Conn).Handshake"
+        for script in (b"#!/bin/sh\nexec \"$APP\" --serve\n", b"#!/bin/sh\nrclone serve\n",
+                       b"#!/bin/sh\nexec $(which rclone)\n", b"#!/bin/sh\nexec 'unterminated\n"):
+            found, _ = self.go_program_in_image('{"Entrypoint": ["/start.sh"]}',
+                                                {"/start.sh": script, "/usr/bin/rclone": rclone})
+            with self.subTest(script=script):
+                self.assertIsNone(found)
+
+    def test_a_script_with_exec_lines_for_different_programs_gives_nothing(self):
+        """Which branch of an if or case runs is only known at run time: when
+        the exec lines start different programs, pqassay names none."""
+        rclone = go_executable("go1.26.0", ETCD_MODINFO) + b"crypto/tls.(*Conn).Handshake"
+        files = {"/usr/bin/rclone": rclone, "/usr/bin/other": rclone}
+        for script in (b"#!/bin/sh\nif [ -n \"$DEBUG\" ]; then\n  exec other serve\nelse\n"
+                       b"  exec rclone serve\nfi\n",
+                       b"#!/bin/sh\ncase \"$1\" in\n  serve)\n    exec other\n    ;;\nesac\n"
+                       b"exec rclone serve\n",
+                       b"#!/bin/sh\nif [ $# -gt 0 ]; then\n  exec \"$@\"\nfi\nexec rclone serve\n",
+                       b"#!/bin/sh\nif [ -n \"$APP\" ]; then\n  exec \"$APP\"\nfi\nexec rclone\n"):
+            found, _ = self.go_program_in_image('{"Entrypoint": ["/start.sh"]}',
+                                                {**files, "/start.sh": script})
+            with self.subTest(script=script):
+                self.assertIsNone(found)
+        same = b"#!/bin/sh\nif [ -n \"$V\" ]; then\n  exec rclone -vv serve\nfi\nexec rclone serve\n"
+        found, _ = self.go_program_in_image('{"Entrypoint": ["/start.sh"]}',
+                                            {**files, "/start.sh": same})
+        self.assertEqual(found.path, "/usr/bin/rclone")
+
+    def test_scripts_that_start_each_other_end(self):
+        loop = b"#!/bin/sh\nexec /a.sh\n"
+        found, copied = self.go_program_in_image('{"Entrypoint": ["/a.sh"]}', {"/a.sh": loop})
+        self.assertIsNone(found)
+        self.assertEqual(len(copied), tls_library.MAX_SCRIPT_DEPTH + 1)
+
+    def test_a_large_or_non_shell_script_is_not_read(self):
+        big = b"#!/bin/sh\n" + b"#" * tls_library.MAX_SCRIPT_BYTES + b"\nexec rclone\n"
+        python = b"#!/usr/bin/python3\nimport os\nos.execvp('rclone', ['rclone'])\n"
+        rclone = go_executable("go1.26.0", ETCD_MODINFO) + b"crypto/tls.(*Conn).Handshake"
+        for script in (big, python):
+            found, _ = self.go_program_in_image('{"Entrypoint": ["/s"]}',
+                                                {"/s": script, "/usr/bin/rclone": rclone})
+            self.assertIsNone(found)
+
     def test_only_a_go_program_that_uses_crypto_tls(self):
         # A Go wrapper or supervisor without crypto/tls is not the TLS server.
         binary = go_executable("go1.25.0", ETCD_MODINFO)
@@ -168,7 +267,7 @@ class GoProgramTest(unittest.TestCase):
             pqassay.explain_old_openssl(cfg, {"server": "app"}, checks, environment)
         self.assertIn("built with tlsmlkem=0", environment["server_app_go"])
         self.assertTrue(checks[0].details.startswith("x\n\nRoot cause to check first: the "
-                                                     "server is /usr/bin/etcd"))
+                                                     "container runs /usr/bin/etcd"))
         self.assertEqual(checks[0].probe["root_cause"], "go-tlsmlkem-off")
 
 
@@ -666,6 +765,35 @@ class ErlangRuntimeTest(unittest.TestCase):
             with self.subTest(go=go):
                 self.assertIn("Erlang/OTP 27.3.4.6", environment["client_app_erlang"])
                 self.assertNotIn("runs on Erlang or Elixir", checks[0].details)
+
+
+class GnuTlsPskModesTest(unittest.TestCase):
+    def run_explain(self, gnutls):
+        cfg = pqassay.Config(server=None, client=pqassay.RoleConfig(dockerfile=Path("D"),
+                                                                    context=Path(".")))
+        psk = pqassay.CheckResult("client.psk-modes", "t", "warn", "s", "advice.", {})
+        checks = [psk]
+        with unittest.mock.patch.object(tls_library, "system_libraries",
+                                        return_value=(None, gnutls, None)):
+            pqassay.explain_old_openssl(cfg, {"client": "app"}, checks, {})
+        return checks[0].details
+
+    def test_a_program_that_uses_gnutls_is_pointed_at_its_priority_string(self):
+        # lftp on Ubuntu 26.04 (2026-12-24): GnuTLS 3.8.12, offers psk_ke.
+        lftp = tls_library.SystemGnuTLS("libgnutls30t64", "3.8.12-2ubuntu1.1", "dpkg",
+                                        has_pq=False, users=("lftp",))
+        details = self.run_explain(lftp)
+        self.assertTrue(details.startswith("advice. The application image ships GnuTLS 3.8.12"))
+        self.assertIn("used by lftp", details)
+        self.assertIn("the GnuTLS priority string is the setting to change", details)
+
+    def test_gnutls_that_no_program_uses_adds_nothing(self):
+        # nginx:1.29 ships GnuTLS only through librtmp1.
+        for users in (None, ()):
+            unused = tls_library.SystemGnuTLS("libgnutls30t64", "3.8.9-3", "dpkg",
+                                              has_pq=False, users=users)
+            self.assertEqual(self.run_explain(unused), "advice.")
+        self.assertEqual(self.run_explain(None), "advice.")
 
 
 class JavaRuntimeTest(unittest.TestCase):

@@ -208,6 +208,7 @@ SSH server role (OpenSSH servers unless noted):
 
 | Example | Server key exchange | Expected |
 | --- | --- | --- |
+| `erlang-ssh-broken-otp27` | Erlang/OTP 27 `ssh:daemon` from the Ubuntu 26.04 packages (ssh 5.2.11): no post-quantum method at all | interop and downgrade fail, the OpenSSH 9.x check warns; the report says ssh added `mlkem768x25519-sha256` in 5.5 (Erlang/OTP 28.4) and that Erlang has no sntrup761 *(unreleased)* |
 | `ssh-baseline` | OpenSSH 9.6 defaults (Ubuntu 24.04, `sntrup761x25519` but no ML-KEM) | interop fails |
 | `ssh-good-migration` | OpenSSH 10.2 defaults | all pass |
 | `openssh-stock-root-good` | Ubuntu 26.04's OpenSSH 10.2 as the distribution ships it (starts as root on port 22; for every connection it chroots to /run/sshd and switches users), with `cap-add: SYS_CHROOT SETGID SETUID` in `ssh-server:`; `pqassay.strict-sandbox.yml` has no exceptions | passes, naming the exceptions; without them sshd drops every client before the key exchange, and the run ends in an error whose hint names the capabilities |
@@ -287,6 +288,7 @@ the migration goes wrong in that stack (summary per stack in
 | `curl-client-good` | curl 8.18 on Ubuntu 26.04 (OpenSSL 3.5), default groups | all pass |
 | `curl-client-broken-ubuntu24` | the same curl call on Ubuntu 24.04 (OpenSSL 3.0, no post-quantum groups) | interop and downgrade fail |
 | `erlang-httpc-client-broken-otp27` | Erlang `httpc` on the Ubuntu 26.04 packages: Erlang/OTP 27.3 (ssl 11.2), which has no X25519MLKEM768 although the image ships OpenSSL 3.5; the report names Erlang/OTP as the root cause | interop and downgrade fail *(unreleased)* |
+| `rclone-client-broken-go-tlsmlkem` | rclone from the Ubuntu 26.04 packages, started by a shell script: a Go 1.26 client whose build defaults to `tlsmlkem=0` | interop and downgrade fail, and the report names the program the script runs and its build default; the verified fix adds `ENV GODEBUG=${GODEBUG:+$GODEBUG,}tlsmlkem=1` *(unreleased)* |
 | `wget-client-broken-gnutls-ubuntu26` | GNU wget on Ubuntu 26.04: built with GnuTLS 3.8.12, which Ubuntu builds without ML-KEM, so the image's OpenSSL 3.5 does not help; the report names GnuTLS as the root cause | interop and downgrade fail, `client.psk-modes` warns |
 | `deno-good` | Deno 2.9 `Deno.serve` (rustls); Deno has no group setting and offers `X25519MLKEM768` from 2.4.2 | passes with a key-share preference warning: Deno accepts a client's first `X25519` key share |
 | `deno-broken-2.4.1` | the same server on Deno 2.4.1, the last release without the hybrid (2.0.6 to 2.4.1 checked) | interop and downgrade fail |

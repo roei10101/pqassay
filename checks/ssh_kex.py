@@ -204,6 +204,28 @@ OPENSSH_VERSION_RE = re.compile(r"^OpenSSH_(\d+)\.(\d+)")
 OPENSSH_9_9_KEX_NAME = "sntrup761x25519-sha512"
 
 
+# Erlang/OTP's ssh application sends "Erlang/<its version>". ssh 5.5
+# (Erlang/OTP 28.4, OTP-19824) added mlkem768x25519-sha256; Ubuntu 26.04
+# has ssh 5.2.11 (OTP 27). ssh 6.0 (OTP 29) lists it first by default, and
+# no version implements sntrup761x25519-sha512. Checked 2026-12-24 in the
+# OTP 28.4 README and the ssh 6.0.6 "Configuring algorithms" guide.
+ERLANG_SSH_RE = re.compile(r"^Erlang/(\d[\d.]*)$")
+FIRST_MLKEM_ERLANG_SSH = (5, 5)
+
+
+def _erlang_ssh_advice(version: str, side: str) -> str:
+    """Advice for Erlang/OTP's ssh application as the server or client
+    (side) that lacks the hybrid."""
+    if _version(version) < FIRST_MLKEM_ERLANG_SSH:
+        return (f"The {side} is Erlang/OTP's ssh application {version}, and ssh added "
+                f"{MLKEM_KEX} in 5.5 (Erlang/OTP 28.4): no option adds it to this version. "
+                "Upgrade Erlang/OTP.")
+    return (f"The {side} is Erlang/OTP's ssh application {version}, which implements "
+            f"{MLKEM_KEX}: put it first with the option "
+            f"{{modify_algorithms, [{{prepend, [{{kex, ['{MLKEM_KEX}']}}]}}]}}, and if "
+            "preferred_algorithms sets the kex list, add it there.")
+
+
 def _missing_mlkem_advice(software: str | None, server_kex: list[str] | None = None) -> str:
     """What to do when the server's list lacks the hybrid: a setting when
     the software has it, an upgrade when its version predates it."""
@@ -216,6 +238,10 @@ def _missing_mlkem_advice(software: str | None, server_kex: list[str] | None = N
                 f"OpenSSH added {MLKEM_KEX} in 9.9, so no setting adds it to this version. "
                 "Upgrade OpenSSH (Ubuntu 26.04 and Debian 13 ship versions that offer it "
                 "by default).")
+    erlang = ERLANG_SSH_RE.match(shown)
+    if erlang:
+        return (f"{MLKEM_KEX} is not in the server's list. "
+                + _erlang_ssh_advice(erlang.group(1), "server"))
     advice = (f"{MLKEM_KEX} is not in the server's list. Add it first in the server's "
               "KexAlgorithms (or the equivalent setting of your SSH library); where the "
               "system crypto policy sets that list (RHEL 9.8, for example), "
@@ -279,6 +305,7 @@ SSH_CLIENT_LIBRARIES = (
     (re.compile(r"^Renci\.SshNet\.SshClient\.(\d[\d.]*)$"), _sshnet_client_advice),
     (re.compile(r"^russh_(\d[\d.]*)$"), _russh_client_advice),
     (re.compile(r"^paramiko_(\d[\d.]*)$"), _paramiko_client_advice),
+    (ERLANG_SSH_RE, lambda version: _erlang_ssh_advice(version, "client")),
 )
 
 
@@ -387,6 +414,11 @@ def _ntru_advice(software: str | None) -> str:
     if software and GO_SSH_SOFTWARE_RE.match(software):
         return (f"The server ({software}) is built on Go's golang.org/x/crypto/ssh, which does "
                 "not implement sntrup761x25519-sha512, so no server setting fixes this: these "
+                "clients get post-quantum protection by upgrading to OpenSSH 9.9 or later "
+                "(Ubuntu 26.04 LTS and Debian 13 ship it).")
+    if software and ERLANG_SSH_RE.match(software):
+        return (f"The server ({software}) is Erlang/OTP's ssh application, which does not "
+                "implement sntrup761x25519-sha512, so no server setting fixes this: these "
                 "clients get post-quantum protection by upgrading to OpenSSH 9.9 or later "
                 "(Ubuntu 26.04 LTS and Debian 13 ship it).")
     return (f"Add sntrup761x25519-sha512 after {MLKEM_KEX} in KexAlgorithms to keep them "
@@ -763,6 +795,9 @@ def restriction_stopped_connections(probes: list[SshProbe], app_output: str) -> 
 # --------------------------------------------------------------------------
 
 SSH_SERVER_HOST = "pqassay-ssh-server"
+# Client role: the reference server's error when the application never
+# opened a connection to it (so nothing about its offer is known).
+NO_CONNECTION = "the server never received a connection from the application"
 SSH_SERVER_PORT = 2222
 SSH_SERVER_USER = "pqassay"  # created in the reference images (uid 10001)
 CONNECTION_RE = re.compile(r"^Connection from \S+ port \d+")
@@ -838,7 +873,7 @@ def fill_ssh_client_probe(probe: SshProbe, log: str, app_exit: int, app_output: 
         probe.errors.append(f"the server received {len(connections)} connection(s) but no "
                             "key exchange completed")
     else:
-        probe.errors.append("the server never received a connection from the application")
+        probe.errors.append(NO_CONNECTION)
     for line in log.splitlines():
         if SERVER_ERROR_RE.search(line) and not line.startswith("debug"):
             probe.errors.append(line.strip())
@@ -859,6 +894,15 @@ def _ssh_client_outcome(p: SshProbe) -> tuple[str, str, str] | None:
                 f"According to the reference server's log, {what}, so the application's "
                 "success cannot be true. pqassay does not trust an exit code alone: the "
                 "application must exit non-zero when it cannot connect.")
+    if not p.handshake_ok and NO_CONNECTION in p.errors:
+        ended = (f"was stopped after {PROBE_TIMEOUT_S}s" if p.app_exit == APP_TIMED_OUT
+                 else f"exited with code {p.app_exit}")
+        return ("fail", "The application did not connect to the reference SSH server.",
+                f"The application {ended}, and the reference server ({p.peer_desc}) received "
+                "no connection from it, so this check could not see which key exchange "
+                "methods it offers. It must connect to $PQASSAY_HOST:$PQASSAY_PORT "
+                f"({SSH_SERVER_HOST}:{SSH_SERVER_PORT}) once and log in as "
+                "${PQASSAY_SSH_USER} with the key in ${PQASSAY_SSH_KEY}. Its output is below.")
     if p.handshake_ok and not p.authenticated:
         return ("fail", "The key exchange completed, but the application did not log in.",
                 f"The application must log in as ${{PQASSAY_SSH_USER}} with the key in "
@@ -1151,7 +1195,7 @@ def fill_relay_server_probe(probe: SshProbe, stdout: str, stderr: str, app_exit:
     probe.app_output = "\n".join(app_output.strip().splitlines()[-25:])
     data = _load_relay_report(stdout, "", probe) if stdout.strip() else None
     if data is None:
-        probe.errors[:] = ["the server never received a connection from the application"]
+        probe.errors[:] = [NO_CONNECTION]
         return
     probe.client_kex = [k for k in data.get("client_kex") or [] if not PSEUDO_KEX_RE.match(k)]
     server_kex = [k for k in data.get("server_kex") or [] if not PSEUDO_KEX_RE.match(k)]
@@ -1159,7 +1203,7 @@ def fill_relay_server_probe(probe: SshProbe, stdout: str, stderr: str, app_exit:
     log = data.get("command_output") or ""
     probe.raw_tail = log
     if not data.get("client_version"):
-        probe.errors.append("the server never received a connection from the application")
+        probe.errors.append(NO_CONNECTION)
         return
     probe.group = negotiate_kex(probe.client_kex, server_kex)
     if data.get("client_newkeys") and data.get("server_newkeys") and DROPBEAR_AUTH_RE.search(log):
@@ -1184,7 +1228,7 @@ def fill_ssh_client_peer_probe(probe: SshProbe, stdout: str, stderr: str, app_ex
     try:
         data = json.loads(line)
     except ValueError:
-        probe.errors.append("the server never received a connection from the application")
+        probe.errors.append(NO_CONNECTION)
         return
     probe.peer_version = str(data.get("peer", ""))
     probe.group = data.get("kex") or None

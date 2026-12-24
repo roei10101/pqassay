@@ -20,6 +20,7 @@
     "openssl-server-broken-rhel9-crypto-policy": "verified",
     "php-apache-broken-curves": "verified",
     "etcd-broken-go-tlsmlkem": "verified",
+    "rclone-client-broken-go-tlsmlkem": "verified",
     "stunnel-broken-curves": "verified",
     "lighttpd-broken-default": "verified",
     "lighttpd-broken-curves": "verified",
@@ -228,6 +229,17 @@
         "template": "openssl-source-group-list",
         "new": [
           "#define TLS_GROUPS \"X25519MLKEM768:SecP256r1MLKEM768 / X25519:P-256\""
+        ]
+      }
+    ],
+    "rclone-client-broken-go-tlsmlkem": [
+      {
+        "path": "examples/rclone-client-broken-go-tlsmlkem/Dockerfile",
+        "line": 11,
+        "template": "dockerfile-env-godebug-tlsmlkem",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd",
+          "ENV GODEBUG=${GODEBUG:+$GODEBUG,}tlsmlkem=1"
         ]
       }
     ],
