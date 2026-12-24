@@ -76,7 +76,12 @@ __all__ = [
     "STARTTLS_PROTOCOLS",
     "HOST_RE",
     "_check_host",
+    "APP_HOST",
     "RESERVED_HOSTS",
+    "IPV4_RE",
+    "_server_name",
+    "_check_server_name",
+    "network_aliases",
     "REQUEST_PATH_RE",
     "_load_upstream",
     "_check_require_group",
@@ -161,6 +166,17 @@ class RoleConfig:
     # an argument list that replaces the image's CMD; the ENTRYPOINT stays.
     # Never written to the report beyond its program and length.
     command: tuple[str, ...] = field(default=(), repr=False)
+    # TLS server role only: the host name clients use (pqassay.yml
+    # "server-name"). The application's container answers to it on the
+    # internal network, and every probe sends it as the TLS server name
+    # (SNI) and HTTP Host, so that a server that picks its settings by name
+    # is tested with the settings its real clients get. None: APP_HOST.
+    server_name: str | None = None
+
+    @property
+    def host(self) -> str:
+        """The name the probes connect to and send as the server name."""
+        return self.server_name or APP_HOST
 
 
 @dataclass
@@ -426,7 +442,8 @@ def _load_role(base: Path, root: Path, name: str, section: object,
                       writable_root=writable_root_raw == "true", cap_add=cap_add,
                       exec_tmp=_bool_key(section, name, "exec-tmp"),
                       env=_load_env(name, section.get("env")),
-                      command=_load_command(name, section.get("command")))
+                      command=_load_command(name, section.get("command")),
+                      server_name=_server_name(section, name))
 
 
 def _startup_timeout(section: dict, name: str) -> int:
@@ -586,6 +603,13 @@ def command_summary(role: "RoleConfig") -> str:
         return f"{len(role.command)} argument{'s' if len(role.command) != 1 else ''} for " \
                "the image's entrypoint (not shown)"
     return f"{Path(first).name} and {more} (not shown)" if rest else Path(first).name
+
+
+def network_aliases(role: RoleConfig) -> list[str]:
+    """docker run arguments that name the server role's container on its
+    network: always APP_HOST, and the pqassay.yml "server-name" too."""
+    names = [APP_HOST, *([role.server_name] if role.server_name else [])]
+    return [arg for name in names for arg in ("--network-alias", name)]
 
 
 @contextlib.contextmanager
@@ -790,7 +814,8 @@ def _load_profile(data: dict) -> str | None:
 ROLE_KEYS = {"server": {"dockerfile", "context", "target", "image", "port", "require-group",
                         "require-signature", "startup-timeout", "client-certificate",
                         "quic-port", "max-handshake-bytes", "max-handshake-ms", "starttls",
-                        "writable-root", "cap-add", "exec-tmp", "env", "command"},
+                        "writable-root", "cap-add", "exec-tmp", "env", "command",
+                        "server-name"},
              "client": {"dockerfile", "context", "target", "image", "require-group", "require-signature",
                         "client-certificate", "quic", "grpc"},
              "ssh-server": {"dockerfile", "context", "target", "image", "port", "startup-timeout",
@@ -819,8 +844,29 @@ def _check_host(host: str, where: str) -> str:
     return host.rstrip(".")
 
 
+# The application's name on its network when pqassay.yml sets no
+# "server-name": the probes connect to it and send it as the server name.
+APP_HOST = "app-under-test"
 # Container names the server role already uses on its network.
-RESERVED_HOSTS = {"app-under-test", "localhost"}
+RESERVED_HOSTS = {APP_HOST, "localhost"}
+IPV4_RE = re.compile(r"[0-9.]+")
+
+
+def _server_name(section: dict, name: str) -> str | None:
+    """pqassay.yml "server.server-name": a DNS name, sent as SNI. TLS
+    forbids an IP address there (RFC 6066, section 3)."""
+    if "server-name" not in section:
+        return None
+    value = str(section["server-name"])
+    where = f"'{name}.server-name'"
+    host = _check_host(value, where).lower()
+    if IPV4_RE.fullmatch(host):
+        raise ConfigError(f"{where} must be a host name, not an IP address: TLS clients send "
+                          f"no server name for an address (RFC 6066, section 3), got {value!r}")
+    if host in RESERVED_HOSTS:
+        raise ConfigError(f"{where} must be a name other than "
+                          f"{', '.join(sorted(RESERVED_HOSTS))}, got {value!r}")
+    return host
 # An HTTP request path: no spaces, control characters or a second line.
 REQUEST_PATH_RE = re.compile(r"/[A-Za-z0-9._~!$&'()*+,;=:@%/?-]{0,199}")
 
@@ -904,6 +950,20 @@ def _load_services(data: dict, upstream: "UpstreamConfig | None") -> tuple[Servi
         raise ConfigError(f"'service-{upstream.host.lower()}' and 'upstream.host' use the "
                           "same name; give one of them another")
     return services
+
+
+def _check_server_name(server: RoleConfig | None, upstream: "UpstreamConfig | None",
+                       services: tuple[ServiceConfig, ...]) -> None:
+    """The server's name must not be another container's name on its network."""
+    name = server.server_name if server is not None else None
+    if name is None:
+        return
+    if upstream is not None and upstream.host.lower() == name:
+        raise ConfigError("'server.server-name' and 'upstream.host' use the same name; "
+                          "give one of them another")
+    if name in {s.name for s in services}:
+        raise ConfigError(f"'server.server-name' and 'service-{name}' use the same name; "
+                          "give one of them another")
 
 
 def _check_require_group(name: str, value: str | None) -> None:
@@ -1080,6 +1140,7 @@ def load_config(path: Path, source_root: Path | None = None) -> Config:
     load_balancers = (_load_load_balancers(base, root, data["load-balancers"])
                       if "load-balancers" in data else None)
     services = _load_services(data, upstream)
+    _check_server_name(server, upstream, services)
     return Config(server=server, client=client, strict=strict_raw == "true",
                   source_root=root, ssh_server=ssh_server, ssh_client=ssh_client, kat=kat,
                   upstream=upstream, profile=profile, load_balancers=load_balancers,
