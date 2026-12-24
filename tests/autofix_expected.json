@@ -2,6 +2,7 @@
   "_comment": "Fixes pqassay proposes (checks/autofix.py). 'changes': the exact change proposed for every failing example that has one (checked without Docker by tests/test_autofix.py). 'verify': examples that tests/run_examples.py runs with --suggest-fixes, and the fix status they must get. Every fix template must have a verified example here.",
   "verify": {
     "nginx-broken-alpn-route": "verified",
+    "nginx-weak-quic-listener/pqassay.strict.yml": "verified",
     "ssh-weak-second-daemon/pqassay.strict.yml": "verified",
     "nginx-weak-second-port/pqassay.strict.yml": "verified",
     "nginx-broken-old-curves": "verified",
@@ -424,6 +425,16 @@
       {
         "path": "examples/nginx-weak-second-port/nginx.conf",
         "line": 37,
+        "template": "nginx-ssl-ecdh-curve",
+        "new": [
+          "        ssl_ecdh_curve \"X25519MLKEM768 / X25519:prime256v1\";"
+        ]
+      }
+    ],
+    "nginx-weak-quic-listener/pqassay.strict.yml": [
+      {
+        "path": "examples/nginx-weak-quic-listener/nginx.conf",
+        "line": 39,
         "template": "nginx-ssl-ecdh-curve",
         "new": [
           "        ssl_ecdh_curve \"X25519MLKEM768 / X25519:prime256v1\";"
