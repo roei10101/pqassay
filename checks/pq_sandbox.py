@@ -214,6 +214,17 @@ def startup_hints(output: str, exit_code: str, oom_killed: bool,
                      "command and the scripts they run. After a base image upgrade, paths "
                      "with a version in them (for example /usr/lib/postgresql/16/bin) change "
                      "with the packages.")
+    if exit_code == "0" and not hints:
+        # nghttpx with Ubuntu's packaged nghttpx.conf (errorlog-syslog=yes)
+        # exits with 0 after a listener error it logs only to syslog
+        # (1.68.0, checked 2026-12-24); servers that go to the background
+        # (nginx without "daemon off;", haproxy -D) exit with 0 too.
+        hints.append("the program exited normally (exit code 0) instead of staying up. A "
+                     "server that goes to the background (daemon mode) does that: pqassay "
+                     "follows the container's main process, so run the server in the "
+                     "foreground (for example nginx's 'daemon off;'). Some servers also exit "
+                     "with 0 after an error they log elsewhere, such as syslog or a log file: "
+                     "send their error log to standard error to see it here.")
     if not hints and fallback:
         # Many programs do not say why a write failed (SQLite: "unable to
         # open database file: no such file or directory"), so a start-up
