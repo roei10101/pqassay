@@ -364,7 +364,7 @@ on the command line). It knows these key exchange settings:
 - Node: `ecdhCurve`
 - Python: `set_ecdh_curve`, `set_groups`, `maximum_version` below TLS 1.3; *(unreleased)* if `set_groups` (Python 3.15+) does not verify, the `set_ecdh_curve` call is removed instead
 - Perl: `SSL_ecdh_curve`
-- Java: `jdk.tls.namedGroups`
+- Java: `jdk.tls.namedGroups`; *(unreleased)* the `openjdk-21` (or older) packages in a Dockerfile on Ubuntu 24.04 or 26.04 become `openjdk-25` (25.0.5), and paths naming the old JDK's directory (`JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64`) follow; a package pinned to a version is left alone. It is a major Java upgrade: test the application on it
 - OpenLDAP: `TLSECName`, `olcTLSECName`
 - Dovecot (IMAP, SMTP submission): `ssl_curve_list`
 - Erlang/Elixir: `supported_groups`

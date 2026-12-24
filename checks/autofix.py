@@ -969,6 +969,87 @@ def _dockerfile_crypto_policy_pq(lines: list[str], i: int, path: Path,
         "subpolicy adds the hybrid groups and keeps the classical ones for older clients.")
 
 
+# OpenJDK packages without post-quantum key exchange on the Ubuntu releases
+# that have OpenJDK 25.0.5 packages (24.04 and 26.04: openjdk-25 25.0.5.1,
+# checked 2026-12-23). JSSE offers X25519MLKEM768 by default from 25.0.5.
+# A pinned version (openjdk-21-jdk=21.0.9...) is left alone: it names a
+# version of the old package that openjdk-25 does not have.
+OLD_OPENJDK_VERSIONS = r"(?:8|11|17|21|22|23|24)"
+OPENJDK_PACKAGE_RE = re.compile(rf"\bopenjdk-{OLD_OPENJDK_VERSIONS}-(?P<kind>jdk|jre)"
+                                r"(?P<headless>-headless)?(?![\w.+=-])")
+PINNED_OPENJDK_RE = re.compile(rf"\bopenjdk-{OLD_OPENJDK_VERSIONS}-(?:jdk|jre)(?:-headless)?=")
+# The directory an Ubuntu OpenJDK package installs to, as JAVA_HOME or a
+# path to its java binary names it: /usr/lib/jvm/java-21-openjdk-amd64.
+OPENJDK_HOME_RE = re.compile(rf"\bjava-{OLD_OPENJDK_VERSIONS}-openjdk(?=-|/|\b)")
+UBUNTU_OPENJDK_25_RE = re.compile(
+    r"^\s*FROM\s+(?:--\S+\s+)*(?:\S*/)?ubuntu:(?:24\.04|26\.04|noble|resolute)\b", re.IGNORECASE)
+OPENJDK_25_NOTE = (
+    "This is a major Java version upgrade (to 25): code compiled for an older Java runs "
+    "on 25, but the application and its libraries must be tested on it, and the fix was "
+    "verified only for TLS.")
+
+
+def _openjdk_25_stage(lines: list[str], i: int) -> bool:
+    """Whether Dockerfile line i is in a runtime stage on Ubuntu 24.04 or
+    26.04 that installs an OpenJDK package older than 25 in a RUN line, and
+    pins none to a version (the stage would then keep the old Java)."""
+    start = next((j for j in range(i, -1, -1) if DOCKERFILE_FROM_RE.match(lines[j])), None)
+    if start is None or not UBUNTU_OPENJDK_25_RE.match(lines[start]) or \
+            start not in image_bump.runtime_stages(lines):
+        return False
+    end = next((j for j in range(start + 1, len(lines)) if DOCKERFILE_FROM_RE.match(lines[j])),
+               len(lines))
+    stage = [j for j in range(start, end) if not _is_comment(lines[j]) and _in_run(lines, j)]
+    return any(OPENJDK_PACKAGE_RE.search(lines[j]) for j in stage) and \
+        not any(PINNED_OPENJDK_RE.search(lines[j]) for j in stage)
+
+
+def _is_dockerfile(path: Path) -> bool:
+    return path.name == "Dockerfile" or path.name.endswith(".Dockerfile")
+
+
+def _dockerfile_openjdk_25(lines: list[str], i: int, path: Path,
+                           prefer: str = HYBRID) -> Match | None:
+    """An OpenJDK 21 (or older) package installed in the final stage of a
+    Dockerfile on Ubuntu 24.04 or 26.04 -> the openjdk-25 package of the
+    same kind. A Java server's TLS is JSSE, not the system OpenSSL, so a
+    base image upgrade cannot help: Ubuntu 26.04 installs Java 21 too."""
+    if not _is_dockerfile(path) or not OPENJDK_PACKAGE_RE.search(lines[i]) or \
+            not _in_run(lines, i) or not _openjdk_25_stage(lines, i):
+        return None
+    new = OPENJDK_PACKAGE_RE.sub(lambda m: f"openjdk-25-{m.group('kind')}"
+                                           f"{m.group('headless') or ''}", lines[i])
+    new = OPENJDK_HOME_RE.sub("java-25-openjdk", new)
+    return i, i, [new], (
+        "Java's TLS stack (JSSE) does not use the system OpenSSL. It offers X25519MLKEM768 "
+        "by default from JDK 25.0.5; JDK 21 and older have no post-quantum key exchange, "
+        "and no setting adds it. Ubuntu 24.04 and 26.04 package OpenJDK 25.0.5 as "
+        "openjdk-25; this installs it instead. " + OPENJDK_25_NOTE)
+
+
+def _dockerfile_openjdk_25_home(lines: list[str], i: int, path: Path,
+                                prefer: str = HYBRID) -> Match | None:
+    """The old JDK's directory (JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64,
+    or a path to its java binary) in a stage whose package the
+    dockerfile-openjdk-25 template replaces -> java-25-openjdk. Without
+    it, the image would point at a directory that no longer exists."""
+    if not _is_dockerfile(path) or not OPENJDK_HOME_RE.search(lines[i]) or \
+            OPENJDK_PACKAGE_RE.search(lines[i]) or not _openjdk_25_stage(lines, i):
+        return None
+    return i, i, [OPENJDK_HOME_RE.sub("java-25-openjdk", lines[i])], (
+        "The openjdk-25 packages install to /usr/lib/jvm/java-25-openjdk-<arch>; this line "
+        "named the old JDK's directory, which the package change removes.")
+
+
+def _in_run(lines: list[str], i: int) -> bool:
+    """Whether Dockerfile line i belongs to a RUN instruction (it starts
+    one, or continues one with backslashes)."""
+    j = i
+    while j > 0 and lines[j - 1].rstrip().endswith("\\"):
+        j -= 1
+    return bool(re.match(r"^\s*RUN\s", lines[j], re.IGNORECASE))
+
+
 def _in_godebug(lines: list[str], i: int) -> bool:
     """Whether go.mod line i is a godebug directive or inside a godebug block."""
     if re.match(r"^\s*godebug\s+\S", lines[i]):
@@ -1132,6 +1213,8 @@ TLS_TEMPLATES: dict[str, Template] = {
     "go-mod-tlsmlkem": _go_mod_tlsmlkem,
     "dockerfile-godebug-tlsmlkem": _dockerfile_godebug,
     "dockerfile-crypto-policy-pq": _dockerfile_crypto_policy_pq,
+    "dockerfile-openjdk-25": _dockerfile_openjdk_25,
+    "dockerfile-openjdk-25-home": _dockerfile_openjdk_25_home,
     "go-max-version": _go_max_version,
     "traefik-curve-preferences": _traefik,
     "java-named-groups": _java_named_groups,

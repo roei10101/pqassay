@@ -90,6 +90,18 @@ MAX_LIBRARY_BYTES = 64 * 1024 * 1024
 # The group's name in GnuTLS's priority strings (GROUP-X25519-MLKEM768); a
 # library built without a post-quantum backend does not contain it.
 GNUTLS_HYBRID_NAME = b"X25519-MLKEM768"
+# Java runtimes. Java's TLS stack (JSSE) does not use the system OpenSSL.
+# Every OpenJDK package installs its headless runtime; Temurin images
+# (eclipse-temurin, and maven/gradle on it) have no package, only the
+# release file of the JDK.
+JAVA_PACKAGE_RES = {"dpkg": re.compile(r"^openjdk-(\d+)-jre-headless$"),
+                    "apk": re.compile(r"^openjdk(\d+)-jre-headless$"),
+                    "rpm": re.compile(r"^java-(\d+)-openjdk-headless$")}
+JAVA_RELEASE_FILES = ("/opt/java/openjdk/release",)
+JAVA_RELEASE_RE = re.compile(r'^JAVA_VERSION="(\d+(?:\.\d+)*)"', re.MULTILINE)
+# JSSE offers X25519MLKEM768 by default from JDK 25.0.5 (JDK 27 too); JDK 21
+# (21.0.13 checked) and 25.0.1 to 25.0.4 have no post-quantum key exchange.
+FIRST_PQ_JAVA_25 = (25, 0, 5)
 
 
 @dataclass(frozen=True)
@@ -158,6 +170,49 @@ class SystemGnuTLS:
         if self.users:
             text += f"; used by {', '.join(self.users)}"
         return text
+
+
+@dataclass(frozen=True)
+class JavaRuntime:
+    version: str        # e.g. "21.0.13.1+2-1~24.04.1" or "25.0.5"
+    source: str         # e.g. "dpkg package openjdk-21-jre-headless"
+
+    @property
+    def upstream(self) -> tuple[int, int, int] | None:
+        m = re.match(r"^(?:\d+:)?(\d+)(?:\.(\d+))?(?:\.(\d+))?", self.version)
+        return tuple(int(g or 0) for g in m.groups()) if m else None
+
+    @property
+    def has_pq(self) -> bool | None:
+        upstream = self.upstream
+        if upstream is None or upstream[0] == 26:
+            return None  # JDK 26: not checked
+        return upstream >= FIRST_PQ_JAVA_25 if upstream[0] <= 25 else True
+
+    def describe(self) -> str:
+        upstream = ".".join(map(str, self.upstream)) if self.upstream else "unknown version"
+        text = f"Java {upstream} ({self.source} {self.version})"
+        if self.has_pq is not None:
+            text += (", with X25519MLKEM768 by default" if self.has_pq
+                     else ", no post-quantum key exchange")
+        return text
+
+
+def parse_java(root: Path) -> JavaRuntime | None:
+    """The newest Java runtime in the databases and release files copied
+    under root, or None."""
+    found: list[JavaRuntime] = []
+    for manager, pattern in JAVA_PACKAGE_RES.items():
+        for pkg in _parse_manager(root, manager, lambda name, p=pattern: bool(p.match(name))):
+            found.append(JavaRuntime(pkg.version, f"{pkg.manager} package {pkg.package}"))
+    for path in JAVA_RELEASE_FILES:
+        release = root / path.lstrip("/")
+        if _regular_file(release):
+            m = JAVA_RELEASE_RE.search(release.read_text(errors="replace"))
+            if m:
+                found.append(JavaRuntime(m.group(1), f"release file {path}:"))
+    known = [j for j in found if j.upstream is not None]
+    return max(known, key=lambda j: j.upstream) if known else None
 
 
 def _is_libssl(package: str) -> bool:
@@ -263,23 +318,33 @@ def parse_databases(root: Path, gnutls: bool = False) -> list[SystemOpenSSL]:
     dpkg_or_apk = _is_gnutls if gnutls else _is_libssl
     rpm = (lambda name: name in APK_RPM_GNUTLS_PACKAGES) if gnutls else \
         (lambda name: name in RPM_LIBSSL_PACKAGES)
+    return (_parse_manager(root, "dpkg", dpkg_or_apk) + _parse_manager(root, "apk", dpkg_or_apk)
+            + _parse_manager(root, "rpm", rpm))
+
+
+def _parse_manager(root: Path, manager: str, wanted) -> list[SystemOpenSSL]:
+    """The installed packages that wanted(name) accepts in one package
+    manager's database copied under root."""
     found: list[SystemOpenSSL] = []
-    status = root / "var/lib/dpkg/status"
-    if _regular_file(status):
-        found += parse_dpkg(status.read_text(errors="replace"), dpkg_or_apk)
-    status_d = root / "var/lib/dpkg/status.d"
-    if status_d.is_dir() and not status_d.is_symlink():
-        for path in sorted(p for p in status_d.iterdir() if _regular_file(p)):
-            found += parse_dpkg(path.read_text(errors="replace"), dpkg_or_apk)
-    apk = root / "lib/apk/db/installed"
-    if _regular_file(apk):
-        found += parse_apk(apk.read_text(errors="replace"), dpkg_or_apk)
-    for directory in RPM_DIRECTORIES:
-        # Fedora's /var/lib/rpm is a link to /usr/lib/sysimage/rpm: read each
-        # database once, from its real directory.
-        rpmdb = root / directory / "rpmdb.sqlite"
-        if not (root / directory).is_symlink() and _regular_file(rpmdb):
-            found += parse_rpmdb(rpmdb, rpm)
+    if manager == "dpkg":
+        status = root / "var/lib/dpkg/status"
+        if _regular_file(status):
+            found += parse_dpkg(status.read_text(errors="replace"), wanted)
+        status_d = root / "var/lib/dpkg/status.d"
+        if status_d.is_dir() and not status_d.is_symlink():
+            for path in sorted(p for p in status_d.iterdir() if _regular_file(p)):
+                found += parse_dpkg(path.read_text(errors="replace"), wanted)
+    elif manager == "apk":
+        apk = root / "lib/apk/db/installed"
+        if _regular_file(apk):
+            found += parse_apk(apk.read_text(errors="replace"), wanted)
+    else:
+        for directory in RPM_DIRECTORIES:
+            # Fedora's /var/lib/rpm is a link to /usr/lib/sysimage/rpm: read
+            # each database once, from its real directory.
+            rpmdb = root / directory / "rpmdb.sqlite"
+            if not (root / directory).is_symlink() and _regular_file(rpmdb):
+                found += parse_rpmdb(rpmdb, wanted)
     return found
 
 
@@ -369,12 +434,13 @@ def system_openssl(image: str) -> SystemOpenSSL | None:
     return system_libraries(image)[0]
 
 
-def system_libraries(image: str) -> tuple[SystemOpenSSL | None, SystemGnuTLS | None]:
-    """The newest system libssl in image and its GnuTLS, each None if the
-    image has none we can read."""
+def system_libraries(image: str) -> tuple[SystemOpenSSL | None, SystemGnuTLS | None,
+                                         JavaRuntime | None]:
+    """The newest system libssl in image, its GnuTLS and its Java runtime,
+    each None if the image has none we can read."""
     created = dockerops.docker("create", image, check=False)
     if created.returncode != 0:
-        return None, None
+        return None, None, None
     container = created.stdout.strip()
     try:
         with tempfile.TemporaryDirectory(prefix="pqassay-pkgdb-") as tmp:
@@ -384,6 +450,10 @@ def system_libraries(image: str) -> tuple[SystemOpenSSL | None, SystemGnuTLS | N
                 target.parent.mkdir(parents=True, exist_ok=True)
                 # A database the image does not have is simply skipped.
                 dockerops.docker("cp", f"{container}:{path}", str(target), check=False)
+            for path in JAVA_RELEASE_FILES:
+                target = root / path.lstrip("/")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                dockerops.docker("cp", "-L", f"{container}:{path}", str(target), check=False)
             for path in (CRYPTO_POLICY_CONFIG, CRYPTO_POLICY_OPENSSL, CRYPTO_POLICY_COMMAND):
                 target = root / path.lstrip("/")
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -399,7 +469,7 @@ def system_libraries(image: str) -> tuple[SystemOpenSSL | None, SystemGnuTLS | N
             found = newest(parse_databases(root))
             if found is not None:
                 found = replace(found, crypto_policy=parse_crypto_policy(root))
-            return found, gnutls
+            return found, gnutls, parse_java(root)
     finally:
         dockerops.docker("rm", "--force", container, check=False)
 
@@ -473,6 +543,21 @@ def gnutls_hint(found: SystemGnuTLS | None) -> str:
             "GnuTLS, no setting can add it. Use a distribution whose GnuTLS has ML-KEM "
             "(Fedora 43 and AlmaLinux 10 do; Ubuntu 26.04 does not, checked 2026-12-22), "
             "or a build of the application that uses OpenSSL 3.5 or later.")
+
+
+def java_hint(found: JavaRuntime | None) -> str:
+    """Note for a failed interop check when the image's Java runtime has no
+    post-quantum key exchange, or ""."""
+    if found is None or found.has_pq is not False:
+        return ""
+    return (f"Root cause to check first if the application runs on Java: the application image "
+            f"has {found.describe()}. Java's TLS stack (JSSE) does not use the system "
+            "OpenSSL, and it offers X25519MLKEM768 by default only from JDK 25.0.5; JDK 21 "
+            "and 25.0.1 to 25.0.4 have no post-quantum key exchange, and no setting adds "
+            "it. Move the application to JDK 25.0.5 or later, for example the openjdk-25 "
+            "packages (25.0.5 on Ubuntu 24.04 and 26.04, checked 2026-12-23) or the "
+            "eclipse-temurin:25 images. That is a major Java version upgrade: test the "
+            "application and its libraries on it.")
 
 
 def interop_hint(found: SystemOpenSSL, negotiated: str | None = None) -> str:
