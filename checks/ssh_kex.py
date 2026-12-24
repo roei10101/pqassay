@@ -795,6 +795,9 @@ def restriction_stopped_connections(probes: list[SshProbe], app_output: str) -> 
 # --------------------------------------------------------------------------
 
 SSH_SERVER_HOST = "pqassay-ssh-server"
+# Client role: the reference server's error when the application never
+# opened a connection to it (so nothing about its offer is known).
+NO_CONNECTION = "the server never received a connection from the application"
 SSH_SERVER_PORT = 2222
 SSH_SERVER_USER = "pqassay"  # created in the reference images (uid 10001)
 CONNECTION_RE = re.compile(r"^Connection from \S+ port \d+")
@@ -870,7 +873,7 @@ def fill_ssh_client_probe(probe: SshProbe, log: str, app_exit: int, app_output: 
         probe.errors.append(f"the server received {len(connections)} connection(s) but no "
                             "key exchange completed")
     else:
-        probe.errors.append("the server never received a connection from the application")
+        probe.errors.append(NO_CONNECTION)
     for line in log.splitlines():
         if SERVER_ERROR_RE.search(line) and not line.startswith("debug"):
             probe.errors.append(line.strip())
@@ -891,6 +894,15 @@ def _ssh_client_outcome(p: SshProbe) -> tuple[str, str, str] | None:
                 f"According to the reference server's log, {what}, so the application's "
                 "success cannot be true. pqassay does not trust an exit code alone: the "
                 "application must exit non-zero when it cannot connect.")
+    if not p.handshake_ok and NO_CONNECTION in p.errors:
+        ended = (f"was stopped after {PROBE_TIMEOUT_S}s" if p.app_exit == APP_TIMED_OUT
+                 else f"exited with code {p.app_exit}")
+        return ("fail", "The application did not connect to the reference SSH server.",
+                f"The application {ended}, and the reference server ({p.peer_desc}) received "
+                "no connection from it, so this check could not see which key exchange "
+                "methods it offers. It must connect to $PQASSAY_HOST:$PQASSAY_PORT "
+                f"({SSH_SERVER_HOST}:{SSH_SERVER_PORT}) once and log in as "
+                "${PQASSAY_SSH_USER} with the key in ${PQASSAY_SSH_KEY}. Its output is below.")
     if p.handshake_ok and not p.authenticated:
         return ("fail", "The key exchange completed, but the application did not log in.",
                 f"The application must log in as ${{PQASSAY_SSH_USER}} with the key in "
@@ -1183,7 +1195,7 @@ def fill_relay_server_probe(probe: SshProbe, stdout: str, stderr: str, app_exit:
     probe.app_output = "\n".join(app_output.strip().splitlines()[-25:])
     data = _load_relay_report(stdout, "", probe) if stdout.strip() else None
     if data is None:
-        probe.errors[:] = ["the server never received a connection from the application"]
+        probe.errors[:] = [NO_CONNECTION]
         return
     probe.client_kex = [k for k in data.get("client_kex") or [] if not PSEUDO_KEX_RE.match(k)]
     server_kex = [k for k in data.get("server_kex") or [] if not PSEUDO_KEX_RE.match(k)]
@@ -1191,7 +1203,7 @@ def fill_relay_server_probe(probe: SshProbe, stdout: str, stderr: str, app_exit:
     log = data.get("command_output") or ""
     probe.raw_tail = log
     if not data.get("client_version"):
-        probe.errors.append("the server never received a connection from the application")
+        probe.errors.append(NO_CONNECTION)
         return
     probe.group = negotiate_kex(probe.client_kex, server_kex)
     if data.get("client_newkeys") and data.get("server_newkeys") and DROPBEAR_AUTH_RE.search(log):
@@ -1216,7 +1228,7 @@ def fill_ssh_client_peer_probe(probe: SshProbe, stdout: str, stderr: str, app_ex
     try:
         data = json.loads(line)
     except ValueError:
-        probe.errors.append("the server never received a connection from the application")
+        probe.errors.append(NO_CONNECTION)
         return
     probe.peer_version = str(data.get("peer", ""))
     probe.group = data.get("kex") or None
