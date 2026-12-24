@@ -745,18 +745,18 @@ def go_hint(found: GoProgram | None) -> str:
     if found is None or found.has_pq:
         return ""
     if found.version < GO_FIRST_MLKEM:
-        return (f"Root cause to check first: the server is {found.path}, a Go program built with "
+        return (f"Root cause to check first: the container runs {found.path}, a Go program built with "
                 f"{found.go_version}. Go's TLS stack (crypto/tls) does not use the system "
                 "OpenSSL, and it has X25519MLKEM768 only from Go 1.24; no setting adds it to "
                 "an older build. The program has to be built with Go 1.24 or later: a newer "
                 "release of it, or of the distribution package.")
     if _godebug_value(found.env_godebug or "", "tlsmlkem") == "0":
-        return (f"Root cause to check first: the server is {found.path}, a Go program built with "
+        return (f"Root cause to check first: the container runs {found.path}, a Go program built with "
                 f"{found.go_version}, and GODEBUG in its environment sets tlsmlkem=0, which "
                 "removes X25519MLKEM768 from Go's default groups. Remove that setting or set "
                 "tlsmlkem=1. If it was added for a middlebox that drops large ClientHellos, "
                 "fix or test that path first.")
-    return (f"Root cause to check first: the server is {found.path}, a Go program built with "
+    return (f"Root cause to check first: the container runs {found.path}, a Go program built with "
             f"{found.go_version} but with X25519MLKEM768 off by default: its main module "
             "declares a Go version older than 1.24 in go.mod, so Go keeps that version's "
             "defaults (the build records DefaultGODEBUG tlsmlkem=0). Go's TLS stack does not "

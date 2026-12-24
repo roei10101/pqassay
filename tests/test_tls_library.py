@@ -117,6 +117,17 @@ class GoProgramTest(unittest.TestCase):
         self.assertFalse(old.has_pq)
         self.assertIn("built with Go 1.24 or later", tls_library.go_hint(old))
 
+    def test_go_hint_does_not_call_a_client_the_server(self):
+        """The note goes on the server and the client role alike (Ubuntu
+        26.04's rclone 1.60 is a Go 1.26 client built with tlsmlkem=0)."""
+        for program in (tls_library.GoProgram("/usr/bin/rclone", "go1.26.0", "tlsmlkem=0", None),
+                        tls_library.GoProgram("/app", "go1.26.0", "", "tlsmlkem=0"),
+                        tls_library.GoProgram("/app", "go1.23.4", "", None)):
+            hint = tls_library.go_hint(program)
+            with self.subTest(program=program):
+                self.assertIn(f"the container runs {program.path}, a Go program", hint)
+                self.assertNotIn("server", hint)
+
     def test_program_arguments(self):
         argv = tls_library._program_argv
         self.assertEqual(argv({"Entrypoint": ["/usr/bin/tini", "--"], "Cmd": ["etcd", "-x"]}, ()),
@@ -167,7 +178,7 @@ class GoProgramTest(unittest.TestCase):
             pqassay.explain_old_openssl(cfg, {"server": "app"}, checks, environment)
         self.assertIn("built with tlsmlkem=0", environment["server_app_go"])
         self.assertTrue(checks[0].details.startswith("x\n\nRoot cause to check first: the "
-                                                     "server is /usr/bin/etcd"))
+                                                     "container runs /usr/bin/etcd"))
         self.assertEqual(checks[0].probe["root_cause"], "go-tlsmlkem-off")
 
 
