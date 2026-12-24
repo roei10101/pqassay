@@ -104,6 +104,7 @@ library as servers in that language, so the base image decides.
 | curl and libcurl (R's curl and httr packages and PHP's curl extension build on libcurl) | the OpenSSL libcurl is linked against | curl on Ubuntu 26.04 (OpenSSL 3.5) | Ubuntu 24.04 and older images | `curl-client-*` |
 | PHP streams (`file_get_contents`, Guzzle's stream handler) | the OpenSSL PHP is linked against | `php:8.5-cli` (trixie) | bookworm tags | `php-client-*` |
 | Ruby `OpenSSL::SSL` (Net::HTTP, Faraday, HTTParty) | the OpenSSL Ruby is linked against | `ruby:4.0-slim` (trixie) | bookworm tags | `ruby-client-*` |
+| Erlang `ssl` (`httpc`, and Elixir clients on it) | Erlang/OTP `ssl` | as on the server side: OTP 29 | Erlang/OTP 27 on Ubuntu 26.04, although the image ships OpenSSL 3.5 | `erlang-httpc-client-*` *(unreleased)* |
 | Rust with rustls | rustls | as on the server side | the `ring` provider | `rust-rustls-client-*` |
 | Zig `std.crypto.tls.Client` | Zig's standard library | Zig 0.14.0 (source: checked 0.13.0, 0.14.0, 0.14.1, 0.15.1 and 0.17.1; not run). 0.13 offered the pre-standard `X25519Kyber768Draft00`, which current servers ignore | an old Zig; there is no group setting | none yet |
 

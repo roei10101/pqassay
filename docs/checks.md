@@ -1034,6 +1034,15 @@ change. Found with the official `mysql:9` image (MySQL 9.7 on Oracle Linux 9),
 which negotiated `prime256v1` where the policy gives X25519. Example:
 `openssl-server-broken-rhel9-own-groups`.
 
+Erlang's ssl application (Erlang and Elixir programs, RabbitMQ) does not take
+its groups from the system OpenSSL either. pqassay reads the Erlang/OTP
+version from `releases/*/OTP_VERSION` under `/usr/lib/erlang`,
+`/usr/local/lib/erlang` (the erlang and elixir images) and
+`/opt/erlang/lib/erlang` (the rabbitmq images); before Erlang/OTP 28.3
+(ssl 11.5, which added X25519MLKEM768) a failed interop check says so
+first and asks for Erlang/OTP 29, which offers it first *(unreleased)*. Example:
+`erlang-httpc-client-broken-otp27`.
+
 Go programs do not use the system OpenSSL either. pqassay
 reads the build information of the program the container starts (its
 `ENTRYPOINT` and command, with init wrappers such as `tini` and user

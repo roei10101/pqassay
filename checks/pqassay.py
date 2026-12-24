@@ -146,12 +146,21 @@ def explain_old_openssl(cfg: Config, app_images: dict[str, str],
         # A Java runtime without post-quantum key exchange is named first: a
         # Java server does not use the system OpenSSL the next note is about.
         hints.insert(0, tls_library.java_hint(java))
+        # Erlang's ssl application does not use the system OpenSSL's
+        # groups either.
+        erlang = tls_library.erlang_runtime(app_images[role_name])
+        if erlang is not None:
+            environment[f"{role_name}_app_erlang"] = erlang.describe()
+            hints.insert(0, tls_library.erlang_hint(erlang))
         # The Go program the container starts goes before both: it is known
         # to be the application, and Go does not use either library.
         go = tls_library.go_program(app_images[role_name], getattr(role, "command", ()),
                                     getattr(role, "env", ()))
         if go is not None:
             environment[f"{role_name}_app_go"] = go.describe()
+            # The container starts a Go program, so Erlang's ssl application
+            # is not the TLS stack under test.
+            hints = [h for h in hints if h != tls_library.erlang_hint(erlang)]
             if not go.has_pq:
                 hints = [tls_library.go_hint(go)] + [h for h in hints if h]
                 if go.version >= tls_library.GO_FIRST_MLKEM:
