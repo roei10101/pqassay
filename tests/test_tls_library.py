@@ -694,6 +694,35 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class GnuTlsPskModesTest(unittest.TestCase):
+    def run_explain(self, gnutls):
+        cfg = pqassay.Config(server=None, client=pqassay.RoleConfig(dockerfile=Path("D"),
+                                                                    context=Path(".")))
+        psk = pqassay.CheckResult("client.psk-modes", "t", "warn", "s", "advice.", {})
+        checks = [psk]
+        with unittest.mock.patch.object(tls_library, "system_libraries",
+                                        return_value=(None, gnutls, None)):
+            pqassay.explain_old_openssl(cfg, {"client": "app"}, checks, {})
+        return checks[0].details
+
+    def test_a_program_that_uses_gnutls_is_pointed_at_its_priority_string(self):
+        # lftp on Ubuntu 26.04 (2026-12-24): GnuTLS 3.8.12, offers psk_ke.
+        lftp = tls_library.SystemGnuTLS("libgnutls30t64", "3.8.12-2ubuntu1.1", "dpkg",
+                                        has_pq=False, users=("lftp",))
+        details = self.run_explain(lftp)
+        self.assertTrue(details.startswith("advice. The application image ships GnuTLS 3.8.12"))
+        self.assertIn("used by lftp", details)
+        self.assertIn("the GnuTLS priority string is the setting to change", details)
+
+    def test_gnutls_that_no_program_uses_adds_nothing(self):
+        # nginx:1.29 ships GnuTLS only through librtmp1.
+        for users in (None, ()):
+            unused = tls_library.SystemGnuTLS("libgnutls30t64", "3.8.9-3", "dpkg",
+                                              has_pq=False, users=users)
+            self.assertEqual(self.run_explain(unused), "advice.")
+        self.assertEqual(self.run_explain(None), "advice.")
+
+
 class JavaRuntimeTest(unittest.TestCase):
     """Java's TLS stack (JSSE) does not use the system OpenSSL: a Java 21
     server on Ubuntu 24.04 got the advice to move to OpenSSL 3.5 (Ubuntu

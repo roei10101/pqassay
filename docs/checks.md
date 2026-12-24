@@ -488,7 +488,12 @@ application offers `psk_ke`. With default settings, the OpenSSL 3.5 and
 `psk_dhe_ke` alone (Go, without a session cache, sends no PSK modes at
 all). OpenSSL adds `psk_ke` with
 `SSL_OP_ALLOW_NO_DHE_KEX` or `Options = AllowNoDHEKEX` in `openssl.cnf`
-(example: `client-weak-psk-ke`).
+(example: `client-weak-psk-ke`). GnuTLS clients (lftp, wget and aria2 on
+Ubuntu 26.04) offer `psk_ke` by default, whenever the priority string
+enables no PSK key exchange; `+ECDHE-PSK` (not `+PSK`) in the priority
+string, such as lftp's `set ssl:priority NORMAL:+ECDHE-PSK`, leaves
+`psk_dhe_ke` alone. When a program in the image uses GnuTLS, the warning
+names it *(unreleased)* (example: `wget-client-broken-gnutls-ubuntu26`).
 
 `client.key-shares` covers the client's own key shares. The reference
 servers record a fingerprint of every key in the application's key shares
