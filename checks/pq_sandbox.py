@@ -235,13 +235,16 @@ def runs_as_root(user: str | None) -> bool:
 
 def startup_hints(output: str, exit_code: str, oom_killed: bool,
                   section: str = "server", fallback: bool = True,
-                  user: str | None = None) -> list[str]:
+                  user: str | None = None,
+                  services: tuple[tuple[str, int], ...] = ()) -> list[str]:
     """Why a container that exits during start-up may have been stopped by
     pqassay's restrictions rather than by a bug, so the report says what to
     change instead of leaving users to guess. section is the pqassay.yml
     section the container belongs to; fallback=False leaves out the general
     note for an output that names no restriction. user is the container's
-    Config.User (the image's USER), when known."""
+    Config.User (the image's USER), when known. services are the (name,
+    port) of the service-NAME sections that were running and accepting
+    connections when the container started."""
     hints = []
     # The general note on root images does not fit OpenSSH, whose exact
     # needs the capability hint already names.
@@ -339,23 +342,33 @@ def startup_hints(output: str, exit_code: str, oom_killed: bool,
         # an entrypoint that starts a database first): when a restriction
         # message is in the output too, that restriction may have stopped it.
         dependency, local, name = found
-        services = section in SERVICE_SECTIONS
+        with_services = section in SERVICE_SECTIONS
         # pqassay starts the services of pqassay.yml next to the server and
         # client roles (pq_services.py), and nothing else.
         alone = ("pqassay starts the application's own container on an internal network, "
                  "and next to it only the services that pqassay.yml names in 'service-NAME:' "
-                 "sections" if services else
+                 "sections" if with_services else
                  "pqassay starts only the application's own container, on an internal "
                  "network with nothing else on it")
-        if local and restricted:
+        defined = dict(services)
+        if name in defined:
+            # pqassay.yml already has this service, and it was ready before
+            # the application started: advising to add it would be wrong.
+            hints.append(f"the application could not reach {dependency}, but 'service-{name}:' "
+                         f"is in pqassay.yml and was accepting connections on port "
+                         f"{defined[name]} before the application started. Check the port and "
+                         "the address the application uses for it, and that it retries the "
+                         "connection if the service needs a moment more after its port "
+                         "opens (a database that still runs its first-start initialisation).")
+        elif local and restricted:
             hints.append(f"the application could not reach {dependency}. If the image starts "
                          "that service itself, in the same container, the restriction named "
                          "above most likely stopped it, and the connection error follows "
                          "from that. If it is a separate service (one of a compose file), it "
                          f"is not there: {alone}."
                          + (" " + _service_advice(section, local, name)
-                            if services else ""))
-        elif services:
+                            if with_services else ""))
+        elif with_services:
             hints.append(f"the application could not reach {dependency}, a service it needs "
                          f"at start-up. {alone}, so the databases, caches and other services "
                          "of a compose file are not there unless a section names them, and "
@@ -413,7 +426,8 @@ def startup_hints(output: str, exit_code: str, oom_killed: bool,
 
 def wait_until_ready(network: str, probe_image: str, app: str, host: str, port: int,
                      timeout_s: int = READY_TIMEOUT_S, section: str = "server",
-                     what: str = "the application") -> None:
+                     what: str = "the application",
+                     services: tuple[tuple[str, int], ...] = ()) -> None:
     deadline = time.monotonic() + timeout_s
     attempts = 0
     while time.monotonic() < deadline:
@@ -425,7 +439,8 @@ def wait_until_ready(network: str, probe_image: str, app: str, host: str, port: 
             output = (logs.stdout + logs.stderr).strip()
             exit_code, _, rest = rest.partition(" ")
             oom, _, user = rest.partition(" ")
-            hints = startup_hints(output, exit_code, oom == "true", section, user=user)
+            hints = startup_hints(output, exit_code, oom == "true", section, user=user,
+                                  services=services)
             raise InfraError(f"{what} container exited during start-up "
                              f"(exit code {exit_code or 'unknown'}):\n{output}"
                              + "".join(f"\n\nHint: {hint}" for hint in hints))
