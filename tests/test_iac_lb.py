@@ -520,6 +520,46 @@ class ScanTest(unittest.TestCase):
         self.assertEqual(listener.status, "unknown")
 
 
+    def test_commented_out_settings_are_not_read(self):
+        # A policy in a block comment is not in force: the one before it is.
+        tf = ('resource "aws_lb_listener" "a" {\n'
+              '  protocol   = "HTTPS"\n'
+              '  ssl_policy = "ELBSecurityPolicy-TLS13-1-2-2021-06"\n'
+              '  /*\n'
+              f'  ssl_policy = "{PQ}"\n'
+              '  */\n'
+              '}\n'
+              '/* resource "aws_lb_listener" "old" {\n'
+              '  protocol = "HTTPS"\n'
+              '} */\n'
+              'resource "aws_lb_listener" "b" { // HTTPS\n'
+              '  protocol   = "HTTPS"\n'
+              f'  ssl_policy = "{PQ}" /* was 2016-08 */\n'
+              '  certificate_arn = "arn:aws:acm:x:1:certificate/a#b//c"\n'
+              '}\n')
+        self.assertEqual(self.scan({"lb.tf": tf}),
+                         [("lb.tf", 1, "ELBSecurityPolicy-TLS13-1-2-2021-06", True, "classical"),
+                          ("lb.tf", 11, PQ, True, "pq")])
+        bicep = ("resource fd 'Microsoft.Cdn/profiles/customDomains@2025-06-01' = {\n"
+                 "  properties: {\n"
+                 "    tlsSettings: {\n"
+                 "      // serverTlsGroupPolicy: 'Standard'\n"
+                 "      /* serverTlsGroupPolicy: 'Standard' */\n"
+                 "      serverTlsGroupPolicy: 'Custom'\n"
+                 "      serverTlsGroups: [ 'X25519', 'prime256v1' ]\n"
+                 "    }\n"
+                 "  }\n"
+                 "}\n")
+        self.assertEqual([s[4] for s in self.scan({"fd.bicep": bicep})], ["classical"])
+
+    def test_blank_comments_keeps_strings_and_lines(self):
+        text = 'a = "x#y//z/*w*/" # c\n/* q\n r */ b // d\nc = "e\\"#" # f\n'
+        blanked = iac_lb._blank_comments(text, '"', hash_comments=True)
+        self.assertEqual(blanked.splitlines(),
+                         ['a = "x#y//z/*w*/"    ', '    ', '      b     ', 'c = "e\\"#"    '])
+        self.assertEqual(len(blanked), len(text))
+
+
 class CheckTest(unittest.TestCase):
     def run_pqassay(self, files: dict[str, str], strict=False):
         with tempfile.TemporaryDirectory() as tmp:

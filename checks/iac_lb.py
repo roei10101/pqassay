@@ -275,6 +275,37 @@ def _files(root: Path):
             yield entry
 
 
+def _blank_comments(text: str, quote: str, hash_comments: bool) -> str:
+    """text with every comment replaced by spaces, newlines kept, so that
+    line numbers stay right: `//` and `/* ... */` (HCL and Bicep), and `#`
+    (HCL). Strings, quoted with quote, are kept as they are. A setting that
+    is commented out is not in force, whatever its value."""
+    out = []
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == quote:
+            j = i + 1
+            while j < n and text[j] != quote and text[j] != "\n":
+                j += 2 if text[j] == "\\" else 1
+            out.append(text[i:j + 1])
+            i = j + 1
+        elif text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            end = n if end < 0 else end + 2
+            out.append(re.sub(r"[^\n]", " ", text[i:end]))
+            i = end
+        elif text.startswith("//", i) or (hash_comments and c == "#"):
+            end = text.find("\n", i)
+            end = n if end < 0 else end
+            out.append(" " * (end - i))
+            i = end
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
 def _literal(value: str) -> str | None:
     """A quoted string literal, or None for a variable or expression."""
     value = value.strip().rstrip(",")
@@ -939,11 +970,12 @@ def scan(root: Path) -> list[Listener]:
         rel = safe(path.relative_to(root).as_posix(), 200)
         suffix = path.suffix.lower()
         if suffix == ".tf":
-            found += _terraform(text, rel) + _terraform_alb_modules(text, rel)
+            code = _blank_comments(text, '"', hash_comments=True)
+            found += _terraform(code, rel) + _terraform_alb_modules(code, rel)
         elif suffix == ".json":
             found += _cfn_json(text, rel) + _arm_json(text, rel)
         elif suffix == ".bicep":
-            found += _bicep(text, rel)
+            found += _bicep(_blank_comments(text, "'", hash_comments=False), rel)
         else:
             found += _cfn_yaml(text, rel) + _k8s_gateways(text, rel)
             k8s += _k8s_objects(text, rel)
