@@ -970,8 +970,12 @@ def go_hint(found: GoProgram | None) -> str:
     if found.old_go_line:
         source = ("its main module declares a Go version older than 1.24 in go.mod, so Go "
                  "keeps that version's defaults (the build records DefaultGODEBUG tlsmlkem=0)")
+        # The binary cannot show whether the module also sets tlsmlkem=0
+        # itself; raising the go line alone would leave such a setting.
         own = ("raise the go line in go.mod to 1.24 or later or add `godebug tlsmlkem=1` "
-               "there")
+               "there, and remove any `godebug tlsmlkem=0` line or `//go:debug tlsmlkem=0` "
+               "directive the module has (the build information cannot show one next to an "
+               "old go line)")
     else:
         source = ("its main module sets tlsmlkem=0 itself, with a `godebug tlsmlkem=0` line in "
                  "go.mod or a `//go:debug tlsmlkem=0` directive in its main package (the "

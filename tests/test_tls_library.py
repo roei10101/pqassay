@@ -145,7 +145,12 @@ class GoProgramTest(unittest.TestCase):
             "asynctimerchan=1,gotestjsonbuildtext=1,panicnil=1,randseednop=0,tlsmlkem=0,"
             "x509rsacrt=0,x509usepolicies=0", None)
         self.assertTrue(rclone.old_go_line)
-        self.assertIn("raise the go line", tls_library.go_hint(rclone))
+        hint = tls_library.go_hint(rclone)
+        self.assertIn("raise the go line", hint)
+        # An old go line can hide the module's own tlsmlkem=0 (both give the
+        # same DefaultGODEBUG entry), and raising the line keeps that one.
+        self.assertIn("and remove any `godebug tlsmlkem=0` line or `//go:debug tlsmlkem=0` "
+                      "directive", hint)
 
     def test_go_hint_does_not_call_a_client_the_server(self):
         """The note goes on the server and the client role alike (Ubuntu
