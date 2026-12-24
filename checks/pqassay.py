@@ -146,6 +146,12 @@ def explain_old_openssl(cfg: Config, app_images: dict[str, str],
         # A Java runtime without post-quantum key exchange is named first: a
         # Java server does not use the system OpenSSL the next note is about.
         hints.insert(0, tls_library.java_hint(java))
+        # Erlang's ssl application does not use the system OpenSSL's
+        # groups either.
+        erlang = tls_library.erlang_runtime(app_images[role_name])
+        if erlang is not None:
+            environment[f"{role_name}_app_erlang"] = erlang.describe()
+            hints.insert(0, tls_library.erlang_hint(erlang))
         # The Go program the container starts goes before both: it is known
         # to be the application, and Go does not use either library.
         go = tls_library.go_program(app_images[role_name], getattr(role, "command", ()),

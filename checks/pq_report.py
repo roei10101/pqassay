@@ -291,6 +291,8 @@ def render_markdown(result: dict) -> str:
               "client_app_java": "Java runtime in the application image (client)",
               "server_app_go": "Go program the application container starts (server)",
               "client_app_go": "Go program the application container starts (client)",
+              "server_app_erlang": "Erlang/OTP in the application image (server)",
+              "client_app_erlang": "Erlang/OTP in the application image (client)",
               "client_key_shares": "Client key shares"}
     out += ["<details><summary>How this was tested</summary>", ""]
     for key, value in env.items():

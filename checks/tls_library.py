@@ -567,6 +567,91 @@ def java_hint(found: JavaRuntime | None) -> str:
             "application and its libraries on it.")
 
 
+# Erlang/OTP: its ssl application implements TLS itself (the crypto
+# application gives it the primitives), so the system OpenSSL's groups do
+# not apply. ssl 11.5 (Erlang/OTP 28.3, OTP-19767) added x25519mlkem768,
+# ranked last in OTP 28 and first from OTP 29 (ssl 11.7, the elixir-ssl
+# examples); Ubuntu 26.04 has Erlang/OTP 27.3.4 (ssl 11.2.12). Checked
+# 2026-12-24 in the OTP 28.3 README. Debian and Ubuntu install it under /usr/lib/erlang,
+# the official erlang and elixir images under /usr/local/lib/erlang, the
+# official rabbitmq images under /opt/erlang/lib/erlang.
+ERLANG_ROOTS = ("/usr/lib/erlang", "/usr/local/lib/erlang", "/opt/erlang/lib/erlang")
+FIRST_PQ_ERLANG = (28, 3)
+OTP_VERSION_RE = re.compile(r"^(\d+(?:\.\d+)*)\s*$")
+
+
+@dataclass(frozen=True)
+class ErlangRuntime:
+    version: str        # contents of releases/<major>/OTP_VERSION, e.g. "27.3.4.6"
+    path: str           # the OTP_VERSION file
+
+    @property
+    def upstream(self) -> tuple[int, ...]:
+        return tuple(int(part) for part in self.version.split("."))
+
+    @property
+    def has_pq(self) -> bool:
+        return self.upstream >= FIRST_PQ_ERLANG
+
+    def describe(self) -> str:
+        return (f"Erlang/OTP {self.version} ({self.path}), "
+                + ("with X25519MLKEM768 in its ssl application" if self.has_pq
+                   else "no post-quantum key exchange in its ssl application"))
+
+
+def parse_erlang(root: Path) -> ErlangRuntime | None:
+    """The newest Erlang/OTP whose releases directories were copied under
+    root (same layout as in the image), or None."""
+    found = []
+    for base in ERLANG_ROOTS:
+        releases = root / base.lstrip("/") / "releases"
+        if not releases.is_dir() or releases.is_symlink():
+            continue
+        for path in releases.glob("*/OTP_VERSION"):
+            if not _regular_file(path) or path.stat().st_size > 64:
+                continue
+            m = OTP_VERSION_RE.match(path.read_text(errors="replace"))
+            if m:
+                found.append(ErlangRuntime(m.group(1), f"{base}/releases/"
+                                           f"{path.parent.name}/OTP_VERSION"))
+    return max(found, key=lambda e: e.upstream) if found else None
+
+
+def erlang_runtime(image: str) -> ErlangRuntime | None:
+    """The Erlang/OTP installed in image (ERLANG_ROOTS), or None."""
+    created = dockerops.docker("create", image, check=False)
+    if created.returncode != 0:
+        return None
+    container = created.stdout.strip()
+    try:
+        with tempfile.TemporaryDirectory(prefix="pqassay-erlang-") as tmp:
+            root = Path(tmp)
+            for base in ERLANG_ROOTS:
+                target = root / base.lstrip("/")
+                target.mkdir(parents=True)
+                # Only the small releases directory; one the image does not
+                # have is simply skipped.
+                dockerops.docker("cp", "-L", f"{container}:{base}/releases",
+                                 str(target / "releases"), check=False)
+            return parse_erlang(root)
+    finally:
+        dockerops.docker("rm", "--force", container, check=False)
+
+
+def erlang_hint(found: ErlangRuntime | None) -> str:
+    """Note for a failed interop check when the image's Erlang/OTP has no
+    post-quantum key exchange, or ""."""
+    if found is None or found.has_pq:
+        return ""
+    return (f"Root cause to check first if the application runs on Erlang or Elixir: the "
+            f"application image has {found.describe()}. Erlang's ssl application does not "
+            "take its groups from the system OpenSSL, and it added X25519MLKEM768 in ssl "
+            "11.5 (Erlang/OTP 28.3): no option adds it to an older release. Erlang/OTP 28 "
+            "ranks it last, so most clients still get a classical group; Erlang/OTP 29 "
+            "(ssl 11.7) puts it first. Move the application to Erlang/OTP 29, and if it "
+            "sets the ssl option supported_groups, add x25519mlkem768 there, first.")
+
+
 # Go programs: crypto/tls offers X25519MLKEM768 by default from Go 1.24, but
 # only when the program's main module declares go 1.24 or later in go.mod.
 # A program whose go.mod declares an older version keeps that version's

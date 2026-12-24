@@ -60,9 +60,10 @@ REAL_GO_PROGRAM = tls_library.go_program
 def setUpModule():
     # explain_old_openssl also reads the container's program; these tests
     # never run Docker.
-    patcher = unittest.mock.patch.object(tls_library, "go_program", return_value=None)
-    patcher.start()
-    unittest.addModuleCleanup(patcher.stop)
+    for name in ("go_program", "erlang_runtime"):
+        patcher = unittest.mock.patch.object(tls_library, name, return_value=None)
+        patcher.start()
+        unittest.addModuleCleanup(patcher.stop)
 
 
 def go_executable(version: str, modinfo: str) -> bytes:
@@ -593,6 +594,60 @@ class HintTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ErlangRuntimeTest(unittest.TestCase):
+    def tree(self, files: dict[str, str]) -> Path:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        for name, text in files.items():
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text(text)
+        return root
+
+    def test_versions_where_the_images_keep_them(self):
+        # Ubuntu 26.04 erlang-base, the elixir image and rabbitmq:4.1, as
+        # read on 2026-12-24.
+        for files, expected in (
+                ({"usr/lib/erlang/releases/27/OTP_VERSION": "27.3.4.6\n"}, ("27.3.4.6", False)),
+                ({"usr/local/lib/erlang/releases/29/OTP_VERSION": "29.2\n"}, ("29.2", True)),
+                ({"opt/erlang/lib/erlang/releases/27/OTP_VERSION": "27.3.4.20\n"},
+                 ("27.3.4.20", False)),
+                ({"usr/lib/erlang/releases/28/OTP_VERSION": "28.3\n"}, ("28.3", True)),
+                ({"usr/lib/erlang/releases/28/OTP_VERSION": "28.2.1\n"}, ("28.2.1", False))):
+            found = tls_library.parse_erlang(self.tree(files))
+            with self.subTest(files=files):
+                self.assertEqual((found.version, found.has_pq), expected)
+        self.assertIsNone(tls_library.parse_erlang(self.tree({"etc/os-release": "x"})))
+        self.assertIsNone(tls_library.parse_erlang(self.tree(
+            {"usr/lib/erlang/releases/27/OTP_VERSION": "not a version"})))
+
+    def test_erlang_note(self):
+        old = tls_library.ErlangRuntime("27.3.4.6", "/usr/lib/erlang/releases/27/OTP_VERSION")
+        hint = tls_library.erlang_hint(old)
+        self.assertIn("Erlang/OTP 27.3.4.6", hint)
+        self.assertIn("added X25519MLKEM768 in ssl 11.5 (Erlang/OTP 28.3)", hint)
+        self.assertIn("Move the application to Erlang/OTP 29", hint)
+        self.assertEqual(tls_library.erlang_hint(tls_library.ErlangRuntime("29.2", "x")), "")
+        self.assertEqual(tls_library.erlang_hint(None), "")
+
+    def test_erlang_note_comes_first(self):
+        cfg = pqassay.Config(server=None, client=pqassay.RoleConfig(dockerfile=Path("D"),
+                                                                    context=Path(".")))
+        failed = pqassay.CheckResult("client.interop", "t", "fail", "s", "x", {})
+        checks, environment = [failed], {}
+        openssl = tls_library.SystemOpenSSL("libssl3t64", "3.0.13-0ubuntu3.18", "dpkg")
+        old = tls_library.ErlangRuntime("27.3.4.6", "/usr/lib/erlang/releases/27/OTP_VERSION")
+        with unittest.mock.patch.object(tls_library, "system_libraries",
+                                        return_value=(openssl, None, None)), \
+                unittest.mock.patch.object(tls_library, "erlang_runtime", return_value=old):
+            pqassay.explain_old_openssl(cfg, {"client": "app"}, checks, environment)
+        self.assertIn("Erlang/OTP 27.3.4.6", environment["client_app_erlang"])
+        details = checks[0].details
+        self.assertTrue(details.startswith("x\n\nRoot cause to check first if the application "
+                                           "runs on Erlang or Elixir"), details)
+        self.assertLess(details.index("Erlang/OTP 29"), details.index("ships OpenSSL 3.0.13"))
 
 
 class JavaRuntimeTest(unittest.TestCase):
