@@ -19,6 +19,8 @@ import re
 from dataclasses import dataclass
 from typing import Callable
 
+import pq_dockerfile
+
 DIGEST_PLACEHOLDER = "sha256:<new digest>"
 DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
 FROM_RE = re.compile(
@@ -328,6 +330,20 @@ UPGRADES: dict[str, Upgrade] = {
         "trixie variant of the same image ships OpenSSL 3.5, which offers X25519MLKEM768 by "
         "default."),
 }
+
+
+def up_to_stage(lines: list[str], target: str | None) -> list[str]:
+    """The lines of a Dockerfile that a build of stage target (docker build
+    --target) can use: those up to the end of that stage. The stages after
+    it are not built, so neither their FROM lines nor their images matter.
+    All the lines when target is None or names no stage."""
+    if target is None:
+        return lines
+    found = pq_dockerfile.stages("\n".join(lines))
+    for stage, following in zip(found, found[1:]):
+        if stage.name == target.lower():
+            return lines[:following.line]
+    return lines
 
 
 def runtime_stages(lines: list[str]) -> set[int]:

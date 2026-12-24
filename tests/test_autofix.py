@@ -125,6 +125,27 @@ class ExampleChangesTest(InRepo):
                     self.assertEqual(autofix.find_changes_in_file(path, path.name, templates,
                                                                   prefer), [])
 
+    def test_changes_stay_in_the_target_stage(self):
+        # The crypto policy template edits the final stage; with a target
+        # that is the target stage. Stages after it are not in the image
+        # tested, so their images are not upgraded either.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Dockerfile").write_text("FROM almalinux:9 AS release\n"
+                                             "FROM almalinux:9 AS debug\n"
+                                             "FROM ubuntu:24.04 AS tests\n")
+            result = failed_result({"server.interop": "fail"})
+            for target, expected in (("release", [(1, "dockerfile-crypto-policy-pq")]),
+                                     ("debug", [(2, "dockerfile-crypto-policy-pq")]),
+                                     (None, [(3, "image-ubuntu-26.04")])):
+                with self.subTest(target=target):
+                    (root / "pqassay.yml").write_text(
+                        "version: 0\nserver:\n  port: 8443\n"
+                        + (f"  target: {target}\n" if target else ""))
+                    cfg = pqassay.load_config(root / "pqassay.yml")
+                    self.assertEqual([(c.start_line, c.template)
+                                      for c in autofix.find_changes(cfg, result)], expected)
+
     def test_a_prebuilt_image_role_is_left_alone(self):
         # image: has no source in the checkout to change; the built role of
         # the same configuration still gets its fix, and verification copies
@@ -926,6 +947,27 @@ class ImageBumpTest(unittest.TestCase):
                  "COPY --from=build /usr/local/bundle /usr/local/bundle"]
         self.assertEqual([(i, new) for i, _, new, _, _ in image_bump.find_upgrades(lines)],
                          [(0, "FROM ruby:4.0-trixie AS build"), (2, "FROM ruby:4.0-slim-trixie")])
+
+    def test_target_stage_and_the_stages_before_it(self):
+        # docker build --target release: the stages after release are not
+        # built, so their images are not upgraded (and image_changes in
+        # autofix gets the same lines, so the fix edits the stage tested).
+        lines = ["FROM ubuntu:24.04 AS release", "RUN apt-get install -y openssl",
+                 "FROM ubuntu:24.04 AS tests", "RUN make check",
+                 "FROM release AS debug"]
+        self.assertEqual(image_bump.up_to_stage(lines, "Release"), lines[:2])
+        self.assertEqual(image_bump.up_to_stage(lines, "debug"), lines)
+        self.assertEqual(image_bump.up_to_stage(lines, None), lines)
+        # Docker's reading of the file decides where a stage ends: not a
+        # FROM line inside a heredoc, and a FROM split over two lines counts.
+        heredoc = ["FROM ubuntu:24.04 AS release", "RUN <<EOF", "FROM x AS fake", "EOF",
+                   "RUN make", "FROM ubuntu:24.04 \\", "    AS tests", "RUN make check"]
+        self.assertEqual(image_bump.up_to_stage(heredoc, "release"), heredoc[:5])
+        self.assertEqual([i for i, *_ in image_bump.find_upgrades(
+            image_bump.up_to_stage(lines, "release"))], [0])
+        # Without a target the last stage (FROM release) is built: the
+        # tests stage is a build stage moved along with release.
+        self.assertEqual([i for i, *_ in image_bump.find_upgrades(lines)], [0, 2])
 
     def test_lookup_names(self):
         regs = ["mirror.gcr.io/library", "public.ecr.aws/docker/library"]

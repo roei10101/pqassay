@@ -776,6 +776,85 @@ class BuildContextTest(unittest.TestCase):
         self.assertEqual(seen, [{"maven-repo": Path("/m2")}])
 
 
+    def test_application_builds_build_the_target_stage(self):
+        import tempfile
+        from unittest import mock
+        seen = []
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "Dockerfile").write_text(
+                "FROM scratch AS release\nFROM scratch AS artifacts\n")
+            (Path(tmp) / "pqassay.yml").write_text(
+                "version: 0\nserver:\n  target: Release\n  port: 4433\n"
+                "upstream:\n  target: artifacts\n  port: 8080\n")
+            cfg = pqassay.load_config(Path(tmp) / "pqassay.yml")
+        def fake_build(tag, context, dockerfile=None, target=None, **kwargs):
+            seen.append((tag, target))
+        with mock.patch.object(dockerops, "build_image", fake_build), \
+                mock.patch.object(pqassay, "_run_side_by_side",
+                                  lambda tasks: [f(*a) for f, *a in tasks]), \
+                self.assertRaises(Exception):
+            pqassay.run_checks(cfg, "ref", "legacy", {"server": "app", "upstream": "up"},
+                               build=True, ensure_peers=False)
+        # Docker compares stage names without regard to case.
+        self.assertEqual(sorted(seen), [("app", "release"), ("up", "artifacts")])
+
+
+class BuildTargetConfigTest(unittest.TestCase):
+    DOCKERFILE = ("FROM ubuntu:26.04 AS build\nRUN make\n"
+                  "FROM ubuntu:26.04 AS Release\nEXPOSE 8443\n"
+                  "FROM scratch AS export\nCOPY --from=build /out /\n")
+
+    def load(self, server: str, dockerfile: str | None = None):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "Dockerfile").write_text(dockerfile or self.DOCKERFILE)
+            (Path(tmp) / "pqassay.yml").write_text(f"version: 0\nserver:\n{server}")
+            return pqassay.load_config(Path(tmp) / "pqassay.yml")
+
+    def test_target_names_a_stage(self):
+        self.assertEqual(self.load("  port: 8443\n  target: release\n").server.target, "release")
+        self.assertIsNone(self.load("  port: 8443\n").server.target)
+
+    def test_unknown_stage_lists_the_stages(self):
+        with self.assertRaises(pqassay.ConfigError) as cm:
+            self.load("  port: 8443\n  target: relase\n")
+        self.assertIn("no stage named 'relase'; its stages are build, release, export",
+                      str(cm.exception))
+        with self.assertRaises(pqassay.ConfigError) as cm:
+            self.load("  port: 8443\n  target: release\n", "FROM ubuntu:26.04\n")
+        self.assertIn("it has no named stages", str(cm.exception))
+
+    def test_bad_names_and_image(self):
+        for bad in ("'-x'", "'a b'", "'$STAGE'"):
+            with self.subTest(target=bad), self.assertRaises(pqassay.ConfigError):
+                self.load(f"  port: 8443\n  target: {bad}\n")
+        with self.assertRaises(pqassay.ConfigError) as cm:
+            self.load("  port: 8443\n  image: nginx:1.29\n  target: release\n")
+        self.assertIn("not both", str(cm.exception))
+
+    def test_stage_names(self):
+        self.assertEqual(pqassay.dockerfile_stages(
+            "FROM --platform=$BUILDPLATFORM golang:1.27 as Build\n"
+            "  from alpine:3.23 AS run\nFROM build\n# FROM x AS commented\n"),
+            ["build", "run"])
+
+    def test_stage_names_as_docker_reads_them(self):
+        # A FROM split over continuation lines, tabs, a byte order mark and
+        # a heredoc body that only looks like a FROM line.
+        for text, expected in (
+                ("FROM --platform=$BUILDPLATFORM golang:1.27 \\\n    AS build\n"
+                 "FROM build AS run\n", ["build", "run"]),
+                ("FROM\tubuntu:26.04\tAS\trelease\n", ["release"]),
+                ("\ufeffFROM ubuntu:26.04 AS release\n", ["release"]),
+                ("FROM ubuntu:26.04 AS a\nRUN <<EOF\nFROM fake AS b\nEOF\n", ["a"])):
+            with self.subTest(text=text):
+                self.assertEqual(pqassay.dockerfile_stages(text), expected)
+        # A valid stage is never rejected because of how its FROM is written.
+        self.assertEqual(self.load("  port: 8443\n  target: build\n",
+                                   "FROM --platform=$BUILDPLATFORM ubuntu:26.04 \\\n"
+                                   "    AS build\nFROM scratch\n").server.target, "build")
+
+
 class SlowBuildStepsTest(unittest.TestCase):
     def test_slowest_steps_named_by_their_first_line(self):
         progress = "\n".join([

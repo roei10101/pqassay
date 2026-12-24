@@ -1,0 +1,9 @@
+# pqassay configuration (format version 0).
+# Paths are relative to the directory of this file.
+# Broken: stage noble is the server on Ubuntu 24.04 (OpenSSL 3.0).
+version: 0
+server:
+  dockerfile: Dockerfile
+  context: .
+  target: noble
+  port: 8443
