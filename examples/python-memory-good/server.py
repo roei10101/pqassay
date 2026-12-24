@@ -2,16 +2,19 @@
 
 It stands for applications that need more than pqassay's default 512 MB
 (Mattermost with its plugins, a JVM with a large heap, a search index):
-before it listens it fills about 700 MB of memory, so under the default
+before it listens it fills about 1200 MB of memory, so under the default
 limit the kernel kills it, and pqassay.yml raises the limit with
-'memory-mb'. TLS is left with Python's default groups (X25519MLKEM768
+'memory-mb'. The default limit leaves Docker's swap allowance in place
+(as much swap again where the host has swap, as GitHub's runners do), so
+the cache is larger than 512 MB of memory plus 512 MB of swap: the
+default stops it on every host. TLS is left with Python's default groups (X25519MLKEM768
 first on OpenSSL 3.5).
 """
 
 import http.server
 import ssl
 
-CACHE_MB = 700
+CACHE_MB = 1200
 
 
 class Hello(http.server.BaseHTTPRequestHandler):
