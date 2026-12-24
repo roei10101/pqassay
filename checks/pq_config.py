@@ -1112,7 +1112,7 @@ def load_config(path: Path, source_root: Path | None = None) -> Config:
     load_balancers = (_load_load_balancers(base, root, data["load-balancers"])
                       if "load-balancers" in data else None)
     services = _load_services(data, upstream)
-    _check_total_memory(server, client, services)
+    _check_total_memory(server, client, services, upstream)
     return Config(server=server, client=client, strict=strict_raw == "true",
                   source_root=root, ssh_server=ssh_server, ssh_client=ssh_client, kat=kat,
                   upstream=upstream, profile=profile, load_balancers=load_balancers,
@@ -1120,13 +1120,18 @@ def load_config(path: Path, source_root: Path | None = None) -> Config:
 
 
 def _check_total_memory(server: "RoleConfig | None", client: "RoleConfig | None",
-                        services: tuple[ServiceConfig, ...]) -> None:
+                        services: tuple[ServiceConfig, ...],
+                        upstream: "UpstreamConfig | None" = None) -> None:
     """The application and its services run at the same time: together they
-    may use at most MAX_TOTAL_MEMORY_MB (the client role's container has the
-    default limit)."""
+    may use at most MAX_TOTAL_MEMORY_MB, counting every container at its
+    limit (the client role's container and the application behind a proxy
+    have the default limit). The server and client roles run one after the
+    other, so the larger of the two counts."""
     if not services:
         return
-    app = server.memory_mb if server is not None else APP_MEMORY_LIMIT_MB
+    app = server.memory_mb if server is not None else 0
+    if server is not None and upstream is not None:
+        app += APP_MEMORY_LIMIT_MB          # the application behind the proxy
     if client is not None:
         app = max(app, APP_MEMORY_LIMIT_MB)
     total = app + sum(s.memory_mb for s in services)
