@@ -4042,6 +4042,44 @@ class ProxyForwardingTest(unittest.TestCase):
         # An application error is the application's answer, not the proxy's.
         self.assertEqual(self.outcome("HTTP/1.1 500 Internal Server Error\r\n").status, "pass")
 
+    def test_a_pass_the_proxy_answered_itself_becomes_a_warning(self):
+        # Recorded behind nginx 1.28.3 with "location / { return 200 ...; }" and
+        # the application under /api/: GET / got 200, and the upstream probe's
+        # reference server saw no connection at all.
+        passed = self.outcome((FIXTURES / "s_client-3.5-proxy-200.txt").read_text())
+        silent = (FIXTURES / "s_server-3.5-proxy-upstream-no-connection.txt").read_text()
+        c = pqassay.forwarding_answered_by_proxy(passed, silent, self.upstream())
+        self.assertEqual((c.id, c.status), ("server.proxy-forwarding", "warn"))
+        self.assertIn('got "HTTP/1.1 200 ok", but the proxy answered it without '
+                      "connecting to the application at app:9443", c.summary)
+        self.assertIn("Set 'path:' in the upstream: section", c.details)
+        self.assertEqual(c.probe, passed.probe)
+        # Any connection upstream keeps the pass: a handshake, classical or
+        # hybrid, and plain HTTP that s_server rejects.
+        for name in ("hybrid", "classical", "tls12", "plain-http"):
+            trace = (FIXTURES / f"s_server-3.5-proxy-upstream-{name}.txt").read_text()
+            self.assertTrue(pqassay.reached_upstream(trace), name)
+            self.assertIs(pqassay.forwarding_answered_by_proxy(passed, trace, self.upstream()),
+                          passed, name)
+        self.assertFalse(pqassay.reached_upstream(silent))
+        # A completed handshake that carried no request is not a forwarded
+        # request: a health check (HAProxy check-ssl) connects that way while
+        # the proxy answers the path itself. Recorded with OpenSSL 3.5
+        # s_client closing at EOF on stdin right after the handshake.
+        bare = (FIXTURES / "s_server-3.5-proxy-upstream-handshake-only.txt").read_text()
+        self.assertEqual([h["completed"] for h in pqassay.parse_server_trace(bare)], [True])
+        self.assertFalse(pqassay.reached_upstream(bare))
+        self.assertEqual(pqassay.forwarding_answered_by_proxy(passed, bare,
+                                                              self.upstream()).status, "warn")
+        # A connection that sends nothing at all and an error that is not a
+        # plain HTTP request are not enough either.
+        self.assertFalse(pqassay.reached_upstream(
+            silent + "4097:error:0A000126:SSL routines::unexpected eof while reading\n"))
+        # A failure stays as it is: its own message already explains it.
+        failed = self.outcome("HTTP/1.1 502 Bad Gateway\r\n")
+        self.assertIs(pqassay.forwarding_answered_by_proxy(failed, silent, self.upstream()),
+                      failed)
+
     def test_gateway_errors_fail_with_the_proxy_log(self):
         log = pqassay.upstream_log_lines(
             "2026/12/17 [notice] start worker process 7\n"
@@ -4148,6 +4186,7 @@ class ProxyUpstreamGroupTest(unittest.TestCase):
             c = self.check(None, strict)
             self.assertEqual(c.status, "warn")
             self.assertIn("did not open a connection", c.summary)
+            self.assertIn("set 'path:' in the upstream: section", c.details)
 
 
 class HandshakeSizeComparisonTest(unittest.TestCase):

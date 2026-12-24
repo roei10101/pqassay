@@ -597,6 +597,13 @@ hybrid TLS 1.3 handshake through it:
   application), no HTTP response at all, or no handshake. The report quotes
   the proxy's log lines about its upstream, which usually name the failed
   handshake.
+- **Warning** *(unreleased)*: the proxy answered, but the run with a
+  reference server in the application's place (below) shows that the same
+  request never reached it: no request arrived after a handshake, no
+  handshake failed, and no plain HTTP arrived. A handshake that carries no
+  request, such as a proxy's health check, does not count. The proxy serves
+  `path` itself (a `return`, static files, a health endpoint) or routes it
+  elsewhere. Set `path` to one that the proxy forwards to the application.
 
 The request is plain HTTP/1.1, so proxies for other protocols (gRPC, raw TCP)
 are not supported yet.
@@ -623,7 +630,8 @@ proxy's ClientHello from the trace:
 The reference server's certificate is a throwaway one for `host`: a proxy
 that verifies its upstream's certificate rejects it, but its ClientHello,
 and so the result, comes before that. Examples: `proxy-good`,
-`proxy-broken-upstream-groups`, `proxy-weak-upstream-classical`, the
+`proxy-broken-upstream-groups`, `proxy-weak-upstream-classical`,
+`proxy-weak-path-answered-by-proxy`, the
 `haproxy-proxy-*` and the `envoy-proxy-*` examples.
 
 ### Load balancers in infrastructure code (optional)
