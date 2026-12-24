@@ -3253,6 +3253,37 @@ class StartupHintsTest(unittest.TestCase):
             with self.subTest(output=output[:40]):
                 self.assertIsNone(pqassay.missing_dependency(output))
 
+    def test_a_restriction_that_stops_a_local_service_keeps_its_hint(self):
+        """An image that starts its own database next to the application
+        (supervisord, an entrypoint): the read-only root stops the database,
+        and the application then reports a refused connection to it. The
+        restriction hint stays, and the connection error is not said to be
+        unrelated to the restrictions."""
+        output = ("redis-server: Can't open the log file: Read-only file system\n"
+                  "Error: connect ECONNREFUSED 127.0.0.1:6379")
+        hints = pqassay.startup_hints(output, "1", False)
+        self.assertEqual(len(hints), 2)
+        self.assertIn("the root file system is read-only", hints[0])
+        self.assertIn("could not reach Redis at 127.0.0.1:6379. If the image starts that "
+                      "service itself", hints[1])
+        self.assertNotIn("none of pqassay's restrictions", hints[1])
+        for output in ("chown: changing ownership of '/data': Operation not permitted\n"
+                       'psql: error: connection to server at "localhost" (127.0.0.1), port '
+                       "5432 failed: Connection refused",):
+            hints = pqassay.startup_hints(output, "1", False)
+            with self.subTest(output=output[:30]):
+                self.assertIn("every Linux capability dropped", hints[0])
+                self.assertIn("If the image starts that service itself", hints[1])
+        # A host on another container cannot be stopped by a restriction in
+        # this one, and a non-root permission error is the image's own.
+        for output, user in (("mkdir /var/cache: Read-only file system\n"
+                              "dial tcp: lookup db on 127.0.0.11:53: no such host", None),
+                             ("open /etc/key.pem: permission denied\n"
+                              "dial tcp 127.0.0.1:5432: connect: connection refused", "app")):
+            hints = pqassay.startup_hints(output, "1", False, user=user)
+            with self.subTest(output=output[:30]):
+                self.assertIn("none of pqassay's restrictions causes this", hints[-1])
+
     def test_permission_denied_as_a_non_root_user_names_the_image_permissions(self):
         # Found with ghostunnel: a root-owned 0600 key read by USER 65534;
         # reproduced with a minimal image, which fails the same way under a
