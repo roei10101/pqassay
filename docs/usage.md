@@ -20,7 +20,15 @@ command or copied files read `PQASSAY_HOST` or `PQASSAY_CA_FILE` (or the
 SSH client variables) gets a `client:` (or `ssh-client:`) section
 instead of a server with a guessed port *(unreleased)*. When no exposed port is a usual TLS port
 (only 80, for example, or a port set by a command-line flag), it says so and
-asks for the port the TLS listener uses. It builds and runs nothing, and does not overwrite an existing
+asks for the port the TLS listener uses. When the server is nginx and its
+configuration forwards (`proxy_pass`) to a service that the repository's
+compose file builds (or, without a compose file, to a directory of that
+name with a Dockerfile), init adds an `upstream:` section for it, with
+`path` set to the location that forwards, so the proxy starts next to its
+application and the request through it reaches the application. When it
+forwards to two or more such services, init cannot tell which one is meant
+and adds no `upstream:` section *(unreleased)*.
+It builds and runs nothing, and does not overwrite an existing
 file without `--force` (`--stdout` prints the file instead):
 
 ```sh
