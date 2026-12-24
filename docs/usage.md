@@ -7,7 +7,7 @@ Add `pqassay.yml` to your repository. `pqassay init`
 writes a first one from your Dockerfiles (`Dockerfile`, `Dockerfile.*`,
 `Dockerfile-*`, `*.dockerfile` and Podman's `Containerfile`, in any case,
 up to three directories deep; templates such as `Dockerfile.template` are
-skipped *(unreleased)*): it picks the server's
+skipped): it picks the server's
 Dockerfile and its TLS (or SSH) port from `EXPOSE` (with `ARG` and `ENV`
 variables filled in, and a `# SSH` comment above an `EXPOSE` line marking
 an SSH port), recognises SSH servers that are not OpenSSH (SFTPGo,
@@ -17,7 +17,7 @@ MySQL, LDAP, SMTP and IMAP servers that upgrade to TLS inside their protocol, ad
 load balancer TLS settings (Terraform, CloudFormation, Kubernetes), and
 marks every guess with a comment. When no exposed port is a usual TLS port
 (only 80, for example, or a port set by a command-line flag), it says so and
-asks for the port the TLS listener uses *(unreleased)*. It builds and runs nothing, and does not overwrite an existing
+asks for the port the TLS listener uses. It builds and runs nothing, and does not overwrite an existing
 file without `--force` (`--stdout` prints the file instead):
 
 ```sh
@@ -133,7 +133,7 @@ peer matrix keeps only the peers that can present a certificate (Go and
 OpenSSL 4.1). Without the setting, a server that asks for a client
 certificate still gets every check, because the TLS 1.3 key exchange is
 complete before the request, and `server.interop` notes that mutual TLS
-was not tested *(unreleased)*.
+was not tested.
 
 The client image is run
 once per check with these environment variables, and must connect once and
@@ -240,7 +240,7 @@ most of it building the application's image.
 
 ## Building one stage of a multi-stage Dockerfile
 
-*(unreleased)* A plain `docker build` makes the last stage of a Dockerfile.
+A plain `docker build` makes the last stage of a Dockerfile.
 When that is not the image you ship, for example a last stage that exports
 files with `docker build --output` or runs tests, name the stage to check
 with `target:` (`docker build --target`). Every role that pqassay builds
@@ -315,8 +315,8 @@ This is the same as a configuration with only a `server:` section that has
 
 An image that starts as root and drops privileges, or unpacks libraries to
 `/tmp`, stops under pqassay's restrictions; the error names the restriction.
-The same narrow exceptions as in the `server:` section are flags here
-*(unreleased)*: `--writable-root`, `--cap-add CAPS` (comma-separated, from
+The same narrow exceptions as in the `server:` section are flags here:
+`--writable-root`, `--cap-add CAPS` (comma-separated, from
 the same allowed list) and `--exec-tmp`. The report and the reproduce
 command name them, for example:
 
@@ -352,9 +352,9 @@ on the command line). It knows these key exchange settings:
   and `proxy_ssl_conf_command Groups` and `proxy_ssl_protocols` for the proxied
   application
 - Apache: `SSLOpenSSLConfCmd Curves|Groups`, `SSLProtocol` without TLSv1.3
-- stunnel *(unreleased)*: `curves` (or the older `curve`) in a configuration with an `accept =` service
-- nghttpx *(unreleased)*: `groups=` (or `ecdh-curves=`) in nghttpx.conf and `--groups=` in a Dockerfile's exec-form `CMD` or `ENTRYPOINT`, and the setting added when there is none (nghttpx otherwise uses its own classical list)
-- lighttpd *(unreleased)*: `"Curves"` or `"Groups"` in `ssl.openssl.ssl-conf-cmd`, and a `Curves` command added when there is none (lighttpd 1.4.82 and older replace OpenSSL's defaults with a classical list)
+- stunnel: `curves` (or the older `curve`) in a configuration with an `accept =` service
+- nghttpx: `groups=` (or `ecdh-curves=`) in nghttpx.conf and `--groups=` in a Dockerfile's exec-form `CMD` or `ENTRYPOINT`, and the setting added when there is none (nghttpx otherwise uses its own classical list)
+- lighttpd: `"Curves"` or `"Groups"` in `ssl.openssl.ssl-conf-cmd`, and a `Curves` command added when there is none (lighttpd 1.4.82 and older replace OpenSSL's defaults with a classical list)
 - HAProxy: `ssl-default-bind-curves`, `curves` on a `bind` line, and
   `ssl-default-server-curves` or `curves` on a `server` line for its backends
 - `openssl.cnf`: `Groups =`
@@ -363,18 +363,18 @@ on the command line). It knows these key exchange settings:
   (`tls_maximum_protocol_version`)
 - Traefik: `curvePreferences`
 - Go: `CurvePreferences`, `MaxVersion` below TLS 1.3, a `go.mod` go line older than 1.24,
-  `tlsmlkem=0` in `go.mod`, `//go:debug` or a Dockerfile `ENV GODEBUG`; *(unreleased)* when the
+  `tlsmlkem=0` in `go.mod`, `//go:debug` or a Dockerfile `ENV GODEBUG`; when the
   report finds that the program the container starts is a Go binary built with `tlsmlkem=0` as its
   default (a prebuilt program whose `go.mod` is older than 1.24), `tlsmlkem=1` added to the
   GODEBUG of the Dockerfile's built stage, keeping the settings it has or inherits
 - Node: `ecdhCurve`
-- Python: `set_ecdh_curve`, `set_groups`, `maximum_version` below TLS 1.3; *(unreleased)* if `set_groups` (Python 3.15+) does not verify, the `set_ecdh_curve` call is removed instead
+- Python: `set_ecdh_curve`, `set_groups`, `maximum_version` below TLS 1.3; if `set_groups` (Python 3.15+) does not verify, the `set_ecdh_curve` call is removed instead
 - Perl: `SSL_ecdh_curve`
-- Java: `jdk.tls.namedGroups`; *(unreleased)* the `openjdk-21` (or older) packages in a Dockerfile on Ubuntu 24.04 or 26.04 become `openjdk-25` (25.0.5), and paths naming the old JDK's directory (`JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64`) follow; a package pinned to a version is left alone. It is a major Java upgrade: test the application on it
+- Java: `jdk.tls.namedGroups`; the `openjdk-21` (or older) packages in a Dockerfile on Ubuntu 24.04 or 26.04 become `openjdk-25` (25.0.5), and paths naming the old JDK's directory (`JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64`) follow; a package pinned to a version is left alone. It is a major Java upgrade: test the application on it
 - OpenLDAP: `TLSECName`, `olcTLSECName`
 - Dovecot (IMAP, SMTP submission): `ssl_curve_list`
 - Erlang/Elixir: `supported_groups`
-- PostgreSQL 18+: `ssl_groups`, added after `ssl = on` when it is missing (the default leaves the hybrid out); *(unreleased)* also on the command line (`postgres -c ssl=on`, or the official image's `CMD ["-c", "ssl=on", ...]`, in a Dockerfile, shell script or compose file)
+- PostgreSQL 18+: `ssl_groups`, added after `ssl = on` when it is missing (the default leaves the hybrid out); also on the command line (`postgres -c ssl=on`, or the official image's `CMD ["-c", "ssl=on", ...]`, in a Dockerfile, shell script or compose file)
 - Redis and Valkey: `tls-protocols` without TLSv1.3
 - C: OpenSSL group lists (`#define ...GROUPS`, `SSL_CTX_set1_groups_list`), a
   TLS 1.2 maximum (`SSL_CTX_set_max_proto_version`)
@@ -410,7 +410,7 @@ reviewer can apply it with one click. pqassay never commits anything.
   `FROM` line of the role's Dockerfile: Debian bookworm tags (OpenSSL 3.0)
   become trixie (OpenSSL 3.5); Eclipse Temurin before 25.0.5 becomes the
   Temurin 25 line of the same variant (and the JDK in a final-stage `maven`
-  or `gradle` tag, and *(unreleased)* the Temurin JDK or JRE in a `tomcat`
+  or `gradle` tag, and the Temurin JDK or JRE in a `tomcat`
   tag such as `10.1-jdk21-temurin-noble`); Erlang/OTP before 29 in the `elixir` and `erlang`
   images becomes OTP 29; Envoy before 1.40 becomes the 1.40 line; .NET 10
   runtime images on Ubuntu 24.04, Debian or Azure Linux (OpenSSL 3.0 or
@@ -437,7 +437,7 @@ reviewer can apply it with one click. pqassay never commits anything.
   looks up the digest of the new tag in the registry (`docker buildx
   imagetools inspect`) and drops the upgrade if it cannot. Configuration
   changes are always tried first; if they are not enough, the upgrade is
-  tried alone, and then both together *(unreleased)*, so a verified patch
+  tried alone, and then both together, so a verified patch
   holds no configuration change it does not need. When `timeout-minutes`
   leaves time for only one more run, the upgrade alone is skipped and both
   are tried together.
@@ -562,7 +562,7 @@ you, pin the action by its full commit SHA instead, with the version in a
 comment:
 
 ```yaml
-      - uses: roei10101/pqassay@<full commit SHA>   # v0.3.0
+      - uses: roei10101/pqassay@<full commit SHA>   # v0.4.0
 ```
 
 Use `@v0` if you prefer to get fixes without updating the workflow.
@@ -771,7 +771,7 @@ the reference peers and the test clients run as ordinary containers next
 to it, exactly as in the GitHub Action. From the root of your repository:
 
 ```sh
-docker build -t pqassay https://github.com/roei10101/pqassay.git#v0.3.0
+docker build -t pqassay https://github.com/roei10101/pqassay.git#v0.4.0
 docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
   -v /tmp/pqassay:/tmp/pqassay -v "$PWD:/work" pqassay --config pqassay.yml
 ```
@@ -847,7 +847,7 @@ run and says how to replace them: see
   `PQASSAY_` are reserved (`examples/openssl-server-env-groups`).
 - An image started with other arguments (an official image whose `CMD`
   does not turn TLS on, or a server program as `ENTRYPOINT`) gets them
-  from `command` in the `server:` section *(unreleased)*, as
+  from `command` in the `server:` section, as
   `docker run IMAGE ARGS...` or a compose file's `command:` would:
   `command: redis-server --port 0 --tls-port 6380 --tls-cert-file /tls/cert.pem --tls-key-file /tls/key.pem`.
   It replaces the image's `CMD` and keeps its `ENTRYPOINT`. The words are
