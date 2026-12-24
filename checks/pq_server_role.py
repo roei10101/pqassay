@@ -139,7 +139,8 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
                     started = time.monotonic()
                     wait_until_ready(network, ref_image, behind, upstream.host,
                                      upstream.role.port, upstream.role.startup_timeout,
-                                     section="upstream", services=pq_services.ready_services())
+                                     section="upstream", services=pq_services.ready_services(),
+                                     answer=upstream.role.starttls or "tls")
                     dockerops.log("server role: upstream ready after "
                                   f"{time.monotonic() - started:.1f}s")
                 with command_kept_out(role):
@@ -148,7 +149,8 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
                                      *env_args, app_image, *role.command, timeout=120)
                 started = time.monotonic()
                 wait_until_ready(network, ref_image, app, host, role.port, role.startup_timeout,
-                                 services=pq_services.ready_services())
+                                 services=pq_services.ready_services(),
+                                 answer=role.starttls or "tls")
                 dockerops.log("server role: application ready after "
                               f"{time.monotonic() - started:.1f}s")
                 checks = probe_tls_server(network, host, role.port, role, ref_image, legacy_image,
