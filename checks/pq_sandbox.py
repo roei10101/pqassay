@@ -17,6 +17,7 @@ import dockerops
 import pq_text
 from dockerops import DockerTimeout
 from pq_constants import MAX_STARTUP_TIMEOUT_S, READY_ATTEMPT_TIMEOUT_S, READY_TIMEOUT_S
+from pq_config import RESERVED_HOSTS, SERVICE_SECTION_RE
 from pq_errors import InfraError
 
 __all__ = [
@@ -68,8 +69,9 @@ COMMAND_NOT_FOUND_RE = re.compile(r"\bnot found\b|No such file or directory", re
 # libpq "connection to server at "localhost" (::1), port 5432 failed:
 # Connection refused") or a host name that does not resolve (a compose
 # service name such as "db"; nginx resolves proxy_pass hosts at start-up:
-# 'host not found in upstream "api"'). pqassay starts only the application's own
-# container, on an internal network.
+# 'host not found in upstream "api"'). pqassay starts the application's own
+# container and, next to it, only the services of pqassay.yml's service-NAME
+# sections.
 DEPENDENCY_REFUSED_RE = re.compile(
     r"(?:dial tcp|ECONNREFUSED|connect to|connection to server at)\s*"
     r"\[?(?P<host>[\w.:-]*?)\]?:(?P<port>\d{2,5})\b[^\n]*?(?:connection refused|$)"
@@ -88,9 +90,10 @@ DEPENDENCY_PORTS = {5432: "PostgreSQL", 3306: "MySQL or MariaDB", 6379: "Redis",
 LOOPBACK_HOSTS = {"", "127.0.0.1", "localhost", "::1", "0.0.0.0"}
 
 
-def _dependency(output: str) -> tuple[str, bool] | None:
+def _dependency(output: str) -> tuple[str, bool, str | None] | None:
     """(what the application could not reach, whether it was asked for on
-    this container's own loopback address), or None."""
+    this container's own loopback address, the host name it asked for when
+    that can be a service-NAME section's name), or None."""
     refused = DEPENDENCY_REFUSED_RE.search(output)
     if refused and re.search(r"connection refused|ECONNREFUSED", refused.group(0), re.I):
         port = int(refused.group("port") or refused.group("port2"))
@@ -102,13 +105,50 @@ def _dependency(output: str) -> tuple[str, bool] | None:
         local = raw.lower() in LOOPBACK_HOSTS and (
             refused.group("port") is not None
             or re.search(r'at "(?:localhost|127\.0\.0\.1|::1)"', output) is not None)
-        return (f"{name} at {where}" if name else where), local
+        return (f"{name} at {where}" if name else where), local, _service_name(raw)
     dns = DEPENDENCY_DNS_RE.search(output)
     if dns:
         host = (dns.group("host") or dns.group("host2") or dns.group("host3")
                 or dns.group("host4"))
-        return f"the host {pq_text._clean_line(host)[:60]}", False
+        return f"the host {pq_text._clean_line(host)[:60]}", False, _service_name(host)
     return None
+
+
+def _service_name(host: str) -> str | None:
+    """host when a 'service-NAME:' section can give a service that name."""
+    host = host.lower()
+    if SERVICE_SECTION_RE.fullmatch(f"service-{host}") and host not in RESERVED_HOSTS:
+        return host
+    return None
+
+
+# Sections whose application reaches the services of pqassay.yml: the
+# server role (and the application behind it) and the client role.
+SERVICE_SECTIONS = ("server", "client", "upstream")
+
+
+def _settings_where(section: str, keys: str) -> str:
+    """Where the application's settings go: only the server section has
+    env and command; the client and upstream images carry their own."""
+    if section == "server":
+        return f"through {keys} in the server: section"
+    return "in its image (ENV in its Dockerfile)"
+
+
+def _service_advice(section: str, local: bool, name: str | None) -> str:
+    """How a service-NAME section gives the application what it could not
+    reach."""
+    if local:
+        return ("Describe the service in a 'service-NAME:' section (a prebuilt image and its "
+                "port) and point the application at NAME instead of the loopback address, "
+                + _settings_where(section, "'env'")
+                + ": a service runs in a container of its own, never on the application's "
+                "localhost.")
+    if name:
+        return (f"Describe it in a 'service-{name}:' section (a prebuilt image and its port): "
+                f"pqassay then starts it next to the application under the name {name}.")
+    return ("Describe it in a 'service-NAME:' section (a prebuilt image and its port), with "
+            "NAME the host name the application uses for it.")
 
 
 def missing_dependency(output: str) -> str | None:
@@ -195,13 +235,16 @@ def runs_as_root(user: str | None) -> bool:
 
 def startup_hints(output: str, exit_code: str, oom_killed: bool,
                   section: str = "server", fallback: bool = True,
-                  user: str | None = None) -> list[str]:
+                  user: str | None = None,
+                  services: tuple[tuple[str, int], ...] = ()) -> list[str]:
     """Why a container that exits during start-up may have been stopped by
     pqassay's restrictions rather than by a bug, so the report says what to
     change instead of leaving users to guess. section is the pqassay.yml
     section the container belongs to; fallback=False leaves out the general
     note for an output that names no restriction. user is the container's
-    Config.User (the image's USER), when known."""
+    Config.User (the image's USER), when known. services are the (name,
+    port) of the service-NAME sections that were running and accepting
+    connections when the container started."""
     hints = []
     # The general note on root images does not fit OpenSSH, whose exact
     # needs the capability hint already names.
@@ -298,18 +341,45 @@ def startup_hints(output: str, exit_code: str, oom_killed: bool,
         # loopback address can be one the image starts itself (supervisord,
         # an entrypoint that starts a database first): when a restriction
         # message is in the output too, that restriction may have stopped it.
-        dependency, local = found
-        if local and restricted:
+        dependency, local, name = found
+        with_services = section in SERVICE_SECTIONS
+        # pqassay starts the services of pqassay.yml next to the server and
+        # client roles (pq_services.py), and nothing else.
+        alone = ("pqassay starts the application's own container on an internal network, "
+                 "and next to it only the services that pqassay.yml names in 'service-NAME:' "
+                 "sections" if with_services else
+                 "pqassay starts only the application's own container, on an internal "
+                 "network with nothing else on it")
+        defined = dict(services)
+        if name in defined:
+            # pqassay.yml already has this service, and it was ready before
+            # the application started: advising to add it would be wrong.
+            hints.append(f"the application could not reach {dependency}, but 'service-{name}:' "
+                         f"is in pqassay.yml and was accepting connections on port "
+                         f"{defined[name]} before the application started. Check the port and "
+                         "the address the application uses for it, and that it retries the "
+                         "connection if the service needs a moment more after its port "
+                         "opens (a database that still runs its first-start initialisation).")
+        elif local and restricted:
             hints.append(f"the application could not reach {dependency}. If the image starts "
                          "that service itself, in the same container, the restriction named "
                          "above most likely stopped it, and the connection error follows "
                          "from that. If it is a separate service (one of a compose file), it "
-                         "is not there: pqassay starts only the application's own container, "
-                         "on an internal network with nothing else on it.")
+                         f"is not there: {alone}."
+                         + (" " + _service_advice(section, local, name)
+                            if with_services else ""))
+        elif with_services:
+            hints.append(f"the application could not reach {dependency}, a service it needs "
+                         f"at start-up. {alone}, so the databases, caches and other services "
+                         "of a compose file are not there unless a section names them, and "
+                         "none of pqassay's restrictions causes this. "
+                         + _service_advice(section, local, name)
+                         + " Or start the application in a mode that needs no other service "
+                         "(an embedded store such as SQLite), set "
+                         + _settings_where(section, "'env' or 'command'") + ".")
         else:
             hints.append(f"the application could not reach {dependency}, a service it needs "
-                         "at start-up. pqassay starts only the application's own container, on "
-                         "an internal network with nothing else on it, so the databases, "
+                         f"at start-up. {alone}, so the databases, "
                          "caches and other services of a compose file are not there, and none "
                          "of pqassay's restrictions causes this. Start the server in a mode "
                          "that needs no other service (an embedded store such as SQLite, or a "
@@ -356,7 +426,8 @@ def startup_hints(output: str, exit_code: str, oom_killed: bool,
 
 def wait_until_ready(network: str, probe_image: str, app: str, host: str, port: int,
                      timeout_s: int = READY_TIMEOUT_S, section: str = "server",
-                     what: str = "the application") -> None:
+                     what: str = "the application",
+                     services: tuple[tuple[str, int], ...] = ()) -> None:
     deadline = time.monotonic() + timeout_s
     attempts = 0
     while time.monotonic() < deadline:
@@ -368,7 +439,8 @@ def wait_until_ready(network: str, probe_image: str, app: str, host: str, port: 
             output = (logs.stdout + logs.stderr).strip()
             exit_code, _, rest = rest.partition(" ")
             oom, _, user = rest.partition(" ")
-            hints = startup_hints(output, exit_code, oom == "true", section, user=user)
+            hints = startup_hints(output, exit_code, oom == "true", section, user=user,
+                                  services=services)
             raise InfraError(f"{what} container exited during start-up "
                              f"(exit code {exit_code or 'unknown'}):\n{output}"
                              + "".join(f"\n\nHint: {hint}" for hint in hints))

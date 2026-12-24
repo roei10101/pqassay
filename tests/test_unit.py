@@ -3543,6 +3543,20 @@ class StartupHintsTest(unittest.TestCase):
     NGINX_NO_CAPS = ('nginx: [emerg] chown("/var/cache/nginx/client_temp", 101) failed '
                      '(1: Operation not permitted)')
 
+    def test_a_defined_service_is_not_advised_again(self):
+        """service-db is in pqassay.yml and was ready, yet the application
+        could not reach db: the advice is to check the address and port it
+        uses, not to add the section it already has."""
+        output = 'could not translate host name "db" to address'
+        hints = pqassay.startup_hints(output, "1", False, services=(("db", 5432),))
+        self.assertIn("'service-db:' is in pqassay.yml and was accepting connections on port "
+                      "5432", hints[0])
+        self.assertNotIn("Describe it", hints[0])
+        # Another host still gets the advice to describe it.
+        hints = pqassay.startup_hints('could not translate host name "cache" to address', "1",
+                                      False, services=(("db", 5432),))
+        self.assertIn("'service-cache:' section", hints[0])
+
     def test_read_only_root(self):
         hints = pqassay.startup_hints(self.NGINX_READ_ONLY, "1", False)
         self.assertEqual(len(hints), 1)
@@ -3598,8 +3612,28 @@ class StartupHintsTest(unittest.TestCase):
             with self.subTest(output=output[:40]):
                 hint = pqassay.startup_hints(output, "1", False)[0]
                 self.assertIn(f"could not reach {what}, a service it needs", hint)
-                self.assertIn("pqassay starts only the application's own container", hint)
+                self.assertIn("next to it only the services that pqassay.yml names in "
+                              "'service-NAME:' sections", hint)
                 self.assertNotIn("writable-root", hint)
+        # What a service section should be called: the host name the
+        # application asked for, or, for its own loopback address, any name
+        # the application is then pointed at.
+        def hint(output, section="server"):
+            return pqassay.startup_hints(output, "1", False, section)[0]
+        self.assertIn("Describe it in a 'service-redis:' section",
+                      hint("Error: getaddrinfo EAI_AGAIN redis"))
+        local = hint("dial tcp 127.0.0.1:5432: connect: connection refused")
+        self.assertIn("point the application at NAME instead of the loopback address, through "
+                      "'env' in the server: section", local)
+        self.assertIn("with NAME the host name the application uses",
+                      hint("dial tcp 10.0.0.5:5432: connect: connection refused"))
+        # The client and upstream sections have no env: the image carries it.
+        self.assertIn("in its image (ENV in its Dockerfile)",
+                      hint("dial tcp 127.0.0.1:5432: connect: connection refused", "client"))
+        # SSH servers get no services: the earlier wording stays.
+        ssh = hint("Error: getaddrinfo EAI_AGAIN redis", "ssh-server")
+        self.assertIn("pqassay starts only the application's own container", ssh)
+        self.assertNotIn("service-", ssh)
         # nginx in front of a compose service is pointed at 'upstream:',
         # which starts that service next to it.
         nginx = '[emerg] 1#1: host not found in upstream "api" in /etc/nginx/edge.conf:18'
