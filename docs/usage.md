@@ -77,6 +77,10 @@ upstream:                  # optional; the application behind a reverse proxy
   # path: /                # HTTP path requested through the proxy
 load-balancers:            # optional; cloud load balancer TLS policies in infrastructure code
   path: infra              # directory to read (default: the directory of pqassay.yml)
+service-db:                # optional, up to three; a service the application needs, such as
+  image: postgres:18.7     # its database, started first under the name "db" (see below)
+  port: 5432
+  # env: POSTGRES_PASSWORD=test   # test values only, never a real secret
 ```
 
 At least one of `server`, `client`, `ssh-server`, `ssh-client`, `kat` and
@@ -813,6 +817,55 @@ On GitHub Enterprise Server the action skips the steps the server cannot
 run and says how to replace them: see
 [GitHub Enterprise Server](ghes.md).
 
+## Services the application needs *(unreleased)*
+
+An application that connects to its database or cache when it starts exits
+if that service is not there, and pqassay starts only the application's own
+container. A `service-NAME:` section starts a prebuilt image next to it, for
+example PostgreSQL for an application whose `server:` section sets
+`env: DATABASE_URL=postgresql://app:test@db:5432/app`:
+
+```yaml
+service-db:
+  image: mirror.gcr.io/library/postgres:18.7@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
+  port: 5432               # pqassay waits until this port accepts connections
+  env: POSTGRES_USER=app POSTGRES_PASSWORD=test POSTGRES_DB=app
+  writable-root: true      # the official image prepares its data directory as root,
+  cap-add: CHOWN SETGID SETUID   # then switches to the postgres user
+  # command: postgres -c fsync=off
+  # startup-timeout: 60
+```
+
+- `NAME` is the service's host name on the application's network: lowercase
+  letters, digits and `-`, not `localhost`, `app-under-test` or the
+  `upstream.host`. At most three services. They start for the server and
+  client roles (not the SSH roles), and cannot be combined with `endpoint:`.
+- A service is a prebuilt image only, never built from the repository. A
+  digest pin keeps it the same on every run; the report names the digest
+  that was used.
+- Each service runs with the same restrictions as the application (internal
+  network, every capability dropped, read-only root, the same limits), and
+  may lift the same three, `writable-root`, `cap-add` and `exec-tmp`; the
+  report lists what each service lifted. `env` and `command` follow the
+  `server:` rules: literal values from this file, kept out of the report,
+  so use test credentials for a throwaway container, never a real secret.
+- The services start once for each run (the pull request, the base branch
+  with `compare-base`, and each verification of a proposed fix), fresh, and
+  are removed afterwards. Every network the application runs on reaches
+  them under their names. With the official PostgreSQL image this adds
+  about 2.5 seconds per run on a 4-core machine.
+- A service that does not start stops the run with its own error (exit
+  code 2), "service-db (...) did not start, so the application was not
+  run", with the service's output and what to change; it is never reported
+  as a failure of the application.
+- In secure mode the sections come from the base branch's `pqassay.yml`
+  like every other setting, so a pull request cannot add, remove or change
+  a service.
+
+Examples: `postgres-service-good` and `postgres-service-broken-ecdh-curve`
+(a Python service that exits without its database; the broken one limits
+TLS to P-256).
+
 ## How it runs your code
 
 - Your image is built with `docker build` and started on a Docker network
@@ -827,7 +880,8 @@ run and says how to replace them: see
   section sets with `env` (below).
 - A server image that cannot be changed (a vendor's or a distribution's
   stock image that starts as root) can get three exceptions in its
-  `server:` or `ssh-server:` section, and only there:
+  `server:` or `ssh-server:` section, and only there (a `service-NAME:`
+  section can lift the same three for its own service *(unreleased)*):
   `writable-root: true` lets it write to its own container file system
   (still discarded after the run), and `cap-add: CHOWN DAC_OVERRIDE SETGID
   SETUID` gives back named capabilities from Docker's default set

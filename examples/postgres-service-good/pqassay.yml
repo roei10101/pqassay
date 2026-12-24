@@ -1,0 +1,18 @@
+# pqassay configuration (format version 0).
+# The application needs PostgreSQL when it starts. service-db starts the
+# official image first, on the application's internal network under the name
+# "db", with the same restrictions as the application except the three
+# below, which the image's entrypoint needs to prepare its data directory as
+# root and then switch to the postgres user. The password is a test value for
+# a throwaway container, never a real secret.
+version: 0
+server:
+  dockerfile: Dockerfile
+  port: 8443
+  env: DATABASE_URL=postgresql://app:test@db:5432/app
+service-db:
+  image: mirror.gcr.io/library/postgres:18.7@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
+  port: 5432
+  env: POSTGRES_USER=app POSTGRES_PASSWORD=test POSTGRES_DB=app
+  writable-root: true
+  cap-add: CHOWN SETGID SETUID
