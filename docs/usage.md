@@ -15,7 +15,10 @@ Soft Serve), notices PostgreSQL,
 MySQL, LDAP, SMTP and IMAP servers that upgrade to TLS inside their protocol, adds a
 `load-balancers:` section for the directory that holds AWS or Google Cloud
 load balancer TLS settings (Terraform, CloudFormation, Kubernetes), and
-marks every guess with a comment. When no exposed port is a usual TLS port
+marks every guess with a comment. A Dockerfile with no `EXPOSE` whose start
+command or copied files read `PQASSAY_HOST` or `PQASSAY_CA_FILE` (or the
+SSH client variables) gets a `client:` (or `ssh-client:`) section
+instead of a server with a guessed port *(unreleased)*. When no exposed port is a usual TLS port
 (only 80, for example, or a port set by a command-line flag), it says so and
 asks for the port the TLS listener uses. It builds and runs nothing, and does not overwrite an existing
 file without `--force` (`--stdout` prints the file instead):
