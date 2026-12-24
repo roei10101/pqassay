@@ -331,7 +331,35 @@ def _context_for(dockerfile: Path, text: str, root: Path) -> Path:
     if sources and not any((here / s).exists() for s in sources) \
             and all((root / s).exists() for s in sources):
         return root
+    # "COPY . ..." from a directory that holds nothing but Dockerfiles (a
+    # packaging/docker/<variant>/ directory) would copy only the Dockerfile:
+    # such a file is built from the repository root (miniflux:
+    # docker build -f packaging/docker/alpine/Dockerfile .).
+    if _copies_whole_context(text) and not _has_build_files(here):
+        return root
     return here
+
+
+def _copies_whole_context(text: str) -> bool:
+    for args in COPY_RE.findall(text):
+        parts = [p for p in args.split() if not p.startswith("--")]
+        if "--from" in args.lower() or len(parts) < 2 or parts[0].startswith("["):
+            continue
+        if any(source in (".", "./") for source in parts[:-1]):
+            return True
+    return False
+
+
+def _has_build_files(directory: Path) -> bool:
+    """Whether directory holds anything a build could copy besides
+    Dockerfiles and .dockerignore files."""
+    try:
+        return any(not is_dockerfile_name(entry.name)
+                   and not entry.name.lower().endswith(".dockerignore")
+                   and entry.name.lower() != ".dockerignore"
+                   for entry in directory.iterdir())
+    except OSError:
+        return True
 
 
 # The variables pqassay gives a client image (docs/usage.md): a program
