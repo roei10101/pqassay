@@ -17,6 +17,10 @@ from pq_constants import HYBRID_GROUP, OTHER_HYBRID_GROUPS, PURE_MLKEM_GROUPS
 
 __all__ = [
     "CheckResult",
+    "HTTP_ALPN",
+    "ALPN_SAME",
+    "REPORTED_ONLY_ON_FAILURE",
+    "alpn_route_judged",
     "_is_hybrid",
     "_is_pq",
     "_join",
@@ -145,3 +149,17 @@ GO_MLDSA_CHAIN_NOTE = ("Go 1.27 clients accept an ML-DSA handshake signature onl
                        "certificate itself was signed with a classical algorithm: they do "
                        "not list ML-DSA in signature_algorithms_cert (go.dev/issue/82536), so "
                        "an OpenSSL server will not send them a certificate signed with ML-DSA")
+
+
+# server.alpn-route (pq_alpn.py) appears in a result only when it fails;
+# environment["server_alpn"] says what the client with ALPN got. These are
+# here for the readers of results (fix verification, the base comparison).
+HTTP_ALPN = "h2,http/1.1"
+ALPN_SAME = f"{HYBRID_GROUP} with ALPN {HTTP_ALPN}, as without ALPN"
+REPORTED_ONLY_ON_FAILURE = frozenset({"server.alpn-route"})
+
+
+def alpn_route_judged(result: dict) -> bool:
+    """Whether a result's ALPN probe got the hybrid group, so that a missing
+    server.alpn-route is a pass rather than a route that was not judged."""
+    return result.get("environment", {}).get("server_alpn") == ALPN_SAME

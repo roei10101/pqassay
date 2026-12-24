@@ -42,6 +42,7 @@ from dockerops import BASE_REGISTRIES
 from pq_config import _inside
 from pq_constants import HINT_FILE_NAMES, HINT_FILE_SUFFIXES
 from pq_errors import ConfigError, InfraError
+from pq_result import REPORTED_ONLY_ON_FAILURE, alpn_route_judged
 from pq_hints import is_pqassay_config
 from pq_text import code_block
 
@@ -2023,7 +2024,13 @@ def judge(before: dict, after: dict) -> tuple[bool, list[dict]]:
     # that failed or warned must be seen to pass.
     after_ids = {c["id"] for c in after.get("checks", [])}
     for cid, was in before_status.items():
-        if cid not in after_ids:
+        if cid not in after_ids and cid in REPORTED_ONLY_ON_FAILURE and \
+                alpn_route_judged(after):
+            # Reported only when it fails, so its absence is its pass, once
+            # the run shows the route was judged (not a refused, broken or
+            # inconsistent ALPN handshake).
+            outcome.append({"id": cid, "before": was, "after": "pass"})
+        elif cid not in after_ids:
             outcome.append({"id": cid, "before": was, "after": None})
             if was != "pass":
                 regressed = True
