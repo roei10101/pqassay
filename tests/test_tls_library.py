@@ -4,6 +4,7 @@ import sqlite3
 import struct
 import sys
 import tempfile
+import json
 import unittest
 import unittest.mock
 from dataclasses import replace
@@ -50,6 +51,181 @@ P:libssl3
 V:3.3.2-r0
 A:x86_64
 """
+
+
+# The real go_program, for the tests that fake docker underneath it.
+REAL_GO_PROGRAM = tls_library.go_program
+
+
+def setUpModule():
+    # explain_old_openssl also reads the container's program; these tests
+    # never run Docker.
+    patcher = unittest.mock.patch.object(tls_library, "go_program", return_value=None)
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
+
+
+def go_executable(version: str, modinfo: str) -> bytes:
+    """Bytes with Go 1.18+ build information, as the linker writes it."""
+    def uvarint(n):
+        out = bytearray()
+        while True:
+            out.append((n & 0x7F) | (0x80 if n > 0x7F else 0))
+            n >>= 7
+            if not n:
+                return bytes(out)
+    framed = "0" * 16 + modinfo + "\n" + "1" * 16 if modinfo else ""
+    header = tls_library.GO_BUILDINFO_MAGIC + bytes([8, 2])
+    header += b"\0" * (32 - len(header))
+    return (b"\x7fELF" + b"\0" * 12 + header + uvarint(len(version)) + version.encode()
+            + uvarint(len(framed)) + framed.encode())
+
+
+ETCD_MODINFO = ("path\tgo.etcd.io/etcd/server\nbuild\t-compiler=gc\n"
+                "build\tDefaultGODEBUG=asynctimerchan=1,tls10server=1,tlsmlkem=0,tlsrsakex=1")
+
+
+class GoProgramTest(unittest.TestCase):
+    def test_build_information(self):
+        self.assertEqual(tls_library.parse_go_buildinfo(go_executable("go1.25.0", ETCD_MODINFO)),
+                         ("go1.25.0", ETCD_MODINFO + "\n"))
+        self.assertIsNone(tls_library.parse_go_buildinfo(b"\x7fELF not go"))
+        # The magic not at a 16-byte boundary is not the header.
+        self.assertIsNone(tls_library.parse_go_buildinfo(b"x" + go_executable("go1.25.0", "")))
+
+    def test_tlsmlkem(self):
+        # Ubuntu 26.04 etcd 3.5.16 (checked 2026-12-24): Go 1.25.0, but go.mod
+        # says go 1.22, so the build keeps tlsmlkem=0.
+        etcd = tls_library.GoProgram("/usr/bin/etcd", "go1.25.0",
+                                     "asynctimerchan=1,tlsmlkem=0,tlsrsakex=1", None)
+        self.assertFalse(etcd.has_pq)
+        self.assertEqual(etcd.describe(), "/usr/bin/etcd, a Go program built with go1.25.0 "
+                         "(no X25519MLKEM768, built with tlsmlkem=0 as its default)")
+        self.assertIn("Set GODEBUG=tlsmlkem=1", tls_library.go_hint(etcd))
+        # The environment wins over the build's default, and the last
+        # setting in GODEBUG wins.
+        self.assertTrue(tls_library.GoProgram("p", "go1.25.0", "tlsmlkem=0",
+                                              "http2client=0,tlsmlkem=1").has_pq)
+        off = tls_library.GoProgram("p", "go1.24.3", "", "tlsmlkem=1,tlsmlkem=0")
+        self.assertFalse(off.has_pq)
+        self.assertIn("GODEBUG in its environment sets tlsmlkem=0", tls_library.go_hint(off))
+        # Go 1.24 or later with nothing set: on, no note.
+        self.assertTrue(tls_library.GoProgram("p", "go1.24.0", "", None).has_pq)
+        self.assertEqual(tls_library.go_hint(tls_library.GoProgram("p", "go1.26.1", "", None)), "")
+        # Before Go 1.24 there is nothing to switch on.
+        old = tls_library.GoProgram("p", "go1.23.4", "", "tlsmlkem=1")
+        self.assertFalse(old.has_pq)
+        self.assertIn("built with Go 1.24 or later", tls_library.go_hint(old))
+
+    def test_program_arguments(self):
+        argv = tls_library._program_argv
+        self.assertEqual(argv({"Entrypoint": ["/usr/bin/tini", "--"], "Cmd": ["etcd", "-x"]}, ()),
+                         ["etcd", "-x"])
+        self.assertEqual(argv({"Entrypoint": ["dumb-init"], "Cmd": ["srv"]}, ("other", "-y")),
+                         ["other", "-y"])
+        self.assertEqual(argv({"Cmd": None}, ()), [])
+
+    def test_program_arguments_skip_user_switchers(self):
+        # gosu is itself a Go program (often built with an old go.mod): the
+        # server is what it runs.
+        argv = tls_library._program_argv
+        self.assertEqual(argv({"Entrypoint": ["gosu", "app"], "Cmd": ["etcd"]}, ()), ["etcd"])
+        self.assertEqual(argv({"Entrypoint": ["tini", "--", "su-exec", "app:app", "srv"]}, ()),
+                         ["srv"])
+
+    def go_program_of(self, data: bytes):
+        """go_program on an image whose program is data, with docker faked."""
+        def docker(*args, **kwargs):
+            out = unittest.mock.Mock(returncode=0, stdout="")
+            if args[:2] == ("image", "inspect"):
+                out.stdout = '{"Entrypoint": ["/usr/bin/srv"]}'
+            elif args[0] == "create":
+                out.stdout = "cid\n"
+            elif args[0] == "cp":
+                Path(args[-1]).write_bytes(data)
+            return out
+        with unittest.mock.patch.object(tls_library.dockerops, "docker", side_effect=docker):
+            return REAL_GO_PROGRAM("img")
+
+    def test_only_a_go_program_that_uses_crypto_tls(self):
+        # A Go wrapper or supervisor without crypto/tls is not the TLS server.
+        binary = go_executable("go1.25.0", ETCD_MODINFO)
+        self.assertIsNone(self.go_program_of(binary))
+        found = self.go_program_of(binary + b"crypto/tls.(*Conn).Handshake")
+        self.assertEqual((found.path, found.go_version), ("/usr/bin/srv", "go1.25.0"))
+
+    def test_go_note_comes_first_and_names_the_cause(self):
+        cfg = pqassay.Config(server=pqassay.RoleConfig(dockerfile=Path("D"), context=Path(".")),
+                             client=None)
+        failed = pqassay.CheckResult("server.interop", "t", "fail", "s", "x", {})
+        checks, environment = [failed], {}
+        openssl = tls_library.SystemOpenSSL("libssl3t64", "3.5.5-1ubuntu3.7", "dpkg")
+        etcd = tls_library.GoProgram("/usr/bin/etcd", "go1.25.0", "tlsmlkem=0", None)
+        with unittest.mock.patch.object(tls_library, "system_libraries",
+                                        return_value=(openssl, None, None)), \
+                unittest.mock.patch.object(tls_library, "go_program", return_value=etcd):
+            pqassay.explain_old_openssl(cfg, {"server": "app"}, checks, environment)
+        self.assertIn("built with tlsmlkem=0", environment["server_app_go"])
+        self.assertTrue(checks[0].details.startswith("x\n\nRoot cause to check first: the "
+                                                     "server is /usr/bin/etcd"))
+        self.assertEqual(checks[0].probe["root_cause"], "go-tlsmlkem-off")
+
+
+class RootCauseSchemaTest(unittest.TestCase):
+    """probe.root_cause values the code can write must be ones the result
+    schema allows: a new cause missing from the schema made every example
+    with it fail schema validation in CI, and no unit test noticed."""
+
+    CHECKS = Path(__file__).resolve().parent.parent / "checks"
+
+    def test_schema_lists_exactly_the_root_causes(self):
+        schema = json.loads((self.CHECKS.parent / "schema" / "result.schema.json").read_text())
+        prop = schema["$defs"]["check"]["properties"]["probe"]["properties"]["root_cause"] \
+            if "$defs" in schema and "check" in schema["$defs"] else None
+        if prop is None:
+            found = []
+
+            def walk(node):
+                if isinstance(node, dict):
+                    if "root_cause" in node.get("properties", {}):
+                        found.append(node["properties"]["root_cause"])
+                    for value in node.values():
+                        walk(value)
+                elif isinstance(node, list):
+                    for value in node:
+                        walk(value)
+            walk(schema)
+            self.assertEqual(len(found), 1)
+            prop = found[0]
+        self.assertEqual(set(prop["enum"]), set(tls_library.ROOT_CAUSES))
+        for cause in tls_library.ROOT_CAUSES:
+            self.assertIn(cause, prop["description"])
+
+    def test_every_cause_the_code_writes_is_listed(self):
+        # Every string the checks compare with or assign as a root cause:
+        # interop_cause's returns, "cause = ..." and .get("root_cause") == ...
+        import ast
+        written = set()
+        for path in sorted(self.CHECKS.glob("*.py")):
+            tree = ast.parse(path.read_text())
+            for node in ast.walk(tree):
+                if isinstance(node, ast.FunctionDef) and node.name == "interop_cause":
+                    written |= {c.value for c in ast.walk(node)
+                                if isinstance(c, ast.Constant) and isinstance(c.value, str)
+                                and c.value and " " not in c.value and c.value == c.value.lower()
+                                and "-" in c.value}
+                if isinstance(node, ast.Assign) and any(
+                        isinstance(t, ast.Name) and t.id == "cause" for t in node.targets):
+                    written |= {c.value for c in ast.walk(node.value)
+                                if isinstance(c, ast.Constant) and isinstance(c.value, str)
+                                and c.value}
+                if isinstance(node, ast.Compare) and isinstance(node.left, ast.Call) and \
+                        any(isinstance(a, ast.Constant) and a.value == "root_cause"
+                            for a in node.left.args):
+                    written |= {c.value for c in node.comparators
+                                if isinstance(c, ast.Constant) and isinstance(c.value, str)}
+        self.assertTrue(written, "no root cause found: the scan no longer matches the code")
+        self.assertEqual(written - set(tls_library.ROOT_CAUSES), set())
 
 
 class ParseTest(unittest.TestCase):

@@ -36,10 +36,11 @@ MAX_DOCKERFILE_BYTES = 256 * 1024
 # and 443 is checked on 443.
 # 1636/1389 and 6360/3890 are the unprivileged LDAPS/LDAP ports of the
 # Bitnami and osixia OpenLDAP images.
-# 4433 is the default of `openssl s_server`; 50051 is the usual gRPC port.
+# 4433 is the default of `openssl s_server`; 50051 is the usual gRPC port;
+# 2379 is etcd's client port, served over TLS in production.
 TLS_PORTS = (443, 8443, 4443, 4433, 9443, 50051, 5671, 6380, 6379, 5432, 3306, 636, 1636, 6360, 389, 1389,
              3890, 3389, 27017,
-             993, 995, 8883, 9093, 5223, 6443, 2376, 7000, 587, 143, 25, 1587, 1143)
+             993, 995, 8883, 9093, 5223, 6443, 2376, 2379, 7000, 587, 143, 25, 1587, 1143)
 SSH_PORTS = (22, 2222, 2022)
 # Ports that usually serve plain HTTP: a Dockerfile that exposes only one of
 # them most likely sets its TLS listener with a flag or a variable

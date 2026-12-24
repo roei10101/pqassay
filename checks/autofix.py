@@ -37,6 +37,7 @@ from typing import Callable
 import cargo_bump
 import dep_bump
 import image_bump
+import tls_library
 from dockerops import BASE_REGISTRIES
 from pq_config import _inside
 from pq_constants import HINT_FILE_NAMES, HINT_FILE_SUFFIXES
@@ -1633,13 +1634,81 @@ def _dockerfile_dir(role) -> str:
         return "."
 
 
+def go_tlsmlkem_off(result: dict, role_name: str) -> bool:
+    """Whether the run found that the role's container starts a Go program
+    built with X25519MLKEM768 off by default (tls_library.go_program)."""
+    return any(c.get("id") == f"{role_name}.interop"
+               and c.get("probe", {}).get("root_cause") == tls_library.GO_TLSMLKEM_OFF
+               for c in result.get("checks", []))
+
+
+ENV_GODEBUG_RE = re.compile(r"""^(?P<pre>\s*ENV\s+GODEBUG(?:=|\s+))(?P<q>["']?)(?P<v>[\w.=,-]*)"""
+                            r"""(?P=q)\s*$""", re.IGNORECASE)
+EXPLAIN_GO_PROGRAM = (
+    "Go crypto/tls: the program the container starts was built with X25519MLKEM768 off by "
+    "default (its go.mod declares a Go version older than 1.24, recorded in the binary as "
+    "DefaultGODEBUG tlsmlkem=0). GODEBUG=tlsmlkem=1 in its environment turns it on; nothing "
+    "else changes. For a program you build yourself, raising the go line in go.mod to 1.24 "
+    "or later does the same.")
+
+
+# A new ENV line keeps a GODEBUG the stage inherits (from its base image or
+# an earlier stage): ${GODEBUG:+$GODEBUG,} expands to that value and a
+# comma, or to nothing when there is none (checked with BuildKit).
+GODEBUG_ENV_LINE = "ENV GODEBUG=${GODEBUG:+$GODEBUG,}tlsmlkem=1"
+
+
+def godebug_env_change(role, source_root: Path) -> Change | None:
+    """GODEBUG=tlsmlkem=1 for the stage of the role's Dockerfile that is
+    built: added to the last ENV GODEBUG line of that stage (the one in
+    effect), or as a new ENV line after its FROM line that keeps any
+    inherited value. Used only when the run found a Go program built with
+    tlsmlkem=0, and not when pqassay.yml gives the server a GODEBUG of its
+    own: that replaces the image's at run time, so no image change helps."""
+    if any(name == "GODEBUG" for name, _ in getattr(role, "env", ())):
+        return None
+    dockerfile = role.dockerfile
+    try:
+        if dockerfile is None or dockerfile.is_symlink():
+            return None
+        rel = dockerfile.relative_to(source_root).as_posix()
+        lines = image_bump.up_to_stage(dockerfile.read_text(encoding="utf-8").splitlines(),
+                                       role.target)
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+    stage = next((i for i in range(len(lines) - 1, -1, -1)
+                  if DOCKERFILE_FROM_RE.match(lines[i])), None)
+    if stage is None or lines[stage].rstrip().endswith("\\"):
+        return None
+    for i in range(len(lines) - 1, stage, -1):
+        if not re.match(r"^\s*ENV\s.*\bGODEBUG\b", lines[i], re.IGNORECASE):
+            continue
+        m = ENV_GODEBUG_RE.match(lines[i])
+        if m is None or "tlsmlkem" in m.group("v"):
+            return None   # another form, or tlsmlkem set: left to the templates
+        value = f"{m.group('v')},tlsmlkem=1" if m.group("v") else "tlsmlkem=1"
+        return Change(rel, i + 1, i + 1, [lines[i]],
+                      [f"{m.group('pre')}{m.group('q')}{value}{m.group('q')}"],
+                      "dockerfile-env-godebug-tlsmlkem", EXPLAIN_GO_PROGRAM)
+    return Change(rel, stage + 1, stage + 1, [lines[stage]],
+                  [lines[stage], GODEBUG_ENV_LINE],
+                  "dockerfile-env-godebug-tlsmlkem", EXPLAIN_GO_PROGRAM)
+
+
 def find_changes(cfg: "pqassay.Config", result: dict) -> list[Change]:
     kinds = failing_kinds(result)
     roles = []
+    changes: list[Change] = []
+    seen: set[tuple[str, int]] = set()
     if "tls" in kinds:
         for name, role in (("server", cfg.server), ("client", cfg.client)):
             if role is None:
                 continue
+            if role.context is not None and go_tlsmlkem_off(result, name):
+                change = godebug_env_change(role, cfg.source_root)
+                if change is not None:
+                    seen.add((change.path, change.start_line))
+                    changes.append(change)
             templates = TLS_TEMPLATES
             if application_sets_groups(result, name):
                 templates = {k: v for k, v in templates.items()
@@ -1649,8 +1718,6 @@ def find_changes(cfg: "pqassay.Config", result: dict) -> list[Change]:
         roles += [(r, SSH_TEMPLATES) for r in (cfg.ssh_server, cfg.ssh_client) if r is not None]
     # A prebuilt image (image:) has no source in the checkout to change.
     roles = [(role, templates) for role, templates in roles if role.context is not None]
-    changes: list[Change] = []
-    seen: set[tuple[str, int]] = set()
     for role, templates in roles:
         dockerfile_dir = _dockerfile_dir(role)
         for path in _source_files(role.context):
@@ -1682,6 +1749,11 @@ def find_changes(cfg: "pqassay.Config", result: dict) -> list[Change]:
             if key not in seen:
                 seen.add(key)
                 upgrades.append(change)
+    # A tlsmlkem setting found in the sources (go.mod, //go:debug, ENV
+    # GODEBUG) is the fix at its origin: the GODEBUG line for the built
+    # program is then not needed.
+    if any(c.template in ("go-mod-tlsmlkem", "dockerfile-godebug-tlsmlkem") for c in changes):
+        changes = [c for c in changes if c.template != "dockerfile-env-godebug-tlsmlkem"]
     return changes[:MAX_CHANGES] + upgrades[:MAX_CHANGES]
 
 

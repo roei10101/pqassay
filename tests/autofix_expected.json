@@ -19,6 +19,7 @@
     "openssl-cnf-broken-groups": "verified",
     "openssl-server-broken-rhel9-crypto-policy": "verified",
     "php-apache-broken-curves": "verified",
+    "etcd-broken-go-tlsmlkem": "verified",
     "stunnel-broken-curves": "verified",
     "lighttpd-broken-default": "verified",
     "lighttpd-broken-curves": "verified",
@@ -493,6 +494,17 @@
           "",
           "// X25519MLKEM768 in crypto/tls defaults (on by default from go 1.24).",
           "godebug tlsmlkem=1"
+        ]
+      }
+    ],
+    "etcd-broken-go-tlsmlkem": [
+      {
+        "path": "examples/etcd-broken-go-tlsmlkem/Dockerfile",
+        "line": 10,
+        "template": "dockerfile-env-godebug-tlsmlkem",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd",
+          "ENV GODEBUG=${GODEBUG:+$GODEBUG,}tlsmlkem=1"
         ]
       }
     ],

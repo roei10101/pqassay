@@ -291,9 +291,10 @@
                 "enum": [
                   "old-openssl",
                   "crypto-policy",
-                  "application-groups"
+                  "application-groups",
+                  "go-tlsmlkem-off"
                 ],
-                "description": "Failed <role>.interop checks only, when the application image's system OpenSSL explains or rules out a cause: old-openssl (it predates post-quantum key exchange), crypto-policy (the system crypto policy leaves ML-KEM out of OpenSSL's default groups), application-groups (that policy is in place, but the server's handshake shows the application sets its own group list, so changing the policy will not help)."
+                "description": "Failed <role>.interop checks only, when what pqassay reads from the application image (its system OpenSSL, or the Go program it starts) explains or rules out a cause: old-openssl (it predates post-quantum key exchange), crypto-policy (the system crypto policy leaves ML-KEM out of OpenSSL's default groups), application-groups (that policy is in place, but the server's handshake shows the application sets its own group list, so changing the policy will not help), go-tlsmlkem-off (the program the container starts is a Go program, built with Go 1.24 or later, whose build defaults tlsmlkem to 0 because its go.mod declares an older Go version; GODEBUG=tlsmlkem=1 turns X25519MLKEM768 on)."
               },
               "performance": {
                 "type": "object",

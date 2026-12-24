@@ -146,6 +146,16 @@ def explain_old_openssl(cfg: Config, app_images: dict[str, str],
         # A Java runtime without post-quantum key exchange is named first: a
         # Java server does not use the system OpenSSL the next note is about.
         hints.insert(0, tls_library.java_hint(java))
+        # The Go program the container starts goes before both: it is known
+        # to be the application, and Go does not use either library.
+        go = tls_library.go_program(app_images[role_name], getattr(role, "command", ()),
+                                    getattr(role, "env", ()))
+        if go is not None:
+            environment[f"{role_name}_app_go"] = go.describe()
+            if not go.has_pq:
+                hints = [tls_library.go_hint(go)] + [h for h in hints if h]
+                if go.version >= tls_library.GO_FIRST_MLKEM:
+                    cause = tls_library.GO_TLSMLKEM_OFF
         hint = "\n\n".join(h for h in hints if h)
         for i, check in enumerate(checks):
             if check.id == f"{role_name}.interop" and check.status == "fail":
