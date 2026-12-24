@@ -284,6 +284,7 @@ def render_markdown(result: dict) -> str:
               "ssh_server_sandbox": "Container restrictions lifted for the SSH server by "
                                     "its configuration",
               "server_env": "Environment variables set for the server by pqassay.yml",
+              "services": "Services started next to the application by pqassay.yml",
               "server_command": "Server command set by pqassay.yml",
               "server_app_gnutls": "GnuTLS in the application image (server)",
               "client_app_gnutls": "GnuTLS in the application image (client)",
