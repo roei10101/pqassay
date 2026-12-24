@@ -889,6 +889,9 @@ class ImageBumpTest(unittest.TestCase):
         self.assertIsNone(f("tomcat", "10.1"))
         # Another vendor's JDK: its 25.0.5 build was not checked.
         self.assertIsNone(f("tomcat", "10.1-jdk21-corretto"))
+        # From Java 21 the upgrade is a major one: the fix text says so.
+        self.assertIn("major Java version upgrade: test the application",
+                      image_bump.UPGRADES["image-temurin-25"].explanation)
         # A build stage's JDK is left alone: only the final stage runs.
         self.assertIsNone(f("maven", "3.10.3-eclipse-temurin-21", False))
         self.assertIsNone(f("maven", "3.10.3-eclipse-temurin-27"))

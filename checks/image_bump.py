@@ -284,7 +284,9 @@ UPGRADES: dict[str, Upgrade] = {
         temurin_25,
         "Java's TLS stack (JSSE) enables X25519MLKEM768 by default from JDK 25.0.5; JDK 21 "
         "and earlier 25 releases do not offer it. This moves the image to the Temurin 25 "
-        "line of the same variant."),
+        "line of the same variant (for a tomcat image, the same Tomcat line on Temurin 25). "
+        "From Java 21 or older that is a major Java version upgrade: test the application "
+        "and its libraries on it; the fix is verified for TLS only."),
     "image-otp-29": Upgrade(
         otp_29,
         "Erlang/OTP 28 implements x25519mlkem768 but lists it last among its default groups, "
