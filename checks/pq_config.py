@@ -20,6 +20,7 @@ from pathlib import Path
 from dockerops import _LIVE_DIRS, _LIVE_LOCK
 from pq_constants import (HYBRID_GROUP, MAX_STARTUP_TIMEOUT_S, POLICY_GROUPS,
                           POLICY_SIGNATURES, READY_TIMEOUT_S)
+import pq_dockerfile
 from pq_errors import ConfigError, InfraError
 
 __all__ = [
@@ -48,6 +49,9 @@ __all__ = [
     "server_env_args",
     "env_summary",
     "IMAGE_RE",
+    "STAGE_NAME_RE",
+    "dockerfile_stages",
+    "_load_target",
     "_load_build",
     "_budget",
     "TOP_LEVEL_KEYS",
@@ -84,6 +88,9 @@ class RoleConfig:
     dockerfile: Path | None
     context: Path | None
     port: int | None = None
+    # The stage of a multi-stage Dockerfile to build (pqassay.yml "target",
+    # docker build --target); None builds the last stage.
+    target: str | None = None
     # TLS roles only: a post-quantum group the team's policy requires
     # (pqassay.yml "require-group"), e.g. SecP384r1MLKEM1024 for CNSA 2.0.
     require_group: str | None = None
@@ -281,14 +288,15 @@ def _load_role(base: Path, root: Path, name: str, section: object,
         raise ConfigError(_unknown_keys_message(f"in '{name}'", unknown, allowed))
     image = section.get("image")
     if image is not None:
-        if "dockerfile" in section or "context" in section:
+        if "dockerfile" in section or "context" in section or "target" in section:
             raise ConfigError(f"'{name}': use either 'image' (a prebuilt image) or "
-                              "'dockerfile'/'context' (pqassay builds it), not both")
+                              "'dockerfile'/'context'/'target' (pqassay builds it), not both")
         if not IMAGE_RE.fullmatch(image):
             raise ConfigError(f"'{name}.image' is not a Docker image reference: {image!r}")
-        context = dockerfile = None
+        context = dockerfile = target = None
     else:
         context, dockerfile = _load_build(base, root, name, section)
+        target = _load_target(name, section.get("target"), dockerfile)
     port = None
     if needs_port:
         try:
@@ -352,7 +360,7 @@ def _load_role(base: Path, root: Path, name: str, section: object,
     if writable_root_raw not in ("true", "false"):
         raise ConfigError(f"'{name}.writable-root' must be true or false")
     cap_add = _cap_add(f"'{name}.cap-add'", section.get("cap-add"))
-    return RoleConfig(dockerfile=dockerfile, context=context, port=port,
+    return RoleConfig(dockerfile=dockerfile, context=context, port=port, target=target,
                       require_group=require_group, require_signature=require_signature,
                       client_certificate=client_certificate == "required",
                       quic_port=quic_port, quic=quic, grpc=grpc,
@@ -555,6 +563,36 @@ def env_summary(role: "RoleConfig") -> str:
 IMAGE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/:@-]{0,511}")
 
 
+# A stage name as Docker accepts it in "FROM image AS name".
+STAGE_NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9_.-]*")
+
+
+def dockerfile_stages(text: str) -> list[str]:
+    """The names of a Dockerfile's named stages, in order, lower case
+    (Docker compares stage names without regard to case)."""
+    return [stage.name for stage in pq_dockerfile.stages(text) if stage.name]
+
+
+def _load_target(name: str, target: object, dockerfile: Path) -> str | None:
+    """The role's "target" stage, checked against the Dockerfile's stages so
+    that a misspelt name fails here and not halfway through a build."""
+    if target is None:
+        return None
+    if not isinstance(target, str) or not STAGE_NAME_RE.fullmatch(target):
+        raise ConfigError(f"'{name}.target' must be the name of a build stage "
+                          f"(FROM image AS name), got {target!r}")
+    try:
+        stages = dockerfile_stages(dockerfile.read_text(encoding="utf-8", errors="replace"))
+    except OSError as exc:
+        raise ConfigError(f"{name}: cannot read the Dockerfile {dockerfile}: {exc}") from None
+    if target.lower() not in stages:
+        found = (f"its stages are {', '.join(stages)}" if stages
+                 else "it has no named stages (FROM image AS name)")
+        raise ConfigError(f"'{name}.target': the Dockerfile {dockerfile.name} has no stage "
+                          f"named {target!r}; {found}")
+    return target.lower()
+
+
 def _load_build(base: Path, root: Path, name: str, section: dict) -> tuple[Path, Path]:
     """The role's build context and Dockerfile, checked to be inside root."""
     context = (base / section.get("context", ".")).resolve()
@@ -671,17 +709,17 @@ def _load_profile(data: dict) -> str | None:
                           "'client:' or 'endpoint:' section")
     return profile
 # Keys of each section; schema/pqassay.schema.json must list the same.
-ROLE_KEYS = {"server": {"dockerfile", "context", "image", "port", "require-group",
+ROLE_KEYS = {"server": {"dockerfile", "context", "target", "image", "port", "require-group",
                         "require-signature", "startup-timeout", "client-certificate",
                         "quic-port", "max-handshake-bytes", "max-handshake-ms", "starttls",
                         "writable-root", "cap-add", "exec-tmp", "env", "command"},
-             "client": {"dockerfile", "context", "image", "require-group", "require-signature",
+             "client": {"dockerfile", "context", "target", "image", "require-group", "require-signature",
                         "client-certificate", "quic", "grpc"},
-             "ssh-server": {"dockerfile", "context", "image", "port", "startup-timeout",
+             "ssh-server": {"dockerfile", "context", "target", "image", "port", "startup-timeout",
                             "writable-root", "cap-add", "exec-tmp"},
-             "ssh-client": {"dockerfile", "context", "image"},
-             "kat": {"dockerfile", "context", "image"},
-             "upstream": {"dockerfile", "context", "port", "startup-timeout", "host", "path"},
+             "ssh-client": {"dockerfile", "context", "target", "image"},
+             "kat": {"dockerfile", "context", "target", "image"},
+             "upstream": {"dockerfile", "context", "target", "port", "startup-timeout", "host", "path"},
              "load-balancers": {"path"},
              "endpoint": {"host", "port", "require-group", "require-signature", "quic-port",
                           "max-handshake-bytes", "max-handshake-ms"}}

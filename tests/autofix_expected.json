@@ -12,6 +12,7 @@
     "nginx-broken-tls12-only": "verified",
     "redis-broken-tls12": "verified",
     "ldap-broken-noble": "verified",
+    "openssl-server-target/pqassay.broken.yml": "verified",
     "ssh-baseline": "verified",
     "rabbitmq-broken-4.1": "verified",
     "redis-broken-7.4": "verified",
@@ -20,6 +21,7 @@
     "php-apache-broken-curves": "verified",
     "lighttpd-broken-default": "verified",
     "lighttpd-broken-curves": "verified",
+    "java-openjdk-broken-21": "verified",
     "php-apache-broken-tls12": "verified",
     "haproxy-broken-curves": "verified",
     "haproxy-proxy-broken-upstream-curves": "verified",
@@ -447,6 +449,16 @@
         ]
       }
     ],
+    "openssl-server-target/pqassay.broken.yml": [
+      {
+        "path": "examples/openssl-server-target/Dockerfile",
+        "line": 14,
+        "template": "image-ubuntu-26.04",
+        "new": [
+          "FROM ${PQASSAY_BASE_REGISTRY}/ubuntu:26.04@sha256:<new digest> AS noble"
+        ]
+      }
+    ],
     "openresty-broken-ecdh-curve": [
       {
         "path": "examples/openresty-broken-ecdh-curve/nginx.conf",
@@ -752,6 +764,24 @@
         "template": "image-temurin-25",
         "new": [
           "FROM ${PQASSAY_BASE_REGISTRY}/eclipse-temurin:25-jre@sha256:<new digest>"
+        ]
+      }
+    ],
+    "java-openjdk-broken-21": [
+      {
+        "path": "examples/java-openjdk-broken-21/Dockerfile",
+        "line": 13,
+        "template": "dockerfile-openjdk-25-home",
+        "new": [
+          "ENV JAVA_HOME=/usr/lib/jvm/java-25-openjdk-${TARGETARCH}"
+        ]
+      },
+      {
+        "path": "examples/java-openjdk-broken-21/Dockerfile",
+        "line": 15,
+        "template": "dockerfile-openjdk-25",
+        "new": [
+          " && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends openjdk-25-jdk-headless openssl \\"
         ]
       }
     ],

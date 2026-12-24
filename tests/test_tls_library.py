@@ -314,7 +314,7 @@ class HintTest(unittest.TestCase):
         passed = pqassay.CheckResult("server.fallback", "t", "pass", "s", "", {})
         checks, environment = [failed, passed], {}
         old = tls_library.SystemOpenSSL("libssl3", "3.0.22-1~deb12u2", "dpkg")
-        with unittest.mock.patch.object(tls_library, "system_libraries", return_value=(old, None)):
+        with unittest.mock.patch.object(tls_library, "system_libraries", return_value=(old, None, None)):
             pqassay.explain_old_openssl(cfg, {"server": "app"}, checks, environment)
         self.assertEqual(environment["server_app_openssl"],
                          "OpenSSL 3.0.22 (dpkg package libssl3 3.0.22-1~deb12u2)")
@@ -327,7 +327,7 @@ class HintTest(unittest.TestCase):
         failed = pqassay.CheckResult("server.interop", "t", "fail", "s", "x", {})
         checks, environment = [failed], {}
         with unittest.mock.patch.object(tls_library, "system_libraries",
-                                        return_value=(None, None)):
+                                        return_value=(None, None, None)):
             pqassay.explain_old_openssl(cfg, {"server": "app"}, checks, environment)
         self.assertEqual((checks[0].details, environment), ("x", {}))
 
@@ -342,7 +342,7 @@ class HintTest(unittest.TestCase):
         gnutls = tls_library.SystemGnuTLS("libgnutls30t64", "3.8.12-2ubuntu1.1", "dpkg", False,
                                           ("wget",))
         with unittest.mock.patch.object(tls_library, "system_libraries",
-                                        return_value=(openssl, gnutls)):
+                                        return_value=(openssl, gnutls, None)):
             pqassay.explain_old_openssl(cfg, {"client": "app"}, checks, environment)
         self.assertEqual(environment["client_app_gnutls"], "GnuTLS 3.8.12 (dpkg package "
                          "libgnutls30t64 3.8.12-2ubuntu1.1), built without ML-KEM; used by wget")
@@ -417,3 +417,65 @@ class HintTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class JavaRuntimeTest(unittest.TestCase):
+    """Java's TLS stack (JSSE) does not use the system OpenSSL: a Java 21
+    server on Ubuntu 24.04 got the advice to move to OpenSSL 3.5 (Ubuntu
+    26.04), which cannot help, since 26.04 installs the same Java 21."""
+
+    def test_versions(self):
+        cases = {"21.0.13.1+2-1~24.04.1": False, "25.0.4+7-1": False,
+                 "25.0.5.1+2-1~24.04.1": True, "25.0.5": True, "27.0.1": True,
+                 "17.0.17+10-1": False, "26.0.2": None, "21.0.5_p11-r0": False}
+        for version, has_pq in cases.items():
+            with self.subTest(version=version):
+                self.assertEqual(tls_library.JavaRuntime(version, "x").has_pq, has_pq)
+
+    def test_packages_and_release_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "var/lib/dpkg").mkdir(parents=True)
+            (root / "var/lib/dpkg/status").write_text(
+                "Package: openjdk-21-jre-headless\nStatus: install ok installed\n"
+                "Version: 21.0.13.1+2-1~24.04.1\n\n"
+                "Package: openjdk-21-jdk-headless\nStatus: install ok installed\n"
+                "Version: 21.0.13.1+2-1~24.04.1\n\n"
+                "Package: libssl3t64\nStatus: install ok installed\nVersion: 3.0.13-0ubuntu3.18\n")
+            java = tls_library.parse_java(root)
+            self.assertEqual(java.describe(), "Java 21.0.13 (dpkg package openjdk-21-jre-headless "
+                             "21.0.13.1+2-1~24.04.1), no post-quantum key exchange")
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "lib/apk/db").mkdir(parents=True)
+            (root / "lib/apk/db/installed").write_text("P:openjdk25-jre-headless\nV:25.0.5_p11-r0\n")
+            self.assertTrue(tls_library.parse_java(root).has_pq)
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "opt/java/openjdk").mkdir(parents=True)
+            (root / "opt/java/openjdk/release").write_text(
+                'IMPLEMENTOR="Eclipse Adoptium"\nJAVA_VERSION="21.0.9"\n')
+            self.assertEqual(tls_library.parse_java(root).describe(), "Java 21.0.9 (release file "
+                             "/opt/java/openjdk/release: 21.0.9), no post-quantum key exchange")
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIsNone(tls_library.parse_java(Path(d)))
+
+    def test_java_note_comes_first(self):
+        cfg = pqassay.Config(server=pqassay.RoleConfig(dockerfile=Path("D"), context=Path(".")),
+                             client=None)
+        failed = pqassay.CheckResult("server.interop", "t", "fail", "s", "x", {})
+        checks, environment = [failed], {}
+        openssl = tls_library.SystemOpenSSL("libssl3t64", "3.0.13-0ubuntu3.18", "dpkg")
+        java = tls_library.JavaRuntime("21.0.13.1+2-1~24.04.1",
+                                       "dpkg package openjdk-21-jre-headless")
+        with unittest.mock.patch.object(tls_library, "system_libraries",
+                                        return_value=(openssl, None, java)):
+            pqassay.explain_old_openssl(cfg, {"server": "app"}, checks, environment)
+        self.assertIn("Java 21.0.13", environment["server_app_java"])
+        details = checks[0].details
+        self.assertTrue(details.startswith("x\n\nRoot cause to check first if the application "
+                                           "runs on Java"), details)
+        self.assertIn("Move the application to JDK 25.0.5 or later", details)
+        self.assertLess(details.index("JDK 25.0.5"), details.index("ships OpenSSL 3.0.13"))
+        # A Java runtime with post-quantum key exchange adds no note.
+        self.assertEqual(tls_library.java_hint(tls_library.JavaRuntime("25.0.5", "x")), "")

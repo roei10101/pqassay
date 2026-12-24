@@ -1,0 +1,1 @@
+When a suggested fix does not pass verification, the report now says what kind of change pqassay tried (a configuration change, a base image or library upgrade, or both). After an upgrade that did not help, it points to settings or code that list classical groups only, instead of blaming the TLS library, which the upgrade had already replaced.
