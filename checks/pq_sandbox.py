@@ -230,10 +230,13 @@ def _lift(section: str, setting: str) -> str:
             "image has to change.")
 
 
-def memory_hint(section: str, memory_mb: int) -> str:
+def memory_hint(section: str, memory_mb: int,
+                cause: str = "the container was killed, most likely for running out of "
+                             "memory") -> str:
     """Why a container killed for memory was killed, and the setting that
-    raises the limit when its section has one and it is not at the top."""
-    text = ("the container was killed, most likely for running out of memory: pqassay limits "
+    raises the limit when its section has one and it is not at the top.
+    cause is the opening sentence, before the limit."""
+    text = (f"{cause}: pqassay limits "
             f"{'the service' if section.startswith('service-') else 'the application'} to "
             f"{memory_mb} MB, and files written to /tmp (a memory-backed tmpfs) count "
             "against that limit. ")
@@ -291,8 +294,18 @@ def startup_hints(output: str, exit_code: str, oom_killed: bool,
     # needs the capability hint already names.
     root_note = (f" {ROOT_IMAGE_NOTE}"
                  if can_lift(section) and not SSHD_PRIVSEP_RE.search(output) else "")
-    if oom_killed or exit_code == "137":
+    if oom_killed:
         hints.append(memory_hint(section, memory_mb))
+    elif exit_code == "137":
+        # SIGKILL without Docker's out-of-memory flag: a supervisor or
+        # entrypoint can kill its own processes that way, and the kernel's
+        # OOM killer can stop a process inside without Docker flagging the
+        # container. Memory stays a likely cause, but not a certain one.
+        hints.append(memory_hint(
+            section, memory_mb,
+            cause="the container was killed with SIGKILL (exit code 137), and Docker did not "
+                  "report an out-of-memory kill. If the output does not show who killed it, "
+                  "memory is still the likeliest cause"))
     if NOEXEC_TMP_RE.search(output):
         hints.append("a native library or program in /tmp could not be loaded: /tmp, the "
                      "only writable place, is mounted noexec. Load it from the image instead "
@@ -576,6 +589,12 @@ def _hardened_run_args(role: "RoleConfig | None" = None) -> list[str]:
     memory = role.memory_mb if role is not None else APP_MEMORY_LIMIT_MB
     args = ["--cap-drop", "ALL", "--security-opt", "no-new-privileges",
             "--pids-limit", "256", "--memory", f"{memory}m"]
+    if memory > APP_MEMORY_LIMIT_MB:
+        # Docker lets a container with only --memory use as much swap again
+        # where the host has swap (GitHub's runners do): a raised limit is
+        # meant as the container's whole allowance, so it gets none on top.
+        # The default keeps Docker's behaviour, as before memory-mb.
+        args += ["--memory-swap", f"{memory}m"]
     for cap in role.cap_add if role is not None else ():
         args += ["--cap-add", cap]
     if role is None or not role.writable_root:

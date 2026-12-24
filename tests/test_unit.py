@@ -1746,6 +1746,7 @@ class MemoryLimitTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "pqassay.yml"
             path.write_text(text)
+            (Path(d) / "Dockerfile").write_text("FROM scratch\n")
             return pqassay.load_config(path)
 
     def error(self, text):
@@ -1816,6 +1817,31 @@ class MemoryLimitTest(unittest.TestCase):
         self.assertNotIn("raise the limit", hint)
         [hint] = pqassay.startup_hints("", "137", True, "client")
         self.assertIn("pqassay has no setting that raises it for the client: section", hint)
+
+    def test_a_raised_limit_gets_no_swap_on_top(self):
+        from types import SimpleNamespace
+        def role(mb):
+            return SimpleNamespace(writable_root=False, exec_tmp=False, cap_add=(), memory_mb=mb)
+        self.assertNotIn("--memory-swap", pqassay._hardened_run_args())
+        self.assertNotIn("--memory-swap", pqassay._hardened_run_args(role(512)))
+        args = pqassay._hardened_run_args(role(1536))
+        self.assertEqual(args[args.index("--memory") + 1], "1536m")
+        self.assertEqual(args[args.index("--memory-swap") + 1], "1536m")
+
+    def test_exit_137_without_an_oom_kill_is_not_called_one(self):
+        [hint] = pqassay.startup_hints("", "137", False, "server", memory_mb=1024)
+        self.assertIn("killed with SIGKILL (exit code 137), and Docker did not report "
+                      "an out-of-memory kill", hint)
+        self.assertIn("1024 MB", hint)
+        self.assertNotIn("most likely for running out of memory", hint)
+
+    def test_the_total_counts_the_application_behind_a_proxy(self):
+        proxy = ("version: 0\nserver:\n  image: proxy:1\n  port: 8443\n  memory-mb: 1536\n"
+                 "upstream:\n  dockerfile: Dockerfile\n  port: 8080\n")
+        two = "".join(f"service-s{i}:\n  image: redis:8\n  port: 6379\n  memory-mb: 1280\n"
+                      for i in range(2))
+        self.load(proxy.replace("1536", "1024") + two)          # 1024 + 512 + 2560 = 4096
+        self.assertIn("got 4608", self.error(proxy + two))     # 1536 + 512 + 2560 = 4608
 
     def test_the_limit_comes_from_the_container(self):
         import subprocess
