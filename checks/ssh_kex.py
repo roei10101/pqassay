@@ -1355,8 +1355,10 @@ def check_ssh_client_classical_retry(probe: SshProbe, connections: list[list[str
     the client must not connect again without one: anyone on the network
     path could then force a classical key exchange. Like
     client.no-classical-retry for TLS: reported whenever the client offered
-    a post-quantum method to the interop server (control), and None
-    otherwise (ssh-client.interop already fails). connections are the key
+    a post-quantum method to the interop server (control), sntrup761x25519
+    too (an OpenSSH 9.x client fails ssh-client.interop, but its sntrup
+    offer can still be downgraded by a reset), and None otherwise: then
+    there is no post-quantum key exchange to break. connections are the key
     exchange methods of each connection that sent a KEXINIT, in order. When
     the middlebox saw no post-quantum offer at all, the retry was not
     tested, which is said as an inconclusive warning (a failure in strict
