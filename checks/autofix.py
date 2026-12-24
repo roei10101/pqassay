@@ -39,6 +39,7 @@ import dep_bump
 import image_bump
 import tls_library
 from dockerops import BASE_REGISTRIES
+from pq_alpn import REPORTED_ONLY_ON_FAILURE
 from pq_config import _inside
 from pq_constants import HINT_FILE_NAMES, HINT_FILE_SUFFIXES
 from pq_errors import ConfigError, InfraError
@@ -2023,7 +2024,10 @@ def judge(before: dict, after: dict) -> tuple[bool, list[dict]]:
     # that failed or warned must be seen to pass.
     after_ids = {c["id"] for c in after.get("checks", [])}
     for cid, was in before_status.items():
-        if cid not in after_ids:
+        if cid not in after_ids and cid in REPORTED_ONLY_ON_FAILURE:
+            # Reported only when it fails, so its absence is its pass.
+            outcome.append({"id": cid, "before": was, "after": "pass"})
+        elif cid not in after_ids:
             outcome.append({"id": cid, "before": was, "after": None})
             if was != "pass":
                 regressed = True
