@@ -23,6 +23,7 @@ __all__ = [
     "READ_ONLY_RE",
     "NOT_PERMITTED_RE",
     "PERMISSION_DENIED_RE",
+    "COMMAND_NOT_FOUND_RE",
     "EXEC_PATH",
     "EXEC_NOT_PERMITTED_RE",
     "NOEXEC_TMP_RE",
@@ -47,6 +48,11 @@ __all__ = [
 READ_ONLY_RE = re.compile(r"Read-only file system", re.I)
 NOT_PERMITTED_RE = re.compile(r"Operation not permitted|set(?:re|res)?[ug]id|chown\(", re.I)
 PERMISSION_DENIED_RE = re.compile(r"Permission denied", re.I)
+# Exit code 127 with this output: the shell or Docker could not find a
+# program to run ("sh: 1: foo: not found", "exec: \"foo\": executable file
+# not found in $PATH", "/start.sh: 4: /usr/lib/postgresql/16/bin/initdb:
+# not found").
+COMMAND_NOT_FOUND_RE = re.compile(r"\bnot found\b|No such file or directory", re.I)
 # A program that could not be started at all: runc's message for the
 # entrypoint, and bash's for a program a script runs. The path is quoted in
 # the hint, and it comes from the image, so only plain path characters match
@@ -194,6 +200,18 @@ def startup_hints(output: str, exit_code: str, oom_killed: bool,
         hints.append("a file could not be opened (permission denied). If the server runs as "
                      "root, it lacks DAC_OVERRIDE, which lets root use files owned by other "
                      "users. " + _lift(section, "add DAC_OVERRIDE to 'cap-add'") + root_note)
+    if exit_code == "127" and COMMAND_NOT_FOUND_RE.search(output):
+        # None of the restrictions makes a program disappear: a read-only
+        # root or noexec /tmp gives "Read-only file system" or "Permission
+        # denied" (exit code 126). Found when a fix moved a Dockerfile from
+        # Ubuntu 24.04 to 26.04 and its start script still ran
+        # /usr/lib/postgresql/16/bin/initdb (26.04 ships PostgreSQL 18).
+        hints.append("a program the container runs was not found (exit code 127). That is "
+                     "the image itself, not one of pqassay's restrictions: a plain `docker "
+                     "run` fails the same way. Check the program paths in the entrypoint, the "
+                     "command and the scripts they run. After a base image upgrade, paths "
+                     "with a version in them (for example /usr/lib/postgresql/16/bin) change "
+                     "with the packages.")
     if not hints and fallback:
         # Many programs do not say why a write failed (SQLite: "unable to
         # open database file: no such file or directory"), so a start-up
