@@ -24,6 +24,12 @@ __all__ = [
     "NOT_PERMITTED_RE",
     "PERMISSION_DENIED_RE",
     "COMMAND_NOT_FOUND_RE",
+    "DEPENDENCY_REFUSED_RE",
+    "DEPENDENCY_DNS_RE",
+    "DEPENDENCY_PORTS",
+    "NGINX_UPSTREAM_RE",
+    "missing_dependency",
+    "LOOPBACK_HOSTS",
     "EXEC_PATH",
     "EXEC_NOT_PERMITTED_RE",
     "NOEXEC_TMP_RE",
@@ -56,6 +62,62 @@ PERMISSION_DENIED_RE = re.compile(r"Permission denied", re.I)
 # not found in $PATH", "/start.sh: 4: /usr/lib/postgresql/16/bin/initdb:
 # not found").
 COMMAND_NOT_FOUND_RE = re.compile(r"\bnot found\b|No such file or directory", re.I)
+# The application could not reach another service it depends on: a
+# refused connection to a host and port (Go "dial tcp 127.0.0.1:5432:
+# connect: connection refused", Node "connect ECONNREFUSED 127.0.0.1:6379",
+# libpq "connection to server at "localhost" (::1), port 5432 failed:
+# Connection refused") or a host name that does not resolve (a compose
+# service name such as "db"; nginx resolves proxy_pass hosts at start-up:
+# 'host not found in upstream "api"'). pqassay starts only the application's own
+# container, on an internal network.
+DEPENDENCY_REFUSED_RE = re.compile(
+    r"(?:dial tcp|ECONNREFUSED|connect to|connection to server at)\s*"
+    r"\[?(?P<host>[\w.:-]*?)\]?:(?P<port>\d{2,5})\b[^\n]*?(?:connection refused|$)"
+    r"|port (?P<port2>\d{2,5}) failed: Connection refused", re.I | re.M)
+DEPENDENCY_DNS_RE = re.compile(
+    r"\blookup (?P<host>[\w.-]+)[^\n]*no such host|getaddrinfo (?:ENOTFOUND|EAI_AGAIN) "
+    r"(?P<host2>[\w.-]+)|could not translate host name \"(?P<host3>[\w.-]+)\""
+    r"|host not found in upstream \"(?P<host4>[\w.-]+)", re.I)
+NGINX_UPSTREAM_RE = re.compile(r'host not found in upstream "([\w.-]+)')
+# Services applications usually expect next to them, by their default port.
+DEPENDENCY_PORTS = {5432: "PostgreSQL", 3306: "MySQL or MariaDB", 6379: "Redis",
+                    27017: "MongoDB", 5672: "RabbitMQ", 9200: "Elasticsearch",
+                    11211: "memcached", 9092: "Kafka", 2181: "ZooKeeper", 4222: "NATS"}
+
+
+LOOPBACK_HOSTS = {"", "127.0.0.1", "localhost", "::1", "0.0.0.0"}
+
+
+def _dependency(output: str) -> tuple[str, bool] | None:
+    """(what the application could not reach, whether it was asked for on
+    this container's own loopback address), or None."""
+    refused = DEPENDENCY_REFUSED_RE.search(output)
+    if refused and re.search(r"connection refused|ECONNREFUSED", refused.group(0), re.I):
+        port = int(refused.group("port") or refused.group("port2"))
+        raw = refused.group("host") or ""
+        host = pq_text._clean_line(raw)[:60]
+        where = f"{host}:{port}" if host else f"port {port}"
+        name = DEPENDENCY_PORTS.get(port)
+        # libpq's "port 5432 failed" form names the host before the port.
+        local = raw.lower() in LOOPBACK_HOSTS and (
+            refused.group("port") is not None
+            or re.search(r'at "(?:localhost|127\.0\.0\.1|::1)"', output) is not None)
+        return (f"{name} at {where}" if name else where), local
+    dns = DEPENDENCY_DNS_RE.search(output)
+    if dns:
+        host = (dns.group("host") or dns.group("host2") or dns.group("host3")
+                or dns.group("host4"))
+        return f"the host {pq_text._clean_line(host)[:60]}", False
+    return None
+
+
+def missing_dependency(output: str) -> str | None:
+    """What the start-up output says the application could not reach
+    ("PostgreSQL at 127.0.0.1:5432", "the host db"), or None."""
+    found = _dependency(output)
+    return found[0] if found else None
+
+
 # A program that could not be started at all: runc's message for the
 # entrypoint, and bash's for a program a script runs. The path is quoted in
 # the hint, and it comes from the image, so only plain path characters match
@@ -210,6 +272,11 @@ def startup_hints(output: str, exit_code: str, oom_killed: bool,
         hints.append("a file could not be opened (permission denied). If the server runs as "
                      "root, it lacks DAC_OVERRIDE, which lets root use files owned by other "
                      "users. " + _lift(section, "add DAC_OVERRIDE to 'cap-add'") + root_note)
+    # Whether a hint above names one of pqassay's restrictions.
+    restricted = bool(oom_killed or exit_code == "137" or NOEXEC_TMP_RE.search(output)
+                      or POSTGRES_SOCKET_RE.search(output) or READ_ONLY_RE.search(output)
+                      or exec_failed or NOT_PERMITTED_RE.search(output)
+                      or (PERMISSION_DENIED_RE.search(output) and runs_as_root(user)))
     if exit_code == "127" and COMMAND_NOT_FOUND_RE.search(output):
         # None of the restrictions makes a program disappear: a read-only
         # root or noexec /tmp gives "Read-only file system" or "Permission
@@ -222,6 +289,42 @@ def startup_hints(output: str, exit_code: str, oom_killed: bool,
                      "command and the scripts they run. After a base image upgrade, paths "
                      "with a version in them (for example /usr/lib/postgresql/16/bin) change "
                      "with the packages.")
+    found = _dependency(output)
+    if found:
+        # Found with miniflux 2.2 (needs PostgreSQL; its default DATABASE_URL
+        # points at 127.0.0.1:5432). None of the restrictions refuses a
+        # connection or breaks name lookup, so the general restriction note
+        # would send the user the wrong way. A service on the container's own
+        # loopback address can be one the image starts itself (supervisord,
+        # an entrypoint that starts a database first): when a restriction
+        # message is in the output too, that restriction may have stopped it.
+        dependency, local = found
+        if local and restricted:
+            hints.append(f"the application could not reach {dependency}. If the image starts "
+                         "that service itself, in the same container, the restriction named "
+                         "above most likely stopped it, and the connection error follows "
+                         "from that. If it is a separate service (one of a compose file), it "
+                         "is not there: pqassay starts only the application's own container, "
+                         "on an internal network with nothing else on it.")
+        else:
+            hints.append(f"the application could not reach {dependency}, a service it needs "
+                         "at start-up. pqassay starts only the application's own container, on "
+                         "an internal network with nothing else on it, so the databases, "
+                         "caches and other services of a compose file are not there, and none "
+                         "of pqassay's restrictions causes this. Start the server in a mode "
+                         "that needs no other service (an embedded store such as SQLite, or a "
+                         "setting that defers the connection), set through 'env' or 'command' "
+                         f"in the {section}: section, or check an image that contains what it "
+                         "needs.")
+        proxied = NGINX_UPSTREAM_RE.search(output)
+        if proxied and section == "server":
+            host = pq_text._clean_line(proxied.group(1))[:60]
+            hints.append(f"nginx resolves the host names of proxy_pass when it starts. If "
+                         f"{host} is the application behind this proxy, describe it in an "
+                         f"'upstream:' section with 'host: {host}' and its Dockerfile and "
+                         "port: pqassay then starts it next to the proxy under that name "
+                         "and also checks the second leg (docs/checks.md, Behind a reverse "
+                         "proxy).")
     if exit_code == "0" and not hints:
         # nghttpx with Ubuntu's packaged nghttpx.conf (errorlog-syslog=yes)
         # exits with 0 after a listener error it logs only to syslog
