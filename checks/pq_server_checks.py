@@ -52,9 +52,25 @@ CLIENT_CERTIFICATE_REQUESTED_NOTE = (
     "section tests mutual TLS (docs/usage.md).")
 
 
-def check_interop(p: Probe, mtls: bool = False) -> CheckResult:
+def check_interop(p: Probe, mtls: bool = False, fallback: Probe | None = None) -> CheckResult:
+    """fallback is the classic fallback check's probe: when that client
+    without post-quantum support connected below TLS 1.3, the server does
+    not speak TLS 1.3 at all, and the failure is named for that."""
     title = "Server: Interoperability with OpenSSL 3.5 (hybrid only)"
-    if not p.handshake_ok:
+    if not p.handshake_ok and fallback is not None and fallback.handshake_ok and \
+            fallback.protocol and fallback.protocol != "TLSv1.3":
+        # coturn 4.6.1 (Ubuntu 26.04, checked 2026-12-24) serves TLS 1.2
+        # only: the group list was never the problem.
+        status, summary = "fail", f"Handshake failed when the client offered only {HYBRID_GROUP}."
+        details = (f"An OpenSSL 3.5 client that offers only {HYBRID_GROUP} could not complete "
+                   "a TLS handshake with the application, and a client without post-quantum "
+                   f"support connected only with {fallback.protocol} (see the classic fallback "
+                   "check): the server does not speak TLS 1.3, and hybrid ML-KEM key exchange "
+                   "is only defined for TLS 1.3. Enable TLS 1.3 first: look for a maximum "
+                   "protocol version or a protocol list from older configuration, or a "
+                   "program or TLS library version without TLS 1.3. Then check that the group "
+                   f"list includes {HYBRID_GROUP}.")
+    elif not p.handshake_ok:
         status, summary = "fail", f"Handshake failed when the client offered only {HYBRID_GROUP}."
         details = (f"An OpenSSL 3.5 client that offers only {HYBRID_GROUP} could not complete "
                    "a TLS handshake with the application. The server does not accept the "

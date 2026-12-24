@@ -226,3 +226,53 @@ class ExampleImageTest(unittest.TestCase):
         self.assertEqual(run_examples.example_image(
             run_examples.ROOT / "examples" / "baseline" / "pqassay.yml"),
             "pqassay-example/baseline")
+
+
+class ExampleBaseImageTest(unittest.TestCase):
+    """CI builds every example and reference image. Docker Hub refuses or
+    challenges runners at times (a 403 Cloudflare page from auth.docker.io
+    on 2026-12-24), so no FROM line may pull from it without a fallback:
+    Docker official images go through ARG PQASSAY_BASE_REGISTRY, which
+    dockerops.build_image switches to another registry on such errors, and
+    other Docker Hub images through mirror.gcr.io."""
+
+    DIRECTORIES = ("examples", "reference", "demo", "tests/mutants")
+
+    def test_no_base_image_comes_straight_from_docker_hub(self):
+        sys.path.insert(0, str(ROOT / "checks"))
+        import pq_dockerfile
+        offenders = []
+        for directory in self.DIRECTORIES:
+            for path in sorted((ROOT / directory).rglob("*")):
+                if not path.is_file() or not (path.name.startswith("Dockerfile")
+                                              or path.name.endswith(".Dockerfile")):
+                    continue
+                names = set()
+                for stage in pq_dockerfile.stages(path.read_text(encoding="utf-8")):
+                    if self.from_docker_hub(stage.base, names):
+                        offenders.append(f"{path.relative_to(ROOT)}: FROM {stage.base}")
+                    if stage.name:
+                        names.add(stage.name)
+        self.assertEqual(offenders, [])
+
+    @staticmethod
+    def from_docker_hub(base: str, stages: set[str]) -> bool:
+        """Whether a FROM reference pulls from Docker Hub: no registry host
+        in its first path component (or docker.io itself), and not an
+        earlier stage, scratch or a variable."""
+        if base.lower() in stages or base == "scratch" or base.startswith("$"):
+            return False
+        first, _, rest = base.partition("/")
+        if rest and ("." in first or ":" in first or first == "localhost"):
+            return first in ("docker.io", "index.docker.io", "registry-1.docker.io")
+        return True
+
+    def test_the_check_tells_registries_apart(self):
+        for base, expected in (("nginx:1.29", True), ("openresty/openresty:1.31", True),
+                               ("docker.io/library/nginx", True),
+                               ("mirror.gcr.io/openresty/openresty:1.31", False),
+                               ("${PQASSAY_BASE_REGISTRY}/nginx:1.29", False),
+                               ("localhost:5000/app", False), ("build", False),
+                               ("scratch", False)):
+            with self.subTest(base=base):
+                self.assertEqual(self.from_docker_hub(base, {"build"}), expected)
