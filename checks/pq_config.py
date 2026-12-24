@@ -246,7 +246,14 @@ def _flow_collection(text: str) -> bool:
     """A YAML flow list or mapping ([...] or {...}), as compose files write
     command and environment; read as words it would be split wrongly."""
     text = text.strip()
-    return len(text) >= 2 and (text[0], text[-1]) in (("[", "]"), ("{", "}"))
+    if len(text) < 2 or (text[0], text[-1]) not in (("[", "]"), ("{", "}")):
+        return False
+    inner = text[1:-1].strip()
+    # "[ -f /x ]" is the test program with its arguments, not a list: a
+    # flow collection quotes its items, separates them with commas, or is
+    # a single plain item.
+    return text[0] == "{" or not inner or inner[0] in "\"'" or "," in inner \
+        or not any(c.isspace() for c in inner)
 
 
 def parse_config_text(text: str) -> dict:

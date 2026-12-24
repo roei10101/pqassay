@@ -1760,6 +1760,13 @@ class ServerEnvTest(unittest.TestCase):
         # Brackets inside one word are still an ordinary argument.
         role = self.load("  command: nginx -g [x]\n").server
         self.assertEqual(role.command, ("nginx", "-g", "[x]"))
+        # So is the test program, which v0.4.0 accepted; one-item and
+        # spaced flow lists are still lists.
+        role = self.load("  command: [ -f /tls/cert.pem ]\n").server
+        self.assertEqual(role.command, ("[", "-f", "/tls/cert.pem", "]"))
+        for text in ('[nginx]', '[ "nginx" ]', "[nginx, -g, x]", "[]"):
+            with self.subTest(text=text):
+                self.assertTrue(pqassay._flow_collection(text))
 
     def test_values_reach_the_container_through_a_private_env_file(self):
         from unittest import mock
