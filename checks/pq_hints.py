@@ -25,6 +25,11 @@ __all__ = [
     "PQ_GROUP_RE",
     "classical_only_lines",
     "untested_names_note",
+    "SSH_KEX_SETTING_RE",
+    "CLASSICAL_KEX_RE",
+    "PQ_KEX_RE",
+    "classical_only_kex_lines",
+    "untested_client_names_note",
 ]
 
 
@@ -153,3 +158,44 @@ def untested_names_note(host: str) -> str:
             "HAProxy crt-list line, an Envoy filter chain), its clients still get a classical "
             "group, which these checks do not see: set 'server-name' in the server: section to "
             "the name clients use, to test that name instead.")
+
+
+# SSH key exchange settings (OpenSSH and Dropbear config, Go x/crypto/ssh,
+# libssh, paramiko, Apache MINA) and the method names in them.
+SSH_KEX_SETTING_RE = re.compile(r"KexAlgorithms|KeyExchanges|SSH_BIND_OPTIONS_KEY_EXCHANGE|"
+                                r"disabled_algorithms|setKeyExchangeFactories")
+CLASSICAL_KEX_RE = re.compile(r"curve25519-sha256|curve448-sha512|ecdh-sha2-nistp\d+|"
+                              r"diffie-hellman-group[\w-]*|KexAlgoCurve25519|"
+                              r"KeyExchangeCurve25519|ECDH_|DH_", re.I)
+PQ_KEX_RE = re.compile(r"mlkem|sntrup", re.I)
+
+
+def classical_only_kex_lines(hints: list[str]) -> list[str]:
+    """The find_config_hints lines that set an SSH key exchange list naming
+    only classical methods, or that remove the post-quantum ones (OpenSSH:
+    a list after "-" is taken out of the defaults), comments left out."""
+    found = []
+    for hint in hints:
+        text = hint.split(": ", 1)[1] if ": " in hint else hint
+        if hint_rank(hint) != 0 or not SSH_KEX_SETTING_RE.search(text):
+            continue
+        removes_pq = bool(re.search(r"KexAlgorithms\W+-\S*(?:mlkem|sntrup)", text, re.I))
+        if removes_pq or (CLASSICAL_KEX_RE.search(text) and not PQ_KEX_RE.search(text)):
+            found.append(hint)
+    return found
+
+
+def untested_client_names_note(section: str, host: str, ssh: bool) -> str:
+    """Note for a client that passed while connecting to pqassay's own name,
+    while its configuration still lists only classical key exchange
+    somewhere: settings for another host name (an ssh_config Host block, a
+    per-host TLS setting) are not used for the name tested."""
+    what = "key exchange methods" if ssh else "groups"
+    example = ("an ssh_config Host block, a per-host option of an SSH library" if ssh else
+               "a TLS setting the application picks for one host")
+    return (f"The application connected only to the name {host}, and its configuration still "
+            f"lists only classical {what} (the lines under \"Server names not tested\"). If that "
+            f"setting belongs to another host name ({example}), the application still uses a "
+            "classical key exchange with that host, which these checks do not see: set "
+            f"'server-name' in the {section}: section to the name it connects to, to test that "
+            "name instead.")

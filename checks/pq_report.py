@@ -269,10 +269,11 @@ def render_markdown(result: dict) -> str:
 
     if result.get("server_name_hints"):
         out += ["### Server names not tested", "",
-                "These configuration lines list only classical groups, but every probe got the "
-                "hybrid group under the one server name tested. A server that picks its TLS "
-                "settings by name (SNI) may use them for its real host names (found by a text "
-                "search, so they may also be unrelated):", ""]
+                "These configuration lines list only classical key exchange, but every probe "
+                "got a post-quantum one under the one server name tested. A server that picks "
+                "its TLS settings by name (SNI), or a client that picks its settings by the "
+                "name it connects to (an ssh_config Host block), may use them for real host "
+                "names (found by a text search, so they may also be unrelated):", ""]
         out += code_block(result["server_name_hints"])
         out += [""]
     if problems and result.get("config_hints"):

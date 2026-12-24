@@ -347,7 +347,7 @@
       }
     },
     "server_name_hints": {
-      "description": "Configuration lines that list only classical groups while the server passed under the one server name tested (no server-name set): a server that picks its TLS settings by name may use them for its real host names.",
+      "description": "Configuration lines that list only classical key exchange while a role passed under the one server name tested (no server-name set): a server that picks its TLS settings by name, or a client that picks its settings by the name it connects to, may use them for real host names.",
       "type": "array",
       "items": {
         "type": "string"

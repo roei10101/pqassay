@@ -243,21 +243,35 @@ def check_load_balancers(root: Path, source_root: Path, strict: bool) -> CheckRe
 def untested_server_names(cfg: Config, checks: list[CheckResult],
                           hints: list[str]) -> tuple[list[CheckResult], list[str]]:
     """(checks, the result's server_name_hints). Without 'server-name' every
-    probe sent pqassay's own name, which a server that picks its settings by
-    name (SNI) answers with its defaults: a classical-only group list left in
-    the configuration may still apply to the real host name. Said when the
-    server passed interop, where nothing else would point at it."""
-    if cfg.server is None or cfg.server.server_name is not None:
-        return checks, []
-    interop = next((c for c in checks if c.id == "server.interop"), None)
-    if interop is None or interop.status != "pass":
-        return checks, []
-    untested = classical_only_lines(hints)
-    if not untested:
-        return checks, []
-    note = untested_names_note(cfg.server.host)
-    return ([replace(c, details=f"{c.details} {note}") if c is interop else c for c in checks],
-            untested[:5])
+    probe used pqassay's own name: a server that picks its settings by name
+    (SNI) answers it with its defaults, and a client that picks its settings
+    by the name it connects to (an ssh_config Host block) uses the ones it
+    has for that name. A classical-only list left in the configuration may
+    still apply to a real host name. Said on the role's interop check when it
+    passed, where nothing else would point at it."""
+    roles = (("server", cfg.server, "server.interop", classical_only_lines,
+              lambda: untested_names_note(cfg.server.host)),
+             ("client", cfg.client, "client.interop", classical_only_lines,
+              lambda: untested_client_names_note("client", SERVER_HOST, ssh=False)),
+             ("ssh-client", cfg.ssh_client, "ssh-client.interop", classical_only_kex_lines,
+              lambda: untested_client_names_note("ssh-client", ssh_kex.SSH_SERVER_HOST,
+                                                 ssh=True)))
+    notes: dict[str, str] = {}
+    untested: list[str] = []
+    for _section, role, check_id, lines_of, note in roles:
+        if role is None or role.server_name is not None:
+            continue
+        interop = next((c for c in checks if c.id == check_id), None)
+        if interop is None or interop.status != "pass":
+            continue
+        lines = lines_of(hints)
+        if not lines:
+            continue
+        notes[check_id] = note()
+        untested += [line for line in lines[:5] if line not in untested]
+    checks = [replace(c, details=" ".join(filter(None, [c.details, notes[c.id]])))
+              if c.id in notes else c for c in checks]
+    return checks, untested
 
 
 def run_checks(cfg: Config, ref_image: str, legacy_image: str,
