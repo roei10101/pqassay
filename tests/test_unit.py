@@ -1034,6 +1034,38 @@ class CompareBaseTest(unittest.TestCase):
         cmp = pqassay.compare_results(head, base)
         self.assertEqual(cmp["changes"]["server.keyshare-preference"]["change"], "unchanged")
 
+    def test_a_new_or_cleared_warning_is_a_change(self):
+        # A PR that limits a proxy's upstream groups to classical ones, in
+        # front of an application that still accepts them, turns
+        # server.proxy-upstream-group from pass to warn. The headline used to
+        # say that no check changed its result.
+        head = self.result(keyshare_preference="warn", downgrade="pass")
+        base = self.result(keyshare_preference="pass", downgrade="warn")
+        cmp = pqassay.compare_results(head, base)
+        self.assertEqual(cmp["changes"]["server.keyshare-preference"],
+                         {"base": "pass", "change": "unchanged",
+                          "warning_change": "new-warning"})
+        self.assertEqual(cmp["changes"]["server.downgrade"]["warning_change"],
+                         "warning-cleared")
+        self.assertEqual((cmp["counts"]["new-warning"], cmp["counts"]["warning-cleared"]),
+                         (1, 1))
+        headline = pqassay._comparison_headline(cmp)
+        self.assertEqual(headline, "Compared with the base branch, this PR adds 1 new "
+                                   "warning(s), clears 1 warning(s).")
+        report = pqassay.render_markdown({**head, "comparison": cmp})
+        self.assertIn("| ⚠️ Warning (new in this PR) | ✅ Pass |", report)
+        self.assertIn("| ✅ Pass (fixed by this PR) | ⚠️ Warning |", report)
+        # Failures keep their own wording; a warning on both sides is no change.
+        same = pqassay.compare_results(self.result(keyshare_preference="warn"),
+                                       self.result(keyshare_preference="warn"))
+        self.assertNotIn("warning_change", same["changes"]["server.keyshare-preference"])
+        self.assertEqual(pqassay._comparison_headline(same),
+                         "Compared with the base branch: no check changed its result.")
+        fixed = pqassay.compare_results(self.result(keyshare_preference="warn"),
+                                        self.result(keyshare_preference="fail"))
+        self.assertEqual(fixed["changes"]["server.keyshare-preference"],
+                         {"base": "fail", "change": "fixed"})
+
     def test_footer_states_what_certificates_are_checked(self):
         footer = pqassay.render_markdown(self.result(interop="pass"))
         self.assertIn("the chain the server sends to a client without ML-DSA is checked",
