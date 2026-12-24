@@ -572,6 +572,13 @@
                   "new-check"
                 ]
               },
+              "warning_change": {
+                "description": "Present when a check that is not failing on either side went from pass to warn (new-warning) or from warn to pass (warning-cleared).",
+                "enum": [
+                  "new-warning",
+                  "warning-cleared"
+                ]
+              },
               "group_change": {
                 "description": "Present when the peer's handshake completed on both sides but agreed on a different group or SSH key exchange method.",
                 "enum": [
