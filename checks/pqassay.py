@@ -155,7 +155,7 @@ def explain_old_openssl(cfg: Config, app_images: dict[str, str],
             if not go.has_pq:
                 hints = [tls_library.go_hint(go)] + [h for h in hints if h]
                 if go.version >= tls_library.GO_FIRST_MLKEM:
-                    cause = "go-tlsmlkem-off"
+                    cause = tls_library.GO_TLSMLKEM_OFF
         hint = "\n\n".join(h for h in hints if h)
         for i, check in enumerate(checks):
             if check.id == f"{role_name}.interop" and check.status == "fail":

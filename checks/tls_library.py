@@ -519,6 +519,12 @@ def ignores_policy(found: SystemOpenSSL, negotiated: str | None) -> bool:
     return expected is not None and "mlkem" not in group and group != expected
 
 
+# The values a failed <role>.interop check's probe.root_cause can take
+# (schema/result.schema.json lists the same; a unit test keeps them equal).
+GO_TLSMLKEM_OFF = "go-tlsmlkem-off"
+ROOT_CAUSES = ("old-openssl", "crypto-policy", "application-groups", GO_TLSMLKEM_OFF)
+
+
 def interop_cause(found: SystemOpenSSL, negotiated: str | None = None) -> str:
     """What the system OpenSSL says about a failed interop check:
     "old-openssl" (it predates post-quantum key exchange), "crypto-policy"

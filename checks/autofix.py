@@ -37,6 +37,7 @@ from typing import Callable
 import cargo_bump
 import dep_bump
 import image_bump
+import tls_library
 from dockerops import BASE_REGISTRIES
 from pq_config import _inside
 from pq_constants import HINT_FILE_NAMES, HINT_FILE_SUFFIXES
@@ -1533,7 +1534,7 @@ def go_tlsmlkem_off(result: dict, role_name: str) -> bool:
     """Whether the run found that the role's container starts a Go program
     built with X25519MLKEM768 off by default (tls_library.go_program)."""
     return any(c.get("id") == f"{role_name}.interop"
-               and c.get("probe", {}).get("root_cause") == "go-tlsmlkem-off"
+               and c.get("probe", {}).get("root_cause") == tls_library.GO_TLSMLKEM_OFF
                for c in result.get("checks", []))
 
 

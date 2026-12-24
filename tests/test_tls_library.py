@@ -4,6 +4,7 @@ import sqlite3
 import struct
 import sys
 import tempfile
+import json
 import unittest
 import unittest.mock
 from dataclasses import replace
@@ -168,6 +169,63 @@ class GoProgramTest(unittest.TestCase):
         self.assertTrue(checks[0].details.startswith("x\n\nRoot cause to check first: the "
                                                      "server is /usr/bin/etcd"))
         self.assertEqual(checks[0].probe["root_cause"], "go-tlsmlkem-off")
+
+
+class RootCauseSchemaTest(unittest.TestCase):
+    """probe.root_cause values the code can write must be ones the result
+    schema allows: a new cause missing from the schema made every example
+    with it fail schema validation in CI, and no unit test noticed."""
+
+    CHECKS = Path(__file__).resolve().parent.parent / "checks"
+
+    def test_schema_lists_exactly_the_root_causes(self):
+        schema = json.loads((self.CHECKS.parent / "schema" / "result.schema.json").read_text())
+        prop = schema["$defs"]["check"]["properties"]["probe"]["properties"]["root_cause"] \
+            if "$defs" in schema and "check" in schema["$defs"] else None
+        if prop is None:
+            found = []
+
+            def walk(node):
+                if isinstance(node, dict):
+                    if "root_cause" in node.get("properties", {}):
+                        found.append(node["properties"]["root_cause"])
+                    for value in node.values():
+                        walk(value)
+                elif isinstance(node, list):
+                    for value in node:
+                        walk(value)
+            walk(schema)
+            self.assertEqual(len(found), 1)
+            prop = found[0]
+        self.assertEqual(set(prop["enum"]), set(tls_library.ROOT_CAUSES))
+        for cause in tls_library.ROOT_CAUSES:
+            self.assertIn(cause, prop["description"])
+
+    def test_every_cause_the_code_writes_is_listed(self):
+        # Every string the checks compare with or assign as a root cause:
+        # interop_cause's returns, "cause = ..." and .get("root_cause") == ...
+        import ast
+        written = set()
+        for path in sorted(self.CHECKS.glob("*.py")):
+            tree = ast.parse(path.read_text())
+            for node in ast.walk(tree):
+                if isinstance(node, ast.FunctionDef) and node.name == "interop_cause":
+                    written |= {c.value for c in ast.walk(node)
+                                if isinstance(c, ast.Constant) and isinstance(c.value, str)
+                                and c.value and " " not in c.value and c.value == c.value.lower()
+                                and "-" in c.value}
+                if isinstance(node, ast.Assign) and any(
+                        isinstance(t, ast.Name) and t.id == "cause" for t in node.targets):
+                    written |= {c.value for c in ast.walk(node.value)
+                                if isinstance(c, ast.Constant) and isinstance(c.value, str)
+                                and c.value}
+                if isinstance(node, ast.Compare) and isinstance(node.left, ast.Call) and \
+                        any(isinstance(a, ast.Constant) and a.value == "root_cause"
+                            for a in node.left.args):
+                    written |= {c.value for c in node.comparators
+                                if isinstance(c, ast.Constant) and isinstance(c.value, str)}
+        self.assertTrue(written, "no root cause found: the scan no longer matches the code")
+        self.assertEqual(written - set(tls_library.ROOT_CAUSES), set())
 
 
 class ParseTest(unittest.TestCase):
