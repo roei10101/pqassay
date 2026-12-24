@@ -2,7 +2,7 @@ name: publish reference images
 
 # Publishes the reference peer images to GHCR so that action runs can pull
 # them instead of building them. Each tag is a hash of the image's build
-# directory (see reference_image_tag in checks/pqassay.py), so a run only
+# directory (see reference_image_tag in checks/dockerops.py), so a run only
 # ever pulls an image built from the same Dockerfile it would build itself.
 on:
   push:
