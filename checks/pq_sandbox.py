@@ -46,7 +46,9 @@ __all__ = [
 # Messages that a server prints when the container's restrictions stop it
 # (see _hardened_run_args), and what to change.
 READ_ONLY_RE = re.compile(r"Read-only file system", re.I)
-NOT_PERMITTED_RE = re.compile(r"Operation not permitted|set(?:re|res)?[ug]id|chown\(", re.I)
+# vsftpd reports only the call: "500 OOPS: setgroups".
+NOT_PERMITTED_RE = re.compile(r"Operation not permitted|set(?:re|res)?[ug]id|setgroups|initgroups|"
+                              r"chown\(", re.I)
 PERMISSION_DENIED_RE = re.compile(r"Permission denied", re.I)
 # Exit code 127 with this output: the shell or Docker could not find a
 # program to run ("sh: 1: foo: not found", "exec: \"foo\": executable file

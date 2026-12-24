@@ -34,7 +34,7 @@ from pq_proxy import (check_proxy_forwarding, check_proxy_upstream_group, run_fo
                       run_proxy_upstream_probe, upstream_log_lines)
 from pq_refserver import make_client_certificates
 from pq_result import CheckResult, _is_hybrid, _is_mldsa, policy_offer
-from pq_sandbox import _hardened_run_args, wait_until_ready
+from pq_sandbox import _hardened_run_args, startup_hints, wait_until_ready
 from pq_server_checks import (_blame_mldsa_only_certificate, check_cert_fallback,
                               check_cipher_suite, check_client_certificate_required,
                               check_downgrade, check_fallback, check_interop,
@@ -47,6 +47,7 @@ from pq_starttls import (http_reply, not_tls_reply, server_greeting, starttls_ar
 from pq_text import _clean_line
 
 __all__ = [
+    "restriction_error",
     "accepted_pq_groups",
     "run_server_role",
     "probe_tls_server",
@@ -54,6 +55,19 @@ __all__ = [
     "run_endpoint",
     "server_peer_profiles",
 ]
+
+
+def restriction_error(port: int, greeting: str) -> str | None:
+    """The error for a server that sent, instead of a TLS handshake, an
+    error naming one of pqassay's restrictions, or None. vsftpd under the
+    default restrictions answers "500 OOPS: setgroups" (Ubuntu 26.04,
+    checked 2026-12-24): that is not a plaintext protocol, and the advice
+    for one (STARTTLS, another port) would not help."""
+    hints = startup_hints(greeting, "", False, fallback=False) if greeting else []
+    if not hints:
+        return None
+    return (f"the server on port {port} sent an error instead of a TLS handshake: "
+            f"\"{greeting}\", so no check could run.\n\nHint: " + "\n\nHint: ".join(hints))
 
 
 def accepted_pq_groups(network: str, ref_image: str, host: str, port: int,
@@ -179,6 +193,14 @@ def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
         # Nothing unprompted: maybe a plain HTTP server, which answers a request.
         http = "" if greeting else http_reply(network, ref_image, host, port)
         refusal = not_tls_reply(port, first, greeting, http)
+        # vsftpd under the default restrictions sends "500 OOPS: setgroups"
+        # instead of a TLS handshake: an error that names a restriction,
+        # not a plaintext protocol.
+        hints = startup_hints(greeting, "", False, fallback=False) if greeting else []
+        if refusal and hints:
+            refusal = (f"the server on port {port} sent an error instead of a TLS handshake: "
+                       f"\"{greeting}\", so no check could run.\n\nHint: "
+                       + "\n\nHint: ".join(hints))
     if refusal:
         raise InfraError(refusal)
     if not interop.handshake_ok:
