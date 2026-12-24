@@ -542,6 +542,14 @@ def _openssl_max_proto_version(lines: list[str], i: int, path: Path,
     m = OPENSSL_MAX_PROTO_RE.match(lines[i])
     if not m:
         return None
+    # A branch of a conditional expression sets one version picked by the
+    # configuration, not a fixed cap: haproxy's ssl_sock.c has one setter
+    # per 'ssl-min-ver'/'ssl-max-ver' value ("c == SET_MAX ? ..._max_...(v)
+    # : ..._min_...(v)"), and rewriting them made every configured version
+    # mean TLS 1.3. (A minimum and a maximum of TLS 1.2 in a row is a real
+    # cap: examples/broken-tls12-only.)
+    if re.search(r"\?|^\s*:", m.group("pre")):
+        return None
     return i, i, [f"{m.group('pre')}TLS1_3_VERSION{m.group('post')}"], (
         "OpenSSL: post-quantum key exchange needs TLS 1.3, and this caps the connection at "
         "an older version. Allow TLS 1.3; the minimum version still lets TLS 1.2 clients in.")
@@ -1178,17 +1186,19 @@ def _source_files(root: Path, extra: Callable[[Path], bool] = lambda path: False
 
 
 def find_changes_in_file(path: Path, rel: str, templates: dict[str, Template],
-                         prefer: str = HYBRID) -> list[Change]:
+                         prefer: str = HYBRID, target: str | None = None) -> list[Change]:
     """Changes the templates propose for one file. prefer is the group a
     policy requires first; only OpenSSL group lists can express such a
-    policy, so with one the other templates are not used."""
+    policy, so with one the other templates are not used. For a Dockerfile
+    built with --target, target limits the search to that stage and the
+    stages before it: the templates then see the target as the final stage."""
     if prefer != HYBRID:
         templates = {k: v for k, v in templates.items() if k in OPENSSL_LIST_TEMPLATES}
     try:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return []
-    lines = text.splitlines()
+    lines = image_bump.up_to_stage(text.splitlines(), target)
     changes: list[Change] = []
     i = 0
     while i < len(lines):
@@ -1254,6 +1264,41 @@ def application_sets_groups(result: dict, role_name: str) -> bool:
                for c in result.get("checks", []))
 
 
+# Test code is not part of the server that runs: Go never builds *_test.go
+# or testdata/ into a binary, and test directories hold fixtures that set
+# old protocol versions on purpose (ghostunnel: MaxVersion TLS 1.2 in
+# certloader/session_generation_test.go and a Python test client).
+TEST_DIRS = {"test", "tests", "testdata", "__tests__", "spec"}
+TEST_FILE_RE = re.compile(r"(?:_test\.go|_test\.py|^test_[^/]*\.py|\.test\.[jt]s|"
+                          r"\.spec\.[jt]s)$")
+
+
+def is_test_source(rel: str, dockerfile_dir: str = ".") -> bool:
+    """Whether a path relative to the build context is test code.
+
+    dockerfile_dir is the Dockerfile's directory relative to the same
+    context. Below it, only the directories under it count: an application
+    built from tests/docker/Dockerfile keeps its configuration next to it,
+    and that is not test code (tests/unit/ beside it still is).
+    """
+    parts = PurePosixPath(rel).parts
+    built_from = PurePosixPath(dockerfile_dir).parts
+    dirs = parts[:-1]
+    if dirs[:len(built_from)] == built_from:
+        dirs = dirs[len(built_from):]
+    return any(part.lower() in TEST_DIRS for part in dirs) or \
+        bool(TEST_FILE_RE.search(parts[-1]))
+
+
+def _dockerfile_dir(role) -> str:
+    """The role's Dockerfile directory relative to its build context, or "."
+    when the Dockerfile is outside the context."""
+    try:
+        return role.dockerfile.parent.relative_to(role.context).as_posix()
+    except (AttributeError, ValueError):
+        return "."
+
+
 def find_changes(cfg: "pqassay.Config", result: dict) -> list[Change]:
     kinds = failing_kinds(result)
     roles = []
@@ -1273,30 +1318,44 @@ def find_changes(cfg: "pqassay.Config", result: dict) -> list[Change]:
     changes: list[Change] = []
     seen: set[tuple[str, int]] = set()
     for role, templates in roles:
+        dockerfile_dir = _dockerfile_dir(role)
         for path in _source_files(role.context):
             try:
                 rel = path.relative_to(cfg.source_root).as_posix()
             except ValueError:
                 continue
+            if is_test_source(path.relative_to(role.context).as_posix(), dockerfile_dir):
+                continue
             prefer = getattr(role, "require_group", None) or HYBRID
-            for change in find_changes_in_file(path, rel, templates, prefer):
+            # In the role's Dockerfile, only the stage built and those before it.
+            stage = role.target if path == role.dockerfile else None
+            for change in find_changes_in_file(path, rel, templates, prefer, stage):
                 key = (change.path, change.start_line)
                 if key not in seen:
                     seen.add(key)
                     changes.append(change)
+    # Upgrades are capped on their own: found after every setting, they
+    # used to be cut off whenever the build context held MAX_CHANGES
+    # setting-like lines (the haproxy source tree on Ubuntu 24.04: eight
+    # lines of its own C sources, and the base image upgrade that fixes it
+    # was never tried).
+    upgrades: list[Change] = []
     for role, _ in roles:
-        for change in image_changes(role.dockerfile, cfg.source_root) + \
+        for change in image_changes(role.dockerfile, cfg.source_root, role.target) + \
                 pin_changes(role.context, cfg.source_root) + \
-                cargo_changes(role.context, role.dockerfile, cfg.source_root):
+                cargo_changes(role.context, role.dockerfile, cfg.source_root, role.target):
             key = (change.path, change.start_line)
             if key not in seen:
                 seen.add(key)
-                changes.append(change)
-    return changes[:MAX_CHANGES]
+                upgrades.append(change)
+    return changes[:MAX_CHANGES] + upgrades[:MAX_CHANGES]
 
 
-def image_changes(dockerfile: Path, source_root: Path) -> list[Change]:
-    """Base image upgrades for the FROM lines of a role's Dockerfile."""
+def image_changes(dockerfile: Path, source_root: Path,
+                  target: str | None = None) -> list[Change]:
+    """Base image upgrades for the FROM lines of a role's Dockerfile: those
+    of the stage that is built (target, else the last) and of the stages
+    before it."""
     try:
         if dockerfile.is_symlink():
             return []
@@ -1306,7 +1365,8 @@ def image_changes(dockerfile: Path, source_root: Path) -> list[Change]:
         return []
     defaults = image_bump.arg_defaults(lines)
     changes = []
-    for i, template, new_line, explanation, image in image_bump.find_upgrades(lines):
+    for i, template, new_line, explanation, image in image_bump.find_upgrades(
+            image_bump.up_to_stage(lines, target)):
         lookup = None
         if image.digest:
             tagged = image_bump.ImageRef(image.name, image.tag, None)
@@ -1336,13 +1396,15 @@ def pin_changes(context: Path, source_root: Path) -> list[Change]:
     return changes
 
 
-def cargo_changes(context: Path, dockerfile: Path, source_root: Path) -> list[Change]:
+def cargo_changes(context: Path, dockerfile: Path, source_root: Path,
+                  target: str | None = None) -> list[Change]:
     """The rustls ring -> aws-lc-rs switch for each Cargo.toml of a build
     context that selects ring (cargo_bump.py): the manifest line, the
     rustls::crypto::ring paths of the crate's sources and, if the crate has
     a Cargo.lock, a pending lock file change resolved later."""
     try:
-        docker_lines = dockerfile.read_text(encoding="utf-8").splitlines() \
+        docker_lines = image_bump.up_to_stage(
+            dockerfile.read_text(encoding="utf-8").splitlines(), target) \
             if not dockerfile.is_symlink() else []
     except (OSError, UnicodeDecodeError):
         docker_lines = []
@@ -1580,8 +1642,8 @@ def propose(cfg: "pqassay.Config", result: dict, run_checks: RunChecks,
     deadline, or None without one. resolve_digest(name:tag) returns the
     registry digest of an image, for upgraded base images that were pinned.
 
-    Configuration changes are tried first, alone; base image and library
-    upgrades are added only if the configuration alone does not verify.
+    Configuration changes are tried first, alone; then base image and
+    library upgrades alone, and both together only if neither verifies.
     """
     if result.get("overall") != "fail":
         return {"status": "not-needed"}
@@ -1612,12 +1674,24 @@ def propose(cfg: "pqassay.Config", result: dict, run_checks: RunChecks,
                                                   or c.explanation + FLAT_NOTE))
                              if c.alternative is not None else c for c in config])
     if images:
+        # The upgrade alone first: when it is enough, the patch holds no
+        # setting change that did not help on its own (in the haproxy source
+        # tree those were lines of haproxy's C sources).
+        if config:
+            attempts.append(images)
         attempts.append(config + images)
     if not attempts:
         return {"status": "none", "message": "pqassay found an image or library to upgrade "
                 "but " + "; ".join(dropped) + "."}
     fixes: dict = {}
-    for number, attempt in enumerate(attempts, start=1):
+    number = 0
+    for attempt in attempts:
+        if attempt is images and config and not _time_for_runs(time_left(), estimated_run_s, 2):
+            # Without time for both, only the combined attempt is run: it
+            # verifies whenever the upgrade alone would, and spending the
+            # last run on the upgrade alone could lose a fix that needs both.
+            continue
+        number += 1
         fixes = _try(cfg, result, attempt, run_checks, time_left, estimated_run_s)
         fixes["attempt"] = number
         if fixes["status"] in ("verified", "skipped"):
@@ -1633,6 +1707,12 @@ FLAT_NOTE = (" Written as one plain list: the version with group tuples did not 
 ERROR_OUTPUT_LINES = 15
 
 
+def _time_for_runs(left: float | None, estimated_run_s: float, runs: int) -> bool:
+    """Whether runs more verification runs fit in left seconds (None: no
+    deadline)."""
+    return left is None or left >= estimated_run_s * 1.2 * runs + SAFETY_MARGIN_S
+
+
 def _try(cfg: "pqassay.Config", result: dict, changes: list[Change], run_checks: RunChecks,
          time_left: Callable[[], float | None], estimated_run_s: float) -> dict:
     """Verify one set of changes."""
@@ -1642,7 +1722,7 @@ def _try(cfg: "pqassay.Config", result: dict, changes: list[Change], run_checks:
                                         "pending")} for c in changes],
              "patch": patch}
     left = time_left()
-    if left is not None and left < estimated_run_s * 1.2 + SAFETY_MARGIN_S:
+    if not _time_for_runs(left, estimated_run_s, 1):
         return {**entry, "status": "skipped",
                 "message": (f"not enough time left to verify the change ({left:.0f}s left, "
                             f"a run took {estimated_run_s:.0f}s); raise timeout-minutes.")}
@@ -1679,6 +1759,31 @@ def _try(cfg: "pqassay.Config", result: dict, changes: list[Change], run_checks:
 # --------------------------------------------------------------------------
 # Report
 # --------------------------------------------------------------------------
+
+def _tried(changes: list[dict]) -> tuple[str, str]:
+    """What the unverified change was, and where the cause probably is
+    instead, for the report. An image upgrade that did not help points away
+    from the TLS library, not towards it."""
+    templates = {c.get("template") for c in changes}
+    upgrades = templates & UPGRADE_TEMPLATES
+    if not upgrades:
+        return ("a configuration change", "The cause is probably outside the configuration, "
+                "for example a TLS library without post-quantum support.")
+    if upgrades == templates:
+        kind = ("a base image upgrade" if upgrades <= set(image_bump.UPGRADES)
+                else "a library upgrade" if not upgrades & set(image_bump.UPGRADES)
+                else "an image and library upgrade")
+        # Found with lighttpd on Ubuntu 24.04: ssl-conf-cmd Curves listed
+        # only classical groups, so Ubuntu 26.04's OpenSSL 3.5 still did
+        # not negotiate a post-quantum group.
+        return (kind, "The cause is probably not the TLS library version alone: look for a "
+                "setting or code that lists the key exchange groups or curves without a "
+                "post-quantum one, which pqassay has no fix for here, or a TLS library the "
+                "upgrade does not replace (one built into the application).")
+    return ("a configuration change together with an upgrade", "The cause is probably "
+            "something neither touched, for example another setting that lists the key "
+            "exchange groups, or a TLS library built into the application.")
+
 
 def render(fixes: dict | None) -> list[str]:
     """Markdown lines for the report, or [] when there is nothing to say."""
@@ -1723,10 +1828,11 @@ def render(fixes: dict | None) -> list[str]:
         worse = [c["id"] for c in fixes.get("verification", {}).get("checks", [])
                  if c["before"] == "pass" and c["after"] not in ("pass", None)]
         why = fixes.get("message") or "with it, the checks still did not pass"
+        tried, cause = _tried(fixes.get("changes", []))
         if fixes.get("verification", {}).get("overall") == "error":
             # The change itself broke the application, so the output it
             # left says more than a guess about the TLS library.
-            out.append(f"pqassay tried a configuration change, but {why}.")
+            out.append(f"pqassay tried {tried}, but {why}.")
             if fixes.get("error_output"):
                 out += ["", "Output with the change:", "",
                         *code_block(fixes["error_output"])]
@@ -1737,10 +1843,8 @@ def render(fixes: dict | None) -> list[str]:
                                + ", ".join(f"`{_id_md(i)}`" for i in still[:8]))
             if worse:
                 details.append("got worse: " + ", ".join(f"`{_id_md(i)}`" for i in worse[:8]))
-            out.append(f"pqassay tried a configuration change, but {why}"
-                       + (f" ({'; '.join(details)})" if details else "") + ". The cause is "
-                       "probably outside the configuration, for example a TLS library "
-                       "without post-quantum support.")
+            out.append(f"pqassay tried {tried}, but {why}"
+                       + (f" ({'; '.join(details)})" if details else "") + f". {cause}")
     if status in ("skipped", "not-verified") and fixes.get("patch"):
         out += ["", "<details><summary>The change pqassay tried (not verified as a fix; do "
                 "not apply blindly)</summary>", ""]

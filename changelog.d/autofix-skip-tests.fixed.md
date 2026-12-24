@@ -1,0 +1,1 @@
+Verified fixes no longer propose changes to test code (`*_test.go`, `testdata/`, `tests/` and similar), which is not part of the running server (a test directory that holds the application's Dockerfile is still searched): ghostunnel's Go and Python tests set TLS 1.2 on purpose.

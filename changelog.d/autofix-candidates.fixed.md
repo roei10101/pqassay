@@ -1,0 +1,1 @@
+Verified fixes: a base image or library upgrade is no longer dropped when the build context holds eight or more setting-like lines (for example a TLS server's own C sources), and it is tried alone before it is combined with configuration changes, so the patch holds only the changes that are needed.

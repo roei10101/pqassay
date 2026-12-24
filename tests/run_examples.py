@@ -94,14 +94,30 @@ def build_contexts():
     return {"maven-repo": Path(MAVEN_REPO)} if MAVEN_REPO else {}
 
 
-def build(tag, context):
+def build(tag, context, target=None):
     # Same build path as the runner: retries other base-image registries on
     # registry errors and prints the build log on failure.
     try:
-        pqassay.build_image(tag, context, build_contexts=build_contexts())
+        pqassay.build_image(tag, context, target=target, build_contexts=build_contexts())
         return None
     except pqassay.InfraError as exc:
         return f"docker build failed for {tag}:\n{exc}"
+
+
+def example_target(config):
+    """The build stage (target:) of the config's application role, None for
+    the last stage. An example's configs share its Dockerfile, but each may
+    build another stage of it."""
+    cfg = pqassay.load_config(config)
+    roles = [r for r in (cfg.server, cfg.client, cfg.ssh_server, cfg.ssh_client, cfg.kat)
+             if r is not None]
+    return roles[0].target if roles else None
+
+
+def example_image(config):
+    """The image tag of the config's application: one per example and stage."""
+    target = example_target(config)
+    return f"pqassay-example/{config.parent.name}" + (f":{target}" if target else "")
 
 
 def config_key(config):
@@ -313,8 +329,8 @@ def main(argv=None):
         return 1
     say(f"reference images ready in {time.monotonic() - started:.0f}s")
     # Examples that only read files (load-balancers:) have no image.
-    with_image = sorted({c.parent.name for c in configs
-                         if (config_sections(c) & set(GROUPS.values())) - {"load-balancers"}})
+    with_image = {c for c in configs
+                  if (config_sections(c) & set(GROUPS.values())) - {"load-balancers"}}
     # The application behind a reverse proxy (upstream:), one image per config.
     upstreams = {config: pqassay.load_config(config).upstream for config in configs}
     upstreams = {c: u for c, u in upstreams.items() if u is not None}
@@ -322,19 +338,20 @@ def main(argv=None):
     def build_upstream(config, upstream):
         try:
             pqassay.build_image(upstream_tag(config), upstream.role.context,
-                                upstream.role.dockerfile)
+                                upstream.role.dockerfile, upstream.role.target)
             return None
         except pqassay.InfraError as exc:
             return f"docker build failed for {upstream_tag(config)}:\n{exc}"
 
-    builds = {f"pqassay-example/{name}": (lambda name=name: build(
-        f"pqassay-example/{name}", ROOT / "examples" / name)) for name in with_image}
+    builds = {example_image(c): (lambda c=c: build(example_image(c), c.parent,
+                                                   example_target(c)))
+              for c in sorted(with_image)}
     builds.update({upstream_tag(config): (lambda c=config, u=upstream: build_upstream(c, u))
                    for config, upstream in upstreams.items()})
 
     def needs(config):
         """The images a config's run needs: its example's and its upstream's."""
-        keys = {f"pqassay-example/{config.parent.name}"} & builds.keys()
+        keys = {example_image(config)} & builds.keys()
         if config in upstreams:
             keys.add(upstream_tag(config))
         return keys
@@ -358,7 +375,7 @@ def main(argv=None):
                  "--config", str(config),
                  "--ref-image", REF, "--legacy-image", LEGACY,
                  "--ssh-image-prefix", SSH_PREFIX,
-                 "--app-image", f"pqassay-example/{config.parent.name}",
+                 "--app-image", example_image(config),
                  "--json-out", str(out), "--cbom-out", str(cbom_out),
                  "--sarif-out", str(sarif_out), "--junit-out", str(junit_out), *fix_args,
                  *(["--upstream-app-image", upstream_tag(config)]
