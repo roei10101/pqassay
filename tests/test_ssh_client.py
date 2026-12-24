@@ -111,6 +111,8 @@ class SshClientChecksTest(unittest.TestCase):
             "russh_0.54.5": "russh added mlkem768x25519-sha256 in 0.54.6 and 0.55",
             "paramiko_5.0.1": "paramiko added mlkem768x25519-sha256 in 5.1.0",
             "paramiko_5.1.0": "upgrade cryptography",
+            "Erlang/5.2.11.4": "ssh added mlkem768x25519-sha256 in 5.5 (Erlang/OTP 28.4)",
+            "Erlang/5.5": "put it first with the option {modify_algorithms",
         }
         for software, expected in cases.items():
             with self.subTest(software=software):

@@ -204,6 +204,28 @@ OPENSSH_VERSION_RE = re.compile(r"^OpenSSH_(\d+)\.(\d+)")
 OPENSSH_9_9_KEX_NAME = "sntrup761x25519-sha512"
 
 
+# Erlang/OTP's ssh application sends "Erlang/<its version>". ssh 5.5
+# (Erlang/OTP 28.4, OTP-19824) added mlkem768x25519-sha256; Ubuntu 26.04
+# has ssh 5.2.11 (OTP 27). ssh 6.0 (OTP 29) lists it first by default, and
+# no version implements sntrup761x25519-sha512. Checked 2026-12-24 in the
+# OTP 28.4 README and the ssh 6.0.6 "Configuring algorithms" guide.
+ERLANG_SSH_RE = re.compile(r"^Erlang/(\d[\d.]*)$")
+FIRST_MLKEM_ERLANG_SSH = (5, 5)
+
+
+def _erlang_ssh_advice(version: str, side: str) -> str:
+    """Advice for Erlang/OTP's ssh application as the server or client
+    (side) that lacks the hybrid."""
+    if _version(version) < FIRST_MLKEM_ERLANG_SSH:
+        return (f"The {side} is Erlang/OTP's ssh application {version}, and ssh added "
+                f"{MLKEM_KEX} in 5.5 (Erlang/OTP 28.4): no option adds it to this version. "
+                "Upgrade Erlang/OTP.")
+    return (f"The {side} is Erlang/OTP's ssh application {version}, which implements "
+            f"{MLKEM_KEX}: put it first with the option "
+            f"{{modify_algorithms, [{{prepend, [{{kex, ['{MLKEM_KEX}']}}]}}]}}, and if "
+            "preferred_algorithms sets the kex list, add it there.")
+
+
 def _missing_mlkem_advice(software: str | None, server_kex: list[str] | None = None) -> str:
     """What to do when the server's list lacks the hybrid: a setting when
     the software has it, an upgrade when its version predates it."""
@@ -216,6 +238,10 @@ def _missing_mlkem_advice(software: str | None, server_kex: list[str] | None = N
                 f"OpenSSH added {MLKEM_KEX} in 9.9, so no setting adds it to this version. "
                 "Upgrade OpenSSH (Ubuntu 26.04 and Debian 13 ship versions that offer it "
                 "by default).")
+    erlang = ERLANG_SSH_RE.match(shown)
+    if erlang:
+        return (f"{MLKEM_KEX} is not in the server's list. "
+                + _erlang_ssh_advice(erlang.group(1), "server"))
     advice = (f"{MLKEM_KEX} is not in the server's list. Add it first in the server's "
               "KexAlgorithms (or the equivalent setting of your SSH library); where the "
               "system crypto policy sets that list (RHEL 9.8, for example), "
@@ -279,6 +305,7 @@ SSH_CLIENT_LIBRARIES = (
     (re.compile(r"^Renci\.SshNet\.SshClient\.(\d[\d.]*)$"), _sshnet_client_advice),
     (re.compile(r"^russh_(\d[\d.]*)$"), _russh_client_advice),
     (re.compile(r"^paramiko_(\d[\d.]*)$"), _paramiko_client_advice),
+    (ERLANG_SSH_RE, lambda version: _erlang_ssh_advice(version, "client")),
 )
 
 
@@ -387,6 +414,11 @@ def _ntru_advice(software: str | None) -> str:
     if software and GO_SSH_SOFTWARE_RE.match(software):
         return (f"The server ({software}) is built on Go's golang.org/x/crypto/ssh, which does "
                 "not implement sntrup761x25519-sha512, so no server setting fixes this: these "
+                "clients get post-quantum protection by upgrading to OpenSSH 9.9 or later "
+                "(Ubuntu 26.04 LTS and Debian 13 ship it).")
+    if software and ERLANG_SSH_RE.match(software):
+        return (f"The server ({software}) is Erlang/OTP's ssh application, which does not "
+                "implement sntrup761x25519-sha512, so no server setting fixes this: these "
                 "clients get post-quantum protection by upgrading to OpenSSH 9.9 or later "
                 "(Ubuntu 26.04 LTS and Debian 13 ship it).")
     return (f"Add sntrup761x25519-sha512 after {MLKEM_KEX} in KexAlgorithms to keep them "
