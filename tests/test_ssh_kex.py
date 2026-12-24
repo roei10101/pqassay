@@ -107,6 +107,21 @@ class SshChecksTest(unittest.TestCase):
         self.assertIn("update-crypto-policies --set DEFAULT:PQ", failed.details)
         self.assertNotIn("upgrade", failed.details.lower())
 
+    def test_erlang_ssh_server_advice(self):
+        # Ubuntu 26.04 Erlang/OTP 27 ssh daemon, run 2026-12-24: it sends
+        # "SSH-2.0-Erlang/5.2.11.4" and offers no ML-KEM.
+        from dataclasses import replace
+        failed = probe("ssh-10-no-match.txt")
+        old = ssh_kex.check_ssh_interop(replace(failed, server_software="Erlang/5.2.11.4"))
+        self.assertIn("The server is Erlang/OTP's ssh application 5.2.11.4, and ssh added "
+                      "mlkem768x25519-sha256 in 5.5 (Erlang/OTP 28.4)", old.details)
+        self.assertNotIn("KexAlgorithms", old.details)
+        self.assertNotIn("update-crypto-policies", old.details)
+        new = ssh_kex.check_ssh_interop(replace(failed, server_software="Erlang/5.5.1"))
+        self.assertIn("{modify_algorithms, [{prepend, [{kex, ['mlkem768x25519-sha256']}]}]}",
+                      new.details)
+        self.assertNotIn("Upgrade", new.details)
+
     def test_missing_mlkem_advice_by_server_software(self):
         from dataclasses import replace
         failed = probe("ssh-10-no-match.txt")
@@ -159,6 +174,16 @@ class SshChecksTest(unittest.TestCase):
         self.assertEqual(ssh_kex.check_ssh_ntru_clients(weak, strict=True).status, "fail")
         self.assertIn("Add sntrup761x25519-sha512 after mlkem768x25519-sha256 in "
                       "KexAlgorithms", ssh_kex.check_ssh_ntru_clients(weak).details)
+
+    def test_ntru_advice_for_an_erlang_server(self):
+        # Ubuntu 26.04 Erlang/OTP 27 ssh daemon (run 2026-12-24) was told to
+        # add sntrup761x25519-sha512 to KexAlgorithms; Erlang has neither.
+        weak = probe("ssh-9.6-classic-ok.txt", peer="openssh-9.6")
+        weak.server_software = "Erlang/5.2.11.4"
+        details = ssh_kex.check_ssh_ntru_clients(weak).details
+        self.assertNotIn("KexAlgorithms", details)
+        self.assertIn("The server (Erlang/5.2.11.4) is Erlang/OTP's ssh application, which "
+                      "does not implement sntrup761x25519-sha512", details)
 
     def test_ntru_advice_for_a_go_server(self):
         # Found on real software: soft-serve (Go x/crypto/ssh, banner

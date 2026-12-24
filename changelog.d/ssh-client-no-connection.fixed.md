@@ -1,0 +1,1 @@
+An SSH client application that never connected to the reference server (a wrong option or address in its start script) is now reported as "did not connect to the reference SSH server", with the address it must use and its output, instead of being told to keep classical key exchange methods that pqassay never saw it offer.

@@ -208,6 +208,7 @@ SSH server role (OpenSSH servers unless noted):
 
 | Example | Server key exchange | Expected |
 | --- | --- | --- |
+| `erlang-ssh-broken-otp27` | Erlang/OTP 27 `ssh:daemon` from the Ubuntu 26.04 packages (ssh 5.2.11): no post-quantum method at all | interop and downgrade fail, the OpenSSH 9.x check warns; the report says ssh added `mlkem768x25519-sha256` in 5.5 (Erlang/OTP 28.4) and that Erlang has no sntrup761 *(unreleased)* |
 | `ssh-baseline` | OpenSSH 9.6 defaults (Ubuntu 24.04, `sntrup761x25519` but no ML-KEM) | interop fails |
 | `ssh-good-migration` | OpenSSH 10.2 defaults | all pass |
 | `openssh-stock-root-good` | Ubuntu 26.04's OpenSSH 10.2 as the distribution ships it (starts as root on port 22; for every connection it chroots to /run/sshd and switches users), with `cap-add: SYS_CHROOT SETGID SETUID` in `ssh-server:`; `pqassay.strict-sandbox.yml` has no exceptions | passes, naming the exceptions; without them sshd drops every client before the key exchange, and the run ends in an error whose hint names the capabilities |
