@@ -52,8 +52,40 @@
       "description": "Check the TLS security policy of the AWS Application and Network Load Balancer listeners in infrastructure code (Terraform, CloudFormation, AWS Load Balancer Controller annotations): check load-balancer.tls-policy. Files are only read; nothing is deployed or contacted."
     }
   },
+  "patternProperties": {
+    "^service-[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$": {
+      "$ref": "#/$defs/service",
+      "description": "A service the application needs at start-up, such as its database: a prebuilt image that pqassay starts first on the same internal network, under the name after 'service-', with the same restrictions as the application. At most three."
+    }
+  },
   "dependentRequired": {"upstream": ["server"]},
   "$defs": {
+    "service": {
+      "type": "object",
+      "required": ["image", "port"],
+      "additionalProperties": false,
+      "properties": {
+        "image": {"$ref": "#/$defs/image"},
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "description": "Port the service listens on inside its container; pqassay waits until it accepts connections."
+        },
+        "startup-timeout": {"$ref": "#/$defs/startupTimeout"},
+        "env": {
+          "type": "string",
+          "description": "Environment variables for the service container, as NAME=value pairs separated by spaces, e.g. 'POSTGRES_PASSWORD=test POSTGRES_DB=app'. Values are literal text from this file: test credentials for a throwaway container, never a real secret. The report names the variables, never the values."
+        },
+        "command": {
+          "type": "string",
+          "description": "The service container's command, replacing the image's CMD (its ENTRYPOINT stays), split like shell words."
+        },
+        "writable-root": {"$ref": "#/$defs/writableRoot"},
+        "exec-tmp": {"$ref": "#/$defs/execTmp"},
+        "cap-add": {"$ref": "#/$defs/capAdd"}
+      }
+    },
     "loadBalancers": {
       "type": ["object", "null"],
       "additionalProperties": false,
