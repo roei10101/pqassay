@@ -23,9 +23,10 @@
 // authentication request arrived, the first message under the new keys.
 //
 // Cut mode (-cut) plays a middlebox that resets connections: it accepts
-// connections until -timeout, reads each client's identification string and
-// KEXINIT (both sent in clear text before any key exchange), prints one JSON
-// line per connection and resets the connection:
+// connections until -timeout, sends an identification string and a KEXINIT,
+// reads each client's identification string and KEXINIT (both sent in clear
+// text before any key exchange), prints one JSON line per connection and
+// resets the connection:
 //
 //	{"peer": "...", "client_version": "SSH-2.0-...", "client_kex": [...]}
 //
@@ -305,7 +306,10 @@ func runCut(port string, timeout time.Duration) error {
 func readKexInit(conn net.Conn) cutResult {
 	res := cutResult{Peer: peerName()}
 	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
-	if _, err := io.WriteString(conn, "SSH-2.0-pqassay_cut\r\n"); err != nil {
+	// The identification string and a KEXINIT of our own, as a real server
+	// sends them: some clients send their KEXINIT only after the server's.
+	hello := append([]byte("SSH-2.0-pqassay_cut\r\n"), serverKexInit()...)
+	if _, err := conn.Write(hello); err != nil {
 		res.Error = err.Error()
 		return res
 	}
@@ -361,4 +365,36 @@ func readKexInit(conn net.Conn) cutResult {
 		res.ClientKex = strings.Split(string(payload[21:21+n]), ",")
 	}
 	return res
+}
+
+// serverKexInit is an unencrypted binary packet holding SSH_MSG_KEXINIT
+// (RFC 4253, sections 6 and 7.1) that offers the post-quantum and classical
+// methods OpenSSH 10 offers, so that a client has something to agree on.
+func serverKexInit() []byte {
+	lists := []string{
+		"mlkem768x25519-sha256,sntrup761x25519-sha512,curve25519-sha256,ecdh-sha2-nistp256",
+		"ssh-ed25519,ecdsa-sha2-nistp256,rsa-sha2-512,rsa-sha2-256",
+		"chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-ctr",
+		"chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-ctr",
+		"hmac-sha2-256-etm@openssh.com,hmac-sha2-256",
+		"hmac-sha2-256-etm@openssh.com,hmac-sha2-256",
+		"none", "none", "", "",
+	}
+	payload := []byte{20}
+	payload = append(payload, make([]byte, 16)...) // cookie
+	for _, l := range lists {
+		payload = binary.BigEndian.AppendUint32(payload, uint32(len(l)))
+		payload = append(payload, l...)
+	}
+	payload = append(payload, 0, 0, 0, 0, 0) // first_kex_packet_follows, reserved
+	// packet_length (4) + padding_length (1) + payload + padding must be a
+	// multiple of 8, with at least 4 bytes of padding.
+	padding := 8 - (5+len(payload))%8
+	if padding < 4 {
+		padding += 8
+	}
+	packet := binary.BigEndian.AppendUint32(nil, uint32(1+len(payload)+padding))
+	packet = append(packet, byte(padding))
+	packet = append(packet, payload...)
+	return append(packet, make([]byte, padding)...)
 }

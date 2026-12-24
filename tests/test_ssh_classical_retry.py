@@ -22,34 +22,58 @@ def probe() -> ssh_kex.SshProbe:
     return ssh_kex.SshProbe(peer="cut", peer_args=["-cut"], role="ssh-client")
 
 
+def control(kex=OPENSSH_10) -> ssh_kex.SshProbe:
+    """The interop probe: what the application offered a normal server."""
+    p = ssh_kex.SshProbe(peer="openssh-10", peer_args=[], role="ssh-client")
+    p.client_kex = list(kex)
+    return p
+
+
+def check(connections, strict=False, kex=OPENSSH_10):
+    return ssh_kex.check_ssh_client_classical_retry(probe(), connections, control(kex), strict)
+
+
 class ClassicalRetryCheckTest(unittest.TestCase):
 
     def test_a_classical_retry_is_a_warning_or_with_strict_a_failure(self):
-        c = ssh_kex.check_ssh_client_classical_retry(probe(), [OPENSSH_10, CLASSICAL])
+        c = check([OPENSSH_10, CLASSICAL])
         self.assertEqual((c.id, c.status), ("ssh-client.no-classical-retry", "warn"))
         self.assertIn("Connection 2 then offered only: curve25519-sha256", c.details)
         self.assertIn("mlkem768x25519-sha256, sntrup761x25519-sha512", c.details)
         self.assertIn("connection 2 offered no post-quantum method after a reset",
                       c.probe["errors"])
-        strict = ssh_kex.check_ssh_client_classical_retry(probe(), [OPENSSH_10, CLASSICAL],
-                                                          strict=True)
-        self.assertEqual(strict.status, "fail")
+        self.assertIn("set 'strict: true' in pqassay.yml to fail on it", c.details)
+        self.assertEqual(check([OPENSSH_10, CLASSICAL], strict=True).status, "fail")
         # The retry can come after other attempts that still offered ML-KEM.
-        later = ssh_kex.check_ssh_client_classical_retry(
-            probe(), [OPENSSH_10, OPENSSH_10, CLASSICAL])
-        self.assertIn("Connection 3 then offered only", later.details)
+        self.assertIn("Connection 3 then offered only",
+                      check([OPENSSH_10, OPENSSH_10, CLASSICAL]).details)
 
-    def test_a_retry_that_still_offers_post_quantum_passes(self):
-        c = ssh_kex.check_ssh_client_classical_retry(probe(), [OPENSSH_10, OPENSSH_10])
+    def test_no_classical_retry_passes_and_is_reported(self):
+        # As client.no-classical-retry for TLS: a pass is reported too.
+        c = check([OPENSSH_10])
         self.assertEqual(c.status, "pass")
-        self.assertIn("connected 1 more time(s) and still offered", c.summary)
+        self.assertEqual(c.summary, "The application did not connect again without a "
+                                    "post-quantum key exchange after a middlebox reset its "
+                                    "connection.")
+        # Several connections by design, each still offering ML-KEM.
+        c = check([OPENSSH_10, OPENSSH_10, OPENSSH_10])
+        self.assertEqual(c.status, "pass")
+        self.assertIn("it connected 2 more time(s), still offering one", c.summary)
 
-    def test_not_reported_without_a_retry_or_without_post_quantum(self):
-        self.assertIsNone(ssh_kex.check_ssh_client_classical_retry(probe(), []))
-        self.assertIsNone(ssh_kex.check_ssh_client_classical_retry(probe(), [OPENSSH_10]))
+    def test_an_untested_retry_is_inconclusive(self):
+        for connections, seen in (([], "did not connect to it"),
+                                  ([CLASSICAL], "first connection there offered only")):
+            with self.subTest(connections=connections):
+                c = check(connections)
+                self.assertEqual(c.status, "warn")
+                self.assertTrue(c.summary.startswith("Inconclusive:"))
+                self.assertIn(seen, c.summary)
+                self.assertEqual(check(connections, strict=True).status, "fail")
+
+    def test_not_reported_for_a_client_without_post_quantum(self):
         # Nothing post-quantum to break: ssh-client.interop already fails.
-        self.assertIsNone(ssh_kex.check_ssh_client_classical_retry(probe(),
-                                                                   [CLASSICAL, CLASSICAL]))
+        self.assertIsNone(check([CLASSICAL, CLASSICAL], kex=CLASSICAL))
+        self.assertIsNone(check([], kex=[]))
 
 
 class CutProbeTest(unittest.TestCase):
@@ -59,6 +83,9 @@ class CutProbeTest(unittest.TestCase):
                              "client_version": "SSH-2.0-OpenSSH_10.2p1",
                              "client_kex": [*kex, "ext-info-c", "kex-strict-c-v00@openssh.com"]})
                  for kex in (OPENSSH_10, CLASSICAL)]
+        # A connection without a KEXINIT (a port check) offers nothing.
+        lines.insert(1, json.dumps({"peer": "Go", "client_version": "",
+                                    "client_kex": None, "error": "no identification string: EOF"}))
         runs = []
 
         def docker(*args, **kwargs):
@@ -73,6 +100,7 @@ class CutProbeTest(unittest.TestCase):
             p, connections = ssh_kex.run_ssh_client_cut_probe("pqassay/ssh:go-ssh", "app",
                                                               Path("/tmp"))
         self.assertEqual(connections, [OPENSSH_10, CLASSICAL])
+        self.assertIn("a connection sent no KEXINIT: no identification string: EOF", p.errors)
         self.assertEqual((p.client_kex, p.client_software, p.app_exit),
                          (OPENSSH_10, "OpenSSH_10.2p1", 255))
         (run,) = runs

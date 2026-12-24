@@ -1334,6 +1334,11 @@ def run_ssh_client_cut_probe(image: str, app_image: str,
         if not isinstance(data, dict):
             continue
         probe.peer_version = str(data.get("peer", ""))
+        if data.get("error") or not data.get("client_kex"):
+            # No KEXINIT on this connection (a port check, a client that gave
+            # up first): it offered nothing, classical or not.
+            probe.errors.append(f"a connection sent no KEXINIT: {str(data.get('error'))[:200]}")
+            continue
         if data.get("client_version"):
             probe.client_software = str(data["client_version"]).removeprefix("SSH-2.0-")[:200]
         connections.append([str(k) for k in data.get("client_kex") or []
@@ -1344,39 +1349,57 @@ def run_ssh_client_cut_probe(image: str, app_image: str,
 
 
 def check_ssh_client_classical_retry(probe: SshProbe, connections: list[list[str]],
-                                     strict: bool = False) -> CheckResult | None:
+                                     control: SshProbe, strict: bool = False
+                                     ) -> CheckResult | None:
     """After a connection that offered a post-quantum key exchange is reset,
     the client must not connect again without one: anyone on the network
-    path could then force a classical key exchange. Reported only when the
-    client did: None when it did not, or when its first connection offered
-    no post-quantum method (ssh-client.interop already fails then). A
-    client that connected again and still offered one passes; one that did
-    not connect again is not reported, so most runs show nothing here."""
+    path could then force a classical key exchange. Like
+    client.no-classical-retry for TLS: reported whenever the client offered
+    a post-quantum method to the interop server (control), and None
+    otherwise (ssh-client.interop already fails). connections are the key
+    exchange methods of each connection that sent a KEXINIT, in order. When
+    the middlebox saw no post-quantum offer at all, the retry was not
+    tested, which is said as an inconclusive warning (a failure in strict
+    mode), as for TLS."""
     title = "SSH client: No classical retry after a reset connection"
-    if not connections or not any(is_pq_kex(k) for k in connections[0]):
+    if not any(is_pq_kex(k) for k in control.client_kex):
         return None
+    if not connections or not any(is_pq_kex(k) for k in connections[0]):
+        status = "fail" if strict else "warn"
+        seen = ("the application did not connect to it" if not connections else
+                "its first connection there offered only: " + ", ".join(connections[0]))
+        summary = ("Inconclusive: whether the application retries without a post-quantum key "
+                   f"exchange after a reset connection is unknown ({seen}).")
+        details = ("The middlebox test resets the connection after the client's KEXINIT. The "
+                   "application offered a post-quantum key exchange to the other test servers, "
+                   f"but not to this one ({seen}), so its behaviour after a reset was not "
+                   "tested. If this repeats, please report it as a pqassay issue.")
+        probe.errors.append("middlebox test not exercised: " + seen)
+        return CheckResult("ssh-client.no-classical-retry", title, status, summary, details,
+                           asdict(probe))
     retried = [(n, kex) for n, kex in enumerate(connections[1:], start=2)
                if not any(is_pq_kex(k) for k in kex)]
-    if not retried and len(connections) == 1:
-        return None
     if not retried:
-        return CheckResult("ssh-client.no-classical-retry", title, "pass",
-                           f"After its connection was reset, the application connected "
-                           f"{len(connections) - 1} more time(s) and still offered a "
-                           "post-quantum key exchange.", "", asdict(probe))
+        again = len(connections) - 1
+        return CheckResult(
+            "ssh-client.no-classical-retry", title, "pass",
+            "The application did not connect again without a post-quantum key exchange after "
+            "a middlebox reset its connection"
+            + (f" (it connected {again} more time(s), still offering one)." if again else "."),
+            "", asdict(probe))
     n, kex = retried[0]
     status = "fail" if strict else "warn"
     summary = ("The application connected again without offering a post-quantum key exchange "
-               "after its connection was reset.")
+               "after a middlebox reset its connection.")
     offered = ", ".join(kex) if kex else "no method"
     details = (f"pqassay reset the application's connection right after its KEXINIT, which "
                f"offered {', '.join(k for k in connections[0] if is_pq_kex(k))}, as a "
                f"middlebox or an attacker could. Connection {n} then offered only: {offered}. "
                "A client that falls back to classical key exchange when a post-quantum one "
-               "fails can be downgraded by anyone on the network path: resetting the first "
-               "connection is enough to get a key exchange that a future quantum computer can "
-               f"break. Report the failure instead of retrying, or retry with {MLKEM_KEX} "
-               "still offered. "
+               "fails can be downgraded by anyone on the network path: breaking the first "
+               "connection, simply by injecting a TCP reset, is enough to get a key exchange "
+               "that a future quantum computer can break. Report the failure instead of "
+               f"retrying, or retry with {MLKEM_KEX} still offered. "
                + ("This repository sets 'strict: true', so it is a failure." if strict else
                   "It is a warning; set 'strict: true' in pqassay.yml to fail on it."))
     probe.errors.append(f"connection {n} offered no post-quantum method after a reset")
@@ -1407,7 +1430,7 @@ def run_ssh_client_role(peer_images: dict[str, str], app_image: str,
         dockerops.log(f"ssh-client role: probes finished in {time.monotonic() - started:.1f}s")
     checks = [check_ssh_client_interop(interop), check_ssh_client_fallback(fallback),
               check_ssh_client_downgrade(downgrade)]
-    retry = check_ssh_client_classical_retry(*cut, strict)
+    retry = check_ssh_client_classical_retry(*cut, interop, strict)
     if retry is not None:
         checks.append(retry)
     return checks + [check_ssh_client_peer(prof, probe) for prof, probe in peers]
