@@ -1,0 +1,1 @@
+The official postgres image no longer gets a generic start-up hint under pqassay's read-only root. The hint now says that its socket directory /var/run/postgresql is read-only, and gives the two Dockerfile lines that fix it: a link from /var/run/postgresql to /tmp, and `PGDATA` in /tmp.

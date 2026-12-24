@@ -73,6 +73,11 @@
       "type": "string",
       "description": "Docker build context directory. Default: the directory of this file."
     },
+    "target": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$",
+      "description": "Stage of a multi-stage Dockerfile to build and check (docker build --target), for a Dockerfile whose last stage is not the image that ships, such as one that exports files or runs tests. Default: the last stage. Fix suggestions change only this stage and the stages before it."
+    },
     "requireSignature": {
       "enum": ["mldsa44", "mldsa65", "mldsa87"],
       "description": "Optional policy: the ML-DSA handshake signature the application must use, for example mldsa87 for CNSA 2.0. Server role: a default OpenSSL 3.5 client, which offers ML-DSA first, must get this signature. Client role: the application must complete a handshake with a server whose whole chain uses it. Adds the check <role>.policy-signature."
@@ -83,8 +88,9 @@
       "description": "A prebuilt image to test instead of building one, e.g. registry.example.com/app:pr-42 or app@sha256:.... It must be on the runner's Docker daemon or pullable from its registry. Cannot be combined with dockerfile or context."
     },
     "imageOrBuild": {
-      "description": "image cannot be combined with dockerfile or context",
-      "anyOf": [{"required": ["image", "dockerfile"]}, {"required": ["image", "context"]}]
+      "description": "image cannot be combined with dockerfile, context or target",
+      "anyOf": [{"required": ["image", "dockerfile"]}, {"required": ["image", "context"]},
+                {"required": ["image", "target"]}]
     },
     "requireGroup": {
       "enum": ["X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024", "MLKEM768", "MLKEM1024"],
@@ -117,6 +123,7 @@
       "properties": {
         "dockerfile": {"$ref": "#/$defs/dockerfile"},
         "context": {"$ref": "#/$defs/context"},
+        "target": {"$ref": "#/$defs/target"},
         "image": {"$ref": "#/$defs/image"},
         "port": {
           "type": "integer",
@@ -137,6 +144,7 @@
       "properties": {
         "dockerfile": {"$ref": "#/$defs/dockerfile"},
         "context": {"$ref": "#/$defs/context"},
+        "target": {"$ref": "#/$defs/target"},
         "image": {"$ref": "#/$defs/image"}
       }
     },
@@ -148,6 +156,7 @@
       "properties": {
         "dockerfile": {"$ref": "#/$defs/dockerfile"},
         "context": {"$ref": "#/$defs/context"},
+        "target": {"$ref": "#/$defs/target"},
         "image": {"$ref": "#/$defs/image"},
         "port": {"$ref": "#/$defs/serverRole/properties/port"},
         "require-group": {"$ref": "#/$defs/requireGroup"},
@@ -213,6 +222,7 @@
       "properties": {
         "dockerfile": {"$ref": "#/$defs/dockerfile"},
         "context": {"$ref": "#/$defs/context"},
+        "target": {"$ref": "#/$defs/target"},
         "port": {
           "type": "integer",
           "minimum": 1,
@@ -241,6 +251,7 @@
       "properties": {
         "dockerfile": {"$ref": "#/$defs/dockerfile"},
         "context": {"$ref": "#/$defs/context"},
+        "target": {"$ref": "#/$defs/target"},
         "image": {"$ref": "#/$defs/image"},
         "require-group": {"$ref": "#/$defs/requireGroup"},
         "require-signature": {"$ref": "#/$defs/requireSignature"},

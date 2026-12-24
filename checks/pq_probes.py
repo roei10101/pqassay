@@ -121,6 +121,9 @@ class Probe:
     # Server role, certificate chain probe only: one dict per certificate the
     # server sent, leaf first (see parse_chain_output).
     chain: list[dict] = field(default_factory=list)
+    # Server role, OpenSSL s_client only: the server sent a CertificateRequest
+    # (it asked the client for a certificate).
+    client_certificate_requested: bool = False
 
     def __post_init__(self) -> None:
         if self.peer_desc or self.peer not in ("reference", "legacy"):
@@ -162,6 +165,11 @@ def parse_s_client(output: str, probe: Probe) -> None:
         if m:
             probe.group = m.group(2) if m.group(1) in ("ECDH", "DH") and m.group(2) \
                 else m.group(1)
+    # s_client prints these only after a CertificateRequest ("No client
+    # certificate CA names sent" appears either way; checked with 3.5).
+    if re.search(r"^(?:Requested Signature Algorithms|Acceptable client certificate CA names)",
+                 output, re.M):
+        probe.client_certificate_requested = True
     m = re.search(r"^SSL handshake has read (\d+) bytes and written (\d+) bytes", output, re.M)
     if m and probe.handshake_ok:
         probe.handshake_bytes_read = int(m.group(1))

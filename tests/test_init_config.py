@@ -123,6 +123,47 @@ class InitTest(unittest.TestCase):
         self.assertEqual(cfg.server.port, 443)
         self.assertEqual(list(root.glob(".pqassay-init-*")), [])  # validation file removed
 
+    def test_a_last_stage_without_a_server_gets_a_target(self):
+        # uptime-kuma's docker/dockerfile: the server is stage "release"
+        # (EXPOSE 3001), the last stage uploads build artifacts, and a test
+        # stage exposes ports too.
+        root = self.repo({"Dockerfile": "FROM node:24 AS build\nRUN npm ci\n"
+                                        "FROM node:24-slim AS release\nEXPOSE 8443\n"
+                                        "FROM release AS rootless\nUSER node\n"
+                                        "FROM node:24 AS pr-test\nEXPOSE 3000 8443\n"
+                                        "FROM node:24 AS upload-artifact\nRUN true\n"})
+        code, out, _ = run_init([str(root)])
+        self.assertEqual(code, 0)
+        text = (root / "pqassay.yml").read_text()
+        self.assertIn("  target: release  # guessed: the last stage exposes no port; of the "
+                      "stages that do (release, pr-test), release is named like the image "
+                      "that ships\n", text)
+        cfg = pqassay.load_config(root / "pqassay.yml")
+        self.assertEqual((cfg.server.target, cfg.server.port), ("release", 8443))
+
+    def test_a_stage_is_picked_only_on_clear_evidence(self):
+        cases = {
+            # The last stage exposes a port: it is the server, no target.
+            "FROM a AS web\nEXPOSE 443\nFROM web AS final\n": (None, ""),
+            "FROM a AS web\nEXPOSE 443\nFROM b\nEXPOSE 80\n": (None, ""),
+            # One stage exposes a port; the last (an export stage) none.
+            "FROM a AS web\nEXPOSE 443\nFROM scratch AS out\nCOPY --from=web /x /\n":
+                ("web", "stage web is the only one"),
+            # Two stages expose ports and neither has a release-like name.
+            "FROM a AS web\nEXPOSE 443\nFROM a AS api\nEXPOSE 8443\nFROM scratch\n":
+                (None, "stages web, api do: set 'target:'"),
+            # No stage exposes a port.
+            "FROM a AS build\nFROM scratch\n": (None, ""),
+        }
+        for text, (target, words) in cases.items():
+            with self.subTest(text=text):
+                got, why = init_config.pick_stage(init_config.stage_exposure(text))
+                self.assertEqual(got, target)
+                self.assertIn(words, why)
+        self.assertEqual(init_config.exposed(
+            "FROM a AS web\nENV P=443\nEXPOSE $P\nFROM web AS dev\nEXPOSE 80\nFROM scratch\n",
+            "DEV").ports, [443, 80])
+
     def test_does_not_overwrite_without_force(self):
         root = self.repo({"Dockerfile": "FROM nginx\nEXPOSE 8443\n", "pqassay.yml": "keep\n"})
         code, _, err = run_init([str(root)])
@@ -204,6 +245,23 @@ class InitTest(unittest.TestCase):
         (root / "link").symlink_to(root / "node_modules")
         self.assertEqual([c.dockerfile.as_posix() for c in init_config.scan(root)],
                          ["app/Dockerfile"])
+
+    def test_dockerfile_templates_are_skipped(self):
+        # nginxinc/docker-nginx: Dockerfile-alpine-slim.template has
+        # "FROM alpine:%%ALPINE_VERSION%%"; init picked it over the real
+        # mainline/*/Dockerfile files that a script generates from it.
+        for name in ("Dockerfile-alpine-slim.template", "Dockerfile.tmpl", "Dockerfile.j2",
+                     "Dockerfile.in", "app.dockerfile.tpl"):
+            self.assertFalse(init_config.is_dockerfile_name(name), name)
+        root = self.repo({
+            "Dockerfile-alpine.template": "FROM alpine:%%ALPINE_VERSION%%\nEXPOSE 443\n",
+            "gen/Dockerfile": "FROM {{ base_image }}\nEXPOSE 443\n",
+            "mainline/alpine/Dockerfile": "FROM alpine:3.23\nEXPOSE 443\n"})
+        self.assertEqual([c.dockerfile.as_posix() for c in init_config.scan(root)],
+                         ["mainline/alpine/Dockerfile"])
+        # A digest is not a placeholder.
+        root = self.repo({"Dockerfile": "FROM alpine@sha256:" + "a" * 64 + "\nEXPOSE 443\n"})
+        self.assertEqual(len(init_config.scan(root)), 1)
 
     def test_dockerfile_names_real_repositories_use(self):
         names = ["Dockerfile", "dockerfile", "Dockerfile.alpine", "dockerfile.dev",

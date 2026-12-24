@@ -27,6 +27,7 @@ __all__ = [
     "EXEC_PATH",
     "EXEC_NOT_PERMITTED_RE",
     "NOEXEC_TMP_RE",
+    "POSTGRES_SOCKET_RE",
     "ROOT_IMAGE_NOTE",
     "SWITCH_USER_RE",
     "SSHD_PRIVSEP_RE",
@@ -63,6 +64,15 @@ EXEC_NOT_PERMITTED_RE = re.compile(rf"\bexec {EXEC_PATH}: operation not permitte
 # error, and Java's when it unpacks native libraries to java.io.tmpdir.
 NOEXEC_TMP_RE = re.compile(r"failed to map segment from shared object"
                            r"|UnsatisfiedLinkError[^\n]*/tmp/", re.I)
+# The official postgres image keeps its socket and lock file in
+# /var/run/postgresql, read-only here, and its entrypoint's psql looks for
+# the socket there even when unix_socket_directories points elsewhere
+# (PGHOST does not change that). Verified with postgres:18 (18.7): first
+# 'could not create lock file "/var/run/postgresql/.s.PGSQL.5432.lock":
+# Read-only file system', then, with the socket in /tmp, 'connection to
+# server on socket "/var/run/postgresql/.s.PGSQL.5432" failed'. A symlink
+# to /tmp in the image fixes both.
+POSTGRES_SOCKET_RE = re.compile(r'/(?:var/)?run/postgresql/\.s\.PGSQL\.\d+')
 # What a typical distribution image that starts as root and switches its
 # workers to another user needs (verified with Ubuntu 26.04's nginx).
 ROOT_IMAGE_NOTE = ("Images that start as root and switch to another user usually need "
@@ -134,7 +144,16 @@ def startup_hints(output: str, exit_code: str, oom_killed: bool,
                      "only writable place, is mounted noexec. Load it from the image instead "
                      "(extract it at build time and point the loader at it). "
                      + _lift(section, "set 'exec-tmp: true'"))
-    if READ_ONLY_RE.search(output):
+    if POSTGRES_SOCKET_RE.search(output):
+        hints.append("PostgreSQL's socket directory /var/run/postgresql is read-only here, "
+                     "and the official image's entrypoint looks for the socket there even "
+                     "when unix_socket_directories points elsewhere. In the Dockerfile, "
+                     "replace it with a link to /tmp and keep the data in /tmp too: "
+                     "'RUN rm -rf /var/run/postgresql && ln -s /tmp /var/run/postgresql' "
+                     "and 'ENV PGDATA=/tmp/pgdata'. "
+                     + _lift(section, "'writable-root: true' allows writes to the "
+                                      "container's own file system; set it"))
+    elif READ_ONLY_RE.search(output):
         hints.append("the root file system is read-only; only /tmp is writable. Point "
                      "pid, cache and temporary files to /tmp (for nginx: pid, "
                      "client_body_temp_path and the other *_temp_path directives). "
