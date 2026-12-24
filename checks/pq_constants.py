@@ -334,6 +334,9 @@ CONTEXT_HINT_PATTERNS = [
     # its command line): without ssl_groups next to it, its default list
     # leaves the hybrid out.
     r"\bssl\s*=\s*['\"]?(?:on|true|yes|1)\b",
+    # lighttpd turning TLS on, and its OpenSSL command list: up to 1.4.82,
+    # without a Curves command there, lighttpd sets a classical list.
+    r'\bssl\.engine\s*=\s*"enable"', r"\bssl\.openssl\.ssl-conf-cmd\b",
 ]
 # Files without a suffix that are worth searching.
 HINT_FILE_NAMES = {"Dockerfile", "sshd_config", "ssh_config", "Caddyfile"}

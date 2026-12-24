@@ -1521,6 +1521,75 @@ class ForkCommentTest(unittest.TestCase):
 
 
 
+class LighttpdTemplatesTest(unittest.TestCase):
+    def changes(self, text, name="lighttpd.conf"):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / name
+            path.write_text(text)
+            return [(c.template, c.start_line, c.new) for c in
+                    autofix.find_changes_in_file(path, name, autofix.TLS_TEMPLATES)]
+
+    def test_explicit_curves_in_ssl_conf_cmd(self):
+        self.assertEqual(self.changes('ssl.openssl.ssl-conf-cmd = ("Curves" => "X25519:P-256")\n'),
+                         [("lighttpd-ssl-conf-cmd", 1, [
+                             'ssl.openssl.ssl-conf-cmd = ("Curves" => "X25519MLKEM768 / '
+                             'X25519:P-256")'])])
+        # Over several lines, next to other commands; "Groups" is the same.
+        self.assertEqual(self.changes('ssl.engine = "enable"\nssl.openssl.ssl-conf-cmd = (\n'
+                                      '  "MinProtocol" => "TLSv1.2",\n'
+                                      "  'Groups' => 'prime256v1',\n)\n"),
+                         [("lighttpd-ssl-conf-cmd", 4,
+                           ["  'Groups' => 'X25519MLKEM768 / X25519:prime256v1',"])])
+        # "Curves" => outside ssl-conf-cmd is something else.
+        self.assertEqual(self.changes('setenv.add-environment = ("Curves" => "X25519:P-256")\n'),
+                         [])
+
+    def test_no_curves_command_gets_one(self):
+        # lighttpd 1.4.82 (Ubuntu 26.04) sets X25519:P-256:P-384:X448 itself.
+        line = '("Curves" => "X25519MLKEM768 / X25519:P-256:P-384:X448")'
+        self.assertEqual(self.changes('server.port = 8443\nssl.engine = "enable"\n'),
+                         [("lighttpd-default-groups", 2, [
+                             'ssl.engine = "enable"', f"ssl.openssl.ssl-conf-cmd = {line}"])])
+        # After an existing ssl-conf-cmd, with +=: lighttpd refuses a second
+        # "=" for one setting, and a "=" after "+=" (checked with lighttpd
+        # 1.4.82 -tt).
+        self.assertEqual(self.changes('ssl.engine = "enable"\nssl.openssl.ssl-conf-cmd = (\n'
+                                      '  "MinProtocol" => "TLSv1.2" # TLS 1.2+ (old)\n)\n'
+                                      'server.port = 8443\n'),
+                         [("lighttpd-default-groups", 4,
+                           [")", f"ssl.openssl.ssl-conf-cmd += {line}"])])
+        # Inside a conditional block, indented like the ssl.engine line.
+        self.assertEqual(self.changes('$SERVER["socket"] == ":8443" {\n  ssl.engine = "enable"\n}\n'),
+                         [("lighttpd-default-groups", 2, [
+                             '  ssl.engine = "enable"', f"  ssl.openssl.ssl-conf-cmd = {line}"])])
+        self.assertEqual(self.changes('ssl.engine = "enable"\n', name="other.cfg"), [])
+        self.assertEqual(self.changes('ssl.engine = "disable"\n'), [])
+
+    def test_no_curves_command_added_when_another_file_sets_commands(self):
+        # lighttpd.conf with TLS on and conf-enabled/10-ssl.conf setting the
+        # command list: a Curves line added to lighttpd.conf could replace a
+        # list chosen there, or repeat an "=" lighttpd refuses. The other
+        # file's own Curves line is fixed in place instead.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "conf-enabled").mkdir()
+            main = root / "lighttpd.conf"
+            main.write_text('ssl.engine = "enable"\ninclude "conf-enabled/*.conf"\n')
+            included = root / "conf-enabled" / "10-ssl.conf"
+            included.write_text('ssl.openssl.ssl-conf-cmd = ("Curves" => "P-384")\n')
+            self.assertEqual(autofix.find_changes_in_file(main, "lighttpd.conf",
+                                                          autofix.TLS_TEMPLATES), [])
+            self.assertEqual([(c.template, c.new) for c in autofix.find_changes_in_file(
+                included, "conf-enabled/10-ssl.conf", autofix.TLS_TEMPLATES)],
+                [("lighttpd-ssl-conf-cmd", ['ssl.openssl.ssl-conf-cmd = ("Curves" => '
+                                            '"X25519MLKEM768 / X25519:P-384:P-256")'])])
+            # TLS turned on in the included file, the commands in lighttpd.conf.
+            main.write_text('ssl.openssl.ssl-conf-cmd = ("MinProtocol" => "TLSv1.3")\n')
+            included.write_text('ssl.engine = "enable"\n')
+            self.assertEqual(autofix.find_changes_in_file(
+                included, "conf-enabled/10-ssl.conf", autofix.TLS_TEMPLATES), [])
+
+
 class OpenJdkPackageTemplateTest(unittest.TestCase):
     def changes(self, text):
         with tempfile.TemporaryDirectory() as tmp:

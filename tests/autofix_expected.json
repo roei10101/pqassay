@@ -19,6 +19,8 @@
     "openssl-cnf-broken-groups": "verified",
     "openssl-server-broken-rhel9-crypto-policy": "verified",
     "php-apache-broken-curves": "verified",
+    "lighttpd-broken-default": "verified",
+    "lighttpd-broken-curves": "verified",
     "java-openjdk-broken-21": "verified",
     "php-apache-broken-tls12": "verified",
     "haproxy-broken-curves": "verified",
@@ -577,6 +579,27 @@
         "template": "apache-sslprotocol",
         "new": [
           "    SSLProtocol -all +TLSv1.2 +TLSv1.3"
+        ]
+      }
+    ],
+    "lighttpd-broken-default": [
+      {
+        "path": "examples/lighttpd-broken-default/lighttpd.conf",
+        "line": 9,
+        "template": "lighttpd-default-groups",
+        "new": [
+          "ssl.openssl.ssl-conf-cmd = (\"MinProtocol\" => \"TLSv1.2\")",
+          "ssl.openssl.ssl-conf-cmd += (\"Curves\" => \"X25519MLKEM768 / X25519:P-256:P-384:X448\")"
+        ]
+      }
+    ],
+    "lighttpd-broken-curves": [
+      {
+        "path": "examples/lighttpd-broken-curves/lighttpd.conf",
+        "line": 11,
+        "template": "lighttpd-ssl-conf-cmd",
+        "new": [
+          "    \"Curves\" => \"X25519MLKEM768 / X25519:prime256v1:secp384r1\","
         ]
       }
     ],
