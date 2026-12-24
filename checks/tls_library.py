@@ -571,6 +571,13 @@ GO_BUILDINFO_MAGIC = b"\xff Go buildinf:"
 GO_FIRST_MLKEM = (1, 24)
 # Programs that start the real server and are not it.
 INIT_WRAPPERS = {"tini", "tini-static", "dumb-init", "catatonit"}
+# Programs that switch to a user and then run the server: "gosu USER cmd".
+# gosu itself is a Go program, often built with an old go.mod.
+USER_WRAPPERS = {"gosu", "su-exec", "s6-setuidgid"}
+# Present in every Go program that uses crypto/tls, stripped or not: the
+# function table (pclntab) keeps the names. A Go program without it (a
+# wrapper, a supervisor) is not the TLS server.
+GO_TLS_MARKER = b"crypto/tls.(*Conn)."
 SHELLS = {"sh", "bash", "dash", "ash", "busybox"}
 DEFAULT_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 # Larger programs are not read.
@@ -661,13 +668,19 @@ def _program_argv(config: dict, command: tuple[str, ...]) -> list[str]:
     """The arguments the container starts with: ENTRYPOINT, then the
     configured command or the image's CMD, init wrappers skipped."""
     argv = list(config.get("Entrypoint") or []) + list(command or config.get("Cmd") or [])
-    while argv and argv[0].rsplit("/", 1)[-1] in INIT_WRAPPERS:
-        argv = argv[1:]
-        while argv and argv[0].startswith("-"):
+    while argv:
+        name = argv[0].rsplit("/", 1)[-1]
+        if name in USER_WRAPPERS:
+            argv = argv[2:]
+        elif name in INIT_WRAPPERS:
             argv = argv[1:]
-            if argv and argv[0] == "--":
+            while argv and argv[0].startswith("-"):
                 argv = argv[1:]
-                break
+                if argv and argv[0] == "--":
+                    argv = argv[1:]
+                    break
+        else:
+            break
     return argv
 
 
@@ -708,8 +721,9 @@ def go_program(image: str, command: tuple[str, ...] = (),
                     continue
                 if target.stat().st_size > MAX_PROGRAM_BYTES:
                     return None
-                info = parse_go_buildinfo(target.read_bytes())
-                if info is None:
+                data = target.read_bytes()
+                info = parse_go_buildinfo(data)
+                if info is None or GO_TLS_MARKER not in data:
                     return None
                 default = next((line.split("=", 1)[1] for line in info[1].splitlines()
                                 if line.startswith("build\tDefaultGODEBUG=")), "")

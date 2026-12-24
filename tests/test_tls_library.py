@@ -52,6 +52,10 @@ A:x86_64
 """
 
 
+# The real go_program, for the tests that fake docker underneath it.
+REAL_GO_PROGRAM = tls_library.go_program
+
+
 def setUpModule():
     # explain_old_openssl also reads the container's program; these tests
     # never run Docker.
@@ -119,6 +123,35 @@ class GoProgramTest(unittest.TestCase):
         self.assertEqual(argv({"Entrypoint": ["dumb-init"], "Cmd": ["srv"]}, ("other", "-y")),
                          ["other", "-y"])
         self.assertEqual(argv({"Cmd": None}, ()), [])
+
+    def test_program_arguments_skip_user_switchers(self):
+        # gosu is itself a Go program (often built with an old go.mod): the
+        # server is what it runs.
+        argv = tls_library._program_argv
+        self.assertEqual(argv({"Entrypoint": ["gosu", "app"], "Cmd": ["etcd"]}, ()), ["etcd"])
+        self.assertEqual(argv({"Entrypoint": ["tini", "--", "su-exec", "app:app", "srv"]}, ()),
+                         ["srv"])
+
+    def go_program_of(self, data: bytes):
+        """go_program on an image whose program is data, with docker faked."""
+        def docker(*args, **kwargs):
+            out = unittest.mock.Mock(returncode=0, stdout="")
+            if args[:2] == ("image", "inspect"):
+                out.stdout = '{"Entrypoint": ["/usr/bin/srv"]}'
+            elif args[0] == "create":
+                out.stdout = "cid\n"
+            elif args[0] == "cp":
+                Path(args[-1]).write_bytes(data)
+            return out
+        with unittest.mock.patch.object(tls_library.dockerops, "docker", side_effect=docker):
+            return REAL_GO_PROGRAM("img")
+
+    def test_only_a_go_program_that_uses_crypto_tls(self):
+        # A Go wrapper or supervisor without crypto/tls is not the TLS server.
+        binary = go_executable("go1.25.0", ETCD_MODINFO)
+        self.assertIsNone(self.go_program_of(binary))
+        found = self.go_program_of(binary + b"crypto/tls.(*Conn).Handshake")
+        self.assertEqual((found.path, found.go_version), ("/usr/bin/srv", "go1.25.0"))
 
     def test_go_note_comes_first_and_names_the_cause(self):
         cfg = pqassay.Config(server=pqassay.RoleConfig(dockerfile=Path("D"), context=Path(".")),
