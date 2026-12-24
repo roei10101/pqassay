@@ -1720,6 +1720,31 @@ def _try(cfg: "pqassay.Config", result: dict, changes: list[Change], run_checks:
 # Report
 # --------------------------------------------------------------------------
 
+def _tried(changes: list[dict]) -> tuple[str, str]:
+    """What the unverified change was, and where the cause probably is
+    instead, for the report. An image upgrade that did not help points away
+    from the TLS library, not towards it."""
+    templates = {c.get("template") for c in changes}
+    upgrades = templates & UPGRADE_TEMPLATES
+    if not upgrades:
+        return ("a configuration change", "The cause is probably outside the configuration, "
+                "for example a TLS library without post-quantum support.")
+    if upgrades == templates:
+        kind = ("a base image upgrade" if upgrades <= set(image_bump.UPGRADES)
+                else "a library upgrade" if not upgrades & set(image_bump.UPGRADES)
+                else "an image and library upgrade")
+        # Found with lighttpd on Ubuntu 24.04: ssl-conf-cmd Curves listed
+        # only classical groups, so Ubuntu 26.04's OpenSSL 3.5 still did
+        # not negotiate a post-quantum group.
+        return (kind, "The cause is probably not the TLS library version alone: look for a "
+                "setting or code that lists the key exchange groups or curves without a "
+                "post-quantum one, which pqassay has no fix for here, or a TLS library the "
+                "upgrade does not replace (one built into the application).")
+    return ("a configuration change together with an upgrade", "The cause is probably "
+            "something neither touched, for example another setting that lists the key "
+            "exchange groups, or a TLS library built into the application.")
+
+
 def render(fixes: dict | None) -> list[str]:
     """Markdown lines for the report, or [] when there is nothing to say."""
     if not fixes or fixes.get("status") in (None, "not-needed"):
@@ -1763,10 +1788,11 @@ def render(fixes: dict | None) -> list[str]:
         worse = [c["id"] for c in fixes.get("verification", {}).get("checks", [])
                  if c["before"] == "pass" and c["after"] not in ("pass", None)]
         why = fixes.get("message") or "with it, the checks still did not pass"
+        tried, cause = _tried(fixes.get("changes", []))
         if fixes.get("verification", {}).get("overall") == "error":
             # The change itself broke the application, so the output it
             # left says more than a guess about the TLS library.
-            out.append(f"pqassay tried a configuration change, but {why}.")
+            out.append(f"pqassay tried {tried}, but {why}.")
             if fixes.get("error_output"):
                 out += ["", "Output with the change:", "",
                         *code_block(fixes["error_output"])]
@@ -1777,10 +1803,8 @@ def render(fixes: dict | None) -> list[str]:
                                + ", ".join(f"`{_id_md(i)}`" for i in still[:8]))
             if worse:
                 details.append("got worse: " + ", ".join(f"`{_id_md(i)}`" for i in worse[:8]))
-            out.append(f"pqassay tried a configuration change, but {why}"
-                       + (f" ({'; '.join(details)})" if details else "") + ". The cause is "
-                       "probably outside the configuration, for example a TLS library "
-                       "without post-quantum support.")
+            out.append(f"pqassay tried {tried}, but {why}"
+                       + (f" ({'; '.join(details)})" if details else "") + f". {cause}")
     if status in ("skipped", "not-verified") and fixes.get("patch"):
         out += ["", "<details><summary>The change pqassay tried (not verified as a fix; do "
                 "not apply blindly)</summary>", ""]
