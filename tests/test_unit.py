@@ -1734,6 +1734,33 @@ class ServerEnvTest(unittest.TestCase):
                 self.assertIn(message, str(ctx.exception))
                 self.assertNotIn("hunter2", str(ctx.exception))
 
+    def test_compose_style_env_and_command_get_the_one_line_form(self):
+        # Copied from a compose file: a mapping or list below the key, or a
+        # flow list on one line. The first used to say only "nesting deeper
+        # than one level is not supported"; a flow list was split into words
+        # such as '[nginx,'.
+        for text, message in (
+                ("  env:\n    DB_PASSWORD: hunter2\n",
+                 "line 5: 'server.env' must be on one line, as NAME=value pairs"),
+                ("  env:\n    - DB_PASSWORD=hunter2\n", "'server.env' must be on one line"),
+                ("  command:\n    - nginx\n    - hunter2\n",
+                 "line 5: 'server.command' must be on one line, as shell words"),
+                ('  command: ["nginx", "-c", "hunter2"]\n', "'server.command' is a YAML list"),
+                ("  env: {DB_PASSWORD: hunter2}\n", "'server.env' is a YAML list or mapping"),
+                ("  env: [DB_PASSWORD=hunter2]\n", "'server.env' is a YAML list or mapping"),
+                ("  build-args:\n    A: b\n",
+                 "line 5: 'server.build-args' has no value on its line; nesting deeper")):
+            with self.subTest(text=text):
+                with self.assertRaises(pqassay.ConfigError) as ctx:
+                    self.load(text)
+                self.assertIn(message, str(ctx.exception))
+                self.assertNotIn("hunter2", str(ctx.exception))
+        self.assertIn("for example 'env: LISTEN_ADDR=:8443", pqassay._nested_value_message(
+            "server", "env"))
+        # Brackets inside one word are still an ordinary argument.
+        role = self.load("  command: nginx -g [x]\n").server
+        self.assertEqual(role.command, ("nginx", "-g", "[x]"))
+
     def test_values_reach_the_container_through_a_private_env_file(self):
         from unittest import mock
         role = self.load("  env: SECRETISH=hunter2 B=2\n").server
