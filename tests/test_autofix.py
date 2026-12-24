@@ -1531,6 +1531,62 @@ class ForkCommentTest(unittest.TestCase):
 
 
 
+class NghttpxTemplatesTest(unittest.TestCase):
+    def changes(self, text, name):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / name
+            path.write_text(text)
+            return [(c.template, c.start_line, c.new) for c in
+                    autofix.find_changes_in_file(path, name, autofix.TLS_TEMPLATES)]
+
+    def test_command_line(self):
+        # No --groups: nghttpx 1.68 sets X25519:P-256:P-384:P-521 itself.
+        self.assertEqual(self.changes('FROM x\n# no --groups here\nCMD ["nghttpx", "--frontend=*,443", '
+                                      '"/k.pem", "/c.pem"]\n', "Dockerfile"),
+                         [("nghttpx-groups-command", 3, [
+                             'CMD ["nghttpx", "--groups=X25519MLKEM768/X25519:P-256:P-384:P-521", '
+                             '"--frontend=*,443", "/k.pem", "/c.pem"]'])])
+        self.assertEqual(self.changes('FROM x\nENTRYPOINT ["/usr/sbin/nghttpx", '
+                                      '"--ecdh-curves=P-256:P-384"]\n', "Dockerfile"),
+                         [("nghttpx-groups-command", 2, [
+                             'ENTRYPOINT ["/usr/sbin/nghttpx", '
+                             '"--ecdh-curves=X25519MLKEM768/X25519:P-256:P-384"]'])])
+        # The value in its own argument, and a shell-form command: left alone.
+        for text in ('FROM x\nCMD ["nghttpx", "--groups", "P-256"]\n',
+                     "FROM x\nCMD nghttpx --frontend=*,443\n",
+                     'FROM x\nCMD ["nginx", "-g", "daemon off;"]\n'):
+            with self.subTest(text=text):
+                self.assertEqual(self.changes(text, "Dockerfile"), [])
+
+    def test_configuration_file(self):
+        conf = "frontend=0.0.0.0,8443\nbackend=127.0.0.1,8080\n"
+        self.assertEqual(self.changes(conf + "groups=P-256:P-384  # NIST only\n", "nghttpx.conf"),
+                         [("nghttpx-groups-conf", 3,
+                           ["groups=X25519MLKEM768/X25519:P-256:P-384  # NIST only"])])
+        self.assertEqual(self.changes(conf, "nghttpx.conf"),
+                         [("nghttpx-groups-conf", 1, [
+                             "frontend=0.0.0.0,8443",
+                             "groups=X25519MLKEM768/X25519:P-256:P-384:P-521"])])
+        # Not nghttpx's (no backend), or not a .conf file.
+        self.assertEqual(self.changes("frontend=x\ngroups=P-256\n", "a.conf"), [])
+        self.assertEqual(self.changes(conf, "nghttpx.cfg"), [])
+
+    def test_command_left_alone_when_the_configuration_sets_groups(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Dockerfile").write_text('FROM x\nCMD ["nghttpx"]\n')
+            # With or without a groups line: nghttpx-groups-conf fixes or
+            # adds it there, so the command line gets no second list.
+            for conf in ("frontend=*,443\nbackend=b,80\ngroups=P-256\n",
+                         "frontend=*,443\nbackend=b,80\n"):
+                (root / "nghttpx.conf").write_text(conf)
+                with self.subTest(conf=conf):
+                    self.assertEqual(autofix.find_changes_in_file(
+                        root / "Dockerfile", "Dockerfile",
+                        {"nghttpx-groups-command":
+                         autofix.TLS_TEMPLATES["nghttpx-groups-command"]}), [])
+
+
 class StunnelTemplateTest(unittest.TestCase):
     def changes(self, text, name="stunnel.conf"):
         with tempfile.TemporaryDirectory() as tmp:
