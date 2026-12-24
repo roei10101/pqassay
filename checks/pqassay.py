@@ -298,11 +298,13 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                 "client role: " + controls.run_client_controls(ref_image, legacy_image))
     # Services start once for this phase, before the application, and are
     # removed when its roles are done.
+    alpn_found: str | None = None
     with pq_services.services_started(cfg.services, ref_image, allow_pull) as service_sources:
         if cfg.server is not None:
             server_checks, app_log = run_server_role(cfg.server, ref_image, legacy_image,
                                                      app_images["server"], cfg.strict,
                                                      cfg.upstream, app_images.get("upstream"))
+            server_checks, alpn_found = split_alpn_route(server_checks)
             checks += server_checks
             roles.append("server")
         if cfg.client is not None and (cfg.client.quic or cfg.client.grpc):
@@ -324,10 +326,16 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
             roles.append("client")
     scope = []
     if cfg.endpoint is not None:
-        checks += run_endpoint(cfg.endpoint, ref_image, legacy_image, cfg.strict)
+        endpoint_checks, alpn_found = split_alpn_route(
+            run_endpoint(cfg.endpoint, ref_image, legacy_image, cfg.strict))
+        checks += endpoint_checks
         scope.append(f"TLS 1.3, {_tls_scope(cfg.endpoint)}, live endpoint "
                      f"{cfg.endpoint.address}")
     environment: dict = {}
+    if alpn_found is not None:
+        # What the client with ALPN got: also how a fix verification tells a
+        # passed server.alpn-route from one that was not judged.
+        environment["server_alpn"] = alpn_found
     if tls:
         environment["reference"] = openssl_version(ref_image)
         environment["legacy"] = openssl_version(legacy_image)

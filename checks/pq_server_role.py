@@ -23,7 +23,7 @@ import pq_probes
 import pq_session
 import pq_shares
 import pq_services
-from pq_alpn import check_alpn_route
+from pq_alpn import judge_alpn_route
 from pq_chain import chain_needs_check, check_certificate_chain
 from pq_config import (EndpointConfig, RoleConfig, UpstreamConfig, command_kept_out,
                        server_env_args)
@@ -298,9 +298,12 @@ def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
                    check_quic_fallback(quic[2])]
         checks += [check_peer(prof, probe, role.require_group)
                    for prof, probe in zip(quic_profiles, quic_peers)]
-    alpn_route = check_alpn_route(alpn, downgrade) if alpn is not None else None
-    if alpn_route is not None:
-        checks.append(alpn_route)
+    if alpn is not None:
+        # Always appended; run_checks keeps it only when it fails and records
+        # the outcome in the environment (pq_alpn.split_alpn_route).
+        checks.append(judge_alpn_route(alpn, downgrade, lambda: (
+            pq_alpn.run_alpn_probe(network, ref_image, host, port),
+            pq_probes.run_probe(network, ref_image, "reference", host, port, tls))))
     if share_check is not None:
         checks.append(check_hybrid_share_validation(*share_check, strict))
     if session is not None:

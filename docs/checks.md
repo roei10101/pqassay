@@ -35,6 +35,13 @@ matched on `application_protocols`, HAProxy or Traefik rules on ALPN), so a
 migration of only the listener that clients without ALPN reach would pass
 while every browser keeps a classical group. The check
 `server.alpn-route` catches that (`examples/nginx-broken-alpn-route`).
+A classical group with ALPN fails only when it repeats: both probes run
+once more, so one odd handshake (a load balancer with an old and a new
+backend) is not a failure. "How this was tested" always says what the client
+with ALPN got, including "not judged" and why (a refused ALPN, a handshake
+that did not complete, answers that changed on the repeat). A fix counts as
+verified for this check, and the base comparison counts it as fixed, only
+when the run judged the route and found the hybrid group.
 
 When the interoperability check fails, pqassay also offers each other
 post-quantum group OpenSSL 3.5 implements (`SecP256r1MLKEM768`,
