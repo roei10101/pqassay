@@ -1,8 +1,8 @@
 """Minimal JSON Schema checker for the pqassay result schema.
 
 Supports only what the schemas in schema/ use (type, const, enum, pattern,
-minimum, maximum, required, minProperties, properties, items,
-additionalProperties, anyOf, not and local $ref), so the tests need nothing
+minimum, maximum, required, minProperties, properties, patternProperties,
+items, additionalProperties, anyOf, not and local $ref), so the tests need nothing
 outside the standard library.
 """
 
@@ -56,9 +56,14 @@ def validate(value, schema=None, path="$", root=None):
                 errors.append(f"{path}: missing {key}")
         props = schema.get("properties", {})
         extra = schema.get("additionalProperties")
+        patterns = schema.get("patternProperties", {})
         for key, item in value.items():
+            matched = [p for p in patterns if re.search(p, key)]
             if key in props:
                 errors += validate(item, props[key], f"{path}.{key}", root)
+            elif matched:
+                for p in matched:
+                    errors += validate(item, patterns[p], f"{path}.{key}", root)
             elif isinstance(extra, dict):
                 errors += validate(item, extra, f"{path}.{key}", root)
             elif extra is False:
