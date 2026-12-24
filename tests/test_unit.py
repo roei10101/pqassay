@@ -1883,6 +1883,19 @@ class ServiceConfigTest(unittest.TestCase):
             pqassay.run_client_app("pqassay-net3", "app", Path("/tmp/ca"))
         self.assertFalse(any(c[:2] == ("network", "connect") for c in calls))
 
+    def test_start_up_hints_offer_the_service_its_exceptions(self):
+        # Recorded: postgres:18.7 under the default restrictions.
+        output = ("chmod: changing permissions of '/run/postgresql': Read-only file system\n"
+                  "chown: changing ownership of '/var/lib/postgresql/18/docker': Operation "
+                  "not permitted")
+        hints = pqassay.startup_hints(output, "1", False, "service-db", user="")
+        self.assertEqual(len(hints), 2)
+        self.assertIn("For a service image you cannot change, 'writable-root: true'", hints[0])
+        self.assertIn("in the service-db: section", hints[1])
+        self.assertFalse(any("has no setting" in h for h in hints))
+        self.assertTrue(pqassay.can_lift("service-db"))
+        self.assertFalse(pqassay.can_lift("upstream"))
+
     def test_the_report_names_images_and_exceptions_but_no_values(self):
         import pq_services
         services = self.load(self.server + self.db
