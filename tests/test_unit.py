@@ -1784,6 +1784,8 @@ class ServiceConfigTest(unittest.TestCase):
                 out = "sha256:abc [\"postgres@sha256:" + "1" * 64 + "\"]"
             elif args[0] == "wait":
                 out = "0\n"
+            elif args[0] == "inspect":
+                out = "true 0 false\n"     # every service still running
             return subprocess.CompletedProcess(args, 0, out, "")
         return docker
 
@@ -1849,6 +1851,67 @@ class ServiceConfigTest(unittest.TestCase):
                 pass
         self.assertIn("the service image postgres:18.7 is not on this Docker daemon",
                       str(ctx.exception))
+
+    def test_a_service_that_stops_during_the_run_discards_the_results(self):
+        """A database that dies mid-run can make the application fail, or
+        pass, for reasons unrelated to its TLS: the run ends with the
+        service's error, and its output shows no env value."""
+        from unittest import mock
+        import subprocess
+        import pq_services
+        (db,) = self.load(self.server + self.db + "  env: POSTGRES_PASSWORD=hunter2\n").services
+        base = self.fake_docker([])
+
+        def docker(*args, **kwargs):
+            if args[0] == "inspect":
+                return subprocess.CompletedProcess(args, 0, "false 137 true\n", "")
+            if args[0] == "logs":
+                return subprocess.CompletedProcess(
+                    args, 0, "LOG: password is hunter2\nFATAL: out of memory\n", "")
+            return base(*args, **kwargs)
+        with mock.patch.object(dockerops, "docker", docker), \
+                mock.patch.object(pq_services, "wait_until_ready", lambda *a, **k: None):
+            with self.assertRaises(pq_services.ServiceStartError) as ctx:
+                with pq_services.services_started((db,), "ref"):
+                    pass                      # the checks "passed"
+            message = str(ctx.exception)
+            self.assertIn("the service db (killed for memory) stopped while the checks ran",
+                          message)
+            self.assertIn("FATAL: out of memory", message)
+            self.assertNotIn("hunter2", message)
+            self.assertIn("[value of POSTGRES_PASSWORD not shown]", message)
+            # The application's own start-up error is replaced by the
+            # service's when a service stopped.
+            with self.assertRaises(pq_services.ServiceStartError) as ctx:
+                with pq_services.services_started((db,), "ref"):
+                    raise pqassay.InfraError("the application container exited during start-up")
+            self.assertIn("stopped while the checks ran", str(ctx.exception))
+        self.assertEqual(pq_services.RUNNING, [])
+        # With every service up, the application's error stays its own.
+        with mock.patch.object(dockerops, "docker", self.fake_docker([])), \
+                mock.patch.object(pq_services, "wait_until_ready", lambda *a, **k: None), \
+                self.assertRaises(pqassay.InfraError) as ctx:
+            with pq_services.services_started((db,), "ref"):
+                raise pqassay.InfraError("the application container exited during start-up")
+        self.assertNotIsInstance(ctx.exception, pq_services.ServiceStartError)
+
+    def test_a_service_start_error_shows_no_env_value(self):
+        from unittest import mock
+        import pq_services
+        (db,) = self.load(self.server + self.db
+                          + "  env: POSTGRES_PASSWORD=hunter2 PGPORT=1\n").services
+
+        def not_ready(*args, **kwargs):
+            raise pqassay.InfraError("the service db container exited during start-up:\n"
+                                     "initdb: bad password hunter2 on port 1")
+        with mock.patch.object(dockerops, "docker", self.fake_docker([])), \
+                mock.patch.object(pq_services, "wait_until_ready", not_ready), \
+                self.assertRaises(pq_services.ServiceStartError) as ctx:
+            with pq_services.services_started((db,), "ref"):
+                pass
+        self.assertNotIn("hunter2", str(ctx.exception))
+        # Values shorter than MIN_REDACTED_VALUE are left (they hide nothing).
+        self.assertIn("on port 1", str(ctx.exception))
 
     def test_every_application_network_reaches_the_services(self):
         from unittest import mock
@@ -1924,6 +1987,15 @@ class ServiceConfigTest(unittest.TestCase):
                     {**good, "service-DB": {"image": "x", "port": 1}}):
             self.assertNotEqual(schema_check.validate(bad, schema), [], bad)
 
+
+    def test_a_service_cannot_take_a_name_pqassay_uses(self):
+        """The application reaches pqassay's reference servers and probes by
+        these names: a service under one of them would take their place."""
+        for name in ("pqassay-server", "pqassay-ssh-server", "control-openssl-0",
+                     "app-under-test", "localhost"):
+            with self.subTest(name=name):
+                self.assertIn("is a name pqassay uses itself", self.error(
+                    self.server + f"service-{name}:\n  image: x\n  port: 1\n"))
 
 class ServerEnvTest(unittest.TestCase):
     """server.env: variables for images configured through the environment."""

@@ -32,6 +32,8 @@ __all__ = [
     "services_started",
     "reachable_from",
     "service_summary",
+    "redact",
+    "MIN_REDACTED_VALUE",
 ]
 
 
@@ -87,6 +89,59 @@ def _start(service: ServiceConfig, network: str, probe_image: str, source: str) 
     return container
 
 
+# Values shorter than this are left in place: replacing "1" or "on"
+# everywhere would garble the output and hides nothing worth hiding.
+MIN_REDACTED_VALUE = 4
+
+
+def redact(text: str, services: tuple[ServiceConfig, ...]) -> str:
+    """text with every env value of the services replaced by its name: a
+    service's start-up output (shown when it fails) can print its own
+    settings, and pqassay never shows env values."""
+    values = sorted({(value, name) for s in services for name, value in s.env
+                     if len(value) >= MIN_REDACTED_VALUE}, key=lambda v: -len(v[0]))
+    for value, name in values:
+        text = text.replace(value, f"[value of {name} not shown]")
+    return text
+
+
+def _stopped(running: list[RunningService]) -> list[str]:
+    """The services of the phase whose container is no longer running, each
+    as "NAME (exit code N)", or "NAME (killed for memory)"."""
+    stopped = []
+    for r in running:
+        state = dockerops.docker("inspect", "--format",
+                                 "{{.State.Running}} {{.State.ExitCode}} {{.State.OOMKilled}}",
+                                 r.container, timeout=60, check=False)
+        running_flag, _, rest = state.stdout.strip().partition(" ")
+        if state.returncode == 0 and running_flag == "true":
+            continue
+        code, _, oom = rest.partition(" ")
+        how = ("killed for memory" if oom == "true" else
+               f"exit code {code}" if state.returncode == 0 else "container gone")
+        stopped.append(f"{r.config.name} ({how})")
+    return stopped
+
+
+def _stopped_error(stopped: list[str], running: list[RunningService]) -> ServiceStartError:
+    names = {r.config.name: r for r in running}
+    tails = []
+    for entry in stopped:
+        r = names.get(entry.split(" ", 1)[0])
+        if r is None:
+            continue
+        logs = dockerops.docker("logs", "--tail", "20", r.container, timeout=60, check=False)
+        output = (logs.stdout + logs.stderr).strip()
+        if output:
+            tails.append(f"service-{r.config.name}, last lines:\n"
+                         + redact(output, tuple(x.config for x in running)))
+    return ServiceStartError(
+        f"the service {', '.join(stopped)} stopped while the checks ran, so their results "
+        "were discarded: an application without its database or cache can fail, or pass, "
+        "for reasons that have nothing to do with its TLS."
+        + "".join(f"\n\n{tail}" for tail in tails))
+
+
 @contextlib.contextmanager
 def services_started(services: tuple[ServiceConfig, ...], probe_image: str,
                      allow_pull: bool = True):
@@ -106,10 +161,26 @@ def services_started(services: tuple[ServiceConfig, ...], probe_image: str,
             except InfraError as exc:
                 raise ServiceStartError(
                     f"service-{service.name} ({service.image}) did not start, so the "
-                    f"application was not run: {exc}") from None
+                    f"application was not run: {redact(str(exc), services)}") from None
             dockerops.log(f"service {service.name} ready after "
                           f"{time.monotonic() - started:.1f}s")
-        yield sources
+        try:
+            yield sources
+        except InfraError as exc:
+            # The application failed to start or a probe broke: a service that
+            # stopped is the likelier cause, and it is named instead.
+            with _LOCK:
+                running = list(RUNNING)
+            stopped = _stopped(running)
+            if stopped and not isinstance(exc, ServiceStartError):
+                raise _stopped_error(stopped, running) from None
+            raise
+        # The checks finished: they count only if every service was still up.
+        with _LOCK:
+            running = list(RUNNING)
+        stopped = _stopped(running)
+        if stopped:
+            raise _stopped_error(stopped, running)
     finally:
         with _LOCK:
             containers = [r.container for r in RUNNING]

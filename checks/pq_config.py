@@ -817,8 +817,12 @@ def _load_service(key: str, section: object) -> ServiceConfig:
     unknown = set(section) - SERVICE_KEYS
     if unknown:
         raise ConfigError(_unknown_keys_message(f"in '{key}'", unknown, SERVICE_KEYS))
-    if name in RESERVED_HOSTS:
-        raise ConfigError(f"'{key}': {name!r} is a name pqassay uses itself; choose another")
+    # The application reaches pqassay's reference servers and its own
+    # probes by these names: a service under one of them would take their
+    # place on the network.
+    if name in RESERVED_HOSTS or name.startswith(("pqassay", "control-")):
+        raise ConfigError(f"'{key}': {name!r} is a name pqassay uses itself, or starts like "
+                          "one ('pqassay', 'control-'); choose another")
     image = section.get("image")
     if image is None:
         raise ConfigError(f"'{key}.image' is required: a service is started from a prebuilt "
