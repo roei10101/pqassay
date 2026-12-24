@@ -34,7 +34,8 @@ from pq_proxy import (check_proxy_forwarding, check_proxy_upstream_group, run_fo
                       run_proxy_upstream_probe, upstream_log_lines)
 from pq_refserver import make_client_certificates
 from pq_result import CheckResult, _is_hybrid, _is_mldsa, policy_offer
-from pq_sandbox import _hardened_run_args, startup_hints, wait_until_ready
+from pq_sandbox import (NOT_PERMITTED_RE, READ_ONLY_RE, _hardened_run_args, startup_hints,
+                        wait_until_ready)
 from pq_server_checks import (_blame_mldsa_only_certificate, check_cert_fallback,
                               check_cipher_suite, check_client_certificate_required,
                               check_downgrade, check_fallback, check_interop,
@@ -63,7 +64,12 @@ def restriction_error(port: int, greeting: str) -> str | None:
     default restrictions answers "500 OOPS: setgroups" (Ubuntu 26.04,
     checked 2026-12-24): that is not a plaintext protocol, and the advice
     for one (STARTTLS, another port) would not help."""
-    hints = startup_hints(greeting, "", False, fallback=False) if greeting else []
+    # Only an operating system error, which no protocol greeting contains on
+    # purpose: "Permission denied" alone can be a plaintext service refusing
+    # the client, and the plaintext advice is right for that.
+    if not greeting or not (NOT_PERMITTED_RE.search(greeting) or READ_ONLY_RE.search(greeting)):
+        return None
+    hints = startup_hints(greeting, "", False, fallback=False)
     if not hints:
         return None
     return (f"the server on port {port} sent an error instead of a TLS handshake: "
@@ -196,11 +202,8 @@ def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
         # vsftpd under the default restrictions sends "500 OOPS: setgroups"
         # instead of a TLS handshake: an error that names a restriction,
         # not a plaintext protocol.
-        hints = startup_hints(greeting, "", False, fallback=False) if greeting else []
-        if refusal and hints:
-            refusal = (f"the server on port {port} sent an error instead of a TLS handshake: "
-                       f"\"{greeting}\", so no check could run.\n\nHint: "
-                       + "\n\nHint: ".join(hints))
+        if refusal:
+            refusal = restriction_error(port, greeting) or refusal
     if refusal:
         raise InfraError(refusal)
     if not interop.handshake_ok:

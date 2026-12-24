@@ -3578,6 +3578,11 @@ class StartTlsTest(unittest.TestCase):
         # A protocol greeting names no restriction.
         for greeting in ("INFO {}", "220 mail.example ESMTP", ""):
             self.assertIsNone(pqassay.restriction_error(4443, greeting))
+        # A plaintext service refusing the client is not a restriction: the
+        # plaintext advice fits it.
+        self.assertIsNone(pqassay.restriction_error(21, "530 Permission denied"))
+        self.assertIn("read-only", pqassay.restriction_error(
+            21, "500 OOPS: cannot open /var/log/x: Read-only file system"))
 
     def test_port_that_does_not_speak_tls(self):
         # Real s_client 3.5 output: NATS 2 with a tls block, which sends its
