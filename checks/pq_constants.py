@@ -15,6 +15,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 __all__ = [
+    "APP_MEMORY_LIMIT_MB",
+    "MAX_MEMORY_MB",
+    "MAX_TOTAL_MEMORY_MB",
     "HYBRID_GROUP",
     "OTHER_HYBRID_GROUPS",
     "PURE_MLKEM_GROUPS",
@@ -288,6 +291,17 @@ READY_ATTEMPT_TIMEOUT_S = 20
 # server that loads data on start, short enough that a server that never
 # listens still fails within the job's time.
 MAX_STARTUP_TIMEOUT_S = 600
+# Memory of every application and service container (docker run --memory).
+# /tmp is a tmpfs, so files written there count against it too.
+APP_MEMORY_LIMIT_MB = 512
+# Upper bounds for pqassay.yml "memory-mb", an explicit exception for a
+# heavy application or service: one container, and the application and its
+# services together. A standard GitHub-hosted runner for a private
+# repository has 8 GB of memory (16 GB for a public one, checked
+# 2026-12-24): 4 GB for the containers under test leaves the rest for the
+# runner, Docker, the reference peers and pqassay itself.
+MAX_MEMORY_MB = 2048
+MAX_TOTAL_MEMORY_MB = 4096
 
 # Source patterns that usually configure TLS key exchange groups or SSH key
 # exchange methods. Used only to point the reader at likely relevant lines;

@@ -22,7 +22,7 @@ from dataclasses import dataclass
 import dockerops
 from pq_config import ServiceConfig, command_kept_out, sandbox_exceptions, server_env_args
 from pq_errors import InfraError
-from pq_sandbox import _hardened_run_args, wait_until_ready
+from pq_sandbox import _hardened_run_args, memory_hint, wait_until_ready
 
 __all__ = [
     "RunningService",
@@ -32,6 +32,7 @@ __all__ = [
     "services_started",
     "reachable_from",
     "service_summary",
+    "ready_services",
     "redact",
     "MIN_REDACTED_VALUE",
 ]
@@ -135,6 +136,8 @@ def _stopped_error(stopped: list[str], running: list[RunningService]) -> Service
         if output:
             tails.append(f"service-{r.config.name}, last lines:\n"
                          + redact(output, tuple(x.config for x in running)))
+        if entry.endswith("(killed for memory)"):
+            tails.append("Hint: " + memory_hint(f"service-{r.config.name}", r.config.memory_mb))
     return ServiceStartError(
         f"the service {', '.join(stopped)} stopped while the checks ran, so their results "
         "were discarded: an application without its database or cache can fail, or pass, "
@@ -224,3 +227,10 @@ def service_summary(services: tuple[ServiceConfig, ...], sources: dict[str, str]
             text += f", command with {len(s.command)} argument(s)"
         parts.append(text)
     return "; ".join(parts)
+
+
+def ready_services() -> tuple[tuple[str, int], ...]:
+    """(name, port) of the services of the current run phase: started and
+    accepting connections, for the start-up hints of the application."""
+    with _LOCK:
+        return tuple((r.config.name, r.config.port) for r in RUNNING)
