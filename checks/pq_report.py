@@ -35,7 +35,8 @@ __all__ = [
 ICONS = {"pass": "✅ Pass", "fail": "❌ Fail", "warn": "⚠️ Warning", "error": "⛔ Error"}
 
 
-CHANGE_NOTES = {"new-failure": " (new in this PR)", "fixed": " (fixed by this PR)"}
+CHANGE_NOTES = {"new-failure": " (new in this PR)", "fixed": " (fixed by this PR)",
+                "new-warning": " (new in this PR)", "warning-cleared": " (fixed by this PR)"}
 GROUP_CHANGE_NOTES = {"now-classical": " (now classical: {})",
                       "now-post-quantum": " (now post-quantum: {})",
                       "group-changed": " (now {})"}
@@ -60,6 +61,10 @@ def _comparison_headline(comparison: dict) -> str:
     if counts.get("still-failing"):
         parts.append(f"leaves {counts['still-failing']} failure(s) that already exist "
                      "on the base branch")
+    if counts.get("new-warning"):
+        parts.append(f"adds {counts['new-warning']} new warning(s)")
+    if counts.get("warning-cleared"):
+        parts.append(f"clears {counts['warning-cleared']} warning(s)")
     if counts.get("now-classical"):
         parts.append(f"moves {counts['now-classical']} peer(s) from a post-quantum to a "
                      "classical key exchange")
@@ -206,7 +211,7 @@ def render_markdown(result: dict) -> str:
         for c in result["checks"]:
             entry = changes.get(c["id"], {})
             before = ICONS.get(entry.get("base"), "not run")
-            note = CHANGE_NOTES.get(entry.get("change"), "")
+            note = CHANGE_NOTES.get(entry.get("warning_change") or entry.get("change"), "")
             if entry.get("group_change"):
                 # Group names come from the reference peers' own output.
                 before += f", {_md_text(entry['base_group'])}"
