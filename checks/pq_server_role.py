@@ -17,11 +17,13 @@ from pathlib import Path
 
 import cnsa_exclusive
 import dockerops
+import pq_alpn
 import pq_chain
 import pq_probes
 import pq_session
 import pq_shares
 import pq_services
+from pq_alpn import check_alpn_route
 from pq_chain import chain_needs_check, check_certificate_chain
 from pq_config import (EndpointConfig, RoleConfig, UpstreamConfig, command_kept_out,
                        server_env_args)
@@ -262,6 +264,9 @@ def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
         quic_peers = [pq_probes.run_peer_probe(network, prof, host, role.quic_port)
                       for prof in quic_profiles]
     chain = pq_chain.run_chain_probe(network, ref_image, host, port, starttls)
+    # The peers and the probes above send no ALPN; browsers and HTTP
+    # libraries do, and a router can send them elsewhere.
+    alpn = None if starttls else pq_alpn.run_alpn_probe(network, ref_image, host, port)
     dockerops.log(f"server role: OpenSSL probes finished in {time.monotonic() - started:.1f}s")
     # Invalid hybrid shares only mean something for a server that accepts
     # the hybrid group at all.
@@ -293,6 +298,9 @@ def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
                    check_quic_fallback(quic[2])]
         checks += [check_peer(prof, probe, role.require_group)
                    for prof, probe in zip(quic_profiles, quic_peers)]
+    alpn_route = check_alpn_route(alpn, downgrade) if alpn is not None else None
+    if alpn_route is not None:
+        checks.append(alpn_route)
     if share_check is not None:
         checks.append(check_hybrid_share_validation(*share_check, strict))
     if session is not None:
