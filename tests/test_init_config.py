@@ -321,6 +321,28 @@ class InitTest(unittest.TestCase):
         self.assertEqual((cand.dockerfile.as_posix(), cand.context.as_posix()),
                          ("docker/Dockerfile", "."))
 
+    def test_copy_dot_from_a_directory_of_dockerfiles_builds_from_the_root(self):
+        # miniflux/v2: packaging/docker/alpine/Dockerfile holds "ADD . /go/src/app"
+        # and is built with "docker build -f packaging/docker/alpine/Dockerfile .".
+        dockerfile = ("FROM golang:alpine AS build\nADD . /go/src/app\nRUN make miniflux\n"
+                      "FROM alpine\nCOPY --from=build /go/src/app/miniflux /usr/bin/\n"
+                      "EXPOSE 8443\n")
+        root = self.repo({"packaging/docker/alpine/Dockerfile": dockerfile,
+                          "packaging/docker/alpine/Dockerfile.dockerignore": "",
+                          "Makefile": "", "main.go": ""})
+        [cand] = init_config.scan(root)
+        self.assertEqual(cand.context.as_posix(), ".")
+        # A service directory with its own files keeps its own context
+        # (compose "build: ./api").
+        root = self.repo({"api/Dockerfile": "FROM python\nCOPY . /app\nEXPOSE 8443\n",
+                          "api/app.py": "", "README.md": ""})
+        [cand] = init_config.scan(root)
+        self.assertEqual(cand.context.as_posix(), "api")
+        # Without "COPY ." nothing changes: the build may need no files.
+        root = self.repo({"docker/Dockerfile": "FROM nginx\nEXPOSE 8443\n", "x": ""})
+        [cand] = init_config.scan(root)
+        self.assertEqual(cand.context.as_posix(), "docker")
+
     def test_dependency_directories_and_symlinks_are_skipped(self):
         root = self.repo({"node_modules/x/Dockerfile": "FROM node\nEXPOSE 443\n",
                           "app/Dockerfile": "FROM nginx\nEXPOSE 8443\n"})

@@ -1,0 +1,1 @@
+`pqassay init` builds a Dockerfile from the repository root when it copies the whole build context (`COPY .` or `ADD .`) from a directory that holds nothing but Dockerfiles, such as `packaging/docker/alpine/`: with that directory as the context the build would get only the Dockerfile.
