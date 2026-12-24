@@ -261,6 +261,9 @@ the migration goes wrong in that stack (summary per stack in
 | `php-apache-broken-tls12` | PHP 8.5 on Apache (trixie, OpenSSL 3.5, default groups) with `SSLProtocol -all +TLSv1.2` | interop and downgrade fail (post-quantum key exchange needs TLS 1.3) |
 | `stunnel-good` | stunnel 5.77 (Ubuntu 26.04 packages, OpenSSL 3.5) in front of a plain HTTP service, no `curves` option | passes with a key-share warning: stunnel's default list is flat, so a client whose first key share is X25519 gets X25519 |
 | `stunnel-broken-curves` | the same service with a pre-PQC hardening line, `curves = X25519:prime256v1:secp384r1` | interop and downgrade fail |
+| `nghttpx-good` | nghttpx 1.68 (Ubuntu 26.04 packages, OpenSSL 3.5) with `--groups=X25519MLKEM768/X25519:P-256:P-384` | all pass |
+| `nghttpx-broken-default` | the same server with no `--groups`: nghttpx sets `X25519:P-256:P-384:P-521` itself | interop and downgrade fail; the verified fix adds `--groups` to the `CMD` |
+| `nghttpx-broken-groups-conf` | nghttpx configured by nghttpx.conf with `groups=P-256:P-384` | interop and downgrade fail; the verified fix rewrites the `groups=` line |
 | `lighttpd-good` | lighttpd 1.4.82 with `mod_openssl` (Ubuntu 26.04 packages, OpenSSL 3.5) and `"Curves" => "X25519MLKEM768 / X25519:P-256:P-384"` in `ssl.openssl.ssl-conf-cmd` | all pass |
 | `lighttpd-broken-default` | the same server with no `Curves` command: lighttpd up to 1.4.82 sets `X25519:P-256:P-384:X448` itself | interop and downgrade fail |
 | `lighttpd-broken-curves` | the same server with a pre-PQC hardening line, `"Curves" => "X25519:prime256v1:secp384r1"` | interop and downgrade fail |

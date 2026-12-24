@@ -22,6 +22,8 @@
     "stunnel-broken-curves": "verified",
     "lighttpd-broken-default": "verified",
     "lighttpd-broken-curves": "verified",
+    "nghttpx-broken-default": "verified",
+    "nghttpx-broken-groups-conf": "verified",
     "java-openjdk-broken-21": "verified",
     "php-apache-broken-tls12": "verified",
     "haproxy-broken-curves": "verified",
@@ -611,6 +613,26 @@
         "template": "lighttpd-ssl-conf-cmd",
         "new": [
           "    \"Curves\" => \"X25519MLKEM768 / X25519:prime256v1:secp384r1\","
+        ]
+      }
+    ],
+    "nghttpx-broken-default": [
+      {
+        "path": "examples/nghttpx-broken-default/Dockerfile",
+        "line": 19,
+        "template": "nghttpx-groups-command",
+        "new": [
+          "CMD [\"nghttpx\", \"--groups=X25519MLKEM768/X25519:P-256:P-384:P-521\", \"--conf=/dev/null\", \"--frontend=0.0.0.0,8443\", \"--backend=127.0.0.1,8080\", \"--errorlog-file=/dev/stderr\", \"--accesslog-file=/dev/null\", \"/srv/tls/key.pem\", \"/srv/tls/cert.pem\"]"
+        ]
+      }
+    ],
+    "nghttpx-broken-groups-conf": [
+      {
+        "path": "examples/nghttpx-broken-groups-conf/nghttpx.conf",
+        "line": 10,
+        "template": "nghttpx-groups-conf",
+        "new": [
+          "groups=X25519MLKEM768/X25519:P-256:P-384"
         ]
       }
     ],
