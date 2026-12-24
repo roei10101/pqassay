@@ -16,7 +16,8 @@ import uuid
 import dockerops
 import pq_text
 from dockerops import DockerTimeout
-from pq_constants import MAX_STARTUP_TIMEOUT_S, READY_ATTEMPT_TIMEOUT_S, READY_TIMEOUT_S
+from pq_constants import (APP_MEMORY_LIMIT_MB, MAX_MEMORY_MB, MAX_STARTUP_TIMEOUT_S,
+                          READY_ATTEMPT_TIMEOUT_S, READY_TIMEOUT_S)
 from pq_errors import InfraError
 
 __all__ = [
@@ -45,7 +46,8 @@ __all__ = [
     "startup_hints",
     "wait_until_ready",
     "READY_TIMEOUT_LOG_LINES",
-    "APP_MEMORY_LIMIT_MB",
+    "container_memory_mb",
+    "memory_hint",
     "_hardened_run_args",
 ]
 
@@ -184,6 +186,37 @@ def _lift(section: str, setting: str) -> str:
             "image has to change.")
 
 
+def memory_hint(section: str, memory_mb: int) -> str:
+    """Why a container killed for memory was killed, and the setting that
+    raises the limit when its section has one and it is not at the top."""
+    text = ("the container was killed, most likely for running out of memory: pqassay limits "
+            f"{'the service' if section.startswith('service-') else 'the application'} to "
+            f"{memory_mb} MB, and files written to /tmp (a memory-backed tmpfs) count "
+            "against that limit. ")
+    if not can_lift(section):
+        return text + (f"pqassay has no setting that raises it for the {section}: section, "
+                       "so the image has to need less (smaller caches or buffers, fewer "
+                       "workers).")
+    if memory_mb >= MAX_MEMORY_MB:
+        return text + (f"That is the highest limit pqassay allows ({MAX_MEMORY_MB} MB): make "
+                       "it need less (smaller caches or buffers, fewer workers, optional "
+                       "features off).")
+    return text + ("Make it need less (smaller caches or buffers, fewer workers, optional "
+                   f"features off), or raise the limit with 'memory-mb' in the {section}: "
+                   f"section, at most {MAX_MEMORY_MB} (the report then says so).")
+
+
+def container_memory_mb(container: str) -> int:
+    """The container's memory limit in MB, as docker inspect gives it
+    (APP_MEMORY_LIMIT_MB when docker does not say)."""
+    state = dockerops.docker("inspect", "--format", "{{.HostConfig.Memory}}", container,
+                             check=False)
+    raw = state.stdout.strip()
+    if state.returncode != 0 or not raw.isdigit() or int(raw) == 0:
+        return APP_MEMORY_LIMIT_MB
+    return int(raw) // (1024 * 1024)
+
+
 def runs_as_root(user: str | None) -> bool:
     """Does a container with this Config.User run as root? None means unknown,
     which is treated as root (the advice for root then still applies)."""
@@ -195,22 +228,22 @@ def runs_as_root(user: str | None) -> bool:
 
 def startup_hints(output: str, exit_code: str, oom_killed: bool,
                   section: str = "server", fallback: bool = True,
-                  user: str | None = None) -> list[str]:
+                  user: str | None = None,
+                  memory_mb: int = APP_MEMORY_LIMIT_MB) -> list[str]:
     """Why a container that exits during start-up may have been stopped by
     pqassay's restrictions rather than by a bug, so the report says what to
     change instead of leaving users to guess. section is the pqassay.yml
     section the container belongs to; fallback=False leaves out the general
     note for an output that names no restriction. user is the container's
-    Config.User (the image's USER), when known."""
+    Config.User (the image's USER), when known. memory_mb is the
+    container's memory limit (container_memory_mb)."""
     hints = []
     # The general note on root images does not fit OpenSSH, whose exact
     # needs the capability hint already names.
     root_note = (f" {ROOT_IMAGE_NOTE}"
                  if can_lift(section) and not SSHD_PRIVSEP_RE.search(output) else "")
     if oom_killed or exit_code == "137":
-        hints.append("the container was killed, most likely for running out of memory: "
-                     f"pqassay limits the application to {APP_MEMORY_LIMIT_MB} MB, and files "
-                     "written to /tmp (a memory-backed tmpfs) count against that limit.")
+        hints.append(memory_hint(section, memory_mb))
     if NOEXEC_TMP_RE.search(output):
         hints.append("a native library or program in /tmp could not be loaded: /tmp, the "
                      "only writable place, is mounted noexec. Load it from the image instead "
@@ -344,7 +377,7 @@ def startup_hints(output: str, exit_code: str, oom_killed: bool,
                      "restrictions may have stopped it even though the output does not say "
                      "so: the root file system is read-only (only /tmp is writable, and "
                      "noexec), every Linux capability is dropped and memory is limited to "
-                     f"{APP_MEMORY_LIMIT_MB} MB. A database, cache or pid file that cannot be "
+                     f"{memory_mb} MB. A database, cache or pid file that cannot be "
                      "created is the most common cause. "
                      + (_lift(section, "try 'writable-root: true' first, then 'cap-add' or "
                                        "'exec-tmp',")
@@ -368,7 +401,8 @@ def wait_until_ready(network: str, probe_image: str, app: str, host: str, port: 
             output = (logs.stdout + logs.stderr).strip()
             exit_code, _, rest = rest.partition(" ")
             oom, _, user = rest.partition(" ")
-            hints = startup_hints(output, exit_code, oom == "true", section, user=user)
+            hints = startup_hints(output, exit_code, oom == "true", section, user=user,
+                                  memory_mb=container_memory_mb(app))
             raise InfraError(f"{what} container exited during start-up "
                              f"(exit code {exit_code or 'unknown'}):\n{output}"
                              + "".join(f"\n\nHint: {hint}" for hint in hints))
@@ -406,18 +440,15 @@ def wait_until_ready(network: str, probe_image: str, app: str, host: str, port: 
 READY_TIMEOUT_LOG_LINES = 30
 
 
-# Memory of every application container. /tmp is a tmpfs, so files written
-# there count against it too (docs/usage.md).
-APP_MEMORY_LIMIT_MB = 512
-
-
 def _hardened_run_args(role: "RoleConfig | None" = None) -> list[str]:
     """docker run flags applied to every application container. A server
     role may lift three of them explicitly (writable-root, cap-add,
-    exec-tmp); the internal network, no-new-privileges and the limits
-    always apply. /tmp is a tmpfs, noexec unless exec-tmp is set."""
+    exec-tmp) and raise its memory limit (memory-mb, up to MAX_MEMORY_MB);
+    the internal network, no-new-privileges and the process limit always
+    apply. /tmp is a tmpfs, noexec unless exec-tmp is set."""
+    memory = role.memory_mb if role is not None else APP_MEMORY_LIMIT_MB
     args = ["--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-            "--pids-limit", "256", "--memory", f"{APP_MEMORY_LIMIT_MB}m"]
+            "--pids-limit", "256", "--memory", f"{memory}m"]
     for cap in role.cap_add if role is not None else ():
         args += ["--cap-add", cap]
     if role is None or not role.writable_root:

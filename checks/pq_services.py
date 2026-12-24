@@ -22,7 +22,7 @@ from dataclasses import dataclass
 import dockerops
 from pq_config import ServiceConfig, command_kept_out, sandbox_exceptions, server_env_args
 from pq_errors import InfraError
-from pq_sandbox import _hardened_run_args, wait_until_ready
+from pq_sandbox import _hardened_run_args, memory_hint, wait_until_ready
 
 __all__ = [
     "RunningService",
@@ -135,6 +135,8 @@ def _stopped_error(stopped: list[str], running: list[RunningService]) -> Service
         if output:
             tails.append(f"service-{r.config.name}, last lines:\n"
                          + redact(output, tuple(x.config for x in running)))
+        if entry.endswith("(killed for memory)"):
+            tails.append("Hint: " + memory_hint(f"service-{r.config.name}", r.config.memory_mb))
     return ServiceStartError(
         f"the service {', '.join(stopped)} stopped while the checks ran, so their results "
         "were discarded: an application without its database or cache can fail, or pass, "
