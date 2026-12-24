@@ -319,27 +319,67 @@ def unread_files(root: Path) -> list[str]:
     return unread
 
 
+HEREDOC_RE = re.compile(r"<<-?([A-Za-z_][A-Za-z0-9_-]*)[ \t]*\n")
+BICEP_MULTILINE = "'" * 3
+
+
+def _string_end(text: str, i: int, quote: str, templates: bool) -> int:
+    """The index just after the string that starts at text[i] (quote). A
+    string ends at its closing quote or at the end of the line. With
+    templates (HCL), a "${...}" inside it is skipped as a whole, quotes of
+    nested strings included."""
+    j, n = i + 1, len(text)
+    while j < n and text[j] != quote and text[j] != "\n":
+        if text[j] == "\\":
+            j += 2
+        elif templates and text.startswith("${", j):
+            depth, j = 1, j + 2
+            while j < n and depth and text[j] != "\n":
+                if text[j] == quote:
+                    j = _string_end(text, j, quote, templates)
+                    continue
+                depth += {"{": 1, "}": -1}.get(text[j], 0)
+                j += 1
+        else:
+            j += 1
+    return min(j + 1, n)
+
+
 def _blank_comments(text: str, quote: str, hash_comments: bool) -> str:
     """text with every comment replaced by spaces, newlines kept, so that
     line numbers stay right: `//` and `/* ... */` (HCL and Bicep), and `#`
-    (HCL). Strings, quoted with quote, are kept as they are. A setting that
-    is commented out is not in force, whatever its value."""
+    (HCL). Strings are kept as they are: quoted with quote, HCL heredocs
+    (<<EOT ... EOT, such as a user_data script that runs `cp /a/* /b`) and
+    Bicep multi-line strings (three single quotes). A setting that is
+    commented out is not in force, whatever its value."""
     out = []
     i, n = 0, len(text)
+    hcl = hash_comments
     while i < n:
         c = text[i]
-        if c == quote:
-            j = i + 1
-            while j < n and text[j] != quote and text[j] != "\n":
-                j += 2 if text[j] == "\\" else 1
-            out.append(text[i:j + 1])
-            i = j + 1
+        heredoc = HEREDOC_RE.match(text, i) if hcl and c == "<" else None
+        if heredoc:
+            # It ends at a line that holds only the marker (indented for <<-).
+            closing = re.compile(rf"^[ \t]*{re.escape(heredoc.group(1))}[ \t]*$", re.M)
+            m = closing.search(text, heredoc.end())
+            end = n if m is None else m.end()
+            out.append(text[i:end])
+            i = end
+        elif not hcl and text.startswith(BICEP_MULTILINE, i):
+            close = text.find(BICEP_MULTILINE, i + 3)
+            end = n if close < 0 else close + 3
+            out.append(text[i:end])
+            i = end
+        elif c == quote:
+            end = _string_end(text, i, quote, templates=hcl)
+            out.append(text[i:end])
+            i = end
         elif text.startswith("/*", i):
             end = text.find("*/", i + 2)
             end = n if end < 0 else end + 2
             out.append(re.sub(r"[^\n]", " ", text[i:end]))
             i = end
-        elif text.startswith("//", i) or (hash_comments and c == "#"):
+        elif text.startswith("//", i) or (hcl and c == "#"):
             end = text.find("\n", i)
             end = n if end < 0 else end
             out.append(" " * (end - i))

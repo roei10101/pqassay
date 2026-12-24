@@ -620,6 +620,26 @@ class ScanTest(unittest.TestCase):
                          ['a = "x#y//z/*w*/"    ', '    ', '      b     ', 'c = "e\\"#"    '])
         self.assertEqual(len(blanked), len(text))
 
+    def test_comment_markers_inside_heredocs_and_templates_are_kept(self):
+        # A glob in a user_data script or an ARN in a policy heredoc must not
+        # open a comment that hides the listener after it.
+        listener = ('resource "aws_lb_listener" "https" {\n  protocol = "HTTPS"\n'
+                    '  ssl_policy = "ELBSecurityPolicy-TLS13-1-2-2021-06"\n}\n')
+        tf = ('resource "aws_instance" "web" {\n  user_data = <<-EOT\n    #!/bin/bash\n'
+              '    cp /opt/app/* /srv/   # copy\n  EOT\n}\n'
+              'resource "aws_iam_policy" "p" {\n  policy = <<EOF\n'
+              '{"Resource": "arn:aws:s3:::b/*"}\nEOF\n}\n'
+              'locals {\n  a = "${lookup(var.m, "k/*")}"\n}\n' + listener + '/* x */\n')
+        self.assertEqual(self.scan({"a.tf": tf}),
+                         [("a.tf", 15, "ELBSecurityPolicy-TLS13-1-2-2021-06", True,
+                           "classical")])
+        multiline = "'" * 3
+        bicep = (f"var script = {multiline}\ncp /a/* /b\n{multiline}\n"
+                 "resource d 'Microsoft.Cdn/profiles/customDomains@2026-07-01' = {\n"
+                 "  properties: { tlsSettings: { serverTlsGroupPolicy: 'Custom', "
+                 "serverTlsGroups: [ 'X25519' ] } }\n}\n// */\n")
+        self.assertEqual([s[-1] for s in self.scan({"fd.bicep": bicep})], ["classical"])
+
 
 class CheckTest(unittest.TestCase):
     def run_pqassay(self, files: dict[str, str], strict=False):
