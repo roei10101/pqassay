@@ -362,7 +362,7 @@ on the command line). It knows these key exchange settings:
 - Go: `CurvePreferences`, `MaxVersion` below TLS 1.3, a `go.mod` go line older than 1.24,
   `tlsmlkem=0` in `go.mod`, `//go:debug` or a Dockerfile `ENV GODEBUG`
 - Node: `ecdhCurve`
-- Python: `set_ecdh_curve`, `set_groups`, `maximum_version` below TLS 1.3
+- Python: `set_ecdh_curve`, `set_groups`, `maximum_version` below TLS 1.3; *(unreleased)* if `set_groups` (Python 3.15+) does not verify, the `set_ecdh_curve` call is removed instead
 - Perl: `SSL_ecdh_curve`
 - Java: `jdk.tls.namedGroups`
 - OpenLDAP: `TLSECName`, `olcTLSECName`

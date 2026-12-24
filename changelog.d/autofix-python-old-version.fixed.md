@@ -1,0 +1,1 @@
+The fix for Python's `ctx.set_ecdh_curve(...)` no longer fails on Python 3.14 and older. Those versions have no `set_groups()`, so the suggested line stopped the server with an AttributeError (Ubuntu 26.04 ships Python 3.14). When `set_groups()` does not verify, pqassay now tries removing the `set_ecdh_curve` call, which leaves OpenSSL 3.5's default groups (hybrid first).
