@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import iac_lb
+import init_upstream
 from pq_config import _inside, load_config
 from pq_dockerfile import instructions
 from pq_errors import ConfigError
@@ -557,7 +558,8 @@ def _yaml_path(path: Path) -> str:
 
 
 def render(chosen: list[Candidate], others: list[Candidate],
-           load_balancers: LoadBalancers | None = None) -> str:
+           load_balancers: LoadBalancers | None = None,
+           upstream: init_upstream.Upstream | None = None) -> str:
     out = ["# yaml-language-server: $schema=" + SCHEMA_URL,
            "# pqassay configuration (format version 0), written by `pqassay init`.",
            "# Review every line marked \"guessed\"; docs/usage.md lists all settings.",
@@ -576,6 +578,15 @@ def render(chosen: list[Candidate], others: list[Candidate],
         if cand.starttls:
             out.append(f"  starttls: {cand.starttls}  # guessed: the server upgrades to TLS "
                        "inside its protocol")
+        if cand.role == "server" and upstream:
+            out.append(f"upstream:  # {upstream.comment}")
+            out.append(f"  dockerfile: {_yaml_path(upstream.dockerfile)}")
+            if upstream.context != Path("."):
+                out.append(f"  context: {_yaml_path(upstream.context)}")
+            out.append(f"  port: {upstream.port}  # {upstream.port_comment}")
+            out.append(f"  host: {upstream.host}")
+            if upstream.path:
+                out.append(f"  path: {upstream.path}  # a location that forwards to it")
     if load_balancers:
         out.append("load-balancers:")
         out.append(f"  path: {_yaml_path(load_balancers.path)}  # found "
@@ -587,6 +598,22 @@ def render(chosen: list[Candidate], others: list[Candidate],
         out += ["# To check what the application sends when it connects out as a TLS client,",
                 "# add a 'client:' section (docs/usage.md)."]
     return "\n".join(out) + "\n"
+
+
+def proxied_application(root: Path, chosen: list[Candidate],
+                        candidates: list[Candidate]) -> init_upstream.Upstream | None:
+    """The upstream: section for a chosen TLS server that is nginx in front of
+    an application the repository builds (init_upstream.py)."""
+    server = next((c for c in chosen if c.role == "server" and not c.starttls), None)
+    if server is None or server.target:
+        return None
+    try:
+        text = (root / server.dockerfile).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    copied = _copied_files(text, root / server.context)
+    return init_upstream.find_upstream(copied, root, [c.dockerfile for c in candidates],
+                                       server.dockerfile)
 
 
 def choose(candidates: list[Candidate]) -> tuple[list[Candidate], list[Candidate]]:
@@ -626,7 +653,10 @@ def main(argv: list[str] | None = None) -> int:
               "live server (--endpoint HOST:PORT).", file=sys.stderr)
         return 1
     chosen, others = choose(candidates)
-    text = render(chosen, others, load_balancers)
+    upstream = proxied_application(root, chosen, candidates)
+    if upstream:
+        others = [c for c in others if c.dockerfile != upstream.dockerfile]
+    text = render(chosen, others, load_balancers, upstream)
     # Load what was written exactly as a run would, so init never leaves a
     # file that the next step rejects.
     check = root / f".pqassay-init-{uuid.uuid4().hex[:8]}.yml"
@@ -651,6 +681,11 @@ def main(argv: list[str] | None = None) -> int:
             what += f", STARTTLS {cand.starttls}"
         print(f"  {what}")
         for note in cand.notes:
+            print(f"    note: {note}")
+    if upstream:
+        print(f"  upstream from {upstream.dockerfile.as_posix()} as '{upstream.host}', "
+              f"port {upstream.port}" + (f", path {upstream.path}" if upstream.path else ""))
+        for note in upstream.notes:
             print(f"    note: {note}")
     if load_balancers:
         print(f"  load-balancers in {load_balancers.path.as_posix()}: "

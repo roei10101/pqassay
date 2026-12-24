@@ -489,5 +489,138 @@ class InitTest(unittest.TestCase):
         self.assertIn("#   b/Dockerfile", text)
 
 
+EDGE_DOCKERFILE = ("FROM ubuntu:26.04\nRUN apt-get install -y nginx-light\n"
+                   "COPY nginx.conf /etc/nginx/edge.conf\nCOPY conf.d/ /etc/nginx/edge.d/\n"
+                   "EXPOSE 8443\nCMD [\"nginx\", \"-c\", \"/etc/nginx/edge.conf\"]\n")
+# The layout of the round-5 test repository: nginx answers / itself and
+# forwards /api/ to the compose service "api".
+EDGE_NGINX = """events {}
+http {
+    server {
+        listen 8443 ssl;  # server { inside a comment does not count
+        server_name edge;
+        include /etc/nginx/edge.d/*.conf;
+        location / { return 200 "edge\\n"; }
+        location /api/ {
+            proxy_set_header Host $host;
+            proxy_pass http://api:8000/;
+        }
+    }
+}
+"""
+COMPOSE = """services:
+  edge:
+    build: services/edge
+    ports:
+      - "8443:8443"
+  api:
+    build:
+      context: ./services/api
+      dockerfile: Dockerfile
+    environment:
+      - LOG_LEVEL=info
+  db:
+    image: postgres:18
+"""
+
+
+class InitUpstreamTest(unittest.TestCase):
+    """init writes upstream: for nginx in front of a service the repository builds."""
+
+    repo = InitTest.repo
+
+    def mono(self, nginx=EDGE_NGINX, compose=COMPOSE, **extra):
+        files = {"services/edge/Dockerfile": EDGE_DOCKERFILE,
+                 "services/edge/nginx.conf": nginx,
+                 "services/edge/conf.d/tls.conf": "ssl_protocols TLSv1.3;\n",
+                 "services/api/Dockerfile": "FROM python:3.14-slim\nEXPOSE 8000\n"
+                                            "CMD python3 -m http.server 8000\n",
+                 **extra}
+        if compose is not None:
+            files["compose.yaml"] = compose
+        return self.repo(files)
+
+    def test_nginx_in_front_of_a_compose_service(self):
+        root = self.mono()
+        code, out, _ = run_init([str(root)])
+        self.assertEqual(code, 0)
+        cfg = pqassay.load_config(root / "pqassay.yml")
+        up = cfg.upstream
+        self.assertEqual((up.role.dockerfile, up.role.context, up.role.port, up.host, up.path),
+                         (root / "services/api/Dockerfile", root / "services/api", 8000,
+                          "api", "/api/"))
+        text = (root / "pqassay.yml").read_text()
+        self.assertIn("upstream:  # guessed: services/edge/nginx.conf forwards to "
+                      "http://api:8000/, which is the service 'api' in compose.yaml", text)
+        self.assertIn("path: /api/  # a location that forwards to it", text)
+        # Checked as the upstream, so not listed as an unchecked Dockerfile.
+        self.assertNotIn("#   services/api/Dockerfile", text)
+        self.assertIn("upstream from services/api/Dockerfile as 'api', port 8000, path /api/",
+                      out)
+
+    def test_upstream_blocks_default_ports_and_the_root_location(self):
+        nginx = ("upstream backend { server api:9000 max_fails=3; }\n"
+                 "server { listen 443 ssl; location / { proxy_pass https://backend; } }\n")
+        up = self.upstream_of(self.mono(nginx=nginx))
+        self.assertEqual((up.host, up.port, up.path), ("api", 9000, None))
+        up = self.upstream_of(self.mono(nginx="server { location / { proxy_pass https://api; } }"))
+        self.assertEqual((up.port, up.path), (443, None))
+        up = self.upstream_of(self.mono(nginx="server { location /x { proxy_pass http://api; } }"))
+        self.assertEqual((up.port, up.path), (80, "/x"))
+
+    def upstream_of(self, root):
+        chosen, _ = init_config.choose(init_config.scan(root))
+        return init_config.proxied_application(root, chosen, init_config.scan(root))
+
+    def test_regex_locations_keep_the_default_path_and_say_so(self):
+        up = self.upstream_of(self.mono(
+            nginx="server { location ~ ^/api/ { proxy_pass http://api:8000; } }"))
+        self.assertEqual(up.path, None)
+        self.assertIn("regular-expression or named location", up.notes[0])
+
+    def test_without_compose_a_directory_of_that_name(self):
+        up = self.upstream_of(self.mono(compose=None))
+        self.assertEqual((up.dockerfile, up.host), (Path("services/api/Dockerfile"), "api"))
+        self.assertIn("the Dockerfile in services/api/", up.comment)
+
+    def test_no_upstream_without_evidence(self):
+        cases = {
+            # A service that runs an image is not built from the repository.
+            "image only": dict(nginx="server { location / { proxy_pass http://db:5432; } }"),
+            # A host that is no service and no directory.
+            "unknown host": dict(nginx="server { location / { proxy_pass http://other:1; } }"),
+            # Variables, external names and pqassay's reserved names.
+            "variable": dict(nginx="server { location / { proxy_pass http://$up; } }"),
+            "external": dict(nginx="server { location / { proxy_pass https://example.com; } }"),
+            "reserved": dict(nginx="server { location / { proxy_pass http://app-under-test; } }"),
+            # A compose file without that service: the directory alone is not enough.
+            "not in compose": dict(compose="services:\n  web:\n    build: services/edge\n"),
+            "no proxy_pass": dict(nginx="server { location / { return 200; } }"),
+        }
+        for name, kwargs in cases.items():
+            with self.subTest(name):
+                self.assertIsNone(self.upstream_of(self.mono(**kwargs)))
+        # The hand-written proxy examples name a host ("app") that is no
+        # directory and have no compose file: init proposes nothing there.
+        for example in ("proxy-good", "haproxy-proxy-good", "envoy-proxy-good"):
+            directory = ROOT / "examples" / example
+            chosen, _ = init_config.choose(init_config.scan(directory))
+            self.assertIsNone(init_config.proxied_application(
+                directory, chosen, init_config.scan(directory)), example)
+
+    def test_a_build_outside_the_repository_is_ignored(self):
+        compose = "services:\n  api:\n    build: ../elsewhere\n"
+        self.assertIsNone(self.upstream_of(self.mono(compose=compose)))
+
+    def test_a_second_proxied_service_is_noted(self):
+        nginx = ("server { location /api/ { proxy_pass http://api:8000/; }\n"
+                 "location /admin/ { proxy_pass http://admin:7000/; } }")
+        compose = COMPOSE + "  admin:\n    build: services/admin\n"
+        up = self.upstream_of(self.mono(nginx=nginx, compose=compose,
+                                        **{"services/admin/Dockerfile": "FROM busybox\n"}))
+        self.assertEqual(up.host, "api")
+        self.assertIn("also forwards to admin; pqassay checks one application", up.notes[0])
+
+
 if __name__ == "__main__":
     unittest.main()
