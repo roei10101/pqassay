@@ -1,0 +1,17 @@
+{
+  "//": "Written by tools/gen_edge.py: one NLB TLS listener per edge region.",
+  "resource": {
+    "aws_lb_listener": {
+      "edge_tls": {
+        "load_balancer_arn": "${aws_lb.edge.arn}",
+        "port": 443,
+        "protocol": "TLS",
+        "ssl_policy": "ELBSecurityPolicy-TLS13-1-2-2021-06",
+        "certificate_arn": "${var.edge_certificate_arn}",
+        "default_action": [
+          {"type": "forward", "target_group_arn": "${aws_lb_target_group.edge.arn}"}
+        ]
+      }
+    }
+  }
+}
