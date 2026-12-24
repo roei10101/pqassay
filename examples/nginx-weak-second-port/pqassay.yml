@@ -1,0 +1,10 @@
+# pqassay configuration (format version 0).
+# WEAK: the site on port 8443 is migrated, but the admin API that the same
+# nginx serves on port 9443 keeps ssl_ecdh_curve X25519:prime256v1, so a
+# client offering X25519MLKEM768 gets X25519 there. The probes test 8443;
+# server.other-ports warns (pqassay.strict.yml: fails).
+version: 0
+server:
+  dockerfile: Dockerfile
+  context: .
+  port: 8443

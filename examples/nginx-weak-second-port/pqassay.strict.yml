@@ -1,0 +1,10 @@
+# pqassay configuration (format version 0).
+# As pqassay.yml, with strict: true: server.other-ports fails, since the
+# admin API on port 9443 gives a client offering X25519MLKEM768 a classical
+# key exchange (X25519).
+version: 0
+strict: true
+server:
+  dockerfile: Dockerfile
+  context: .
+  port: 8443
