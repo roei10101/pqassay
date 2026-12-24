@@ -1,0 +1,1 @@
+`pqassay init` writes a `client:` or `ssh-client:` section for an image that reads the client variables (`PQASSAY_HOST`, `PQASSAY_CA_FILE`, `PQASSAY_SSH_KEY`, ...) and exposes no port, instead of a server section with a guessed port 8443 that fails the run.

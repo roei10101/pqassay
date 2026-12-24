@@ -48,6 +48,25 @@ class ExamplesTest(unittest.TestCase):
             compared += 1
         self.assertGreater(compared, 100)
 
+    def test_init_finds_the_client_role_of_the_client_examples(self):
+        """Every example with one TLS or SSH client built from its own
+        Dockerfile: init writes that client section, not a server."""
+        compared = 0
+        for directory in sorted((ROOT / "examples").iterdir()):
+            config = directory / "pqassay.yml"
+            if not config.is_file():
+                continue
+            data = pqassay.parse_config_text(config.read_text(encoding="utf-8"))
+            roles = [r for r in ROLES if r in data]
+            if roles not in (["client"], ["ssh-client"]) or "image" in data[roles[0]]:
+                continue
+            chosen, _ = init_config.choose(init_config.scan(directory))
+            with self.subTest(example=directory.name):
+                self.assertEqual([(c.role, c.dockerfile.as_posix()) for c in chosen],
+                                 [(roles[0], data[roles[0]].get("dockerfile", "Dockerfile"))])
+            compared += 1
+        self.assertGreater(compared, 50)
+
     def test_every_example_port_is_a_usual_tls_or_ssh_port(self):
         """The examples expose the ports real TLS servers use, so none of
         them may get init's "not a usual TLS port" warning."""
@@ -218,6 +237,69 @@ class InitTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("port: 8443  # guessed: no EXPOSE line", (root / "pqassay.yml").read_text())
         self.assertIn("8443 is assumed", out)
+
+    def test_a_client_image_gets_a_client_section(self):
+        """An image with no EXPOSE that reads the client variables was
+        written for the client contract: no server with a guessed port."""
+        root = self.repo({"Dockerfile": "FROM ubuntu:26.04\nCOPY client.sh /client.sh\n"
+                                        "CMD [\"/client.sh\"]\n",
+                          "client.sh": 'curl --cacert "$PQASSAY_CA_FILE" '
+                                       'https://$PQASSAY_HOST:$PQASSAY_PORT/\n'})
+        code, out, _ = run_init([str(root)])
+        self.assertEqual(code, 0)
+        text = (root / "pqassay.yml").read_text()
+        self.assertIn("client:\n  dockerfile: Dockerfile\n", text)
+        self.assertNotIn("\nserver:", text)
+        self.assertNotIn("port:", text)
+        self.assertNotIn("add a 'client:' section", text)
+        self.assertIn("client.sh reads PQASSAY_HOST or PQASSAY_CA_FILE", out)
+        cfg = pqassay.load_config(root / "pqassay.yml")
+        self.assertEqual((cfg.server, cfg.client.dockerfile), (None, root / "Dockerfile"))
+
+    def test_an_ssh_client_image_gets_an_ssh_client_section(self):
+        root = self.repo({"Dockerfile": "FROM ubuntu:26.04\nCOPY bin/ /usr/local/bin/\n"
+                                        "CMD [\"run.sh\"]\n",
+                          "bin/run.sh": 'ssh -i "$PQASSAY_SSH_KEY" -p "$PQASSAY_PORT" '
+                                        '"$PQASSAY_SSH_USER@$PQASSAY_HOST" true\n'})
+        code, out, _ = run_init([str(root)])
+        self.assertEqual(code, 0)
+        text = (root / "pqassay.yml").read_text()
+        self.assertIn("ssh-client:\n  dockerfile: Dockerfile\n", text)
+        self.assertIn("add a 'client:' section", text)  # the TLS client role is still open
+        self.assertIn("run.sh reads the SSH client variables", out)
+
+    def test_client_variables_in_the_dockerfile_itself(self):
+        root = self.repo({"Dockerfile": "FROM curlimages/curl\nCMD curl --cacert "
+                                        "$PQASSAY_CA_FILE https://$PQASSAY_HOST:$PQASSAY_PORT/\n"})
+        chosen, _ = init_config.choose(init_config.scan(root))
+        self.assertEqual([(c.role, c.port) for c in chosen], [("client", None)])
+
+    def test_an_exposed_port_keeps_the_server_role(self):
+        """A server that also connects out (a proxy to PQASSAY_HOST, say)
+        still serves on its EXPOSE port: the client variables decide only
+        when nothing is exposed."""
+        root = self.repo({"Dockerfile": "FROM nginx\nCOPY proxy.conf /etc/nginx/\nEXPOSE 8443\n",
+                          "proxy.conf": "proxy_pass https://${PQASSAY_HOST};\n"})
+        chosen, _ = init_config.choose(init_config.scan(root))
+        self.assertEqual([(c.role, c.port) for c in chosen], [("server", 8443)])
+
+    def test_client_files_outside_the_context_are_not_read(self):
+        outside = self.repo({"secret.sh": "echo $PQASSAY_HOST\n"})
+        root = self.repo({"Dockerfile": f"FROM ubuntu\nCOPY ../{outside.name}/secret.sh /s\n"})
+        (root / "link.sh").symlink_to(outside / "secret.sh")
+        (root / "Dockerfile").write_text("FROM ubuntu\nCOPY link.sh /s\nCOPY ../x /y\n")
+        chosen, _ = init_config.choose(init_config.scan(root))
+        self.assertEqual([c.role for c in chosen], ["server"])
+
+    def test_server_and_client_in_one_repository(self):
+        root = self.repo({"web/Dockerfile": "FROM nginx\nEXPOSE 443\n",
+                          "client/Dockerfile": "FROM ubuntu\nCOPY c.py /\nCMD python3 /c.py\n",
+                          "client/c.py": "import os\nhost = os.environ['PQASSAY_HOST']\n"})
+        code, _, _ = run_init([str(root)])
+        self.assertEqual(code, 0)
+        cfg = pqassay.load_config(root / "pqassay.yml")
+        self.assertEqual((cfg.server.port, cfg.client.dockerfile),
+                         (443, root / "client" / "Dockerfile"))
 
     def test_server_and_ssh_server_in_one_repository(self):
         root = self.repo({"web/Dockerfile": "FROM nginx\nCOPY nginx.conf /etc/\nEXPOSE 8443\n",
