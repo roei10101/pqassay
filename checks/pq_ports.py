@@ -80,9 +80,12 @@ def listening_sockets(app: str, image: str) -> tuple[list[int], list[int]] | Non
     it receives on), other than on loopback, or None when they could not be
     read. image is any reference image with sh and cat; it joins the
     container's network namespace only."""
+    # Like the other helper containers: no capabilities, nobody's user, a
+    # read-only root. It only reads; the application gains nothing from it.
     proc = dockerops.docker_run_probe(
         "--network", f"container:{app}", "--cap-drop", "ALL",
-        "--security-opt", "no-new-privileges", "--entrypoint", "sh", image, "-c",
+        "--security-opt", "no-new-privileges", "--user", "65534:65534", "--read-only",
+        "--entrypoint", "sh", image, "-c",
         # tcp6 and udp6 are missing when the kernel has no IPv6.
         'for f in tcp tcp6 udp udp6; do echo "== $f"; cat /proc/net/$f 2>/dev/null; done',
         timeout=30)
@@ -120,14 +123,16 @@ def run_tls_port_probe(network: str, image: str, host: str, port: int) -> Probe:
 
 def probe_other_ports(app: str, image: str, port: int, probe: Callable[[int], Probe],
                       quic_probe: Callable[[int], Probe] | None = None,
-                      quic_port: int | None = None) -> tuple[list[str], dict[str, Probe]]:
+                      quic_port: int | None = None
+                      ) -> tuple[list[str] | None, dict[str, Probe]]:
     """(every other port the application listens on, as "9443" or, with
-    quic_probe, "8443/udp"; the probe of each of the first MAX_OTHER_PORTS).
-    TCP ports other than port get probe(p); UDP ports other than quic_port
-    get quic_probe(p). image reads the sockets."""
+    quic_probe, "8443/udp", or None when the sockets could not be read; the
+    probe of each of the first MAX_OTHER_PORTS). TCP ports other than port
+    get probe(p); UDP ports other than quic_port get quic_probe(p). TCP and
+    UDP share the limit, TCP first. image reads the sockets."""
     sockets = listening_sockets(app, image)
     if sockets is None:
-        return [], {}
+        return None, {}
     tcp, udp = sockets
     todo = [(str(p), probe, p) for p in tcp if p != port]
     if quic_probe is not None:
@@ -148,20 +153,31 @@ def _protocol(label: str, probe: Probe) -> str:
     return "QUIC" if label.endswith("/udp") else "SSH" if hasattr(probe, "server_kex") else "TLS"
 
 
-def other_ports_summary(ports: list[str], probes: dict[str, Probe]) -> str:
-    """One line for the log: each other port and what it gave."""
+def _client_certificate(probe: Probe) -> str:
+    return (", asks for a client certificate"
+            if getattr(probe, "client_certificate_requested", False) else "")
+
+
+def other_ports_summary(ports: list[str] | None, probes: dict[str, Probe]) -> str:
+    """One line for the log and the environment: each other port and what it
+    gave, and the limits of the search, so that a report says what was not
+    seen."""
+    if ports is None:
+        return ("not judged: the application's listening sockets could not be read, so "
+                "its other ports were not probed")
     parts = []
     for p in ports:
         probe = probes.get(p)
         if probe is None:
-            parts.append(f"{p} (not probed)")
+            parts.append(f"{p} (not probed: more than {MAX_OTHER_PORTS} ports)")
         elif probe.handshake_ok:
-            parts.append(f"{p} ({probe.group or 'unknown group'})")
+            parts.append(f"{p} ({probe.group or 'unknown group'}{_client_certificate(probe)})")
         elif _speaks(probe):
             parts.append(f"{p} (no common key exchange)")
         else:
             parts.append(f"{p} (not {_protocol(p, probe)})")
-    return ", ".join(parts) or "none"
+    return ((", ".join(parts) or "none") + "; listening sockets read once, after the probes: "
+            "a port opened later or only on demand is not seen")
 
 
 def _port_key(label: str) -> tuple[int, str]:
@@ -190,8 +206,12 @@ def check_other_ports(section: str, port: int, ports: list[str], probes: dict[st
         quic = " (QUIC)" if p.endswith("/udp") else ""
         if probe.handshake_ok:
             got = probe.group or f"an unknown {method}"
+            # A port that asks for a client certificate still chose its key
+            # exchange before it asked: the group is what its clients get.
             lines.append(f"- port {p}{quic}: {got}" + ("" if _is_pq(probe.group) else
-                                                       f" (no post-quantum {method})"))
+                                                       f" (no post-quantum {method})")
+                         + ("; it asks for a client certificate"
+                            if getattr(probe, "client_certificate_requested", False) else ""))
         else:
             lines.append(f"- port {p}{quic}: no {method} in common with the client")
     unprobed = [p for p in ports if p not in probes]

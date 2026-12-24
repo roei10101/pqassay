@@ -97,7 +97,8 @@ def accepted_pq_groups(network: str, ref_image: str, host: str, port: int,
 
 def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
                     app_image: str, strict: bool, upstream: UpstreamConfig | None = None,
-                    upstream_image: str | None = None) -> tuple[list[CheckResult], str]:
+                    upstream_image: str | None = None,
+                    environment: dict | None = None) -> tuple[list[CheckResult], str]:
     run_id = uuid.uuid4().hex[:12]
     network = f"pqassay-{run_id}"
     app = f"pqassay-app-{run_id}"
@@ -153,7 +154,7 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
                 checks = probe_tls_server(network, host, role.port, role, ref_image, legacy_image,
                                           strict, profiles=profiles, mtls=mtls_tmp is not None)
                 checks += other_tls_ports(network, ref_image, app, host, role.port, strict,
-                                          role.quic_port)
+                                          role.quic_port, environment)
                 if upstream is not None:
                     forwarding = run_forwarding_probe(network, ref_image, host, role.port,
                                                       upstream.path)
@@ -182,19 +183,22 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
 
 
 def other_tls_ports(network: str, ref_image: str, app: str, host: str, port: int,
-                    strict: bool, quic_port: int | None = None) -> list[CheckResult]:
+                    strict: bool, quic_port: int | None = None,
+                    environment: dict | None = None) -> list[CheckResult]:
     """server.other-ports, when the application listens on another TCP port
     that speaks TLS, or a UDP port other than quic_port that speaks QUIC
-    (pq_ports.py)."""
+    (pq_ports.py). environment["server_other_ports"] says what every other
+    port gave, or that they could not be read."""
     ports, probes = pq_ports.probe_other_ports(
         app, ref_image, port,
         lambda p: pq_ports.run_tls_port_probe(network, ref_image, host, p),
         quic_probe=lambda p: pq_probes.run_quic_probe(network, ref_image, host, p, []),
         quic_port=quic_port)
-    if ports:
-        dockerops.log("server role: other listening ports: "
-                      + pq_ports.other_ports_summary(ports, probes))
-    check = pq_ports.check_other_ports("server", port, ports, probes, strict)
+    summary = pq_ports.other_ports_summary(ports, probes)
+    dockerops.log("server role: other listening ports: " + summary)
+    if environment is not None:
+        environment["server_other_ports"] = summary
+    check = pq_ports.check_other_ports("server", port, ports or [], probes, strict)
     return [check] if check else []
 
 
