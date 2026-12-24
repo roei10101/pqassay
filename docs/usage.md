@@ -879,11 +879,16 @@ TLS to P-256).
   small buffers (see `examples/mysql-good/my.cnf`). An application or
   service that needs more memory can raise its own limit with `memory-mb`
   *(unreleased)* in its `server:`, `ssh-server:` or `service-NAME:` section,
-  from 512 up to 2048 (MB); the application and its services together may
-  use at most 4096, which leaves room for the runner on a standard
-  GitHub-hosted runner (8 GB for private repositories). The report names a
-  raised limit like the other exceptions, and a container killed for
-  memory gets a hint that names the setting (`examples/python-memory-good`). No secrets are passed
+  from 512 up to 2048 (MB). A raised limit is the container's whole
+  allowance: it gets no swap on top, as Docker would otherwise allow where
+  the host has swap. The application and its services together may use at
+  most 4096, counting each container at its limit (the application behind
+  a proxy and a client role's container at 512), which leaves room for the
+  runner on a standard GitHub-hosted runner (8 GB for private
+  repositories). The report names a raised limit like the other
+  exceptions, and a container that Docker reports killed for memory gets a
+  hint that names the setting (`examples/python-memory-good`); exit code
+  137 without that report gets a hedged version. No secrets are passed
   to it, and no environment variables except the ones its `server:`
   section sets with `env` (below).
 - A server image that cannot be changed (a vendor's or a distribution's
