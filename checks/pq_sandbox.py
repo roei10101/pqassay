@@ -51,6 +51,11 @@ __all__ = [
     "lifted_restrictions",
     "wait_until_ready",
     "READY_TIMEOUT_LOG_LINES",
+    "EXIT_LOG_LINES",
+    "EXIT_LOG_SCAN_LINES",
+    "MAX_EARLIER_LINES",
+    "exit_output",
+    "exit_hints",
     "container_memory_mb",
     "memory_hint",
     "_hardened_run_args",
@@ -525,6 +530,41 @@ def lifted_restrictions(container: str) -> frozenset[str]:
                                            ("cap-add", caps != "0")) if on)
 
 
+# Lines of an exited container's output shown, and lines read for the hints.
+# A program can log the error that stopped it and then a long shutdown (Vault
+# 2.2 in dev mode: "open /home/vault/.vault-token.tmp: read-only file system",
+# then 40 lines about sealing), so the hints read further back than the
+# lines shown, and the lines they found there are shown too.
+EXIT_LOG_LINES = 30
+EXIT_LOG_SCAN_LINES = 300
+MAX_EARLIER_LINES = 5
+
+
+def exit_output(stdout: str, stderr: str) -> tuple[str, str]:
+    """(the last EXIT_LOG_LINES lines of each stream, as before the hints
+    read further back; the earlier lines that a start-up hint recognises on
+    their own, at most MAX_EARLIER_LINES, the latest kept)."""
+    shown, earlier = [], []
+    for stream in (stdout, stderr):
+        lines = stream.strip().splitlines()
+        shown += lines[-EXIT_LOG_LINES:]
+        earlier += [line for line in lines[:-EXIT_LOG_LINES]
+                    if startup_hints(line, "", False, fallback=False)]
+    return "\n".join(shown), "\n".join(earlier[-MAX_EARLIER_LINES:])
+
+
+def exit_hints(scanned: str, shown: str, exit_code: str, oom_killed: bool,
+               section: str = "server", **kwargs) -> list[str]:
+    """startup_hints for an exited container: the hints the lines shown
+    support come first, so an earlier error the program recovered from (a
+    database it reached on the second try) does not come before the cause
+    at the end; hints found only in the earlier lines follow. The general
+    note is added only when no line read names a restriction."""
+    first = startup_hints(shown, exit_code, oom_killed, section, fallback=False, **kwargs)
+    every = startup_hints(scanned, exit_code, oom_killed, section, **kwargs)
+    return first + [hint for hint in every if hint not in first]
+
+
 def wait_until_ready(network: str, probe_image: str, app: str, host: str, port: int,
                      timeout_s: int = READY_TIMEOUT_S, section: str = "server",
                      what: str = "the application",
@@ -536,15 +576,19 @@ def wait_until_ready(network: str, probe_image: str, app: str, host: str, port: 
                                  "{{.State.OOMKilled}} {{.Config.User}}", app, check=False)
         running, _, rest = state.stdout.strip().partition(" ")
         if running != "true":
-            logs = dockerops.docker("logs", "--tail", "30", app, check=False)
-            output = (logs.stdout + logs.stderr).strip()
+            logs = dockerops.docker("logs", "--tail", str(EXIT_LOG_SCAN_LINES), app,
+                                    check=False)
+            scanned = (logs.stdout + "\n" + logs.stderr).strip()
+            output, earlier = exit_output(logs.stdout, logs.stderr)
             exit_code, _, rest = rest.partition(" ")
             oom, _, user = rest.partition(" ")
-            hints = startup_hints(output, exit_code, oom == "true", section, user=user,
-                                  memory_mb=container_memory_mb(app),
-                                  lifted=lifted_restrictions(app), services=services)
+            hints = exit_hints(scanned, output, exit_code, oom == "true", section, user=user,
+                               memory_mb=container_memory_mb(app),
+                               lifted=lifted_restrictions(app), services=services)
             raise InfraError(f"{what} container exited during start-up "
-                             f"(exit code {exit_code or 'unknown'}):\n{output}"
+                             f"(exit code {exit_code or 'unknown'}):\n"
+                             + (f"[earlier in its output]\n{earlier}\n[...]\n" if earlier else "")
+                             + output
                              + "".join(f"\n\nHint: {hint}" for hint in hints))
         name = f"pqassay-ready-{uuid.uuid4().hex[:12]}"
         attempts += 1

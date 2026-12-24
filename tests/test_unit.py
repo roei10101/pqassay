@@ -3845,6 +3845,56 @@ class StartupHintsTest(unittest.TestCase):
                 [hint] = pqassay.startup_hints(output, "1", False, user=user)
                 self.assertIn("If the server runs as root, it lacks DAC_OVERRIDE", hint)
 
+    def test_the_hints_read_past_the_lines_shown(self):
+        # Vault 2.2 in dev mode (recorded 2026-12-24): the error comes before
+        # 40 lines of shutdown, and the hint was the general one.
+        import subprocess
+        from unittest import mock
+        error = ("Error initializing Dev mode: open /home/vault/.vault-token.tmp: read-only "
+                 "file system")
+        log = "\n".join(["==> Vault server configuration:", error]
+                        + [f"2026-12-24T21:29:53Z [INFO]  core: step {i}" for i in range(40)])
+        shown, earlier = pqassay.exit_output(log, "")
+        self.assertEqual(len(shown.splitlines()), 30)
+        self.assertEqual(earlier, error)
+        self.assertEqual(pqassay.exit_output("a\nb", ""), ("a\nb", ""))
+        # Each stream keeps its own tail, as before: a program that logs to
+        # stdout and fails on stderr shows both.
+        shown, _ = pqassay.exit_output("\n".join(f"out {i}" for i in range(40)), "err 1\nerr 2")
+        self.assertEqual(shown.splitlines()[0], "out 10")
+        self.assertEqual(shown.splitlines()[-2:], ["err 1", "err 2"])
+
+        def fake_docker(*args, **kwargs):
+            if args[0] == "inspect":
+                return subprocess.CompletedProcess(args, 0, "false 1 false 100\n", "")
+            self.assertEqual(args[:3], ("logs", "--tail", "300"))
+            return subprocess.CompletedProcess(args, 0, log + "\n", "")
+        with mock.patch.object(pqassay.dockerops, "docker", fake_docker), \
+                self.assertRaises(pqassay.InfraError) as ctx:
+            pqassay.wait_until_ready("net", "img", "app", "host", 8200, 5)
+        message = str(ctx.exception)
+        self.assertIn(f"(exit code 1):\n[earlier in its output]\n{error}\n[...]\n", message)
+        self.assertIn("Hint: the root file system is read-only", message)
+        self.assertNotIn("one of pqassay's restrictions may have stopped it", message)
+        self.assertNotIn("core: step 9\n", message)
+
+    def test_the_lines_shown_give_the_first_hints(self):
+        # A warning the program recovered from (no disk cache on a read-only
+        # root, so it kept the cache in memory) is earlier in the output; the
+        # cause, a database it cannot reach, is at the end.
+        earlier = "WARN cache: mkdir /var/cache/app: read-only file system, using memory"
+        tail = "FATAL dial tcp db:5432: connect: connection refused"
+        scanned = "\n".join([earlier] + [f"step {i}" for i in range(40)] + [tail])
+        shown, _ = pqassay.exit_output(scanned, "")
+        self.assertIn("read-only", pqassay.startup_hints(scanned, "1", False)[0])
+        hints = pqassay.exit_hints(scanned, shown, "1", False)
+        self.assertIn("could not reach PostgreSQL at db:5432", hints[0])
+        self.assertIn("the root file system is read-only", hints[1])
+        # Nothing recognised anywhere: the general note, once.
+        hints = pqassay.exit_hints("Error: x\n" * 50, "Error: x", "1", False)
+        self.assertEqual(len(hints), 1)
+        self.assertIn("one of pqassay's restrictions may have stopped it", hints[0])
+
     def test_the_general_note_suggests_only_what_is_not_set(self):
         # Mattermost 11 with writable-root, recorded 2026-12-24: the note said
         # the root was read-only and to "try 'writable-root: true' first".
