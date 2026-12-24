@@ -237,6 +237,9 @@ class ParseServerTraceTest(unittest.TestCase):
         self.assertEqual((check.id, check.status), ("client.psk-modes", "warn"))
         self.assertIn("psk_dhe_ke, psk_ke", check.summary)
         self.assertIn("AllowNoDHEKEX", check.details)
+        # GnuTLS clients (lftp, wget, aria2 on Ubuntu 26.04) offer psk_ke by
+        # default: the advice must not be OpenSSL's alone.
+        self.assertIn("add +ECDHE-PSK, and not +PSK, to the priority string", check.details)
         self.assertEqual(check.probe["errors"], ["the first ClientHello offered psk_ke"])
         self.assertEqual(pqassay.check_client_psk_modes(p, strict=True).status, "fail")
         # Only psk_dhe_ke, or no extension at all: nothing to report.

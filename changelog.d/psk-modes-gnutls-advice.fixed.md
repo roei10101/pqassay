@@ -1,0 +1,1 @@
+The `client.psk-modes` warning no longer gives only OpenSSL advice: GnuTLS clients (lftp, wget, aria2) offer `psk_ke` by default, and the warning now says to add `+ECDHE-PSK` (not `+PSK`) to the GnuTLS priority string, and names the programs in the image that use GnuTLS.
