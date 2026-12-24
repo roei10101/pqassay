@@ -859,7 +859,9 @@ def _server_name(section: dict, name: str) -> str | None:
         return None
     value = str(section["server-name"])
     where = f"'{name}.server-name'"
-    host = _check_host(value, where).lower()
+    if not HOST_RE.fullmatch(value) or "*" in value:
+        raise ConfigError(f"{where} must be a host name such as app.example.com, got {value!r}")
+    host = value.rstrip(".").lower()
     if IPV4_RE.fullmatch(host):
         raise ConfigError(f"{where} must be a host name, not an IP address: TLS clients send "
                           f"no server name for an address (RFC 6066, section 3), got {value!r}")
