@@ -168,6 +168,14 @@ def explain_old_openssl(cfg: Config, app_images: dict[str, str],
                 if go.version >= tls_library.GO_FIRST_MLKEM:
                     cause = tls_library.GO_TLSMLKEM_OFF
         hint = "\n\n".join(h for h in hints if h)
+        if (role_name == "server" and erlang is not None and erlang.has_pq and go is None
+                and f"{role_name}_app_rust" not in environment):
+            # An Erlang server is not configured with OpenSSL's group tuples.
+            for i, check in enumerate(checks):
+                if check.id == "server.keyshare-preference" and \
+                        KEYSHARE_OPENSSL_ADVICE in check.details:
+                    checks[i] = replace(check, details=check.details.replace(
+                        KEYSHARE_OPENSSL_ADVICE, tls_library.erlang_keyshare_note(erlang)))
         if gnutls is not None and gnutls.users:
             # A program that uses GnuTLS points at its psk_ke setting.
             for i, check in enumerate(checks):

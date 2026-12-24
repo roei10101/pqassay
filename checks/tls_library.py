@@ -653,6 +653,20 @@ def erlang_hint(found: ErlangRuntime | None) -> str:
             "sets the ssl option supported_groups, add x25519mlkem768 there, first.")
 
 
+def erlang_keyshare_note(found: ErlangRuntime) -> str:
+    """What to do about a classical key share an Erlang server took, in
+    place of the OpenSSL group-tuple advice. Checked 2026-12-24 with
+    RabbitMQ 4 on Erlang/OTP 29.2: with supported_groups [x25519mlkem768,
+    x25519, ...] and honor_ecc_order true the server still took the client's
+    X25519 key share; without x25519 in the list it asked for the hybrid."""
+    return (f" The application image has Erlang/OTP {found.version}: Erlang's ssl server "
+            "takes the client's key share for any group in its supported_groups, also when "
+            "x25519mlkem768 comes first there and honor_ecc_order is true (checked with "
+            "Erlang/OTP 29.2), so the OpenSSL group tuples do not apply and no ssl option "
+            "makes it ask for the hybrid group instead. Leaving x25519 out of "
+            "supported_groups would, at the cost of clients that offer only X25519.")
+
+
 # Go programs: crypto/tls offers X25519MLKEM768 by default from Go 1.24, but
 # only when the program's main module declares go 1.24 or later in go.mod.
 # A program whose go.mod declares an older version keeps that version's

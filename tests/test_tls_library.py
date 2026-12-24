@@ -271,6 +271,45 @@ class GoProgramTest(unittest.TestCase):
         self.assertEqual(checks[0].probe["root_cause"], "go-tlsmlkem-off")
 
 
+class ErlangKeyshareAdviceTest(unittest.TestCase):
+    """An Erlang server that takes a classical key share is not told to use
+    OpenSSL's group tuples (RabbitMQ 4 on Erlang/OTP 29.2, 2026-12-24)."""
+
+    def run_explain(self, erlang, go=None):
+        cfg = pqassay.Config(server=pqassay.RoleConfig(dockerfile=Path("D"), context=Path(".")),
+                             client=None)
+        probe = pqassay.Probe(peer="ref", peer_args="-groups X25519:X25519MLKEM768",
+                              handshake_ok=True, group="X25519")
+        check = pqassay.check_keyshare_preference(probe)
+        self.assertIn(pqassay.KEYSHARE_OPENSSL_ADVICE, check.details)
+        checks = [check]
+        openssl = tls_library.SystemOpenSSL("libssl3t64", "3.5.5-1ubuntu3.7", "dpkg")
+        with unittest.mock.patch.object(tls_library, "system_libraries",
+                                        return_value=(openssl, None, None)), \
+                unittest.mock.patch.object(tls_library, "erlang_runtime", return_value=erlang), \
+                unittest.mock.patch.object(tls_library, "go_program", return_value=go):
+            pqassay.explain_old_openssl(cfg, {"server": "app"}, checks, {})
+        return checks[0]
+
+    def test_erlang_server_gets_its_own_advice(self):
+        erlang = tls_library.ErlangRuntime("29.2", "/opt/erlang/lib/erlang/releases/29/OTP_VERSION")
+        check = self.run_explain(erlang)
+        self.assertEqual(check.status, "warn")
+        self.assertNotIn("own tuple", check.details)
+        self.assertIn("The application image has Erlang/OTP 29.2: Erlang's ssl server takes "
+                      "the client's key share", check.details)
+        self.assertIn("honor_ecc_order", check.details)
+
+    def test_other_stacks_keep_the_openssl_advice(self):
+        self.assertIn("own tuple", self.run_explain(None).details)
+        go = tls_library.GoProgram("/srv", "go1.27.5", "", None)
+        erlang = tls_library.ErlangRuntime("29.2", "/opt/erlang/lib/erlang/releases/29/OTP_VERSION")
+        self.assertIn("own tuple", self.run_explain(erlang, go).details)
+        # An Erlang without the hybrid fails interop; this note is not for it.
+        old = tls_library.ErlangRuntime("27.3.4.6", "/usr/lib/erlang/releases/27/OTP_VERSION")
+        self.assertIn("own tuple", self.run_explain(old).details)
+
+
 class RootCauseSchemaTest(unittest.TestCase):
     """probe.root_cause values the code can write must be ones the result
     schema allows: a new cause missing from the schema made every example
