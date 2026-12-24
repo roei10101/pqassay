@@ -39,6 +39,7 @@ nginx (Ubuntu 26.04 package, system OpenSSL 3.5), configured with
 | Example | `ssl_ecdh_curve` | Expected |
 | --- | --- | --- |
 | `nginx-good-migration` | `"X25519MLKEM768 / X25519:P-256"` | all pass |
+| `nginx-broken-alpn-route` | nginx stream routes by ALPN (`ssl_preread`): clients that ask for `h2` or `http/1.1` reach a listener with `ssl_ecdh_curve X25519:prime256v1`, the others a migrated one | `server.alpn-route` fails; every other check passes, since they send no ALPN |
 | `nginx-broken-old-curves` | `X25519:secp384r1` (a pre-PQC hardening line) | interop and downgrade fail |
 | `nginx-broken-tls12-only` | nginx on OpenSSL 3.5 with default groups, `ssl_protocols TLSv1.2;` | interop and downgrade fail (post-quantum key exchange needs TLS 1.3) |
 | `nginx-weak-flat-list` | `X25519MLKEM768:X25519:P-256` | passes with a key-share preference warning |
@@ -234,6 +235,7 @@ SSH client role (OpenSSH clients):
 | `ssh-client-broken-interop` | `sntrup761x25519-sha512@openssh.com,curve25519-sha256` | interop fails |
 | `ssh-client-broken-host-block` | OpenSSH 10.2 defaults, but the application's ssh_config keeps `KexAlgorithms curve25519-sha256` in the `Host git.example.com` block; `server-name: git.example.com` makes the application connect under that name | interop, downgrade and the post-quantum peers fail; with `pqassay.default-name.yml` (no `server-name`) every check passes and "Server names not tested" shows the `KexAlgorithms` line |
 | `ssh-client-broken-ignores-errors` | `mlkem768x25519-sha256` only, always exits 0 | fallback fails despite exit code 0 |
+| `ssh-client-broken-classical-retry` | OpenSSH 10.2 defaults, but the wrapper connects again with `-o KexAlgorithms=curve25519-sha256` when the first attempt fails | `ssh-client.no-classical-retry` warns (fails with `pqassay.strict.yml`); every other check passes |
 
 Real application stacks, each with a good migration and the most common way
 the migration goes wrong in that stack (summary per stack in
