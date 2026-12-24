@@ -136,8 +136,21 @@ class CheckTest(unittest.TestCase):
         self.assertTrue(pq_ports.other_ports_summary(None, {}).startswith(
             "not judged: the application's listening sockets could not be read"))
         self.assertTrue(pq_ports.other_ports_summary([], {}).startswith("none; "))
+        silent = Probe(peer="reference-quic", peer_args=[])
         self.assertIn("8443/udp (not QUIC)", pq_ports.other_ports_summary(
-            ["8443/udp"], {"8443/udp": Probe(peer="reference-quic", peer_args=[])}))
+            ["8443/udp"], {"8443/udp": silent}))
+        self.assertIn("43182/udp (not QUIC; an ephemeral port, perhaps a client socket)",
+                      pq_ports.other_ports_summary(["43182/udp"], {"43182/udp": silent}))
+
+    def test_udp_ports_in_the_ephemeral_range_come_last(self):
+        # An unconnected client socket (sendto) looks like a listener.
+        seen = []
+        with mock.patch.object(pq_ports, "listening_sockets",
+                               return_value=([], [43182, 443, 5353])):
+            ports, _ = pq_ports.probe_other_ports(
+                "app", "ref", 8443, lambda p: None,
+                quic_probe=lambda p: seen.append(p) or Probe(peer="q", peer_args=[]))
+        self.assertEqual(ports, ["443/udp", "5353/udp", "43182/udp"])
 
     def test_a_port_that_asks_for_a_client_certificate_is_judged_by_its_group(self):
         # The key exchange is chosen before the certificate is asked for

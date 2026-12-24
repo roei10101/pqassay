@@ -121,6 +121,17 @@ def run_tls_port_probe(network: str, image: str, host: str, port: int) -> Probe:
     return probe
 
 
+# Linux's default ip_local_port_range. A UDP socket that a client bound
+# without connecting it (sendto) looks like a listener in /proc/net/udp, and
+# gets a port from this range: such ports are probed last.
+EPHEMERAL_PORTS = range(32768, 61000)
+
+
+def _ephemeral_udp(label: str) -> bool:
+    number, _, proto = label.partition("/")
+    return proto == "udp" and int(number) in EPHEMERAL_PORTS
+
+
 def probe_other_ports(app: str, image: str, port: int, probe: Callable[[int], Probe],
                       quic_probe: Callable[[int], Probe] | None = None,
                       quic_port: int | None = None
@@ -129,14 +140,16 @@ def probe_other_ports(app: str, image: str, port: int, probe: Callable[[int], Pr
     quic_probe, "8443/udp", or None when the sockets could not be read; the
     probe of each of the first MAX_OTHER_PORTS). TCP ports other than port
     get probe(p); UDP ports other than quic_port get quic_probe(p). TCP and
-    UDP share the limit, TCP first. image reads the sockets."""
+    UDP share the limit: TCP first, UDP ports in the ephemeral range last.
+    image reads the sockets."""
     sockets = listening_sockets(app, image)
     if sockets is None:
         return None, {}
     tcp, udp = sockets
     todo = [(str(p), probe, p) for p in tcp if p != port]
     if quic_probe is not None:
-        todo += [(f"{p}/udp", quic_probe, p) for p in udp if p != quic_port]
+        todo += sorted(((f"{p}/udp", quic_probe, p) for p in udp if p != quic_port),
+                       key=lambda t: t[2] in EPHEMERAL_PORTS)
     with ThreadPoolExecutor(max_workers=4) as pool:
         probes = dict(zip((label for label, _, _ in todo[:MAX_OTHER_PORTS]),
                           pool.map(lambda t: t[1](t[2]), todo[:MAX_OTHER_PORTS])))
@@ -169,13 +182,17 @@ def other_ports_summary(ports: list[str] | None, probes: dict[str, Probe]) -> st
     for p in ports:
         probe = probes.get(p)
         if probe is None:
-            parts.append(f"{p} (not probed: more than {MAX_OTHER_PORTS} ports)")
+            parts.append(f"{p} (not probed: more than {MAX_OTHER_PORTS} ports"
+                         + ("; an ephemeral port, perhaps a client socket" if _ephemeral_udp(p)
+                            else "") + ")")
         elif probe.handshake_ok:
             parts.append(f"{p} ({probe.group or 'unknown group'}{_client_certificate(probe)})")
         elif _speaks(probe):
             parts.append(f"{p} (no common key exchange)")
         else:
-            parts.append(f"{p} (not {_protocol(p, probe)})")
+            parts.append(f"{p} (not {_protocol(p, probe)}"
+                         + ("; an ephemeral port, perhaps a client socket" if _ephemeral_udp(p)
+                            else "") + ")")
     return ((", ".join(parts) or "none") + "; listening sockets read once, after the probes: "
             "a port opened later or only on demand is not seen")
 
@@ -240,8 +257,8 @@ def check_other_ports(section: str, port: int, ports: list[str], probes: dict[st
         f"{client} connected to every other port the application listens on (outside "
         "loopback):\n" + "\n".join(lines) + "\n"
         f"Each listener can have its own {what} settings (a second server block, an admin "
-        "or metrics endpoint, an HTTP/3 listener, a second daemon), so migrating port "
-        f"{port} left {'this one' if one else 'these'} classical. Give "
+        "or metrics endpoint, an HTTP/3 listener, a second daemon), so settings for port "
+        f"{port} alone do not reach {'it' if one else 'them'}. Give "
         f"{'it' if one else 'them'} the same key exchange settings as port {port}. pqassay "
         f"cannot tell whether clients reach {'it' if one else 'them'} in production, so this "
         "is a warning (a failure with strict: true).", probe_data)

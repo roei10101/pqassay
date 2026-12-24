@@ -60,10 +60,13 @@ protocol and warns when one gives a classical key exchange
 (`examples/nginx-weak-second-port`, `examples/ssh-weak-second-daemon`). It
 is a warning, a failure with `strict: true`, because pqassay cannot tell
 whether clients reach that port in production. Ports that do not speak the
-protocol (plain HTTP, metrics, a STARTTLS port such as SMTP) are only
-listed under "How this was tested" (`server_other_ports`,
+protocol (plain HTTP, metrics, a STARTTLS port such as SMTP; DNS, syslog
+or WireGuard over UDP) are only listed under "How this was tested" (`server_other_ports`,
 `ssh_server_other_ports` in the result's environment), with ports past the
-first 10, which are not probed. A port that asks for a client certificate is
+first 10, which are not probed (TCP and UDP share the limit). A UDP socket
+that a client bound without connecting looks like a listener; UDP ports in
+the ephemeral range (32768 to 60999) are probed last and marked as perhaps a
+client socket. A port that asks for a client certificate is
 judged by the key exchange it chose before asking. The sockets are read once,
 after the probes: a port opened later or only on demand is not seen. Silent
 ports are given up after 10 seconds, four at a time, so the search adds at
