@@ -1,0 +1,1 @@
+A server that stops at start-up because a service it needs is not there (a database, cache or other compose service: a refused connection or a host name that does not resolve) is now told so, with the service and address it tried, instead of being sent to `writable-root` and `cap-add`, which cannot help. Found with miniflux, which needs PostgreSQL.

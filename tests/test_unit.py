@@ -3210,6 +3210,38 @@ class StartupHintsTest(unittest.TestCase):
         [hint] = pqassay.startup_hints(self.NGINX_READ_ONLY, "1", False)
         self.assertNotIn("PostgreSQL", hint)
 
+    def test_a_missing_dependency_is_not_blamed_on_the_restrictions(self):
+        # miniflux 2.2 (recorded 2026-12-24): no PostgreSQL next to it. The
+        # general restriction note sent users to writable-root and cap-add.
+        cases = {
+            'level=INFO msg="The default value for DATABASE_URL is used"\n'
+            'dial tcp 127.0.0.1:5432: connect: connection refused':
+                "PostgreSQL at 127.0.0.1:5432",
+            "Error: connect ECONNREFUSED 127.0.0.1:6379": "Redis at 127.0.0.1:6379",
+            # psql 18 and Node 22 with nothing listening, recorded 2026-12-24.
+            'psql: error: connection to server at "localhost" (127.0.0.1), port 5432 failed: '
+            'Connection refused': "PostgreSQL at port 5432",
+            'psql: error: could not translate host name "db" to address: Temporary failure '
+            'in name resolution': "the host db",
+            "Error: getaddrinfo EAI_AGAIN redis": "the host redis",
+            "dial tcp: lookup db on 127.0.0.11:53: no such host": "the host db",
+            "Error: getaddrinfo ENOTFOUND redis": "the host redis",
+            'could not translate host name "postgres" to address': "the host postgres",
+            "dial tcp 127.0.0.1:7000: connect: connection refused": "127.0.0.1:7000",
+        }
+        for output, what in cases.items():
+            with self.subTest(output=output[:40]):
+                [hint] = pqassay.startup_hints(output, "1", False)
+                self.assertIn(f"could not reach {what}, a service it needs", hint)
+                self.assertIn("pqassay starts only the application's own container", hint)
+                self.assertNotIn("writable-root", hint)
+        # Other failures are not read as a missing service.
+        for output in ("dial tcp 10.0.0.1:443: i/o timeout", self.NGINX_READ_ONLY,
+                       'psql: error: connection to server on socket "/var/run/postgresql/'
+                       '.s.PGSQL.5432" failed: No such file or directory'):
+            with self.subTest(output=output[:40]):
+                self.assertIsNone(pqassay.missing_dependency(output))
+
     def test_permission_denied_as_a_non_root_user_names_the_image_permissions(self):
         # Found with ghostunnel: a root-owned 0600 key read by USER 65534;
         # reproduced with a minimal image, which fails the same way under a

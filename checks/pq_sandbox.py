@@ -24,6 +24,10 @@ __all__ = [
     "NOT_PERMITTED_RE",
     "PERMISSION_DENIED_RE",
     "COMMAND_NOT_FOUND_RE",
+    "DEPENDENCY_REFUSED_RE",
+    "DEPENDENCY_DNS_RE",
+    "DEPENDENCY_PORTS",
+    "missing_dependency",
     "EXEC_PATH",
     "EXEC_NOT_PERMITTED_RE",
     "NOEXEC_TMP_RE",
@@ -55,6 +59,41 @@ PERMISSION_DENIED_RE = re.compile(r"Permission denied", re.I)
 # not found in $PATH", "/start.sh: 4: /usr/lib/postgresql/16/bin/initdb:
 # not found").
 COMMAND_NOT_FOUND_RE = re.compile(r"\bnot found\b|No such file or directory", re.I)
+# The application could not reach another service it depends on: a
+# refused connection to a host and port (Go "dial tcp 127.0.0.1:5432:
+# connect: connection refused", Node "connect ECONNREFUSED 127.0.0.1:6379",
+# libpq "connection to server at "localhost" (::1), port 5432 failed:
+# Connection refused") or a host name that does not resolve (a compose
+# service name such as "db"). pqassay starts only the application's own
+# container, on an internal network.
+DEPENDENCY_REFUSED_RE = re.compile(
+    r"(?:dial tcp|ECONNREFUSED|connect to|connection to server at)\s*"
+    r"\[?(?P<host>[\w.:-]*?)\]?:(?P<port>\d{2,5})\b[^\n]*?(?:connection refused|$)"
+    r"|port (?P<port2>\d{2,5}) failed: Connection refused", re.I | re.M)
+DEPENDENCY_DNS_RE = re.compile(
+    r"\blookup (?P<host>[\w.-]+)[^\n]*no such host|getaddrinfo (?:ENOTFOUND|EAI_AGAIN) "
+    r"(?P<host2>[\w.-]+)|could not translate host name \"(?P<host3>[\w.-]+)\"", re.I)
+# Services applications usually expect next to them, by their default port.
+DEPENDENCY_PORTS = {5432: "PostgreSQL", 3306: "MySQL or MariaDB", 6379: "Redis",
+                    27017: "MongoDB", 5672: "RabbitMQ", 9200: "Elasticsearch",
+                    11211: "memcached", 9092: "Kafka", 2181: "ZooKeeper", 4222: "NATS"}
+
+
+def missing_dependency(output: str) -> str | None:
+    """What the start-up output says the application could not reach
+    ("PostgreSQL at 127.0.0.1:5432", "the host db"), or None."""
+    refused = DEPENDENCY_REFUSED_RE.search(output)
+    if refused and re.search(r"connection refused|ECONNREFUSED", refused.group(0), re.I):
+        port = int(refused.group("port") or refused.group("port2"))
+        host = pq_text._clean_line(refused.group("host") or "")[:60]
+        where = f"{host}:{port}" if host else f"port {port}"
+        name = DEPENDENCY_PORTS.get(port)
+        return f"{name} at {where}" if name else where
+    dns = DEPENDENCY_DNS_RE.search(output)
+    if dns:
+        host = dns.group("host") or dns.group("host2") or dns.group("host3")
+        return f"the host {pq_text._clean_line(host)[:60]}"
+    return None
 # A program that could not be started at all: runc's message for the
 # entrypoint, and bash's for a program a script runs. The path is quoted in
 # the hint, and it comes from the image, so only plain path characters match
@@ -214,6 +253,20 @@ def startup_hints(output: str, exit_code: str, oom_killed: bool,
                      "command and the scripts they run. After a base image upgrade, paths "
                      "with a version in them (for example /usr/lib/postgresql/16/bin) change "
                      "with the packages.")
+    dependency = missing_dependency(output)
+    if dependency:
+        # Found with miniflux 2.2 (needs PostgreSQL; its default DATABASE_URL
+        # points at 127.0.0.1:5432). None of the restrictions refuses a
+        # connection or breaks name lookup, so the restriction notes below
+        # would send the user the wrong way.
+        hints.append(f"the application could not reach {dependency}, a service it needs at "
+                     "start-up. pqassay starts only the application's own container, on an "
+                     "internal network with nothing else on it, so the databases, caches and "
+                     "other services of a compose file are not there, and none of pqassay's "
+                     "restrictions causes this. Start the server in a mode that needs no "
+                     "other service (an embedded store such as SQLite, or a setting that "
+                     "defers the connection), set through 'env' or 'command' in the "
+                     f"{section}: section, or check an image that contains what it needs.")
     if exit_code == "0" and not hints:
         # nghttpx with Ubuntu's packaged nghttpx.conf (errorlog-syslog=yes)
         # exits with 0 after a listener error it logs only to syslog
