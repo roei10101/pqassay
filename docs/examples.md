@@ -251,6 +251,8 @@ the migration goes wrong in that stack (summary per stack in
 | `python-ssl-good` | Python 3.15 `ssl` server, default groups | all pass |
 | `python-ssl-broken-ecdh-curve` | Python, `ctx.set_ecdh_curve("prime256v1")` | interop and downgrade fail |
 | `python-ssl-broken-max-tls12` | Python 3.15 `ssl` server with default groups but `maximum_version = TLSVersion.TLSv1_2` | interop and downgrade fail (post-quantum key exchange needs TLS 1.3) |
+| `postgres-service-good` | Python `ssl` server on Ubuntu 26.04 (OpenSSL 3.5) that connects to PostgreSQL when it starts; `service-db:` starts `postgres:18.7` next to it | all pass |
+| `postgres-service-broken-ecdh-curve` | the same service with `ctx.set_ecdh_curve("prime256v1")` | interop and downgrade fail; without `service-db:` it would not start at all |
 | `perl-io-socket-ssl-good` | Perl 5.40 `IO::Socket::SSL` server on Ubuntu 26.04 (OpenSSL 3.5), no `SSL_ecdh_curve` | all pass |
 | `perl-io-socket-ssl-broken-ecdh-curve` | the same Perl server with `SSL_ecdh_curve => 'X25519:prime256v1:secp384r1'` | interop and downgrade fail |
 | `haskell-tls-good` | Haskell `tls` 2.7 server (pure Haskell, no OpenSSL), default groups: hybrid first from `tls` 2.5.2 (2.4.18 on the 2.4 line) | all pass |
