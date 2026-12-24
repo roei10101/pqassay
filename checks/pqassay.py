@@ -71,6 +71,7 @@ from pq_chain import *  # noqa: F401,F403  certificate chain
 from pq_perf import *  # noqa: F401,F403  performance budget
 from pq_shares import *  # noqa: F401,F403  invalid hybrid key shares
 from pq_alpn import *  # noqa: F401,F403  clients that send ALPN
+from pq_ports import *  # noqa: F401,F403  other TLS and SSH ports
 from pq_server_checks import *  # noqa: F401,F403  server-role TLS checks
 from pq_client_checks import *  # noqa: F401,F403  client-role TLS checks
 from pq_matrix import *  # noqa: F401,F403  peer matrix verdict

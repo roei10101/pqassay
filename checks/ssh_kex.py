@@ -35,6 +35,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import dockerops
+import pq_ports
 from dockerops import DockerTimeout
 from pq_client_role import APP_START_TIMEOUT_S
 from pq_config import RoleConfig
@@ -749,6 +750,7 @@ def run_ssh_server_role(role: RoleConfig, peer_images: dict[str, str], app_image
         peers = [(prof, run_ssh_peer_probe(network, peer_images[prof.image], prof, host,
                                            role.port))
                  for prof in SSH_SERVER_PEER_PROFILES]
+        other_ports = other_ssh_ports(network, modern, app, host, role.port, strict)
         app_logs = dockerops.docker("logs", "--tail", "50", app, check=False)
         probe_logs = dockerops.docker("logs", "--since", ready_at, "--tail", "200", app,
                                       check=False)
@@ -765,7 +767,21 @@ def run_ssh_server_role(role: RoleConfig, peer_images: dict[str, str], app_image
     checks = [check_ssh_interop(interop), check_ssh_fallback(fallback),
               check_ssh_downgrade(downgrade), check_ssh_ntru_clients(ntru_class, strict)]
     checks += [check_ssh_peer(prof, probe) for prof, probe in peers]
-    return checks, app_output
+    return checks + other_ports, app_output
+
+
+def other_ssh_ports(network: str, image: str, app: str, host: str, port: int,
+                    strict: bool) -> list[CheckResult]:
+    """ssh-server.other-ports, when the application listens on another port
+    that speaks SSH (pq_ports.py): a second daemon, or a Git server's own
+    SSH listener next to OpenSSH."""
+    ports, probes = pq_ports.probe_other_ports(app, image, port, lambda p: (
+        run_ssh_probe(network, image, "openssh-10", host, p, [])))
+    if ports:
+        dockerops.log("ssh-server role: other listening ports: "
+                      + pq_ports.other_ports_summary(ports, probes))
+    check = pq_ports.check_other_ports("ssh-server", port, ports, probes, strict)
+    return [check] if check else []
 
 
 # Server log lines quoted when the restrictions stopped every connection.
