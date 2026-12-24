@@ -1797,6 +1797,15 @@ class ServiceConfigTest(unittest.TestCase):
             self.assertNotEqual(schema_check.validate(bad, schema), [], bad)
 
 
+    def test_a_service_cannot_take_a_name_pqassay_uses(self):
+        """The application reaches pqassay's reference servers and probes by
+        these names: a service under one of them would take their place."""
+        for name in ("pqassay-server", "pqassay-ssh-server", "control-openssl-0",
+                     "app-under-test", "localhost"):
+            with self.subTest(name=name):
+                self.assertIn("is a name pqassay uses itself", self.error(
+                    self.server + f"service-{name}:\n  image: x\n  port: 1\n"))
+
 class ServerEnvTest(unittest.TestCase):
     """server.env: variables for images configured through the environment."""
 
