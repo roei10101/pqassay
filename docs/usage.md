@@ -6,7 +6,8 @@ nginx server in five minutes.
 Add `pqassay.yml` to your repository. `pqassay init`
 writes a first one from your Dockerfiles (`Dockerfile`, `Dockerfile.*`,
 `Dockerfile-*`, `*.dockerfile` and Podman's `Containerfile`, in any case,
-up to three directories deep): it picks the server's
+up to three directories deep; templates such as `Dockerfile.template` are
+skipped *(unreleased)*): it picks the server's
 Dockerfile and its TLS (or SSH) port from `EXPOSE` (with `ARG` and `ENV`
 variables filled in, and a `# SSH` comment above an `EXPOSE` line marking
 an SSH port), recognises SSH servers that are not OpenSSH (SFTPGo,

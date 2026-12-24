@@ -205,6 +205,23 @@ class InitTest(unittest.TestCase):
         self.assertEqual([c.dockerfile.as_posix() for c in init_config.scan(root)],
                          ["app/Dockerfile"])
 
+    def test_dockerfile_templates_are_skipped(self):
+        # nginxinc/docker-nginx: Dockerfile-alpine-slim.template has
+        # "FROM alpine:%%ALPINE_VERSION%%"; init picked it over the real
+        # mainline/*/Dockerfile files that a script generates from it.
+        for name in ("Dockerfile-alpine-slim.template", "Dockerfile.tmpl", "Dockerfile.j2",
+                     "Dockerfile.in", "app.dockerfile.tpl"):
+            self.assertFalse(init_config.is_dockerfile_name(name), name)
+        root = self.repo({
+            "Dockerfile-alpine.template": "FROM alpine:%%ALPINE_VERSION%%\nEXPOSE 443\n",
+            "gen/Dockerfile": "FROM {{ base_image }}\nEXPOSE 443\n",
+            "mainline/alpine/Dockerfile": "FROM alpine:3.23\nEXPOSE 443\n"})
+        self.assertEqual([c.dockerfile.as_posix() for c in init_config.scan(root)],
+                         ["mainline/alpine/Dockerfile"])
+        # A digest is not a placeholder.
+        root = self.repo({"Dockerfile": "FROM alpine@sha256:" + "a" * 64 + "\nEXPOSE 443\n"})
+        self.assertEqual(len(init_config.scan(root)), 1)
+
     def test_dockerfile_names_real_repositories_use(self):
         names = ["Dockerfile", "dockerfile", "Dockerfile.alpine", "dockerfile.dev",
                  "debian-base.dockerfile", "app.Dockerfile", "Containerfile",
