@@ -6,7 +6,8 @@ nginx server in five minutes.
 Add `pqassay.yml` to your repository. `pqassay init`
 writes a first one from your Dockerfiles (`Dockerfile`, `Dockerfile.*`,
 `Dockerfile-*`, `*.dockerfile` and Podman's `Containerfile`, in any case,
-up to three directories deep): it picks the server's
+up to three directories deep; templates such as `Dockerfile.template` are
+skipped *(unreleased)*): it picks the server's
 Dockerfile and its TLS (or SSH) port from `EXPOSE` (with `ARG` and `ENV`
 variables filled in, and a `# SSH` comment above an `EXPOSE` line marking
 an SSH port), recognises SSH servers that are not OpenSSH (SFTPGo,
@@ -129,7 +130,10 @@ nginx: `ssl_client_certificate /pqassay/client-ca.pem;`). Every OpenSSL probe
 then presents a P-256 client certificate, two checks are added (see
 [checks.md](checks.md#mutual-tls-client-certificates-optional)), and the
 peer matrix keeps only the peers that can present a certificate (Go and
-OpenSSL 4.1).
+OpenSSL 4.1). Without the setting, a server that asks for a client
+certificate still gets every check, because the TLS 1.3 key exchange is
+complete before the request, and `server.interop` notes that mutual TLS
+was not tested *(unreleased)*.
 
 The client image is run
 once per check with these environment variables, and must connect once and
@@ -234,11 +238,43 @@ a few minutes higher, as in the examples above (15), so the report is
 written before GitHub cancels the job. A typical run takes 2 to 6 minutes,
 most of it building the application's image.
 
+## Building one stage of a multi-stage Dockerfile
+
+*(unreleased)* A plain `docker build` makes the last stage of a Dockerfile.
+When that is not the image you ship, for example a last stage that exports
+files with `docker build --output` or runs tests, name the stage to check
+with `target:` (`docker build --target`). Every role that pqassay builds
+(`server`, `client`, `ssh-server`, `ssh-client`, `kat` and `upstream`)
+takes it:
+
+```yaml
+version: 0
+server:
+  dockerfile: Dockerfile
+  target: release       # FROM ... AS release
+  port: 8443
+```
+
+The name must be a stage of the Dockerfile (`FROM image AS release`). Docker
+compares stage names without regard to case, and so does pqassay. A name
+that is not a stage stops the run before anything is built, and the error
+lists the stages that exist. `target` cannot be combined with `image`.
+[Verified fixes](#verified-fixes) build the same stage, and they change only
+that stage and the stages before it, so a base image upgrade or a setting
+in a stage that is not built is never proposed. `pqassay init` writes a
+`target` only when the last stage exposes no port and the Dockerfile shows
+clearly which stage is the server: the only stage with an `EXPOSE` line, or
+the only one of them with a release-like name (`release`, `prod`,
+`production`, `runtime`, `final`, `server`, `app`). Otherwise it names the
+stages it found and leaves the choice to you. The example
+`examples/openssl-server-target` checks stage `release` of a Dockerfile
+whose last stage only exports a certificate.
+
 ## Testing a prebuilt image
 
 By default pqassay builds each role's image from `dockerfile` and `context`.
 If your image needs more than a plain `docker build` (a build system of its
-own, build arguments, a private base image, a monorepo target), build it in
+own, build arguments, a private base image), build it in
 an earlier step of the same job and name it with `image:` instead:
 
 ```yaml
@@ -393,8 +429,11 @@ reviewer can apply it with one click. pqassay never commits anything.
   report's patch, not posted as suggestions. A line pinned by digest stays pinned: pqassay
   looks up the digest of the new tag in the registry (`docker buildx
   imagetools inspect`) and drops the upgrade if it cannot. Configuration
-  changes are always tried first; the image is upgraded only if they are
-  not enough.
+  changes are always tried first; if they are not enough, the upgrade is
+  tried alone, and then both together *(unreleased)*, so a verified patch
+  holds no configuration change it does not need. When `timeout-minutes`
+  leaves time for only one more run, the upgrade alone is skipped and both
+  are tried together.
 - Verifying adds one more run of the checks, only when they fail. It is
   skipped, and the report says so, when not enough of `timeout-minutes` is
   left.

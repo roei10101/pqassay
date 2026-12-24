@@ -125,6 +125,27 @@ class ExampleChangesTest(InRepo):
                     self.assertEqual(autofix.find_changes_in_file(path, path.name, templates,
                                                                   prefer), [])
 
+    def test_changes_stay_in_the_target_stage(self):
+        # The crypto policy template edits the final stage; with a target
+        # that is the target stage. Stages after it are not in the image
+        # tested, so their images are not upgraded either.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Dockerfile").write_text("FROM almalinux:9 AS release\n"
+                                             "FROM almalinux:9 AS debug\n"
+                                             "FROM ubuntu:24.04 AS tests\n")
+            result = failed_result({"server.interop": "fail"})
+            for target, expected in (("release", [(1, "dockerfile-crypto-policy-pq")]),
+                                     ("debug", [(2, "dockerfile-crypto-policy-pq")]),
+                                     (None, [(3, "image-ubuntu-26.04")])):
+                with self.subTest(target=target):
+                    (root / "pqassay.yml").write_text(
+                        "version: 0\nserver:\n  port: 8443\n"
+                        + (f"  target: {target}\n" if target else ""))
+                    cfg = pqassay.load_config(root / "pqassay.yml")
+                    self.assertEqual([(c.start_line, c.template)
+                                      for c in autofix.find_changes(cfg, result)], expected)
+
     def test_a_prebuilt_image_role_is_left_alone(self):
         # image: has no source in the checkout to change; the built role of
         # the same configuration still gets its fix, and verification copies
@@ -351,6 +372,23 @@ class TemplateTest(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertEqual(self.changes("server.pl", line + "\n"), [])
 
+
+    def test_openssl_max_proto_version_leaves_version_setter_tables_alone(self):
+        # haproxy src/ssl_sock.c (local clone, 2026-12-23): one function per
+        # configurable version sets it as the maximum or the minimum. The
+        # template rewrote all of them, so every 'ssl-max-ver' meant TLS 1.3.
+        table = ("static void ctx_set_TLSv12_func(SSL_CTX *ctx, set_context_func c) {\n"
+                 "\tc == SET_MAX ? SSL_CTX_set_max_proto_version(ctx, TLS1_2_VERSION)\n"
+                 "\t\t: SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);\n}\n")
+        self.assertEqual(self.changes("ssl_sock.c", table), [])
+        flipped = ("\tc == SET_MIN ? SSL_set_min_proto_version(ssl, TLS1_1_VERSION)\n"
+                   "\t\t: SSL_set_max_proto_version(ssl, TLS1_1_VERSION);\n")
+        self.assertEqual(self.changes("conn.c", flipped), [])
+        # A minimum and a maximum of the same version in a row is a real cap.
+        cap = ("    if (!SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION)\n"
+               "        || !SSL_CTX_set_max_proto_version(ctx, TLS1_2_VERSION))\n")
+        [c] = self.changes("server.c", cap)
+        self.assertEqual(c.new, ["        || !SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION))"])
 
     def test_openssl_max_proto_version(self):
         for old in ("TLS1_2_VERSION", "TLS1_1_VERSION", "TLS1_VERSION"):
@@ -937,6 +975,27 @@ class ImageBumpTest(unittest.TestCase):
         self.assertEqual([(i, new) for i, _, new, _, _ in image_bump.find_upgrades(lines)],
                          [(0, "FROM ruby:4.0-trixie AS build"), (2, "FROM ruby:4.0-slim-trixie")])
 
+    def test_target_stage_and_the_stages_before_it(self):
+        # docker build --target release: the stages after release are not
+        # built, so their images are not upgraded (and image_changes in
+        # autofix gets the same lines, so the fix edits the stage tested).
+        lines = ["FROM ubuntu:24.04 AS release", "RUN apt-get install -y openssl",
+                 "FROM ubuntu:24.04 AS tests", "RUN make check",
+                 "FROM release AS debug"]
+        self.assertEqual(image_bump.up_to_stage(lines, "Release"), lines[:2])
+        self.assertEqual(image_bump.up_to_stage(lines, "debug"), lines)
+        self.assertEqual(image_bump.up_to_stage(lines, None), lines)
+        # Docker's reading of the file decides where a stage ends: not a
+        # FROM line inside a heredoc, and a FROM split over two lines counts.
+        heredoc = ["FROM ubuntu:24.04 AS release", "RUN <<EOF", "FROM x AS fake", "EOF",
+                   "RUN make", "FROM ubuntu:24.04 \\", "    AS tests", "RUN make check"]
+        self.assertEqual(image_bump.up_to_stage(heredoc, "release"), heredoc[:5])
+        self.assertEqual([i for i, *_ in image_bump.find_upgrades(
+            image_bump.up_to_stage(lines, "release"))], [0])
+        # Without a target the last stage (FROM release) is built: the
+        # tests stage is a build stage moved along with release.
+        self.assertEqual([i for i, *_ in image_bump.find_upgrades(lines)], [0, 2])
+
     def test_lookup_names(self):
         regs = ["mirror.gcr.io/library", "public.ecr.aws/docker/library"]
         self.assertEqual(image_bump.lookup_names("${PQASSAY_BASE_REGISTRY}/php", {}, regs),
@@ -1021,30 +1080,134 @@ class ImageFixTest(InRepo):
             finally:
                 os.chdir(cwd)
             result = failed_result({"server.interop": "fail"})
-            for config_alone_passes, expected_runs in ((True, 1), (False, 3)):
+            # What makes the server pass: the configuration alone, the image
+            # alone, or only both.
+            for needs, expected_runs, expected in (
+                    ("config", 1, ["apache-sslopensslconfcmd"]),
+                    ("image", 3, ["image-debian-trixie"]),
+                    ("both", 4, ["apache-sslopensslconfcmd", "image-debian-trixie"])):
                 runs = []
 
                 def run(fixed_cfg, suffix):
                     runs.append((fixed_cfg.server.dockerfile.read_text(),
                                  (fixed_cfg.server.context / "httpd.conf").read_text()))
                     image_changed = "trixie" in runs[-1][0]
-                    ok = config_alone_passes or image_changed
+                    config_changed = "X25519MLKEM768" in runs[-1][1]
+                    ok = {"config": config_changed, "image": image_changed,
+                          "both": image_changed and config_changed}[needs]
                     return failed_result({"server.interop": "pass" if ok else "fail"})
-                with self.subTest(config_alone_passes=config_alone_passes):
+                with self.subTest(needs=needs):
                     fixes = autofix.propose(cfg, result, run, resolve_digest=lambda ref: digest)
                     self.assertEqual(fixes["status"], "verified")
                     self.assertEqual(len(runs), expected_runs)
                     # The first attempt changes only the configuration.
                     self.assertNotIn("trixie", runs[0][0])
                     self.assertIn("X25519MLKEM768", runs[0][1])
-                    templates = [c["template"] for c in fixes["changes"]]
-                    if config_alone_passes:
-                        self.assertEqual(templates, ["apache-sslopensslconfcmd"])
-                    else:
-                        # Attempts: tuples, flat list, then with the image.
-                        self.assertEqual(templates, ["apache-sslopensslconfcmd",
-                                                     "image-debian-trixie"])
+                    # Attempts: tuples, flat list, the image alone, then both.
+                    self.assertEqual([c["template"] for c in fixes["changes"]], expected)
+                    if needs != "config":
                         self.assertIn(f"php:8.5-apache-trixie@{digest}", runs[-1][0])
+                    if needs == "image":
+                        self.assertNotIn("X25519MLKEM768", runs[-1][1])
+            # With time for one more run only, the upgrade alone is left out:
+            # the combined attempt verifies whenever it would, and a fix that
+            # needs both is not lost to the deadline.
+            needs = "both"
+            runs = []
+            left = [130.0, 90.0, 50.0, 10.0]
+            fixes = autofix.propose(cfg, result, run, resolve_digest=lambda ref: digest,
+                                    time_left=lambda: left[min(len(runs), 3)],
+                                    estimated_run_s=10.0)
+            self.assertEqual((fixes["status"], fixes["attempt"], len(runs)), ("verified", 3, 3))
+            self.assertEqual([c["template"] for c in fixes["changes"]],
+                             ["apache-sslopensslconfcmd", "image-debian-trixie"])
+
+    def test_test_code_is_not_changed(self):
+        # Found on ghostunnel (cbf8c6d): MaxVersion TLS 1.2 in a Go test file
+        # and a Python test client would have been "fixed".
+        for rel, expected in (("certloader/session_generation_test.go", True),
+                              ("tests/test-server-acme-tls-alpn-renewal.py", True),
+                              ("internal/testdata/server.go", True),
+                              ("src/__tests__/tls.js", True),
+                              ("web/tls.spec.ts", True),
+                              ("test_client.py", True),
+                              ("server.go", False), ("conf/nginx.conf", False),
+                              ("testing/server.go", False), ("contest.py", False)):
+            with self.subTest(rel=rel):
+                self.assertEqual(autofix.is_test_source(rel), expected)
+        # A test directory the application is built from is not test code:
+        # its Dockerfile lives there, next to the configuration it copies.
+        for rel, dockerfile_dir, expected in (
+                ("tests/docker/nginx.conf", "tests/docker", False),
+                ("test/nginx.conf", "test", False),
+                ("tests/docker/conf/nginx.conf", "tests/docker", False),
+                ("tests/other/nginx.conf", "tests/docker", True),
+                ("tests/docker/main_test.go", "tests/docker", True),
+                ("tests/docker/nginx.conf", ".", True)):
+            with self.subTest(rel=rel, dockerfile_dir=dockerfile_dir):
+                self.assertEqual(autofix.is_test_source(rel, dockerfile_dir), expected)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "pqassay.yml").write_text("version: 0\nserver:\n  port: 8443\n")
+            (root / "Dockerfile").write_text("FROM golang:1.26\n")
+            (root / "main_test.go").write_text("\tMaxVersion: tls.VersionTLS12,\n")
+            (root / "main.go").write_text("\tMaxVersion: tls.VersionTLS12,\n")
+            cwd = os.getcwd()
+            os.chdir(root)
+            try:
+                cfg = pqassay.load_config(Path("pqassay.yml"))
+            finally:
+                os.chdir(cwd)
+            changes = autofix.find_changes(cfg, failed_result({"server.interop": "fail"}))
+            self.assertEqual([c.path for c in changes if c.template == "go-max-version"],
+                             ["main.go"])
+
+    def test_test_directory_with_the_dockerfile_is_searched(self):
+        # The application of a repository's integration tests, built from
+        # tests/docker/Dockerfile with the repository root as context.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "pqassay.yml").write_text(
+                "version: 0\nserver:\n  dockerfile: tests/docker/Dockerfile\n"
+                "  context: .\n  port: 8443\n")
+            (root / "tests" / "docker").mkdir(parents=True)
+            (root / "tests" / "docker" / "Dockerfile").write_text("FROM golang:1.26\n")
+            (root / "tests" / "docker" / "main.go").write_text(
+                "\tMaxVersion: tls.VersionTLS12,\n")
+            (root / "tests" / "unit").mkdir()
+            (root / "tests" / "unit" / "client.go").write_text(
+                "\tMaxVersion: tls.VersionTLS12,\n")
+            cwd = os.getcwd()
+            os.chdir(root)
+            try:
+                cfg = pqassay.load_config(Path("pqassay.yml"))
+            finally:
+                os.chdir(cwd)
+            changes = autofix.find_changes(cfg, failed_result({"server.interop": "fail"}))
+            self.assertEqual([c.path for c in changes if c.template == "go-max-version"],
+                             ["tests/docker/main.go"])
+
+    def test_upgrades_are_not_crowded_out_by_setting_lines(self):
+        # Found on the haproxy source tree built on Ubuntu 24.04: eight
+        # setting-like lines in haproxy's own C sources filled MAX_CHANGES,
+        # and the base image upgrade (the fix) was never tried.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "pqassay.yml").write_text("version: 0\nserver:\n  port: 8443\n")
+            (root / "Dockerfile").write_text("FROM ubuntu:24.04\n")
+            (root / "src").mkdir()
+            (root / "src" / "defaults.h").write_text("".join(
+                f'#define CURVES_{i} "P-256:P-384"\n' for i in range(autofix.MAX_CHANGES + 2)))
+            cwd = os.getcwd()
+            os.chdir(root)
+            try:
+                cfg = pqassay.load_config(Path("pqassay.yml"))
+            finally:
+                os.chdir(cwd)
+            changes = autofix.find_changes(cfg, failed_result({"server.interop": "fail"}))
+            templates = [c.template for c in changes]
+            self.assertEqual(templates.count("openssl-source-group-list"), autofix.MAX_CHANGES)
+            self.assertEqual(templates[-1], "image-ubuntu-26.04")
 
 
 class DepBumpTest(unittest.TestCase):

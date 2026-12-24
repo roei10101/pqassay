@@ -30,12 +30,50 @@ def probe_from_fixture(name, peer="reference", args=()):
     return p
 
 
+class SystemOpenSSLNoteTest(unittest.TestCase):
+    def render(self, environment):
+        return pqassay.render_markdown({
+            "overall": "pass", "scope": "MVP 0", "strict": False, "checks": [],
+            "environment": environment, "config_hints": []})
+
+    def test_note_follows_the_system_openssl_line(self):
+        # Found on Caddy (Go) on Alpine: the line showed OpenSSL 3.5.9, which
+        # Caddy does not use.
+        report = self.render({"server_app_openssl": "OpenSSL 3.5.9 (apk libssl3 3.5.9-r0)"})
+        line = "- System OpenSSL in the application image (server): OpenSSL 3.5.9"
+        self.assertIn(line, report)
+        self.assertLess(report.index(line), report.index(pqassay.SYSTEM_OPENSSL_NOTE))
+        self.assertEqual(report.count(pqassay.SYSTEM_OPENSSL_NOTE), 1)
+        self.assertNotIn(pqassay.SYSTEM_OPENSSL_NOTE, self.render({"pqassay": "0.3.0"}))
+
+
 class ParseSClientTest(unittest.TestCase):
     def test_hybrid_handshake(self):
         p = probe_from_fixture("s_client-3.5-hybrid-ok.txt")
         self.assertTrue(p.handshake_ok)
         self.assertEqual(p.protocol, "TLSv1.3")
         self.assertEqual(p.group, "X25519MLKEM768")
+
+    def test_certificate_request_is_recorded(self):
+        # Real output against `s_server -verify 1` (OpenSSL 3.5, 2026-12-23).
+        p = probe_from_fixture("s_client-3.5-hybrid-certificate-request.txt")
+        self.assertTrue(p.handshake_ok)
+        self.assertEqual(p.group, "X25519MLKEM768")
+        self.assertTrue(p.client_certificate_requested)
+        # "No client certificate CA names sent" is printed without one too.
+        self.assertFalse(probe_from_fixture("s_client-3.5-hybrid-ok.txt")
+                         .client_certificate_requested)
+
+    def test_interop_notes_an_untested_client_certificate_request(self):
+        p = probe_from_fixture("s_client-3.5-hybrid-certificate-request.txt")
+        check = pqassay.check_interop(p)
+        self.assertEqual(check.status, "pass")
+        self.assertEqual(check.details, pqassay.CLIENT_CERTIFICATE_REQUESTED_NOTE)
+        self.assertIn("'client-certificate: required'", check.details)
+        # In mTLS mode the request is expected: no note.
+        self.assertEqual(pqassay.check_interop(p, mtls=True).details, "")
+        self.assertEqual(pqassay.check_interop(
+            probe_from_fixture("s_client-3.5-hybrid-ok.txt")).details, "")
 
     def test_classical_handshake_on_3_5(self):
         p = probe_from_fixture("s_client-3.5-classic-ok.txt")
@@ -736,6 +774,85 @@ class BuildContextTest(unittest.TestCase):
                                    ensure_peers=False,
                                    build_contexts={"maven-repo": Path("/m2")})
         self.assertEqual(seen, [{"maven-repo": Path("/m2")}])
+
+
+    def test_application_builds_build_the_target_stage(self):
+        import tempfile
+        from unittest import mock
+        seen = []
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "Dockerfile").write_text(
+                "FROM scratch AS release\nFROM scratch AS artifacts\n")
+            (Path(tmp) / "pqassay.yml").write_text(
+                "version: 0\nserver:\n  target: Release\n  port: 4433\n"
+                "upstream:\n  target: artifacts\n  port: 8080\n")
+            cfg = pqassay.load_config(Path(tmp) / "pqassay.yml")
+        def fake_build(tag, context, dockerfile=None, target=None, **kwargs):
+            seen.append((tag, target))
+        with mock.patch.object(dockerops, "build_image", fake_build), \
+                mock.patch.object(pqassay, "_run_side_by_side",
+                                  lambda tasks: [f(*a) for f, *a in tasks]), \
+                self.assertRaises(Exception):
+            pqassay.run_checks(cfg, "ref", "legacy", {"server": "app", "upstream": "up"},
+                               build=True, ensure_peers=False)
+        # Docker compares stage names without regard to case.
+        self.assertEqual(sorted(seen), [("app", "release"), ("up", "artifacts")])
+
+
+class BuildTargetConfigTest(unittest.TestCase):
+    DOCKERFILE = ("FROM ubuntu:26.04 AS build\nRUN make\n"
+                  "FROM ubuntu:26.04 AS Release\nEXPOSE 8443\n"
+                  "FROM scratch AS export\nCOPY --from=build /out /\n")
+
+    def load(self, server: str, dockerfile: str | None = None):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "Dockerfile").write_text(dockerfile or self.DOCKERFILE)
+            (Path(tmp) / "pqassay.yml").write_text(f"version: 0\nserver:\n{server}")
+            return pqassay.load_config(Path(tmp) / "pqassay.yml")
+
+    def test_target_names_a_stage(self):
+        self.assertEqual(self.load("  port: 8443\n  target: release\n").server.target, "release")
+        self.assertIsNone(self.load("  port: 8443\n").server.target)
+
+    def test_unknown_stage_lists_the_stages(self):
+        with self.assertRaises(pqassay.ConfigError) as cm:
+            self.load("  port: 8443\n  target: relase\n")
+        self.assertIn("no stage named 'relase'; its stages are build, release, export",
+                      str(cm.exception))
+        with self.assertRaises(pqassay.ConfigError) as cm:
+            self.load("  port: 8443\n  target: release\n", "FROM ubuntu:26.04\n")
+        self.assertIn("it has no named stages", str(cm.exception))
+
+    def test_bad_names_and_image(self):
+        for bad in ("'-x'", "'a b'", "'$STAGE'"):
+            with self.subTest(target=bad), self.assertRaises(pqassay.ConfigError):
+                self.load(f"  port: 8443\n  target: {bad}\n")
+        with self.assertRaises(pqassay.ConfigError) as cm:
+            self.load("  port: 8443\n  image: nginx:1.29\n  target: release\n")
+        self.assertIn("not both", str(cm.exception))
+
+    def test_stage_names(self):
+        self.assertEqual(pqassay.dockerfile_stages(
+            "FROM --platform=$BUILDPLATFORM golang:1.27 as Build\n"
+            "  from alpine:3.23 AS run\nFROM build\n# FROM x AS commented\n"),
+            ["build", "run"])
+
+    def test_stage_names_as_docker_reads_them(self):
+        # A FROM split over continuation lines, tabs, a byte order mark and
+        # a heredoc body that only looks like a FROM line.
+        for text, expected in (
+                ("FROM --platform=$BUILDPLATFORM golang:1.27 \\\n    AS build\n"
+                 "FROM build AS run\n", ["build", "run"]),
+                ("FROM\tubuntu:26.04\tAS\trelease\n", ["release"]),
+                ("\ufeffFROM ubuntu:26.04 AS release\n", ["release"]),
+                ("FROM ubuntu:26.04 AS a\nRUN <<EOF\nFROM fake AS b\nEOF\n", ["a"])):
+            with self.subTest(text=text):
+                self.assertEqual(pqassay.dockerfile_stages(text), expected)
+        # A valid stage is never rejected because of how its FROM is written.
+        self.assertEqual(self.load("  port: 8443\n  target: build\n",
+                                   "FROM --platform=$BUILDPLATFORM ubuntu:26.04 \\\n"
+                                   "    AS build\nFROM scratch\n").server.target, "build")
 
 
 class SlowBuildStepsTest(unittest.TestCase):
@@ -3056,6 +3173,23 @@ class StartupHintsTest(unittest.TestCase):
         self.assertIn("capability dropped", hints[0])
         self.assertIn("'cap-add: CHOWN'", hints[0])
 
+    def test_official_postgres_socket_directory(self):
+        # postgres:18 (18.7) under pqassay's flags, recorded 2026-12-23: the
+        # lock file in the read-only /var/run/postgresql, then (socket moved
+        # to /tmp) the entrypoint's psql still looking there.
+        for output in ('FATAL:  could not create lock file "/var/run/postgresql/.s.PGSQL.5432'
+                       '.lock": Read-only file system',
+                       'psql: error: connection to server on socket "/var/run/postgresql/'
+                       '.s.PGSQL.5432" failed: No such file or directory'):
+            with self.subTest(output=output[:30]):
+                [hint] = pqassay.startup_hints(output, "1", False)
+                self.assertIn("ln -s /tmp /var/run/postgresql", hint)
+                self.assertIn("ENV PGDATA=/tmp/pgdata", hint)
+                self.assertIn("'writable-root: true'", hint)
+        # Other read-only failures keep the general hint.
+        [hint] = pqassay.startup_hints(self.NGINX_READ_ONLY, "1", False)
+        self.assertNotIn("PostgreSQL", hint)
+
     def test_permission_denied_as_a_non_root_user_names_the_image_permissions(self):
         # Found with ghostunnel: a root-owned 0600 key read by USER 65534;
         # reproduced with a minimal image, which fails the same way under a
@@ -3085,6 +3219,24 @@ class StartupHintsTest(unittest.TestCase):
                 self.assertRaises(pqassay.InfraError) as ctx:
             pqassay.wait_until_ready("net", "img", "app", "host", 8443, 5)
         self.assertIn("The image runs as user 65534", str(ctx.exception))
+
+    def test_a_program_that_is_not_found_is_not_blamed_on_the_restrictions(self):
+        # Found by a fix verification: Ubuntu 24.04 -> 26.04 left a start
+        # script calling PostgreSQL 16's initdb, and the report blamed the
+        # sandbox with the general note.
+        for output in ("/start.sh: 4: /usr/lib/postgresql/16/bin/initdb: not found",
+                       'exec: "nginx": executable file not found in $PATH',
+                       "/docker-entrypoint.sh: exec: line 9: /app/server: "
+                       "No such file or directory"):
+            with self.subTest(output=output[:30]):
+                [hint] = pqassay.startup_hints(output, "127", False)
+                self.assertIn("a program the container runs was not found", hint)
+                self.assertNotIn("writable-root", hint)
+        # Another exit code with "No such file or directory" (SQLite under
+        # a read-only root) keeps the general note.
+        [hint] = pqassay.startup_hints("unable to open database file: No such file or "
+                                       "directory", "1", False)
+        self.assertIn("one of pqassay's restrictions may have stopped it", hint)
 
     def test_hints_name_the_narrowest_exception(self):
         self.assertIn("'writable-root: true'",
@@ -3437,6 +3589,30 @@ class StartTlsTest(unittest.TestCase):
             'INFO {"server_id":"N1","tls_required":true}\r\n'))
         self.assertIn('it sent "INFO ??server_id?:?N1?,?tls_required?:true?"', why)
         self.assertIn("'starttls:'", why)
+
+    def test_plain_http_port(self):
+        # Found on real software: traefik/whoami serves plain HTTP until
+        # --cert/--key are given. It sends nothing unprompted, and answers a
+        # plain request with "HTTP/1.0 200 OK" (verified in a full run).
+        probe = probe_from_fixture("s_client-3.5-not-tls-nats.txt")
+        why = pqassay.not_tls_reply(8080, [probe, probe], "", "HTTP/1.0 200 OK")
+        self.assertIn("the server on port 8080 serves plain HTTP, not TLS", why)
+        self.assertIn('a plain HTTP request with "HTTP/1.0 200 OK"', why)
+        self.assertIn("'command:' or 'env:'", why)
+        self.assertNotIn("starttls", why)
+        # A server that greets first is named by its greeting instead.
+        why = pqassay.not_tls_reply(4443, [probe], "INFO {}", "HTTP/1.0 200 OK")
+        self.assertIn('it sent "INFO {}"', why)
+
+    def test_http_reply_keeps_only_status_lines(self):
+        import subprocess
+        from unittest import mock
+        for out, expected in (("HTTP/1.1 400 Bad Request\r\nServer: x\r\n", "HTTP/1.1 400 Bad Request"),
+                              ("", ""), ("garbage\n", "")):
+            proc = subprocess.CompletedProcess([], 0, out, "")
+            with self.subTest(out=out), \
+                    mock.patch.object(pqassay.dockerops, "docker_run_probe", lambda *a, **k: proc):
+                self.assertEqual(pqassay.http_reply("net", "ref", "host", 80), expected)
 
     def test_ssh_server_on_a_tls_port(self):
         # Found on real software: `pqassay init` set up soft-serve's SSH
