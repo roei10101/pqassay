@@ -836,7 +836,10 @@ run and says how to replace them: see
   `examples/python-pyinstaller-exec-tmp-good`). So does an SSH server that
   starts but drops every client before the key exchange because of one
   (OpenSSH started as root needs `cap-add: SYS_CHROOT SETGID SETUID` for its
-  privilege separation, `examples/openssh-stock-root-good`). Prefer changing the image to run
+  privilege separation, `examples/openssh-stock-root-good`). pqassay starts only the
+  application's own container: when a server stops because a database, cache or
+  other compose service is not there (a refused connection or a host name
+  that does not resolve), the error says that instead *(unreleased)*. Prefer changing the image to run
   unprivileged where you can.
 - An image configured through its environment (a vendor image that reads
   its TLS settings or start-up options from variables) gets them from
