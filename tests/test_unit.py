@@ -3599,6 +3599,23 @@ class StartTlsTest(unittest.TestCase):
         self.assertIn("ssl = on", why)
         self.assertNotIn("s_client:", why)
 
+    def test_an_error_naming_a_restriction_is_not_a_plaintext_protocol(self):
+        # vsftpd 3.0.5 with every capability dropped (Ubuntu 26.04,
+        # 2026-12-24) answers the ClientHello with its fatal error.
+        why = pqassay.restriction_error(9990, "500 OOPS: setgroups")
+        self.assertTrue(why.startswith('the server on port 9990 sent an error instead of a TLS '
+                                       'handshake: "500 OOPS: setgroups"'), why)
+        self.assertIn("cap-add: SETGID SETUID", why)
+        self.assertNotIn("STARTTLS", why)
+        # A protocol greeting names no restriction.
+        for greeting in ("INFO {}", "220 mail.example ESMTP", ""):
+            self.assertIsNone(pqassay.restriction_error(4443, greeting))
+        # A plaintext service refusing the client is not a restriction: the
+        # plaintext advice fits it.
+        self.assertIsNone(pqassay.restriction_error(21, "530 Permission denied"))
+        self.assertIn("read-only", pqassay.restriction_error(
+            21, "500 OOPS: cannot open /var/log/x: Read-only file system"))
+
     def test_port_that_does_not_speak_tls(self):
         # Real s_client 3.5 output: NATS 2 with a tls block, which sends its
         # plaintext INFO line before any TLS (recorded 2026-12-22). Every
