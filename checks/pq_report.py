@@ -18,6 +18,7 @@ from pq_text import code_block
 
 __all__ = [
     "ICONS",
+    "SYSTEM_OPENSSL_NOTE",
     "CHANGE_NOTES",
     "GROUP_CHANGE_NOTES",
     "_md_text",
@@ -154,6 +155,14 @@ def _handshake_size_section(checks: list[dict]) -> list[str]:
     return out
 
 
+# Under the system OpenSSL line: the version shown is only what programs
+# that link the system libssl use (found with Caddy on Alpine, which shows
+# OpenSSL 3.5.9 but uses Go's crypto/tls).
+SYSTEM_OPENSSL_NOTE = ("- The system OpenSSL is what programs that link the system libssl use. "
+                       "Go, Java and rustls programs, and the official Node.js builds, bring "
+                       "their own TLS library and do not use it.")
+
+
 def render_markdown(result: dict) -> str:
     endpoint = result.get("endpoint")
     heading = (f"## pqassay: post-quantum check of {endpoint}" if endpoint
@@ -278,6 +287,8 @@ def render_markdown(result: dict) -> str:
               "server_command": "Server command set by pqassay.yml",
               "server_app_gnutls": "GnuTLS in the application image (server)",
               "client_app_gnutls": "GnuTLS in the application image (client)",
+              "server_app_java": "Java runtime in the application image (server)",
+              "client_app_java": "Java runtime in the application image (client)",
               "client_key_shares": "Client key shares"}
     out += ["<details><summary>How this was tested</summary>", ""]
     for key, value in env.items():
@@ -293,6 +304,8 @@ def render_markdown(result: dict) -> str:
                 f"{name} `{source}`" for name, source in sorted(value.items())))
         else:
             out.append(f"- {labels.get(key, key)}: {value}")
+    if any(key.endswith("_app_openssl") for key in env):
+        out.append(SYSTEM_OPENSSL_NOTE)
     out += [
         (f"- The checks connected to the live endpoint {result['endpoint']} from the "
          "machine running pqassay. No malformed handshakes were sent, so the "

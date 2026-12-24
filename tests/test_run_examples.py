@@ -212,3 +212,17 @@ class NoResultTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ExampleImageTest(unittest.TestCase):
+    def test_each_stage_gets_its_own_image(self):
+        # The configs of one example share its Dockerfile; a config with
+        # target: builds and runs that stage.
+        example = run_examples.ROOT / "examples" / "openssl-server-target"
+        self.assertEqual(run_examples.example_image(example / "pqassay.yml"),
+                         "pqassay-example/openssl-server-target:release")
+        self.assertEqual(run_examples.example_image(example / "pqassay.broken.yml"),
+                         "pqassay-example/openssl-server-target:noble")
+        self.assertEqual(run_examples.example_image(
+            run_examples.ROOT / "examples" / "baseline" / "pqassay.yml"),
+            "pqassay-example/baseline")

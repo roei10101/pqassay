@@ -67,6 +67,9 @@ class Change:
     # OpenSSL group list without group tuples, for stacks that parse the
     # list syntax but not tuples (BoringSSL).
     alternative: list[str] | None = None
+    # The explanation that goes with the alternative, when it is not the
+    # same change written another way (Python: remove set_ecdh_curve).
+    alternative_explanation: str | None = None
     # Base image upgrades (image_bump.py): registry names to look the new
     # image up under, when the line pins a digest that must be replaced.
     lookup: list[str] | None = None
@@ -539,6 +542,14 @@ def _openssl_max_proto_version(lines: list[str], i: int, path: Path,
     m = OPENSSL_MAX_PROTO_RE.match(lines[i])
     if not m:
         return None
+    # A branch of a conditional expression sets one version picked by the
+    # configuration, not a fixed cap: haproxy's ssl_sock.c has one setter
+    # per 'ssl-min-ver'/'ssl-max-ver' value ("c == SET_MAX ? ..._max_...(v)
+    # : ..._min_...(v)"), and rewriting them made every configured version
+    # mean TLS 1.3. (A minimum and a maximum of TLS 1.2 in a row is a real
+    # cap: examples/broken-tls12-only.)
+    if re.search(r"\?|^\s*:", m.group("pre")):
+        return None
     return i, i, [f"{m.group('pre')}TLS1_3_VERSION{m.group('post')}"], (
         "OpenSSL: post-quantum key exchange needs TLS 1.3, and this caps the connection at "
         "an older version. Allow TLS 1.3; the minimum version still lets TLS 1.2 clients in.")
@@ -636,6 +647,127 @@ def _stunnel(lines: list[str], i: int, path: Path,
     return i, i, [f"{m.group('pre')}{fixed}{m.group('post')}"], "stunnel: " + EXPLAIN_OPENSSL
 
 
+LIGHTTPD_GROUPS_RE = re.compile(
+    r'^(?P<pre>.*(?P<kq>["\'])(?:Curves|Groups)(?P=kq)\s*=>\s*)(?P<q>["\'])(?P<v>[^"\']+)(?P=q)'
+    r'(?P<post>.*)$')
+
+
+def _lighttpd(lines: list[str], i: int, path: Path,
+              prefer: str = HYBRID, flat: bool = False) -> Match | None:
+    """lighttpd mod_openssl: ssl.openssl.ssl-conf-cmd = ("Curves" => "...")
+    (or "Groups"), also inside a list of several commands or over several
+    lines. The command list goes to OpenSSL's SSL_CONF_cmd, so the value is
+    an OpenSSL group list."""
+    m = LIGHTTPD_GROUPS_RE.match(lines[i])
+    if not m:
+        return None
+    # Inside the parentheses of an ssl-conf-cmd setting, which may start
+    # on an earlier line.
+    before = "\n".join(lines[max(0, i - 20):i] + [m.group("pre")])
+    start = before.rfind("ssl-conf-cmd")
+    if start < 0:
+        return None
+    tail = before[start:]
+    if tail.count("(") <= tail.count(")"):
+        return None
+    fixed = fix_openssl_groups(m.group("v"), prefer=prefer, flat=flat)
+    if fixed is None:
+        return None
+    q = m.group("q")
+    return i, i, [f"{m.group('pre')}{q}{fixed}{q}{m.group('post')}"], \
+        "lighttpd mod_openssl: " + EXPLAIN_OPENSSL
+
+
+LIGHTTPD_ENGINE_RE = re.compile(r'^(?P<indent>\s*)ssl\.engine\s*=\s*"enable"\s*(?:#.*)?$')
+LIGHTTPD_GROUPS_KEY_RE = re.compile(r'["\'](?:Curves|Groups)["\']\s*=>')
+# The list lighttpd 1.4.82 and older set when none is configured
+# (mod_openssl_ssl_conf_curves): it replaces OpenSSL's default groups,
+# so even with OpenSSL 3.5 no post-quantum group is offered. lighttpd
+# 1.4.83 puts X25519MLKEM768 in front when built with OpenSSL 3.5.
+LIGHTTPD_DEFAULT_GROUPS = "X25519:P-256:P-384:X448"
+
+
+def _lighttpd_anchor(lines: list[str]) -> tuple[int, str, str] | None:
+    """Where to add a Curves command to a lighttpd config with TLS on: after
+    the first ssl-conf-cmd setting, with +=, or else after the ssl.engine
+    line, with =. lighttpd refuses a second = for the same setting, so the
+    new line must come after an existing one, not before it."""
+    engine = next((i for i, line in enumerate(lines) if LIGHTTPD_ENGINE_RE.match(line)), None)
+    if engine is None:
+        return None
+    for i, line in enumerate(lines):
+        m = re.match(r"^(\s*)ssl\.openssl\.ssl-conf-cmd\s*\+?=", line)
+        if not m:
+            continue
+        depth = 0
+        for j in range(i, min(len(lines), i + 50)):
+            code = lines[j].split("#", 1)[0]
+            depth += code.count("(") - code.count(")")
+            if depth <= 0:
+                return j, "+=", m.group(1)
+        return None  # no closing parenthesis found: leave it
+    return engine, "=", LIGHTTPD_ENGINE_RE.match(lines[engine]).group("indent")
+
+
+# How many other .conf files _lighttpd_conf_cmd_elsewhere reads at most.
+LIGHTTPD_INCLUDE_SCAN_LIMIT = 300
+
+
+# Directories that hold lighttpd's included files, next to lighttpd.conf.
+LIGHTTPD_INCLUDE_DIRS = {"conf.d", "conf-enabled", "conf-available"}
+
+
+def _lighttpd_conf_cmd_elsewhere(path: Path) -> bool:
+    """Whether another .conf file of the same lighttpd configuration (under
+    path's directory; for a file in conf.d/ or conf-enabled/, under the
+    directory of lighttpd.conf above it) sets ssl.openssl.ssl-conf-cmd. A
+    Curves command added here could then replace a list set on purpose
+    there, or repeat an = that lighttpd refuses; that file's own Curves
+    line is fixed by lighttpd-ssl-conf-cmd."""
+    base = path.parent.parent if path.parent.name in LIGHTTPD_INCLUDE_DIRS else path.parent
+    seen = 0
+    for other in sorted(base.rglob("*.conf")):
+        if other == path or other.is_symlink() or not other.is_file():
+            continue
+        seen += 1
+        if seen > LIGHTTPD_INCLUDE_SCAN_LIMIT:
+            return True     # too many to read: do not guess
+        try:
+            if other.stat().st_size <= 512 * 1024 and \
+                    "ssl.openssl.ssl-conf-cmd" in other.read_text(errors="replace"):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _lighttpd_default(lines: list[str], i: int, path: Path,
+                      prefer: str = HYBRID, flat: bool = False) -> Match | None:
+    """lighttpd with TLS on (ssl.engine = "enable") and no Curves or Groups
+    command -> add one. Without it, lighttpd 1.4.82 and older (Ubuntu 26.04
+    ships 1.4.82) use their own classical list."""
+    if path.suffix != ".conf" or not (LIGHTTPD_ENGINE_RE.match(lines[i])
+                                      or "ssl-conf-cmd" in "".join(lines[max(0, i - 50):i + 1])):
+        return None
+    if any(LIGHTTPD_GROUPS_KEY_RE.search(line) for line in lines):
+        return None
+    anchor = _lighttpd_anchor(lines)
+    if anchor is not None and anchor[0] == i and _lighttpd_conf_cmd_elsewhere(path):
+        return None
+    if anchor is None or anchor[0] != i:
+        return None
+    _, op, indent = anchor
+    fixed = fix_openssl_groups(LIGHTTPD_DEFAULT_GROUPS, prefer=prefer, flat=flat)
+    if fixed is None:
+        return None
+    return i, i, [lines[i], f'{indent}ssl.openssl.ssl-conf-cmd {op} ("Curves" => "{fixed}")'], (
+        "lighttpd mod_openssl: when no Curves or Groups command is set, lighttpd 1.4.82 and "
+        f"older use their own list, {LIGHTTPD_DEFAULT_GROUPS}, instead of OpenSSL's "
+        "defaults, so no post-quantum group is offered even with OpenSSL 3.5 (lighttpd "
+        "1.4.83 adds X25519MLKEM768). This sets the list explicitly: "
+        + EXPLAIN_OPENSSL[0].lower() + EXPLAIN_OPENSSL[1:])
+
+
 def _openssl_cnf(lines: list[str], i: int, path: Path,
                  prefer: str = HYBRID, flat: bool = False) -> Match | None:
     if path.suffix.lower() not in (".cnf", ".conf", ".cfg") or path.name == "nginx.conf":
@@ -679,14 +811,23 @@ def _source_list(lines: list[str], i: int, path: Path,
 def _python_set_ecdh_curve(lines: list[str], i: int, path: Path,
                            prefer: str = HYBRID, flat: bool = False) -> Match | None:
     """ssl.SSLContext.set_ecdh_curve takes a single curve and replaces the
-    whole group list; set_groups (Python 3.15) takes an OpenSSL list."""
+    whole group list; set_groups (Python 3.15) takes an OpenSSL list.
+
+    Python 3.14 and older have no set_groups (Ubuntu 26.04 ships 3.14:
+    the set_groups line stopped the application with AttributeError), so
+    the second choice (flat=True) removes the call: OpenSSL's default
+    groups then apply, and OpenSSL 3.5 offers X25519MLKEM768 first. A
+    required policy group needs an explicit list, so it gets no second
+    choice."""
     if path.suffix != ".py":
         return None
     m = re.match(r'^(?P<pre>.*?\.)set_ecdh_curve\(\s*(?P<q>["\'])(?P<v>[\w-]+)(?P=q)\s*\)'
                  r'(?P<post>.*)$', lines[i])
     if not m:
         return None
-    fixed = fix_openssl_groups(m.group("v"), prefer=prefer, flat=flat)
+    if flat:
+        return _python_remove_ecdh_curve(lines, i, m) if prefer == HYBRID else None
+    fixed = fix_openssl_groups(m.group("v"), prefer=prefer)
     if fixed is None:
         return None
     q = m.group("q")
@@ -694,6 +835,27 @@ def _python_set_ecdh_curve(lines: list[str], i: int, path: Path,
         "Python ssl: set_ecdh_curve() replaces all groups with one curve. set_groups() "
         "(Python 3.15+) takes an OpenSSL group list; " + EXPLAIN_OPENSSL[0].lower()
         + EXPLAIN_OPENSSL[1:])
+
+
+def _python_remove_ecdh_curve(lines: list[str], i: int, m: re.Match) -> Match | None:
+    """Remove a set_ecdh_curve statement, or replace it with pass when it is
+    the only statement of its block. None when the call is part of a larger
+    statement."""
+    if not re.fullmatch(r"\s*[A-Za-z_][\w.]*\.", m.group("pre")) or \
+            not re.fullmatch(r"\s*(?:#.*)?", m.group("post")):
+        return None
+    indent = len(lines[i]) - len(lines[i].lstrip())
+
+    def code(rows):
+        return next((r for r in rows if r.strip() and not r.lstrip().startswith("#")), "")
+    before, after = code(reversed(lines[:i])), code(lines[i + 1:])
+    alone = before.rstrip().endswith(":") and \
+        len(after) - len(after.lstrip()) < indent if after else before.rstrip().endswith(":")
+    return i, i, [lines[i][:indent] + "pass"] if alone else [], (
+        "Python ssl: set_ecdh_curve() replaces all groups with one curve and cannot name a "
+        "hybrid group, and set_groups() needs Python 3.15 or later. Without the call, "
+        "Python uses OpenSSL's default groups; OpenSSL 3.5 and later offer X25519MLKEM768 "
+        "first and keep the classical groups for older clients.")
 
 
 PYTHON_MAX_VERSION_RE = re.compile(
@@ -949,6 +1111,87 @@ def _dockerfile_crypto_policy_pq(lines: list[str], i: int, path: Path,
         "subpolicy adds the hybrid groups and keeps the classical ones for older clients.")
 
 
+# OpenJDK packages without post-quantum key exchange on the Ubuntu releases
+# that have OpenJDK 25.0.5 packages (24.04 and 26.04: openjdk-25 25.0.5.1,
+# checked 2026-12-23). JSSE offers X25519MLKEM768 by default from 25.0.5.
+# A pinned version (openjdk-21-jdk=21.0.9...) is left alone: it names a
+# version of the old package that openjdk-25 does not have.
+OLD_OPENJDK_VERSIONS = r"(?:8|11|17|21|22|23|24)"
+OPENJDK_PACKAGE_RE = re.compile(rf"\bopenjdk-{OLD_OPENJDK_VERSIONS}-(?P<kind>jdk|jre)"
+                                r"(?P<headless>-headless)?(?![\w.+=-])")
+PINNED_OPENJDK_RE = re.compile(rf"\bopenjdk-{OLD_OPENJDK_VERSIONS}-(?:jdk|jre)(?:-headless)?=")
+# The directory an Ubuntu OpenJDK package installs to, as JAVA_HOME or a
+# path to its java binary names it: /usr/lib/jvm/java-21-openjdk-amd64.
+OPENJDK_HOME_RE = re.compile(rf"\bjava-{OLD_OPENJDK_VERSIONS}-openjdk(?=-|/|\b)")
+UBUNTU_OPENJDK_25_RE = re.compile(
+    r"^\s*FROM\s+(?:--\S+\s+)*(?:\S*/)?ubuntu:(?:24\.04|26\.04|noble|resolute)\b", re.IGNORECASE)
+OPENJDK_25_NOTE = (
+    "This is a major Java version upgrade (to 25): code compiled for an older Java runs "
+    "on 25, but the application and its libraries must be tested on it, and the fix was "
+    "verified only for TLS.")
+
+
+def _openjdk_25_stage(lines: list[str], i: int) -> bool:
+    """Whether Dockerfile line i is in a runtime stage on Ubuntu 24.04 or
+    26.04 that installs an OpenJDK package older than 25 in a RUN line, and
+    pins none to a version (the stage would then keep the old Java)."""
+    start = next((j for j in range(i, -1, -1) if DOCKERFILE_FROM_RE.match(lines[j])), None)
+    if start is None or not UBUNTU_OPENJDK_25_RE.match(lines[start]) or \
+            start not in image_bump.runtime_stages(lines):
+        return False
+    end = next((j for j in range(start + 1, len(lines)) if DOCKERFILE_FROM_RE.match(lines[j])),
+               len(lines))
+    stage = [j for j in range(start, end) if not _is_comment(lines[j]) and _in_run(lines, j)]
+    return any(OPENJDK_PACKAGE_RE.search(lines[j]) for j in stage) and \
+        not any(PINNED_OPENJDK_RE.search(lines[j]) for j in stage)
+
+
+def _is_dockerfile(path: Path) -> bool:
+    return path.name == "Dockerfile" or path.name.endswith(".Dockerfile")
+
+
+def _dockerfile_openjdk_25(lines: list[str], i: int, path: Path,
+                           prefer: str = HYBRID) -> Match | None:
+    """An OpenJDK 21 (or older) package installed in the final stage of a
+    Dockerfile on Ubuntu 24.04 or 26.04 -> the openjdk-25 package of the
+    same kind. A Java server's TLS is JSSE, not the system OpenSSL, so a
+    base image upgrade cannot help: Ubuntu 26.04 installs Java 21 too."""
+    if not _is_dockerfile(path) or not OPENJDK_PACKAGE_RE.search(lines[i]) or \
+            not _in_run(lines, i) or not _openjdk_25_stage(lines, i):
+        return None
+    new = OPENJDK_PACKAGE_RE.sub(lambda m: f"openjdk-25-{m.group('kind')}"
+                                           f"{m.group('headless') or ''}", lines[i])
+    new = OPENJDK_HOME_RE.sub("java-25-openjdk", new)
+    return i, i, [new], (
+        "Java's TLS stack (JSSE) does not use the system OpenSSL. It offers X25519MLKEM768 "
+        "by default from JDK 25.0.5; JDK 21 and older have no post-quantum key exchange, "
+        "and no setting adds it. Ubuntu 24.04 and 26.04 package OpenJDK 25.0.5 as "
+        "openjdk-25; this installs it instead. " + OPENJDK_25_NOTE)
+
+
+def _dockerfile_openjdk_25_home(lines: list[str], i: int, path: Path,
+                                prefer: str = HYBRID) -> Match | None:
+    """The old JDK's directory (JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64,
+    or a path to its java binary) in a stage whose package the
+    dockerfile-openjdk-25 template replaces -> java-25-openjdk. Without
+    it, the image would point at a directory that no longer exists."""
+    if not _is_dockerfile(path) or not OPENJDK_HOME_RE.search(lines[i]) or \
+            OPENJDK_PACKAGE_RE.search(lines[i]) or not _openjdk_25_stage(lines, i):
+        return None
+    return i, i, [OPENJDK_HOME_RE.sub("java-25-openjdk", lines[i])], (
+        "The openjdk-25 packages install to /usr/lib/jvm/java-25-openjdk-<arch>; this line "
+        "named the old JDK's directory, which the package change removes.")
+
+
+def _in_run(lines: list[str], i: int) -> bool:
+    """Whether Dockerfile line i belongs to a RUN instruction (it starts
+    one, or continues one with backslashes)."""
+    j = i
+    while j > 0 and lines[j - 1].rstrip().endswith("\\"):
+        j -= 1
+    return bool(re.match(r"^\s*RUN\s", lines[j], re.IGNORECASE))
+
+
 def _in_godebug(lines: list[str], i: int) -> bool:
     """Whether go.mod line i is a godebug directive or inside a godebug block."""
     if re.match(r"^\s*godebug\s+\S", lines[i]):
@@ -1098,6 +1341,8 @@ TLS_TEMPLATES: dict[str, Template] = {
     "apache-sslprotocol": _apache_ssl_protocol,
     "haproxy-curves": _haproxy,
     "stunnel-curves": _stunnel,
+    "lighttpd-ssl-conf-cmd": _lighttpd,
+    "lighttpd-default-groups": _lighttpd_default,
     "openssl-cnf-groups": _openssl_cnf,
     "openssl-source-group-list": _source_list,
     "python-set-ecdh-curve": _python_set_ecdh_curve,
@@ -1113,6 +1358,8 @@ TLS_TEMPLATES: dict[str, Template] = {
     "go-mod-tlsmlkem": _go_mod_tlsmlkem,
     "dockerfile-godebug-tlsmlkem": _dockerfile_godebug,
     "dockerfile-crypto-policy-pq": _dockerfile_crypto_policy_pq,
+    "dockerfile-openjdk-25": _dockerfile_openjdk_25,
+    "dockerfile-openjdk-25-home": _dockerfile_openjdk_25_home,
     "go-max-version": _go_max_version,
     "traefik-curve-preferences": _traefik,
     "java-named-groups": _java_named_groups,
@@ -1130,6 +1377,7 @@ OPENSSL_LIST_TEMPLATES = {"nginx-ssl-ecdh-curve", "nginx-ssl-conf-command",
                           "nginx-proxy-ssl-conf-command",
                           "apache-sslopensslconfcmd", "haproxy-curves", "openssl-cnf-groups",
                           "stunnel-curves",
+                          "lighttpd-ssl-conf-cmd", "lighttpd-default-groups",
                           "openssl-source-group-list", "python-set-ecdh-curve",
                           "postgres-ssl-groups", "postgres-ssl-groups-default",
                           "postgres-command-ssl-groups",
@@ -1168,17 +1416,19 @@ def _source_files(root: Path, extra: Callable[[Path], bool] = lambda path: False
 
 
 def find_changes_in_file(path: Path, rel: str, templates: dict[str, Template],
-                         prefer: str = HYBRID) -> list[Change]:
+                         prefer: str = HYBRID, target: str | None = None) -> list[Change]:
     """Changes the templates propose for one file. prefer is the group a
     policy requires first; only OpenSSL group lists can express such a
-    policy, so with one the other templates are not used."""
+    policy, so with one the other templates are not used. For a Dockerfile
+    built with --target, target limits the search to that stage and the
+    stages before it: the templates then see the target as the final stage."""
     if prefer != HYBRID:
         templates = {k: v for k, v in templates.items() if k in OPENSSL_LIST_TEMPLATES}
     try:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return []
-    lines = text.splitlines()
+    lines = image_bump.up_to_stage(text.splitlines(), target)
     changes: list[Change] = []
     i = 0
     while i < len(lines):
@@ -1190,12 +1440,16 @@ def find_changes_in_file(path: Path, rel: str, templates: dict[str, Template],
             if found:
                 start, end, new, explanation = found
                 alternative = None
+                alternative_explanation = None
                 if name in OPENSSL_LIST_TEMPLATES:
                     flat = template(lines, i, path, prefer=prefer, flat=True)
                     if flat and flat[2] != new:
                         alternative = flat[2]
+                        if flat[3] != explanation:
+                            alternative_explanation = flat[3]
                 changes.append(Change(rel, start + 1, end + 1, lines[start:end + 1], new,
-                                      name, explanation, alternative))
+                                      name, explanation, alternative,
+                                      alternative_explanation=alternative_explanation))
                 i = end
                 break
         i += 1
@@ -1240,6 +1494,41 @@ def application_sets_groups(result: dict, role_name: str) -> bool:
                for c in result.get("checks", []))
 
 
+# Test code is not part of the server that runs: Go never builds *_test.go
+# or testdata/ into a binary, and test directories hold fixtures that set
+# old protocol versions on purpose (ghostunnel: MaxVersion TLS 1.2 in
+# certloader/session_generation_test.go and a Python test client).
+TEST_DIRS = {"test", "tests", "testdata", "__tests__", "spec"}
+TEST_FILE_RE = re.compile(r"(?:_test\.go|_test\.py|^test_[^/]*\.py|\.test\.[jt]s|"
+                          r"\.spec\.[jt]s)$")
+
+
+def is_test_source(rel: str, dockerfile_dir: str = ".") -> bool:
+    """Whether a path relative to the build context is test code.
+
+    dockerfile_dir is the Dockerfile's directory relative to the same
+    context. Below it, only the directories under it count: an application
+    built from tests/docker/Dockerfile keeps its configuration next to it,
+    and that is not test code (tests/unit/ beside it still is).
+    """
+    parts = PurePosixPath(rel).parts
+    built_from = PurePosixPath(dockerfile_dir).parts
+    dirs = parts[:-1]
+    if dirs[:len(built_from)] == built_from:
+        dirs = dirs[len(built_from):]
+    return any(part.lower() in TEST_DIRS for part in dirs) or \
+        bool(TEST_FILE_RE.search(parts[-1]))
+
+
+def _dockerfile_dir(role) -> str:
+    """The role's Dockerfile directory relative to its build context, or "."
+    when the Dockerfile is outside the context."""
+    try:
+        return role.dockerfile.parent.relative_to(role.context).as_posix()
+    except (AttributeError, ValueError):
+        return "."
+
+
 def find_changes(cfg: "pqassay.Config", result: dict) -> list[Change]:
     kinds = failing_kinds(result)
     roles = []
@@ -1259,30 +1548,44 @@ def find_changes(cfg: "pqassay.Config", result: dict) -> list[Change]:
     changes: list[Change] = []
     seen: set[tuple[str, int]] = set()
     for role, templates in roles:
+        dockerfile_dir = _dockerfile_dir(role)
         for path in _source_files(role.context):
             try:
                 rel = path.relative_to(cfg.source_root).as_posix()
             except ValueError:
                 continue
+            if is_test_source(path.relative_to(role.context).as_posix(), dockerfile_dir):
+                continue
             prefer = getattr(role, "require_group", None) or HYBRID
-            for change in find_changes_in_file(path, rel, templates, prefer):
+            # In the role's Dockerfile, only the stage built and those before it.
+            stage = role.target if path == role.dockerfile else None
+            for change in find_changes_in_file(path, rel, templates, prefer, stage):
                 key = (change.path, change.start_line)
                 if key not in seen:
                     seen.add(key)
                     changes.append(change)
+    # Upgrades are capped on their own: found after every setting, they
+    # used to be cut off whenever the build context held MAX_CHANGES
+    # setting-like lines (the haproxy source tree on Ubuntu 24.04: eight
+    # lines of its own C sources, and the base image upgrade that fixes it
+    # was never tried).
+    upgrades: list[Change] = []
     for role, _ in roles:
-        for change in image_changes(role.dockerfile, cfg.source_root) + \
+        for change in image_changes(role.dockerfile, cfg.source_root, role.target) + \
                 pin_changes(role.context, cfg.source_root) + \
-                cargo_changes(role.context, role.dockerfile, cfg.source_root):
+                cargo_changes(role.context, role.dockerfile, cfg.source_root, role.target):
             key = (change.path, change.start_line)
             if key not in seen:
                 seen.add(key)
-                changes.append(change)
-    return changes[:MAX_CHANGES]
+                upgrades.append(change)
+    return changes[:MAX_CHANGES] + upgrades[:MAX_CHANGES]
 
 
-def image_changes(dockerfile: Path, source_root: Path) -> list[Change]:
-    """Base image upgrades for the FROM lines of a role's Dockerfile."""
+def image_changes(dockerfile: Path, source_root: Path,
+                  target: str | None = None) -> list[Change]:
+    """Base image upgrades for the FROM lines of a role's Dockerfile: those
+    of the stage that is built (target, else the last) and of the stages
+    before it."""
     try:
         if dockerfile.is_symlink():
             return []
@@ -1292,7 +1595,8 @@ def image_changes(dockerfile: Path, source_root: Path) -> list[Change]:
         return []
     defaults = image_bump.arg_defaults(lines)
     changes = []
-    for i, template, new_line, explanation, image in image_bump.find_upgrades(lines):
+    for i, template, new_line, explanation, image in image_bump.find_upgrades(
+            image_bump.up_to_stage(lines, target)):
         lookup = None
         if image.digest:
             tagged = image_bump.ImageRef(image.name, image.tag, None)
@@ -1322,13 +1626,15 @@ def pin_changes(context: Path, source_root: Path) -> list[Change]:
     return changes
 
 
-def cargo_changes(context: Path, dockerfile: Path, source_root: Path) -> list[Change]:
+def cargo_changes(context: Path, dockerfile: Path, source_root: Path,
+                  target: str | None = None) -> list[Change]:
     """The rustls ring -> aws-lc-rs switch for each Cargo.toml of a build
     context that selects ring (cargo_bump.py): the manifest line, the
     rustls::crypto::ring paths of the crate's sources and, if the crate has
     a Cargo.lock, a pending lock file change resolved later."""
     try:
-        docker_lines = dockerfile.read_text(encoding="utf-8").splitlines() \
+        docker_lines = image_bump.up_to_stage(
+            dockerfile.read_text(encoding="utf-8").splitlines(), target) \
             if not dockerfile.is_symlink() else []
     except (OSError, UnicodeDecodeError):
         docker_lines = []
@@ -1566,8 +1872,8 @@ def propose(cfg: "pqassay.Config", result: dict, run_checks: RunChecks,
     deadline, or None without one. resolve_digest(name:tag) returns the
     registry digest of an image, for upgraded base images that were pinned.
 
-    Configuration changes are tried first, alone; base image and library
-    upgrades are added only if the configuration alone does not verify.
+    Configuration changes are tried first, alone; then base image and
+    library upgrades alone, and both together only if neither verifies.
     """
     if result.get("overall") != "fail":
         return {"status": "not-needed"}
@@ -1591,17 +1897,31 @@ def propose(cfg: "pqassay.Config", result: dict, run_checks: RunChecks,
     attempts = []
     if config:
         attempts.append(config)
-        if any(c.alternative for c in config):
+        if any(c.alternative is not None for c in config):
             attempts.append([replace(c, new=c.alternative, alternative=None,
-                                     explanation=c.explanation + FLAT_NOTE)
-                             if c.alternative else c for c in config])
+                                     alternative_explanation=None,
+                                     explanation=(c.alternative_explanation
+                                                  or c.explanation + FLAT_NOTE))
+                             if c.alternative is not None else c for c in config])
     if images:
+        # The upgrade alone first: when it is enough, the patch holds no
+        # setting change that did not help on its own (in the haproxy source
+        # tree those were lines of haproxy's C sources).
+        if config:
+            attempts.append(images)
         attempts.append(config + images)
     if not attempts:
         return {"status": "none", "message": "pqassay found an image or library to upgrade "
                 "but " + "; ".join(dropped) + "."}
     fixes: dict = {}
-    for number, attempt in enumerate(attempts, start=1):
+    number = 0
+    for attempt in attempts:
+        if attempt is images and config and not _time_for_runs(time_left(), estimated_run_s, 2):
+            # Without time for both, only the combined attempt is run: it
+            # verifies whenever the upgrade alone would, and spending the
+            # last run on the upgrade alone could lose a fix that needs both.
+            continue
+        number += 1
         fixes = _try(cfg, result, attempt, run_checks, time_left, estimated_run_s)
         fixes["attempt"] = number
         if fixes["status"] in ("verified", "skipped"):
@@ -1617,15 +1937,22 @@ FLAT_NOTE = (" Written as one plain list: the version with group tuples did not 
 ERROR_OUTPUT_LINES = 15
 
 
+def _time_for_runs(left: float | None, estimated_run_s: float, runs: int) -> bool:
+    """Whether runs more verification runs fit in left seconds (None: no
+    deadline)."""
+    return left is None or left >= estimated_run_s * 1.2 * runs + SAFETY_MARGIN_S
+
+
 def _try(cfg: "pqassay.Config", result: dict, changes: list[Change], run_checks: RunChecks,
          time_left: Callable[[], float | None], estimated_run_s: float) -> dict:
     """Verify one set of changes."""
     patch = unified_diff(cfg.source_root, changes)
     entry = {"changes": [{k: v for k, v in asdict(c).items()
-                          if k not in ("alternative", "lookup", "pending")} for c in changes],
+                          if k not in ("alternative", "alternative_explanation", "lookup",
+                                        "pending")} for c in changes],
              "patch": patch}
     left = time_left()
-    if left is not None and left < estimated_run_s * 1.2 + SAFETY_MARGIN_S:
+    if not _time_for_runs(left, estimated_run_s, 1):
         return {**entry, "status": "skipped",
                 "message": (f"not enough time left to verify the change ({left:.0f}s left, "
                             f"a run took {estimated_run_s:.0f}s); raise timeout-minutes.")}
@@ -1662,6 +1989,31 @@ def _try(cfg: "pqassay.Config", result: dict, changes: list[Change], run_checks:
 # --------------------------------------------------------------------------
 # Report
 # --------------------------------------------------------------------------
+
+def _tried(changes: list[dict]) -> tuple[str, str]:
+    """What the unverified change was, and where the cause probably is
+    instead, for the report. An image upgrade that did not help points away
+    from the TLS library, not towards it."""
+    templates = {c.get("template") for c in changes}
+    upgrades = templates & UPGRADE_TEMPLATES
+    if not upgrades:
+        return ("a configuration change", "The cause is probably outside the configuration, "
+                "for example a TLS library without post-quantum support.")
+    if upgrades == templates:
+        kind = ("a base image upgrade" if upgrades <= set(image_bump.UPGRADES)
+                else "a library upgrade" if not upgrades & set(image_bump.UPGRADES)
+                else "an image and library upgrade")
+        # Found with lighttpd on Ubuntu 24.04: ssl-conf-cmd Curves listed
+        # only classical groups, so Ubuntu 26.04's OpenSSL 3.5 still did
+        # not negotiate a post-quantum group.
+        return (kind, "The cause is probably not the TLS library version alone: look for a "
+                "setting or code that lists the key exchange groups or curves without a "
+                "post-quantum one, which pqassay has no fix for here, or a TLS library the "
+                "upgrade does not replace (one built into the application).")
+    return ("a configuration change together with an upgrade", "The cause is probably "
+            "something neither touched, for example another setting that lists the key "
+            "exchange groups, or a TLS library built into the application.")
+
 
 def render(fixes: dict | None) -> list[str]:
     """Markdown lines for the report, or [] when there is nothing to say."""
@@ -1706,10 +2058,11 @@ def render(fixes: dict | None) -> list[str]:
         worse = [c["id"] for c in fixes.get("verification", {}).get("checks", [])
                  if c["before"] == "pass" and c["after"] not in ("pass", None)]
         why = fixes.get("message") or "with it, the checks still did not pass"
+        tried, cause = _tried(fixes.get("changes", []))
         if fixes.get("verification", {}).get("overall") == "error":
             # The change itself broke the application, so the output it
             # left says more than a guess about the TLS library.
-            out.append(f"pqassay tried a configuration change, but {why}.")
+            out.append(f"pqassay tried {tried}, but {why}.")
             if fixes.get("error_output"):
                 out += ["", "Output with the change:", "",
                         *code_block(fixes["error_output"])]
@@ -1720,10 +2073,8 @@ def render(fixes: dict | None) -> list[str]:
                                + ", ".join(f"`{_id_md(i)}`" for i in still[:8]))
             if worse:
                 details.append("got worse: " + ", ".join(f"`{_id_md(i)}`" for i in worse[:8]))
-            out.append(f"pqassay tried a configuration change, but {why}"
-                       + (f" ({'; '.join(details)})" if details else "") + ". The cause is "
-                       "probably outside the configuration, for example a TLS library "
-                       "without post-quantum support.")
+            out.append(f"pqassay tried {tried}, but {why}"
+                       + (f" ({'; '.join(details)})" if details else "") + f". {cause}")
     if status in ("skipped", "not-verified") and fixes.get("patch"):
         out += ["", "<details><summary>The change pqassay tried (not verified as a fix; do "
                 "not apply blindly)</summary>", ""]

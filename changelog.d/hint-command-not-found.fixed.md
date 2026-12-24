@@ -1,0 +1,1 @@
+A server that exits with code 127 because a program is not found now gets a hint that names the image's own program paths (and versioned paths after a base image upgrade), instead of the general note that blames pqassay's container restrictions, which cannot cause this.

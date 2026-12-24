@@ -129,9 +129,11 @@ def explain_old_openssl(cfg: Config, app_images: dict[str, str],
     for role_name, role in (("server", cfg.server), ("client", cfg.client)):
         if role is None:
             continue
-        found, gnutls = tls_library.system_libraries(app_images[role_name])
+        found, gnutls, java = tls_library.system_libraries(app_images[role_name])
         if gnutls is not None:
             environment[f"{role_name}_app_gnutls"] = gnutls.describe()
+        if java is not None:
+            environment[f"{role_name}_app_java"] = java.describe()
         hints = [tls_library.gnutls_hint(gnutls)]
         cause = ""
         if found is not None:
@@ -141,6 +143,9 @@ def explain_old_openssl(cfg: Config, app_images: dict[str, str],
                           and downgrade.probe.get("handshake_ok") else None)
             hints.insert(0, tls_library.interop_hint(found, negotiated))
             cause = tls_library.interop_cause(found, negotiated)
+        # A Java runtime without post-quantum key exchange is named first: a
+        # Java server does not use the system OpenSSL the next note is about.
+        hints.insert(0, tls_library.java_hint(java))
         hint = "\n\n".join(h for h in hints if h)
         for i, check in enumerate(checks):
             if check.id == f"{role_name}.interop" and check.status == "fail":
@@ -230,10 +235,11 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                 tasks.append((use_prebuilt_image, app_images[role_name], role.image,
                               allow_pull))
             elif role is not None:
-                tasks.append((build_app, app_images[role_name], role.context, role.dockerfile))
+                tasks.append((build_app, app_images[role_name], role.context, role.dockerfile,
+                              role.target))
         if cfg.upstream is not None:
             tasks.append((build_app, app_images["upstream"], cfg.upstream.role.context,
-                          cfg.upstream.role.dockerfile))
+                          cfg.upstream.role.dockerfile, cfg.upstream.role.target))
         local_tags = {"reference": ref_image, "legacy": legacy_image, **ssh_images}
         if ensure_peers:
             for name in required_reference_images(cfg):
