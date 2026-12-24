@@ -337,6 +337,9 @@ CONTEXT_HINT_PATTERNS = [
     # lighttpd turning TLS on, and its OpenSSL command list: up to 1.4.82,
     # without a Curves command there, lighttpd sets a classical list.
     r'\bssl\.engine\s*=\s*"enable"', r"\bssl\.openssl\.ssl-conf-cmd\b",
+    # nghttpx started from a Dockerfile, and its groups setting: without
+    # one, nghttpx sets a classical list (X25519:P-256:P-384:P-521).
+    r"^\s*(?:CMD|ENTRYPOINT)\s.*\bnghttpx\b", r"^\s*(?:groups|ecdh-curves)\s*=",
 ]
 # Files without a suffix that are worth searching.
 HINT_FILE_NAMES = {"Dockerfile", "sshd_config", "ssh_config", "Caddyfile"}
