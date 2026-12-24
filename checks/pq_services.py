@@ -32,6 +32,7 @@ __all__ = [
     "services_started",
     "reachable_from",
     "service_summary",
+    "ready_services",
     "redact",
     "MIN_REDACTED_VALUE",
 ]
@@ -226,3 +227,10 @@ def service_summary(services: tuple[ServiceConfig, ...], sources: dict[str, str]
             text += f", command with {len(s.command)} argument(s)"
         parts.append(text)
     return "; ".join(parts)
+
+
+def ready_services() -> tuple[tuple[str, int], ...]:
+    """(name, port) of the services of the current run phase: started and
+    accepting connections, for the start-up hints of the application."""
+    with _LOCK:
+        return tuple((r.config.name, r.config.port) for r in RUNNING)
