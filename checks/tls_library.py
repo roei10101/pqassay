@@ -48,6 +48,7 @@ it says that it applies if the application uses that library.
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 import struct
@@ -558,6 +559,191 @@ def java_hint(found: JavaRuntime | None) -> str:
             "packages (25.0.5 on Ubuntu 24.04 and 26.04, checked 2026-12-23) or the "
             "eclipse-temurin:25 images. That is a major Java version upgrade: test the "
             "application and its libraries on it.")
+
+
+# Go programs: crypto/tls offers X25519MLKEM768 by default from Go 1.24, but
+# only when the program's main module declares go 1.24 or later in go.mod.
+# A program whose go.mod declares an older version keeps that version's
+# defaults, recorded in the binary as DefaultGODEBUG=...,tlsmlkem=0,...
+# (Ubuntu 26.04's etcd 3.5.16: built with Go 1.25.0, go.mod "go 1.22",
+# checked 2026-12-24). The GODEBUG environment variable overrides it.
+GO_BUILDINFO_MAGIC = b"\xff Go buildinf:"
+GO_FIRST_MLKEM = (1, 24)
+# Programs that start the real server and are not it.
+INIT_WRAPPERS = {"tini", "tini-static", "dumb-init", "catatonit"}
+SHELLS = {"sh", "bash", "dash", "ash", "busybox"}
+DEFAULT_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+# Larger programs are not read.
+MAX_PROGRAM_BYTES = 512 * 1024 * 1024
+
+
+def _uvarint(data: bytes, pos: int) -> tuple[int, int]:
+    value = shift = 0
+    while pos < len(data) and shift < 64:
+        byte = data[pos]
+        pos += 1
+        value |= (byte & 0x7F) << shift
+        if not byte & 0x80:
+            return value, pos
+        shift += 7
+    raise ValueError("bad varint")
+
+
+def parse_go_buildinfo(data: bytes) -> tuple[str, str] | None:
+    """(Go version, module info) from a Go executable's build information,
+    or None if it has none in the format Go 1.18 and later write (the
+    strings inline after a 32-byte header, flag bit 2)."""
+    start = data.find(GO_BUILDINFO_MAGIC)
+    while start >= 0 and start % 16:
+        start = data.find(GO_BUILDINFO_MAGIC, start + 1)
+    if start < 0 or len(data) < start + 32 or not data[start + 15] & 2:
+        return None
+    try:
+        length, pos = _uvarint(data, start + 32)
+        version = data[pos:pos + length].decode("utf-8")
+        length, pos = _uvarint(data, pos + length)
+        modinfo = data[pos:pos + length].decode("utf-8", errors="replace")
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if not re.fullmatch(r"go\d+(?:\.\d+)*\S*", version):
+        return None
+    # The module information is framed by two 16-byte sentinels.
+    if len(modinfo) >= 33 and modinfo[-17] == "\n":
+        modinfo = modinfo[16:-16]
+    return version, modinfo
+
+
+def _godebug_value(settings: str, name: str) -> str | None:
+    """The last value of name in a comma-separated GODEBUG list."""
+    value = None
+    for item in settings.split(","):
+        key, _, val = item.strip().partition("=")
+        if key == name:
+            value = val
+    return value
+
+
+@dataclass
+class GoProgram:
+    """The Go program a container starts, from its build information."""
+
+    path: str
+    go_version: str              # "go1.25.0"
+    default_godebug: str         # the build's DefaultGODEBUG, may be ""
+    env_godebug: str | None      # GODEBUG in the container's environment
+
+    @property
+    def version(self) -> tuple[int, ...]:
+        return tuple(int(x) for x in re.findall(r"\d+", self.go_version)[:2])
+
+    @property
+    def tlsmlkem(self) -> str | None:
+        """The effective tlsmlkem setting: the environment's, else the
+        build's default (None: Go's own default, on)."""
+        env = _godebug_value(self.env_godebug or "", "tlsmlkem")
+        return env if env is not None else _godebug_value(self.default_godebug, "tlsmlkem")
+
+    @property
+    def has_pq(self) -> bool:
+        return self.version >= GO_FIRST_MLKEM and self.tlsmlkem != "0"
+
+    def describe(self) -> str:
+        state = "X25519MLKEM768 on" if self.has_pq else "no X25519MLKEM768"
+        source = ""
+        if self.version >= GO_FIRST_MLKEM and self.tlsmlkem == "0":
+            source = (", GODEBUG in its environment sets tlsmlkem=0"
+                      if _godebug_value(self.env_godebug or "", "tlsmlkem") == "0"
+                      else ", built with tlsmlkem=0 as its default")
+        return f"{self.path}, a Go program built with {self.go_version} ({state}{source})"
+
+
+def _program_argv(config: dict, command: tuple[str, ...]) -> list[str]:
+    """The arguments the container starts with: ENTRYPOINT, then the
+    configured command or the image's CMD, init wrappers skipped."""
+    argv = list(config.get("Entrypoint") or []) + list(command or config.get("Cmd") or [])
+    while argv and argv[0].rsplit("/", 1)[-1] in INIT_WRAPPERS:
+        argv = argv[1:]
+        while argv and argv[0].startswith("-"):
+            argv = argv[1:]
+            if argv and argv[0] == "--":
+                argv = argv[1:]
+                break
+    return argv
+
+
+def go_program(image: str, command: tuple[str, ...] = (),
+               env: tuple[tuple[str, str], ...] = ()) -> GoProgram | None:
+    """The Go program image starts (with command in place of its CMD and
+    env added to its environment, as pqassay.yml does), or None if the
+    program cannot be found or is not a Go program with build information.
+    A shell or a script is not followed."""
+    inspected = dockerops.docker("image", "inspect", "--format", "{{json .Config}}", image,
+                                 check=False)
+    if inspected.returncode != 0:
+        return None
+    try:
+        config = json.loads(inspected.stdout) or {}
+    except ValueError:
+        return None
+    argv = _program_argv(config, command)
+    if not argv or argv[0].rsplit("/", 1)[-1] in SHELLS:
+        return None
+    environment = dict(item.partition("=")[::2] for item in config.get("Env") or [])
+    environment.update(dict(env))
+    program = argv[0]
+    candidates = [program] if "/" in program else [
+        f"{d.rstrip('/')}/{program}" for d in environment.get("PATH", DEFAULT_PATH).split(":")
+        if d.startswith("/")]
+    created = dockerops.docker("create", image, check=False)
+    if created.returncode != 0:
+        return None
+    container = created.stdout.strip()
+    try:
+        with tempfile.TemporaryDirectory(prefix="pqassay-program-") as tmp:
+            for i, path in enumerate(candidates):
+                target = Path(tmp) / str(i)
+                # -L: /usr/bin/x is often a link; it is resolved inside the image.
+                dockerops.docker("cp", "-L", f"{container}:{path}", str(target), check=False)
+                if not _regular_file(target):
+                    continue
+                if target.stat().st_size > MAX_PROGRAM_BYTES:
+                    return None
+                info = parse_go_buildinfo(target.read_bytes())
+                if info is None:
+                    return None
+                default = next((line.split("=", 1)[1] for line in info[1].splitlines()
+                                if line.startswith("build\tDefaultGODEBUG=")), "")
+                return GoProgram(path, info[0], default, environment.get("GODEBUG"))
+    finally:
+        dockerops.docker("rm", "--force", container, check=False)
+    return None
+
+
+def go_hint(found: GoProgram | None) -> str:
+    """Note for a failed interop check when the container's Go program has
+    no post-quantum key exchange, or ""."""
+    if found is None or found.has_pq:
+        return ""
+    if found.version < GO_FIRST_MLKEM:
+        return (f"Root cause to check first: the server is {found.path}, a Go program built with "
+                f"{found.go_version}. Go's TLS stack (crypto/tls) does not use the system "
+                "OpenSSL, and it has X25519MLKEM768 only from Go 1.24; no setting adds it to "
+                "an older build. The program has to be built with Go 1.24 or later: a newer "
+                "release of it, or of the distribution package.")
+    if _godebug_value(found.env_godebug or "", "tlsmlkem") == "0":
+        return (f"Root cause to check first: the server is {found.path}, a Go program built with "
+                f"{found.go_version}, and GODEBUG in its environment sets tlsmlkem=0, which "
+                "removes X25519MLKEM768 from Go's default groups. Remove that setting or set "
+                "tlsmlkem=1. If it was added for a middlebox that drops large ClientHellos, "
+                "fix or test that path first.")
+    return (f"Root cause to check first: the server is {found.path}, a Go program built with "
+            f"{found.go_version} but with X25519MLKEM768 off by default: its main module "
+            "declares a Go version older than 1.24 in go.mod, so Go keeps that version's "
+            "defaults (the build records DefaultGODEBUG tlsmlkem=0). Go's TLS stack does not "
+            "use the system OpenSSL, so the base image does not matter. Set GODEBUG=tlsmlkem=1 "
+            "in the program's environment, for example `ENV GODEBUG=tlsmlkem=1` in the "
+            "Dockerfile; for your own program, raise the go line in go.mod to 1.24 or later or "
+            "add `godebug tlsmlkem=1` there.")
 
 
 def interop_hint(found: SystemOpenSSL, negotiated: str | None = None) -> str:

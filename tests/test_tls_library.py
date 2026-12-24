@@ -52,6 +52,91 @@ A:x86_64
 """
 
 
+def setUpModule():
+    # explain_old_openssl also reads the container's program; these tests
+    # never run Docker.
+    patcher = unittest.mock.patch.object(tls_library, "go_program", return_value=None)
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
+
+
+def go_executable(version: str, modinfo: str) -> bytes:
+    """Bytes with Go 1.18+ build information, as the linker writes it."""
+    def uvarint(n):
+        out = bytearray()
+        while True:
+            out.append((n & 0x7F) | (0x80 if n > 0x7F else 0))
+            n >>= 7
+            if not n:
+                return bytes(out)
+    framed = "0" * 16 + modinfo + "\n" + "1" * 16 if modinfo else ""
+    header = tls_library.GO_BUILDINFO_MAGIC + bytes([8, 2])
+    header += b"\0" * (32 - len(header))
+    return (b"\x7fELF" + b"\0" * 12 + header + uvarint(len(version)) + version.encode()
+            + uvarint(len(framed)) + framed.encode())
+
+
+ETCD_MODINFO = ("path\tgo.etcd.io/etcd/server\nbuild\t-compiler=gc\n"
+                "build\tDefaultGODEBUG=asynctimerchan=1,tls10server=1,tlsmlkem=0,tlsrsakex=1")
+
+
+class GoProgramTest(unittest.TestCase):
+    def test_build_information(self):
+        self.assertEqual(tls_library.parse_go_buildinfo(go_executable("go1.25.0", ETCD_MODINFO)),
+                         ("go1.25.0", ETCD_MODINFO + "\n"))
+        self.assertIsNone(tls_library.parse_go_buildinfo(b"\x7fELF not go"))
+        # The magic not at a 16-byte boundary is not the header.
+        self.assertIsNone(tls_library.parse_go_buildinfo(b"x" + go_executable("go1.25.0", "")))
+
+    def test_tlsmlkem(self):
+        # Ubuntu 26.04 etcd 3.5.16 (checked 2026-12-24): Go 1.25.0, but go.mod
+        # says go 1.22, so the build keeps tlsmlkem=0.
+        etcd = tls_library.GoProgram("/usr/bin/etcd", "go1.25.0",
+                                     "asynctimerchan=1,tlsmlkem=0,tlsrsakex=1", None)
+        self.assertFalse(etcd.has_pq)
+        self.assertEqual(etcd.describe(), "/usr/bin/etcd, a Go program built with go1.25.0 "
+                         "(no X25519MLKEM768, built with tlsmlkem=0 as its default)")
+        self.assertIn("Set GODEBUG=tlsmlkem=1", tls_library.go_hint(etcd))
+        # The environment wins over the build's default, and the last
+        # setting in GODEBUG wins.
+        self.assertTrue(tls_library.GoProgram("p", "go1.25.0", "tlsmlkem=0",
+                                              "http2client=0,tlsmlkem=1").has_pq)
+        off = tls_library.GoProgram("p", "go1.24.3", "", "tlsmlkem=1,tlsmlkem=0")
+        self.assertFalse(off.has_pq)
+        self.assertIn("GODEBUG in its environment sets tlsmlkem=0", tls_library.go_hint(off))
+        # Go 1.24 or later with nothing set: on, no note.
+        self.assertTrue(tls_library.GoProgram("p", "go1.24.0", "", None).has_pq)
+        self.assertEqual(tls_library.go_hint(tls_library.GoProgram("p", "go1.26.1", "", None)), "")
+        # Before Go 1.24 there is nothing to switch on.
+        old = tls_library.GoProgram("p", "go1.23.4", "", "tlsmlkem=1")
+        self.assertFalse(old.has_pq)
+        self.assertIn("built with Go 1.24 or later", tls_library.go_hint(old))
+
+    def test_program_arguments(self):
+        argv = tls_library._program_argv
+        self.assertEqual(argv({"Entrypoint": ["/usr/bin/tini", "--"], "Cmd": ["etcd", "-x"]}, ()),
+                         ["etcd", "-x"])
+        self.assertEqual(argv({"Entrypoint": ["dumb-init"], "Cmd": ["srv"]}, ("other", "-y")),
+                         ["other", "-y"])
+        self.assertEqual(argv({"Cmd": None}, ()), [])
+
+    def test_go_note_comes_first_and_names_the_cause(self):
+        cfg = pqassay.Config(server=pqassay.RoleConfig(dockerfile=Path("D"), context=Path(".")),
+                             client=None)
+        failed = pqassay.CheckResult("server.interop", "t", "fail", "s", "x", {})
+        checks, environment = [failed], {}
+        openssl = tls_library.SystemOpenSSL("libssl3t64", "3.5.5-1ubuntu3.7", "dpkg")
+        etcd = tls_library.GoProgram("/usr/bin/etcd", "go1.25.0", "tlsmlkem=0", None)
+        with unittest.mock.patch.object(tls_library, "system_libraries",
+                                        return_value=(openssl, None, None)), \
+                unittest.mock.patch.object(tls_library, "go_program", return_value=etcd):
+            pqassay.explain_old_openssl(cfg, {"server": "app"}, checks, environment)
+        self.assertIn("built with tlsmlkem=0", environment["server_app_go"])
+        self.assertTrue(checks[0].details.startswith("x\n\nRoot cause to check first: the "
+                                                     "server is /usr/bin/etcd"))
+        self.assertEqual(checks[0].probe["root_cause"], "go-tlsmlkem-off")
+
+
 class ParseTest(unittest.TestCase):
     def test_dpkg(self):
         found = tls_library.parse_dpkg(DPKG_BOOKWORM)
