@@ -1215,6 +1215,24 @@ class ReportEscapingTest(unittest.TestCase):
                   "config_hints": ["src/app.c:3: ```` sneaky"]}
         return pqassay.render_markdown(result)
 
+    def test_long_hints_are_wrapped_not_cut(self):
+        # The general start-up note is over 500 characters: the report cut
+        # it at MAX_LINE_CHARS, mid-sentence.
+        [hint] = pqassay.startup_hints("Error: x", "1", False)
+        self.assertGreater(len(hint), pqassay.MAX_LINE_CHARS)
+        error = f"the application container exited during start-up (exit code 1):\nError: x" \
+                f"\n\nHint: {hint}"
+        report = pqassay.render_markdown({"overall": "error", "error": error, "checks": [],
+                                          "environment": {}})
+        self.assertNotIn("[line truncated]", report)
+        lines = report.splitlines()
+        start = next(i for i, l in enumerate(lines) if l.startswith("Hint: "))
+        wrapped = [lines[start]] + [l[2:] for l in lines[start + 1:] if l.startswith("  ")]
+        self.assertEqual(" ".join(wrapped), f"Hint: {hint}")
+        self.assertTrue(all(len(l) <= pqassay.HINT_WIDTH for l in wrapped))
+        # Only hint lines are wrapped: other long lines keep the cap.
+        self.assertEqual(pqassay.wrap_hints("A" * 500), "A" * 500)
+
     def test_untrusted_text_cannot_close_the_code_block(self):
         report = self.report_for(self.HOSTILE)
         lines = report.splitlines()

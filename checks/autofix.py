@@ -43,7 +43,7 @@ from pq_config import _inside
 from pq_constants import HINT_FILE_NAMES, HINT_FILE_SUFFIXES
 from pq_errors import ConfigError, InfraError
 from pq_hints import is_pqassay_config
-from pq_text import code_block
+from pq_text import code_block, wrap_hints
 
 # Most changes proposed in one run; more than this means pqassay is probably
 # matching something it should not.
@@ -2241,7 +2241,7 @@ def render(fixes: dict | None) -> list[str]:
             out.append(f"pqassay tried {tried}, but {why}.")
             if fixes.get("error_output"):
                 out += ["", "Output with the change:", "",
-                        *code_block(fixes["error_output"])]
+                        *code_block(wrap_hints("\n".join(fixes["error_output"])))]
         else:
             details = []
             if still:
