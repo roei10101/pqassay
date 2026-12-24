@@ -3224,6 +3224,10 @@ class StartupHintsTest(unittest.TestCase):
             'psql: error: could not translate host name "db" to address: Temporary failure '
             'in name resolution': "the host db",
             "Error: getaddrinfo EAI_AGAIN redis": "the host redis",
+            # nginx 1.28 (Ubuntu 26.04) in front of a compose service,
+            # recorded 2026-12-24.
+            '[emerg] 1#1: host not found in upstream "api" in /etc/nginx/edge.conf:18':
+                "the host api",
             "dial tcp: lookup db on 127.0.0.11:53: no such host": "the host db",
             "Error: getaddrinfo ENOTFOUND redis": "the host redis",
             'could not translate host name "postgres" to address': "the host postgres",

@@ -64,7 +64,8 @@ COMMAND_NOT_FOUND_RE = re.compile(r"\bnot found\b|No such file or directory", re
 # connect: connection refused", Node "connect ECONNREFUSED 127.0.0.1:6379",
 # libpq "connection to server at "localhost" (::1), port 5432 failed:
 # Connection refused") or a host name that does not resolve (a compose
-# service name such as "db"). pqassay starts only the application's own
+# service name such as "db"; nginx resolves proxy_pass hosts at start-up:
+# 'host not found in upstream "api"'). pqassay starts only the application's own
 # container, on an internal network.
 DEPENDENCY_REFUSED_RE = re.compile(
     r"(?:dial tcp|ECONNREFUSED|connect to|connection to server at)\s*"
@@ -72,7 +73,8 @@ DEPENDENCY_REFUSED_RE = re.compile(
     r"|port (?P<port2>\d{2,5}) failed: Connection refused", re.I | re.M)
 DEPENDENCY_DNS_RE = re.compile(
     r"\blookup (?P<host>[\w.-]+)[^\n]*no such host|getaddrinfo (?:ENOTFOUND|EAI_AGAIN) "
-    r"(?P<host2>[\w.-]+)|could not translate host name \"(?P<host3>[\w.-]+)\"", re.I)
+    r"(?P<host2>[\w.-]+)|could not translate host name \"(?P<host3>[\w.-]+)\""
+    r"|host not found in upstream \"(?P<host4>[\w.-]+)", re.I)
 # Services applications usually expect next to them, by their default port.
 DEPENDENCY_PORTS = {5432: "PostgreSQL", 3306: "MySQL or MariaDB", 6379: "Redis",
                     27017: "MongoDB", 5672: "RabbitMQ", 9200: "Elasticsearch",
@@ -91,7 +93,8 @@ def missing_dependency(output: str) -> str | None:
         return f"{name} at {where}" if name else where
     dns = DEPENDENCY_DNS_RE.search(output)
     if dns:
-        host = dns.group("host") or dns.group("host2") or dns.group("host3")
+        host = (dns.group("host") or dns.group("host2") or dns.group("host3")
+                or dns.group("host4"))
         return f"the host {pq_text._clean_line(host)[:60]}"
     return None
 # A program that could not be started at all: runc's message for the
