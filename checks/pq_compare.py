@@ -9,6 +9,7 @@ from __future__ import annotations
 
 __all__ = [
     "FAILING",
+    "WARNING_CHANGES",
     "compare_results",
     "_handshake_size_change",
     "is_post_quantum_name",
@@ -19,6 +20,10 @@ __all__ = [
 FAILING = {"fail"}
 
 
+# (base status, head status) of a check that stayed non-failing but changed.
+WARNING_CHANGES = {("pass", "warn"): "new-warning", ("warn", "pass"): "warning-cleared"}
+
+
 def compare_results(head: dict, base: dict) -> dict:
     """Classify each head check against the same check on the base branch.
 
@@ -26,6 +31,8 @@ def compare_results(head: dict, base: dict) -> dict:
     "fixed" (failing on the base, not failing now), "still-failing",
     "unchanged" (not failing on either side), or "new-check" (no such
     check on the base, e.g. a role that the base configuration lacks).
+    An "unchanged" check that went from pass to warn, or back, also gets
+    warning_change "new-warning" or "warning-cleared": its result did change.
     """
     if base.get("overall") == "error":
         return {"base_overall": "error", "error": base.get("error", "unknown error"),
@@ -48,6 +55,10 @@ def compare_results(head: dict, base: dict) -> dict:
         else:
             change = "unchanged"
         entry = {"base": before, "change": change}
+        warning_change = WARNING_CHANGES.get((before, check["status"]))
+        if warning_change:
+            entry["warning_change"] = warning_change
+            counts[warning_change] = counts.get(warning_change, 0) + 1
         group_change = _group_change(base_probe.get(check["id"]), check.get("probe"))
         if group_change:
             entry.update(group_change)

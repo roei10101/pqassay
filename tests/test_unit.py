@@ -1034,6 +1034,38 @@ class CompareBaseTest(unittest.TestCase):
         cmp = pqassay.compare_results(head, base)
         self.assertEqual(cmp["changes"]["server.keyshare-preference"]["change"], "unchanged")
 
+    def test_a_new_or_cleared_warning_is_a_change(self):
+        # A PR that limits a proxy's upstream groups to classical ones, in
+        # front of an application that still accepts them, turns
+        # server.proxy-upstream-group from pass to warn. The headline used to
+        # say that no check changed its result.
+        head = self.result(keyshare_preference="warn", downgrade="pass")
+        base = self.result(keyshare_preference="pass", downgrade="warn")
+        cmp = pqassay.compare_results(head, base)
+        self.assertEqual(cmp["changes"]["server.keyshare-preference"],
+                         {"base": "pass", "change": "unchanged",
+                          "warning_change": "new-warning"})
+        self.assertEqual(cmp["changes"]["server.downgrade"]["warning_change"],
+                         "warning-cleared")
+        self.assertEqual((cmp["counts"]["new-warning"], cmp["counts"]["warning-cleared"]),
+                         (1, 1))
+        headline = pqassay._comparison_headline(cmp)
+        self.assertEqual(headline, "Compared with the base branch, this PR adds 1 new "
+                                   "warning(s), clears 1 warning(s).")
+        report = pqassay.render_markdown({**head, "comparison": cmp})
+        self.assertIn("| ⚠️ Warning (new in this PR) | ✅ Pass |", report)
+        self.assertIn("| ✅ Pass (fixed by this PR) | ⚠️ Warning |", report)
+        # Failures keep their own wording; a warning on both sides is no change.
+        same = pqassay.compare_results(self.result(keyshare_preference="warn"),
+                                       self.result(keyshare_preference="warn"))
+        self.assertNotIn("warning_change", same["changes"]["server.keyshare-preference"])
+        self.assertEqual(pqassay._comparison_headline(same),
+                         "Compared with the base branch: no check changed its result.")
+        fixed = pqassay.compare_results(self.result(keyshare_preference="warn"),
+                                        self.result(keyshare_preference="fail"))
+        self.assertEqual(fixed["changes"]["server.keyshare-preference"],
+                         {"base": "fail", "change": "fixed"})
+
     def test_footer_states_what_certificates_are_checked(self):
         footer = pqassay.render_markdown(self.result(interop="pass"))
         self.assertIn("the chain the server sends to a client without ML-DSA is checked",
@@ -1837,6 +1869,40 @@ class ServerEnvTest(unittest.TestCase):
                     self.load(line)
                 self.assertIn(message, str(ctx.exception))
                 self.assertNotIn("hunter2", str(ctx.exception))
+
+    def test_compose_style_env_and_command_get_the_one_line_form(self):
+        # Copied from a compose file: a mapping or list below the key, or a
+        # flow list on one line. The first used to say only "nesting deeper
+        # than one level is not supported"; a flow list was split into words
+        # such as '[nginx,'.
+        for text, message in (
+                ("  env:\n    DB_PASSWORD: hunter2\n",
+                 "line 5: 'server.env' must be on one line, as NAME=value pairs"),
+                ("  env:\n    - DB_PASSWORD=hunter2\n", "'server.env' must be on one line"),
+                ("  command:\n    - nginx\n    - hunter2\n",
+                 "line 5: 'server.command' must be on one line, as shell words"),
+                ('  command: ["nginx", "-c", "hunter2"]\n', "'server.command' is a YAML list"),
+                ("  env: {DB_PASSWORD: hunter2}\n", "'server.env' is a YAML list or mapping"),
+                ("  env: [DB_PASSWORD=hunter2]\n", "'server.env' is a YAML list or mapping"),
+                ("  build-args:\n    A: b\n",
+                 "line 5: 'server.build-args' has no value on its line; nesting deeper")):
+            with self.subTest(text=text):
+                with self.assertRaises(pqassay.ConfigError) as ctx:
+                    self.load(text)
+                self.assertIn(message, str(ctx.exception))
+                self.assertNotIn("hunter2", str(ctx.exception))
+        self.assertIn("for example 'env: LISTEN_ADDR=:8443", pqassay._nested_value_message(
+            "server", "env"))
+        # Brackets inside one word are still an ordinary argument.
+        role = self.load("  command: nginx -g [x]\n").server
+        self.assertEqual(role.command, ("nginx", "-g", "[x]"))
+        # So is the test program, which v0.4.0 accepted; one-item and
+        # spaced flow lists are still lists.
+        role = self.load("  command: [ -f /tls/cert.pem ]\n").server
+        self.assertEqual(role.command, ("[", "-f", "/tls/cert.pem", "]"))
+        for text in ('[nginx]', '[ "nginx" ]', "[nginx, -g, x]", "[]"):
+            with self.subTest(text=text):
+                self.assertTrue(pqassay._flow_collection(text))
 
     def test_values_reach_the_container_through_a_private_env_file(self):
         from unittest import mock
@@ -3314,6 +3380,80 @@ class StartupHintsTest(unittest.TestCase):
         [hint] = pqassay.startup_hints(self.NGINX_READ_ONLY, "1", False)
         self.assertNotIn("PostgreSQL", hint)
 
+    def test_a_missing_dependency_is_not_blamed_on_the_restrictions(self):
+        # miniflux 2.2 (recorded 2026-12-24): no PostgreSQL next to it. The
+        # general restriction note sent users to writable-root and cap-add.
+        cases = {
+            'level=INFO msg="The default value for DATABASE_URL is used"\n'
+            'dial tcp 127.0.0.1:5432: connect: connection refused':
+                "PostgreSQL at 127.0.0.1:5432",
+            "Error: connect ECONNREFUSED 127.0.0.1:6379": "Redis at 127.0.0.1:6379",
+            # psql 18 and Node 22 with nothing listening, recorded 2026-12-24.
+            'psql: error: connection to server at "localhost" (127.0.0.1), port 5432 failed: '
+            'Connection refused': "PostgreSQL at port 5432",
+            'psql: error: could not translate host name "db" to address: Temporary failure '
+            'in name resolution': "the host db",
+            "Error: getaddrinfo EAI_AGAIN redis": "the host redis",
+            # nginx 1.28 (Ubuntu 26.04) in front of a compose service,
+            # recorded 2026-12-24.
+            '[emerg] 1#1: host not found in upstream "api" in /etc/nginx/edge.conf:18':
+                "the host api",
+            "dial tcp: lookup db on 127.0.0.11:53: no such host": "the host db",
+            "Error: getaddrinfo ENOTFOUND redis": "the host redis",
+            'could not translate host name "postgres" to address': "the host postgres",
+            "dial tcp 127.0.0.1:7000: connect: connection refused": "127.0.0.1:7000",
+        }
+        for output, what in cases.items():
+            with self.subTest(output=output[:40]):
+                hint = pqassay.startup_hints(output, "1", False)[0]
+                self.assertIn(f"could not reach {what}, a service it needs", hint)
+                self.assertIn("pqassay starts only the application's own container", hint)
+                self.assertNotIn("writable-root", hint)
+        # nginx in front of a compose service is pointed at 'upstream:',
+        # which starts that service next to it.
+        nginx = '[emerg] 1#1: host not found in upstream "api" in /etc/nginx/edge.conf:18'
+        hints = pqassay.startup_hints(nginx, "1", False)
+        self.assertEqual(len(hints), 2)
+        self.assertIn("an 'upstream:' section with 'host: api'", hints[1])
+        self.assertEqual(len(pqassay.startup_hints(nginx, "1", False, "ssh-server")), 1)
+        # Other failures are not read as a missing service.
+        for output in ("dial tcp 10.0.0.1:443: i/o timeout", self.NGINX_READ_ONLY,
+                       'psql: error: connection to server on socket "/var/run/postgresql/'
+                       '.s.PGSQL.5432" failed: No such file or directory'):
+            with self.subTest(output=output[:40]):
+                self.assertIsNone(pqassay.missing_dependency(output))
+
+    def test_a_restriction_that_stops_a_local_service_keeps_its_hint(self):
+        """An image that starts its own database next to the application
+        (supervisord, an entrypoint): the read-only root stops the database,
+        and the application then reports a refused connection to it. The
+        restriction hint stays, and the connection error is not said to be
+        unrelated to the restrictions."""
+        output = ("redis-server: Can't open the log file: Read-only file system\n"
+                  "Error: connect ECONNREFUSED 127.0.0.1:6379")
+        hints = pqassay.startup_hints(output, "1", False)
+        self.assertEqual(len(hints), 2)
+        self.assertIn("the root file system is read-only", hints[0])
+        self.assertIn("could not reach Redis at 127.0.0.1:6379. If the image starts that "
+                      "service itself", hints[1])
+        self.assertNotIn("none of pqassay's restrictions", hints[1])
+        for output in ("chown: changing ownership of '/data': Operation not permitted\n"
+                       'psql: error: connection to server at "localhost" (127.0.0.1), port '
+                       "5432 failed: Connection refused",):
+            hints = pqassay.startup_hints(output, "1", False)
+            with self.subTest(output=output[:30]):
+                self.assertIn("every Linux capability dropped", hints[0])
+                self.assertIn("If the image starts that service itself", hints[1])
+        # A host on another container cannot be stopped by a restriction in
+        # this one, and a non-root permission error is the image's own.
+        for output, user in (("mkdir /var/cache: Read-only file system\n"
+                              "dial tcp: lookup db on 127.0.0.11:53: no such host", None),
+                             ("open /etc/key.pem: permission denied\n"
+                              "dial tcp 127.0.0.1:5432: connect: connection refused", "app")):
+            hints = pqassay.startup_hints(output, "1", False, user=user)
+            with self.subTest(output=output[:30]):
+                self.assertIn("none of pqassay's restrictions causes this", hints[-1])
+
     def test_permission_denied_as_a_non_root_user_names_the_image_permissions(self):
         # Found with ghostunnel: a root-owned 0600 key read by USER 65534;
         # reproduced with a minimal image, which fails the same way under a
@@ -4072,6 +4212,44 @@ class ProxyForwardingTest(unittest.TestCase):
         # An application error is the application's answer, not the proxy's.
         self.assertEqual(self.outcome("HTTP/1.1 500 Internal Server Error\r\n").status, "pass")
 
+    def test_a_pass_the_proxy_answered_itself_becomes_a_warning(self):
+        # Recorded behind nginx 1.28.3 with "location / { return 200 ...; }" and
+        # the application under /api/: GET / got 200, and the upstream probe's
+        # reference server saw no connection at all.
+        passed = self.outcome((FIXTURES / "s_client-3.5-proxy-200.txt").read_text())
+        silent = (FIXTURES / "s_server-3.5-proxy-upstream-no-connection.txt").read_text()
+        c = pqassay.forwarding_answered_by_proxy(passed, silent, self.upstream())
+        self.assertEqual((c.id, c.status), ("server.proxy-forwarding", "warn"))
+        self.assertIn('got "HTTP/1.1 200 ok", but the proxy answered it without '
+                      "connecting to the application at app:9443", c.summary)
+        self.assertIn("Set 'path:' in the upstream: section", c.details)
+        self.assertEqual(c.probe, passed.probe)
+        # Any connection upstream keeps the pass: a handshake, classical or
+        # hybrid, and plain HTTP that s_server rejects.
+        for name in ("hybrid", "classical", "tls12", "plain-http"):
+            trace = (FIXTURES / f"s_server-3.5-proxy-upstream-{name}.txt").read_text()
+            self.assertTrue(pqassay.reached_upstream(trace), name)
+            self.assertIs(pqassay.forwarding_answered_by_proxy(passed, trace, self.upstream()),
+                          passed, name)
+        self.assertFalse(pqassay.reached_upstream(silent))
+        # A completed handshake that carried no request is not a forwarded
+        # request: a health check (HAProxy check-ssl) connects that way while
+        # the proxy answers the path itself. Recorded with OpenSSL 3.5
+        # s_client closing at EOF on stdin right after the handshake.
+        bare = (FIXTURES / "s_server-3.5-proxy-upstream-handshake-only.txt").read_text()
+        self.assertEqual([h["completed"] for h in pqassay.parse_server_trace(bare)], [True])
+        self.assertFalse(pqassay.reached_upstream(bare))
+        self.assertEqual(pqassay.forwarding_answered_by_proxy(passed, bare,
+                                                              self.upstream()).status, "warn")
+        # A connection that sends nothing at all and an error that is not a
+        # plain HTTP request are not enough either.
+        self.assertFalse(pqassay.reached_upstream(
+            silent + "4097:error:0A000126:SSL routines::unexpected eof while reading\n"))
+        # A failure stays as it is: its own message already explains it.
+        failed = self.outcome("HTTP/1.1 502 Bad Gateway\r\n")
+        self.assertIs(pqassay.forwarding_answered_by_proxy(failed, silent, self.upstream()),
+                      failed)
+
     def test_gateway_errors_fail_with_the_proxy_log(self):
         log = pqassay.upstream_log_lines(
             "2026/12/17 [notice] start worker process 7\n"
@@ -4178,6 +4356,7 @@ class ProxyUpstreamGroupTest(unittest.TestCase):
             c = self.check(None, strict)
             self.assertEqual(c.status, "warn")
             self.assertIn("did not open a connection", c.summary)
+            self.assertIn("set 'path:' in the upstream: section", c.details)
 
 
 class HandshakeSizeComparisonTest(unittest.TestCase):
