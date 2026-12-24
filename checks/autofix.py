@@ -1646,10 +1646,10 @@ ENV_GODEBUG_RE = re.compile(r"""^(?P<pre>\s*ENV\s+GODEBUG(?:=|\s+))(?P<q>["']?)(
                             r"""(?P=q)\s*$""", re.IGNORECASE)
 EXPLAIN_GO_PROGRAM = (
     "Go crypto/tls: the program the container starts was built with X25519MLKEM768 off by "
-    "default (its go.mod declares a Go version older than 1.24, recorded in the binary as "
-    "DefaultGODEBUG tlsmlkem=0). GODEBUG=tlsmlkem=1 in its environment turns it on; nothing "
-    "else changes. For a program you build yourself, raising the go line in go.mod to 1.24 "
-    "or later does the same.")
+    "default (recorded in the binary as DefaultGODEBUG tlsmlkem=0: its go.mod declares a Go "
+    "version older than 1.24, or the module sets tlsmlkem=0 itself). GODEBUG=tlsmlkem=1 in "
+    "its environment turns it on; nothing else changes. For a program you build yourself, a "
+    "go line of 1.24 or later in go.mod and no tlsmlkem=0 setting do the same.")
 
 
 # A new ENV line keeps a GODEBUG the stage inherits (from its base image or

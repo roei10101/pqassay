@@ -78,7 +78,7 @@ def run_proxy_upstream_probe(role: RoleConfig, upstream: UpstreamConfig, ref_ima
                                      "--network-alias", "app-under-test", *_hardened_run_args(role),
                                      *env_args, proxy_image, *role.command, timeout=120)
                 wait_until_ready(network, ref_image, proxy, "app-under-test", role.port,
-                                 role.startup_timeout)
+                                 role.startup_timeout, services=pq_services.ready_services())
                 run_forwarding_probe(network, ref_image, "app-under-test", role.port,
                                      upstream.path)
                 logs = dockerops.docker("logs", reference, check=False)

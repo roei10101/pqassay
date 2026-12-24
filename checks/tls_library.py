@@ -661,6 +661,18 @@ def erlang_hint(found: ErlangRuntime | None) -> str:
 # checked 2026-12-24). The GODEBUG environment variable overrides it.
 GO_BUILDINFO_MAGIC = b"\xff Go buildinf:"
 GO_FIRST_MLKEM = (1, 24)
+# Settings whose default changed in Go 1.24 or earlier, with the old value
+# (src/internal/godebugs/table.go). A build whose main module declares an
+# older go line records some of them in DefaultGODEBUG next to tlsmlkem=0;
+# a build that only sets tlsmlkem=0 itself (a godebug line in go.mod or a
+# //go:debug directive) records none of them. Settings added in later
+# security releases are left out: toolchains differ in whether they know them.
+GO_OLD_LINE_DEFAULTS = {
+    "panicnil": "1", "httplaxcontentlength": "1", "httpmuxgo121": "1",
+    "tls10server": "1", "tlsrsakex": "1", "tlsunsafeekm": "1",
+    "asynctimerchan": "1", "x509keypairleaf": "0", "x509negativeserial": "1",
+    "randseednop": "0", "x509rsacrt": "0", "x509usepolicies": "0",
+}
 # Programs that start the real server and are not it.
 INIT_WRAPPERS = {"tini", "tini-static", "dumb-init", "catatonit"}
 # Programs that switch to a user and then run the server: "gosu USER cmd".
@@ -741,6 +753,14 @@ class GoProgram:
         build's default (None: Go's own default, on)."""
         env = _godebug_value(self.env_godebug or "", "tlsmlkem")
         return env if env is not None else _godebug_value(self.default_godebug, "tlsmlkem")
+
+    @property
+    def old_go_line(self) -> bool:
+        """Whether the build's defaults come from a go line older than 1.24
+        (GO_OLD_LINE_DEFAULTS), rather than from a tlsmlkem=0 the module
+        sets itself."""
+        return any(_godebug_value(self.default_godebug, name) == value
+                   for name, value in GO_OLD_LINE_DEFAULTS.items())
 
     @property
     def has_pq(self) -> bool:
@@ -1058,15 +1078,28 @@ def go_hint(found: GoProgram | None) -> str:
                 "removes X25519MLKEM768 from Go's default groups. Remove that setting or set "
                 "tlsmlkem=1. If it was added for a middlebox that drops large ClientHellos, "
                 "fix or test that path first.")
+    if found.old_go_line:
+        source = ("its main module declares a Go version older than 1.24 in go.mod, so Go "
+                 "keeps that version's defaults (the build records DefaultGODEBUG tlsmlkem=0)")
+        # The binary cannot show whether the module also sets tlsmlkem=0
+        # itself; raising the go line alone would leave such a setting.
+        own = ("raise the go line in go.mod to 1.24 or later or add `godebug tlsmlkem=1` "
+               "there, and remove any `godebug tlsmlkem=0` line or `//go:debug tlsmlkem=0` "
+               "directive the module has (the build information cannot show one next to an "
+               "old go line)")
+    else:
+        source = ("its main module sets tlsmlkem=0 itself, with a `godebug tlsmlkem=0` line in "
+                 "go.mod or a `//go:debug tlsmlkem=0` directive in its main package (the "
+                 "build records DefaultGODEBUG tlsmlkem=0 and none of the older defaults "
+                 "that a go line before 1.24 brings)")
+        own = ("remove that setting or set it to 1; if it was added for a middlebox that "
+               "drops large ClientHellos, fix or test that path first")
     return (f"Root cause to check first: the container runs {found.path}, a Go program built with "
-            f"{found.go_version} but with X25519MLKEM768 off by default: its main module "
-            "declares a Go version older than 1.24 in go.mod, so Go keeps that version's "
-            "defaults (the build records DefaultGODEBUG tlsmlkem=0). Go's TLS stack does not "
-            "use the system OpenSSL, so the base image does not matter. Set GODEBUG=tlsmlkem=1 "
-            "in the program's environment, added to any GODEBUG settings it already has "
-            "(in a Dockerfile: `ENV GODEBUG=${GODEBUG:+$GODEBUG,}tlsmlkem=1`); for your own "
-            "program, raise the go line in go.mod to 1.24 or later or "
-            "add `godebug tlsmlkem=1` there.")
+            f"{found.go_version} but with X25519MLKEM768 off by default: {source}. Go's TLS "
+            "stack does not use the system OpenSSL, so the base image does not matter. Set "
+            "GODEBUG=tlsmlkem=1 in the program's environment, added to any GODEBUG settings "
+            "it already has (in a Dockerfile: `ENV GODEBUG=${GODEBUG:+$GODEBUG,}tlsmlkem=1`); "
+            f"for your own program, {own}.")
 
 
 def interop_hint(found: SystemOpenSSL, negotiated: str | None = None) -> str:
