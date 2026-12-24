@@ -70,11 +70,14 @@ FROM_RE = re.compile(r"^\s*FROM\s+(?:--\S+\s+)*(\S+)", re.I | re.M)
 COPY_RE = re.compile(r"^\s*(?:COPY|ADD)\s+(?P<args>.+)$", re.I | re.M)
 
 
+CLIENT_ROLES = ("client", "ssh-client")
+
+
 @dataclass
 class Candidate:
     dockerfile: Path            # relative to the repository root
     context: Path               # relative to the repository root
-    role: str                   # "server" or "ssh-server"
+    role: str                   # "server", "ssh-server", "client" or "ssh-client"
     port: int | None
     starttls: str | None = None
     notes: list[str] = field(default_factory=list)
@@ -88,6 +91,8 @@ class Candidate:
     @property
     def score(self) -> int:
         """Higher is a more likely server under test."""
+        if self.role in CLIENT_ROLES:
+            return 50
         if self.port is None:
             return 0
         ports = SSH_PORTS if self.role == "ssh-server" else TLS_PORTS
@@ -329,6 +334,57 @@ def _context_for(dockerfile: Path, text: str, root: Path) -> Path:
     return here
 
 
+# The variables pqassay gives a client image (docs/usage.md): a program
+# that reads them was written to be checked as a client.
+CLIENT_VARS_RE = re.compile(r"\bPQASSAY_(?:HOST|CA_FILE)\b")
+SSH_CLIENT_VARS_RE = re.compile(r"\bPQASSAY_(?:SSH_USER|SSH_KEY|KNOWN_HOSTS)\b")
+MAX_CLIENT_FILES = 100
+MAX_CLIENT_FILE_BYTES = 256 * 1024
+
+
+def _copied_files(text: str, context: Path) -> list[Path]:
+    """The files the Dockerfile copies from its build context (COPY and ADD
+    sources without wildcards; a directory's files two levels down)."""
+    files: list[Path] = []
+    for args in COPY_RE.findall(text):
+        parts = [p for p in args.split() if not p.startswith("--")]
+        if "--from" in args.lower() or len(parts) < 2 or parts[0].startswith("["):
+            continue
+        for source in parts[:-1]:
+            if re.search(r"[*?$]", source) or source.startswith(("http://", "https://")):
+                continue
+            path = context / source
+            if not _inside(path.resolve(), context.resolve()) or path.is_symlink():
+                continue
+            if path.is_file():
+                files.append(path)
+            elif path.is_dir():
+                files += sorted(f for f in path.glob("*") if f.is_file())
+                files += sorted(f for f in path.glob("*/*") if f.is_file())
+            if len(files) >= MAX_CLIENT_FILES:
+                return files[:MAX_CLIENT_FILES]
+    return files
+
+
+def client_role(text: str, context: Path) -> tuple[str, str] | None:
+    """("client" or "ssh-client", where the evidence is) when the image's
+    start command or a file it copies reads the variables pqassay gives a
+    client image."""
+    sources = [("the Dockerfile", text)]
+    for path in _copied_files(text, context):
+        try:
+            if path.stat().st_size <= MAX_CLIENT_FILE_BYTES:
+                sources.append((path.relative_to(context).as_posix(),
+                                path.read_text(encoding="utf-8", errors="replace")))
+        except OSError:
+            continue
+    for pattern, role in ((SSH_CLIENT_VARS_RE, "ssh-client"), (CLIENT_VARS_RE, "client")):
+        found = next((name for name, body in sources if pattern.search(body)), None)
+        if found:
+            return role, found
+    return None
+
+
 def ssh_server_program(text: str) -> tuple[str, int] | None:
     """The SSH server (name, default port) that the Dockerfile's images or
     start command name, from SSH_SERVER_PROGRAMS."""
@@ -393,6 +449,18 @@ def inspect(dockerfile: Path, root: Path) -> Candidate | None:
     # which: a usual SSH port goes first.
     labelled = sorted((p for p in ports if SSH_LABEL_RE.search(ex.labels.get(p, ""))),
                       key=lambda p: p not in SSH_PORTS)
+    # No port, and the image reads PQASSAY_HOST (or the SSH client
+    # variables): written for the client contract, so a client section.
+    client = client_role(text, root / context) if not ports and not ex.unresolved else None
+    if client:
+        role, where = client
+        cand = Candidate(rel, context, role, None)
+        variables, kind = (("the SSH client variables", "an SSH") if role == "ssh-client"
+                           else ("PQASSAY_HOST or PQASSAY_CA_FILE", "a TLS"))
+        cand.notes.append(f"{where} reads {variables} and EXPOSE names no port, so the "
+                          f"image is checked as {kind} client that connects to pqassay's "
+                          "reference servers")
+        return _with_stage(cand, target, target_note)
     program = ssh_server_program(text)
     if ssh_only_ports or labelled or program or (
             SSHD_RE.search(text) and (not ports or any(p in SSH_PORTS for p in ports))):
@@ -502,6 +570,8 @@ def render(chosen: list[Candidate], others: list[Candidate],
             out.append(f"  context: {_yaml_path(cand.context)}")
         if cand.target:
             out.append(f"  target: {cand.target}  # {cand.target_comment}")
+        if cand.role in CLIENT_ROLES:
+            continue
         out.append(f"  port: {cand.port or default_port}  # {cand.port_comment}")
         if cand.starttls:
             out.append(f"  starttls: {cand.starttls}  # guessed: the server upgrades to TLS "
@@ -513,8 +583,9 @@ def render(chosen: list[Candidate], others: list[Candidate],
     if others:
         out.append("# Other Dockerfiles found (not checked; pqassay checks one server per role):")
         out += [f"#   {c.dockerfile.as_posix()}" for c in others]
-    out += ["# To check what the application sends when it connects out as a TLS client,",
-            "# add a 'client:' section (docs/usage.md)."]
+    if not any(c.role == "client" for c in chosen):
+        out += ["# To check what the application sends when it connects out as a TLS client,",
+                "# add a 'client:' section (docs/usage.md)."]
     return "\n".join(out) + "\n"
 
 
@@ -573,7 +644,9 @@ def main(argv: list[str] | None = None) -> int:
     output.write_text(text, encoding="utf-8")
     print(f"Wrote {output}:")
     for cand in chosen:
-        what = f"{cand.role} from {cand.dockerfile.as_posix()}, port {cand.port or 'unknown'}"
+        what = f"{cand.role} from {cand.dockerfile.as_posix()}"
+        if cand.role not in CLIENT_ROLES:
+            what += f", port {cand.port or 'unknown'}"
         if cand.starttls:
             what += f", STARTTLS {cand.starttls}"
         print(f"  {what}")
