@@ -3662,6 +3662,46 @@ class StartupHintsTest(unittest.TestCase):
                 [hint] = pqassay.startup_hints(output, "1", False, user=user)
                 self.assertIn("If the server runs as root, it lacks DAC_OVERRIDE", hint)
 
+    def test_the_general_note_suggests_only_what_is_not_set(self):
+        # Mattermost 11 with writable-root, recorded 2026-12-24: the note said
+        # the root was read-only and to "try 'writable-root: true' first".
+        note = lambda lifted, section="server": pqassay.startup_hints(
+            "Error: something failed", "1", False, section, lifted=frozenset(lifted))[0]
+        plain = note(())
+        self.assertIn("the root file system is read-only (only /tmp is writable, and noexec), "
+                      "every Linux capability is dropped and memory is limited to 512 MB.",
+                      plain)
+        self.assertIn("try 'writable-root: true' first, then 'cap-add' or 'exec-tmp', in the "
+                      "server: section", plain)
+        writable = note(("writable-root",))
+        self.assertNotIn("read-only", writable)
+        self.assertNotIn("try 'writable-root", writable)
+        self.assertIn("/tmp is noexec, every Linux capability is dropped and memory", writable)
+        self.assertIn("The server: section already sets 'writable-root'.", writable)
+        self.assertIn("try 'cap-add' or 'exec-tmp', in the server: section", writable)
+        everything = note(("writable-root", "exec-tmp", "cap-add"), "service-db")
+        self.assertIn("so: every Linux capability is dropped except those in 'cap-add' and "
+                      "memory is limited to 512 MB.", everything)
+        self.assertIn("already sets 'writable-root' and 'exec-tmp'.", everything)
+        self.assertIn("For a service image you cannot change, try more capabilities in "
+                      "'cap-add', in the service-db: section", everything)
+        self.assertIn("(only /tmp is writable)", note(("exec-tmp",)))
+        # A section without these settings keeps its own ending.
+        self.assertIn("pqassay has no setting that lifts these for the client: section",
+                      note((), "client"))
+
+    def test_the_lifted_restrictions_come_from_the_container(self):
+        import subprocess
+        from unittest import mock
+        answers = {"readonly=true caps=0 tmp=": set(),
+                   "readonly=false caps=2 tmp=exec": {"writable-root", "cap-add", "exec-tmp"},
+                   "readonly=false caps=0 tmp=rw,exec,size=64m": {"writable-root", "exec-tmp"},
+                   "false 1 false 65534": set(), "": set()}
+        for answer, lifted in answers.items():
+            fake = lambda *a, **k: subprocess.CompletedProcess(a, 0, answer + "\n", "")
+            with self.subTest(answer=answer), mock.patch.object(dockerops, "docker", fake):
+                self.assertEqual(pqassay.lifted_restrictions("app"), lifted)
+
     def test_exit_during_start_up_passes_the_image_user_to_the_hints(self):
         import subprocess
         from unittest import mock
