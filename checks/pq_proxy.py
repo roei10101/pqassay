@@ -18,6 +18,7 @@ from pathlib import Path
 
 import dockerops
 import pq_refserver
+import pq_services
 from pq_config import RoleConfig, UpstreamConfig, command_kept_out, server_env_args
 from pq_constants import HYBRID_GROUP, PROBE_TIMEOUT_S
 from pq_probes import Probe, _mtls_identity_args, parse_s_client, parse_server_trace
@@ -59,27 +60,29 @@ def run_proxy_upstream_probe(role: RoleConfig, upstream: UpstreamConfig, ref_ima
         pq_refserver.make_server_certificate(ref_image, server_dir, ca_dir, host=upstream.host)
         dockerops.docker("network", "create", "--internal", network)
         try:
-            dockerops.docker("run", "--detach", "--name", reference, "--network", network,
-                             "--network-alias", upstream.host, "--cap-drop", "ALL",
-                             "--security-opt", "no-new-privileges",
-                             "--volume", f"{server_dir}:/pqassay:ro",
-                             # Unbuffered, so the whole trace reaches the logs.
-                             "--entrypoint", "stdbuf", ref_image, "-o0", "-e0", "openssl",
-                             "s_server", "-accept", str(upstream.role.port), "-www", "-trace",
-                             "-cert", "/pqassay/cert.pem", "-key", "/pqassay/key.pem", timeout=60)
-            pq_refserver.wait_for_listening_server(reference)
-            # The proxy gets its pqassay.yml env again (the docker CLI reads
-            # the file when the container is created).
-            with server_env_args(role) as env_args, command_kept_out(role):
-                dockerops.docker("run", "--detach", "--name", proxy, "--network", network,
-                                 "--network-alias", "app-under-test", *_hardened_run_args(role),
-                                 *env_args, proxy_image, *role.command, timeout=120)
-            wait_until_ready(network, ref_image, proxy, "app-under-test", role.port,
-                             role.startup_timeout)
-            run_forwarding_probe(network, ref_image, "app-under-test", role.port,
-                                 upstream.path)
-            logs = dockerops.docker("logs", reference, check=False)
-            return logs.stdout + logs.stderr
+            with pq_services.reachable_from(network):
+                dockerops.docker("run", "--detach", "--name", reference, "--network", network,
+                                 "--network-alias", upstream.host, "--cap-drop", "ALL",
+                                 "--security-opt", "no-new-privileges",
+                                 "--volume", f"{server_dir}:/pqassay:ro",
+                                 # Unbuffered, so the whole trace reaches the logs.
+                                 "--entrypoint", "stdbuf", ref_image, "-o0", "-e0", "openssl",
+                                 "s_server", "-accept", str(upstream.role.port), "-www", "-trace",
+                                 "-cert", "/pqassay/cert.pem", "-key", "/pqassay/key.pem",
+                                 timeout=60)
+                pq_refserver.wait_for_listening_server(reference)
+                # The proxy gets its pqassay.yml env again (the docker CLI reads
+                # the file when the container is created).
+                with server_env_args(role) as env_args, command_kept_out(role):
+                    dockerops.docker("run", "--detach", "--name", proxy, "--network", network,
+                                     "--network-alias", "app-under-test", *_hardened_run_args(role),
+                                     *env_args, proxy_image, *role.command, timeout=120)
+                wait_until_ready(network, ref_image, proxy, "app-under-test", role.port,
+                                 role.startup_timeout)
+                run_forwarding_probe(network, ref_image, "app-under-test", role.port,
+                                     upstream.path)
+                logs = dockerops.docker("logs", reference, check=False)
+                return logs.stdout + logs.stderr
         finally:
             dockerops.docker("rm", "--force", proxy, reference, check=False)
             dockerops.docker("network", "rm", network, check=False)

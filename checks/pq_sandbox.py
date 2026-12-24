@@ -39,6 +39,7 @@ __all__ = [
     "SSHD_PRIVSEP_RE",
     "CAPABILITY_HINTS",
     "SANDBOX_SECTIONS",
+    "can_lift",
     "_lift",
     "runs_as_root",
     "startup_hints",
@@ -166,11 +167,18 @@ CAPABILITY_HINTS = (("CHOWN", re.compile(r"\bchown|changing ownership", re.I)),
 SANDBOX_SECTIONS = ("server", "ssh-server")
 
 
+def can_lift(section: str) -> bool:
+    """Whether the section takes writable-root, cap-add and exec-tmp: the
+    server roles and every service-NAME section."""
+    return section in SANDBOX_SECTIONS or section.startswith("service-")
+
+
 def _lift(section: str, setting: str) -> str:
     """How to lift one restriction for an image the user cannot change: the
     setting when the section has it, else that the image has to change."""
-    if section in SANDBOX_SECTIONS:
-        return (f"For a server image you cannot change, {setting} in the {section}: section "
+    if can_lift(section):
+        kind = "a service" if section.startswith("service-") else "a server"
+        return (f"For {kind} image you cannot change, {setting} in the {section}: section "
                 "(the report then says so).")
     return (f"pqassay has no setting that lifts this for the {section}: section, so the "
             "image has to change.")
@@ -198,7 +206,7 @@ def startup_hints(output: str, exit_code: str, oom_killed: bool,
     # The general note on root images does not fit OpenSSH, whose exact
     # needs the capability hint already names.
     root_note = (f" {ROOT_IMAGE_NOTE}"
-                 if section in SANDBOX_SECTIONS and not SSHD_PRIVSEP_RE.search(output) else "")
+                 if can_lift(section) and not SSHD_PRIVSEP_RE.search(output) else "")
     if oom_killed or exit_code == "137":
         hints.append("the container was killed, most likely for running out of memory: "
                      f"pqassay limits the application to {APP_MEMORY_LIMIT_MB} MB, and files "
@@ -340,14 +348,15 @@ def startup_hints(output: str, exit_code: str, oom_killed: bool,
                      "created is the most common cause. "
                      + (_lift(section, "try 'writable-root: true' first, then 'cap-add' or "
                                        "'exec-tmp',")
-                        if section in SANDBOX_SECTIONS else
+                        if can_lift(section) else
                         f"pqassay has no setting that lifts these for the {section}: "
                         "section, so the image has to write only to /tmp."))
     return hints
 
 
 def wait_until_ready(network: str, probe_image: str, app: str, host: str, port: int,
-                     timeout_s: int = READY_TIMEOUT_S, section: str = "server") -> None:
+                     timeout_s: int = READY_TIMEOUT_S, section: str = "server",
+                     what: str = "the application") -> None:
     deadline = time.monotonic() + timeout_s
     attempts = 0
     while time.monotonic() < deadline:
@@ -360,7 +369,7 @@ def wait_until_ready(network: str, probe_image: str, app: str, host: str, port: 
             exit_code, _, rest = rest.partition(" ")
             oom, _, user = rest.partition(" ")
             hints = startup_hints(output, exit_code, oom == "true", section, user=user)
-            raise InfraError(f"the application container exited during start-up "
+            raise InfraError(f"{what} container exited during start-up "
                              f"(exit code {exit_code or 'unknown'}):\n{output}"
                              + "".join(f"\n\nHint: {hint}" for hint in hints))
         name = f"pqassay-ready-{uuid.uuid4().hex[:12]}"
@@ -388,7 +397,7 @@ def wait_until_ready(network: str, probe_image: str, app: str, host: str, port: 
     logs = dockerops.docker("logs", "--tail", str(READY_TIMEOUT_LOG_LINES), app, check=False)
     output = (logs.stdout + logs.stderr).strip()
     tried = f" ({attempts} connection attempt{'s' if attempts != 1 else ''})" if attempts else ""
-    raise InfraError(f"the application did not accept TCP connections on port {port} "
+    raise InfraError(f"{what} did not accept TCP connections on port {port} "
                      f"within {timeout_s} seconds{tried}{hint}"
                      + (f":\n{output}" if output else ""))
 

@@ -1804,14 +1804,205 @@ class ServiceConfigTest(unittest.TestCase):
                 pqassay.load_config(path)
         self.assertIn("'service-db' and 'upstream.host' use the same name", str(ctx.exception))
 
-    def test_a_run_with_services_stops_with_a_clear_error(self):
-        # The runtime that starts services is not in this version: a
-        # configuration that needs them must not run without them.
-        cfg = self.load(self.server + self.db)
-        with self.assertRaises(pqassay.ConfigError) as ctx:
-            pqassay.run_checks(cfg, "ref", "legacy", {}, build=False)
-        self.assertIn("service-db: this version of pqassay reads service sections but "
-                      "cannot start services yet", str(ctx.exception))
+    def fake_docker(self, calls, fail_on=None):
+        import subprocess
+
+        def docker(*args, **kwargs):
+            calls.append(args)
+            if fail_on and args[:len(fail_on)] == fail_on:
+                raise pqassay.InfraError("boom")
+            out = ""
+            if args[:2] == ("image", "inspect"):
+                out = "sha256:abc [\"postgres@sha256:" + "1" * 64 + "\"]"
+            elif args[0] == "wait":
+                out = "0\n"
+            elif args[0] == "inspect":
+                out = "true 0 false\n"     # every service still running
+            return subprocess.CompletedProcess(args, 0, out, "")
+        return docker
+
+    def test_services_start_once_sandboxed_and_are_removed(self):
+        from unittest import mock
+        import pq_services
+        (db,) = self.load(self.server + self.db
+                          + "  env: POSTGRES_PASSWORD=hunter2\n  writable-root: true\n"
+                            "  cap-add: CHOWN\n  command: postgres -c fsync=off\n").services
+        calls, waited = [], []
+        with mock.patch.object(dockerops, "docker", self.fake_docker(calls)), \
+                mock.patch.object(pq_services, "wait_until_ready",
+                                  lambda *a, **k: waited.append((a, k))):
+            with pq_services.services_started((db,), "ref") as sources:
+                self.assertEqual(len(pq_services.RUNNING), 1)
+                container = pq_services.RUNNING[0].container
+                self.assertIn("postgres@sha256:", sources["postgres:18.7"])
+        run = next(c for c in calls if c[0] == "run")
+        network = run[run.index("--network") + 1]
+        self.assertTrue(network.startswith("pqassay-services-"))
+        self.assertEqual(run[run.index("--network-alias") + 1], "db")
+        for kept in ("--cap-drop", "no-new-privileges", "--pids-limit", "--memory"):
+            self.assertIn(kept, run)
+        self.assertNotIn("--read-only", run)        # writable-root: true
+        self.assertEqual(run[run.index("--cap-add") + 1], "CHOWN")
+        self.assertIn("--env-file", run)
+        self.assertFalse(any("hunter2" in a for a in run))
+        self.assertEqual(run[-4:], ("postgres:18.7", "postgres", "-c", "fsync=off"))
+        self.assertEqual(waited[0][0][2:5], (container, "db", 5432))
+        self.assertEqual(waited[0][1]["section"], "service-db")
+        self.assertIn(("network", "create", "--internal", network), calls)
+        self.assertIn(("rm", "--force", container), calls)
+        self.assertIn(("network", "rm", network), calls)
+        self.assertEqual(pq_services.RUNNING, [])
+
+    def test_a_service_that_does_not_start_is_its_own_error(self):
+        from unittest import mock
+        import pq_services
+        (db,) = self.load(self.server + self.db).services
+        calls = []
+
+        def not_ready(*args, **kwargs):
+            raise pqassay.InfraError("the service db container exited during start-up "
+                                     "(exit code 1):\ninitdb: could not create directory")
+        with mock.patch.object(dockerops, "docker", self.fake_docker(calls)), \
+                mock.patch.object(pq_services, "wait_until_ready", not_ready), \
+                self.assertRaises(pq_services.ServiceStartError) as ctx:
+            with pq_services.services_started((db,), "ref"):
+                self.fail("the application must not run")
+        message = str(ctx.exception)
+        self.assertTrue(message.startswith("service-db (postgres:18.7) did not start, so the "
+                                           "application was not run: the service db"))
+        self.assertEqual(ctx.exception.kind, "service error")
+        self.assertTrue(any(c[:2] == ("rm", "--force") for c in calls))
+        self.assertEqual(pq_services.RUNNING, [])
+        # Pulling turned off and the image missing: also the service's error.
+        def missing(*args, **kwargs):
+            import subprocess
+            return subprocess.CompletedProcess(args, 1, "", "")
+        with mock.patch.object(dockerops, "docker", missing), \
+                self.assertRaises(pq_services.ServiceStartError) as ctx:
+            with pq_services.services_started((db,), "ref", allow_pull=False):
+                pass
+        self.assertIn("the service image postgres:18.7 is not on this Docker daemon",
+                      str(ctx.exception))
+
+    def test_a_service_that_stops_during_the_run_discards_the_results(self):
+        """A database that dies mid-run can make the application fail, or
+        pass, for reasons unrelated to its TLS: the run ends with the
+        service's error, and its output shows no env value."""
+        from unittest import mock
+        import subprocess
+        import pq_services
+        (db,) = self.load(self.server + self.db + "  env: POSTGRES_PASSWORD=hunter2\n").services
+        base = self.fake_docker([])
+
+        def docker(*args, **kwargs):
+            if args[0] == "inspect":
+                return subprocess.CompletedProcess(args, 0, "false 137 true\n", "")
+            if args[0] == "logs":
+                return subprocess.CompletedProcess(
+                    args, 0, "LOG: password is hunter2\nFATAL: out of memory\n", "")
+            return base(*args, **kwargs)
+        with mock.patch.object(dockerops, "docker", docker), \
+                mock.patch.object(pq_services, "wait_until_ready", lambda *a, **k: None):
+            with self.assertRaises(pq_services.ServiceStartError) as ctx:
+                with pq_services.services_started((db,), "ref"):
+                    pass                      # the checks "passed"
+            message = str(ctx.exception)
+            self.assertIn("the service db (killed for memory) stopped while the checks ran",
+                          message)
+            self.assertIn("FATAL: out of memory", message)
+            self.assertNotIn("hunter2", message)
+            self.assertIn("[value of POSTGRES_PASSWORD not shown]", message)
+            # The application's own start-up error is replaced by the
+            # service's when a service stopped.
+            with self.assertRaises(pq_services.ServiceStartError) as ctx:
+                with pq_services.services_started((db,), "ref"):
+                    raise pqassay.InfraError("the application container exited during start-up")
+            self.assertIn("stopped while the checks ran", str(ctx.exception))
+        self.assertEqual(pq_services.RUNNING, [])
+        # With every service up, the application's error stays its own.
+        with mock.patch.object(dockerops, "docker", self.fake_docker([])), \
+                mock.patch.object(pq_services, "wait_until_ready", lambda *a, **k: None), \
+                self.assertRaises(pqassay.InfraError) as ctx:
+            with pq_services.services_started((db,), "ref"):
+                raise pqassay.InfraError("the application container exited during start-up")
+        self.assertNotIsInstance(ctx.exception, pq_services.ServiceStartError)
+
+    def test_a_service_start_error_shows_no_env_value(self):
+        from unittest import mock
+        import pq_services
+        (db,) = self.load(self.server + self.db
+                          + "  env: POSTGRES_PASSWORD=hunter2 PGPORT=1\n").services
+
+        def not_ready(*args, **kwargs):
+            raise pqassay.InfraError("the service db container exited during start-up:\n"
+                                     "initdb: bad password hunter2 on port 1")
+        with mock.patch.object(dockerops, "docker", self.fake_docker([])), \
+                mock.patch.object(pq_services, "wait_until_ready", not_ready), \
+                self.assertRaises(pq_services.ServiceStartError) as ctx:
+            with pq_services.services_started((db,), "ref"):
+                pass
+        self.assertNotIn("hunter2", str(ctx.exception))
+        # Values shorter than MIN_REDACTED_VALUE are left (they hide nothing).
+        self.assertIn("on port 1", str(ctx.exception))
+
+    def test_every_application_network_reaches_the_services(self):
+        from unittest import mock
+        import pq_services
+        (db,) = self.load(self.server + self.db).services
+        calls = []
+        running = pq_services.RunningService(db, "pqassay-service-db-1", "postgres:18.7")
+        with mock.patch.object(dockerops, "docker", self.fake_docker(calls)), \
+                mock.patch.object(pq_services, "RUNNING", [running]):
+            pqassay.run_client_app("pqassay-net1", "app", Path("/tmp/ca"))
+        connect = calls.index(("network", "connect", "--alias", "db", "pqassay-net1",
+                               "pqassay-service-db-1"))
+        create = next(i for i, c in enumerate(calls) if c[0] == "create")
+        disconnect = calls.index(("network", "disconnect", "--force", "pqassay-net1",
+                                  "pqassay-service-db-1"))
+        self.assertLess(connect, create)
+        self.assertGreater(disconnect, create)
+        # Disconnected also when the application's run fails.
+        calls.clear()
+        with mock.patch.object(dockerops, "docker", self.fake_docker(calls, ("create",))), \
+                mock.patch.object(pq_services, "RUNNING", [running]), \
+                self.assertRaises(pqassay.InfraError):
+            pqassay.run_client_app("pqassay-net2", "app", Path("/tmp/ca"))
+        self.assertEqual(calls[-1][:4], ("network", "disconnect", "--force", "pqassay-net2"))
+        # Without services nothing is connected.
+        calls.clear()
+        with mock.patch.object(dockerops, "docker", self.fake_docker(calls)):
+            pqassay.run_client_app("pqassay-net3", "app", Path("/tmp/ca"))
+        self.assertFalse(any(c[:2] == ("network", "connect") for c in calls))
+
+    def test_start_up_hints_offer_the_service_its_exceptions(self):
+        # Recorded: postgres:18.7 under the default restrictions.
+        output = ("chmod: changing permissions of '/run/postgresql': Read-only file system\n"
+                  "chown: changing ownership of '/var/lib/postgresql/18/docker': Operation "
+                  "not permitted")
+        hints = pqassay.startup_hints(output, "1", False, "service-db", user="")
+        self.assertEqual(len(hints), 2)
+        self.assertIn("For a service image you cannot change, 'writable-root: true'", hints[0])
+        self.assertIn("in the service-db: section", hints[1])
+        self.assertFalse(any("has no setting" in h for h in hints))
+        self.assertTrue(pqassay.can_lift("service-db"))
+        self.assertFalse(pqassay.can_lift("upstream"))
+
+    def test_the_report_names_images_and_exceptions_but_no_values(self):
+        import pq_services
+        services = self.load(self.server + self.db
+                             + "  env: POSTGRES_PASSWORD=hunter2\n  writable-root: true\n"
+                               "  command: postgres -c password=hunter2\n"
+                               "service-cache:\n  image: redis:8\n  port: 6379\n").services
+        summary = pq_services.service_summary(services, {"postgres:18.7": "postgres@sha256:1"})
+        self.assertEqual(summary,
+                         "db: postgres@sha256:1, restrictions lifted: writable container file "
+                         "system (writable-root), variables POSTGRES_PASSWORD (values not "
+                         "shown), command with 3 argument(s); cache: redis:8")
+        self.assertNotIn("hunter2", summary)
+        result = {"overall": "pass", "scope": "", "checks": [],
+                  "environment": {"services": summary}}
+        self.assertIn("- Services started next to the application by pqassay.yml: db: "
+                      "postgres@sha256:1", pqassay.render_markdown(result))
 
     def test_the_schema_agrees(self):
         import json

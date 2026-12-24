@@ -21,6 +21,7 @@ import pq_chain
 import pq_probes
 import pq_session
 import pq_shares
+import pq_services
 from pq_chain import chain_needs_check, check_certificate_chain
 from pq_config import (EndpointConfig, RoleConfig, UpstreamConfig, command_kept_out,
                        server_env_args)
@@ -119,39 +120,42 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
     with server_env_args(role) as env_args:
         dockerops.docker("network", "create", "--internal", network)
         try:
-            if upstream is not None:
-                # The application behind the proxy starts first, so that the
-                # proxy can resolve and reach it when it starts.
-                dockerops.docker("run", "--detach", "--name", behind, "--network", network,
-                                 "--network-alias", upstream.host, *_hardened_run_args(),
-                                 upstream_image, timeout=120)
+            # Services are disconnected before the network is removed.
+            with pq_services.reachable_from(network):
+                if upstream is not None:
+                    # The application behind the proxy starts first, so that the
+                    # proxy can resolve and reach it when it starts.
+                    dockerops.docker("run", "--detach", "--name", behind, "--network", network,
+                                     "--network-alias", upstream.host, *_hardened_run_args(),
+                                     upstream_image, timeout=120)
+                    started = time.monotonic()
+                    wait_until_ready(network, ref_image, behind, upstream.host,
+                                     upstream.role.port, upstream.role.startup_timeout,
+                                     section="upstream")
+                    dockerops.log("server role: upstream ready after "
+                                  f"{time.monotonic() - started:.1f}s")
+                with command_kept_out(role):
+                    dockerops.docker("run", "--detach", "--name", app, "--network", network,
+                                     "--network-alias", host, *_hardened_run_args(role), *app_args,
+                                     *env_args, app_image, *role.command, timeout=120)
                 started = time.monotonic()
-                wait_until_ready(network, ref_image, behind, upstream.host,
-                                 upstream.role.port, upstream.role.startup_timeout,
-                                 section="upstream")
-                dockerops.log("server role: upstream ready after "
+                wait_until_ready(network, ref_image, app, host, role.port, role.startup_timeout)
+                dockerops.log("server role: application ready after "
                               f"{time.monotonic() - started:.1f}s")
-            with command_kept_out(role):
-                dockerops.docker("run", "--detach", "--name", app, "--network", network,
-                                 "--network-alias", host, *_hardened_run_args(role), *app_args,
-                                 *env_args, app_image, *role.command, timeout=120)
-            started = time.monotonic()
-            wait_until_ready(network, ref_image, app, host, role.port, role.startup_timeout)
-            dockerops.log(f"server role: application ready after {time.monotonic() - started:.1f}s")
-            checks = probe_tls_server(network, host, role.port, role, ref_image, legacy_image,
-                                      strict, profiles=profiles, mtls=mtls_tmp is not None)
-            if upstream is not None:
-                forwarding = run_forwarding_probe(network, ref_image, host, role.port,
-                                                  upstream.path)
-            app_logs = dockerops.docker("logs", "--tail", "50", app, check=False)
-            log_text = (app_logs.stdout + app_logs.stderr).strip()
-            if upstream is not None:
-                checks.append(check_proxy_forwarding(*forwarding, upstream,
-                                                     upstream_log_lines(log_text)))
-                behind_logs = dockerops.docker("logs", "--tail", "30", behind, check=False)
-                log_text = "\n".join(filter(None, [
-                    log_text, "--- upstream ---",
-                    (behind_logs.stdout + behind_logs.stderr).strip()]))
+                checks = probe_tls_server(network, host, role.port, role, ref_image, legacy_image,
+                                          strict, profiles=profiles, mtls=mtls_tmp is not None)
+                if upstream is not None:
+                    forwarding = run_forwarding_probe(network, ref_image, host, role.port,
+                                                      upstream.path)
+                app_logs = dockerops.docker("logs", "--tail", "50", app, check=False)
+                log_text = (app_logs.stdout + app_logs.stderr).strip()
+                if upstream is not None:
+                    checks.append(check_proxy_forwarding(*forwarding, upstream,
+                                                         upstream_log_lines(log_text)))
+                    behind_logs = dockerops.docker("logs", "--tail", "30", behind, check=False)
+                    log_text = "\n".join(filter(None, [
+                        log_text, "--- upstream ---",
+                        (behind_logs.stdout + behind_logs.stderr).strip()]))
         finally:
             dockerops.docker("rm", "--force", app, *([behind] if upstream is not None else []),
                              check=False)
