@@ -60,7 +60,7 @@ REAL_GO_PROGRAM = tls_library.go_program
 def setUpModule():
     # explain_old_openssl also reads the container's program; these tests
     # never run Docker.
-    for name in ("go_program", "erlang_runtime"):
+    for name in ("go_program", "rust_program", "erlang_runtime"):
         patcher = unittest.mock.patch.object(tls_library, name, return_value=None)
         patcher.start()
         unittest.addModuleCleanup(patcher.stop)
@@ -303,6 +303,103 @@ class GoProgramTest(unittest.TestCase):
         self.assertTrue(checks[0].details.startswith("x\n\nRoot cause to check first: the "
                                                      "container runs /usr/bin/etcd"))
         self.assertEqual(checks[0].probe["root_cause"], "go-tlsmlkem-off")
+
+
+class RustProgramTest(unittest.TestCase):
+    """A Rust program names the rustls version and crypto provider it was
+    built with in its crate paths."""
+
+    @staticmethod
+    def binary(*crates: str) -> bytes:
+        registry = "/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f"
+        return b"\x7fELF" + b"".join(f"\0{registry}/{c}/src/lib.rs\0".encode() for c in crates)
+
+    def test_ring_only(self):
+        # static-web-server (checked 2026-12-24): rustls 0.23.49, ring 0.17.14.
+        found = tls_library.parse_rust_program(
+            "/static-web-server",
+            self.binary("rustls-0.23.49", "ring-0.17.14", "tokio-rustls-0.26.6"))
+        self.assertEqual(found.rustls, (0, 23, 49))
+        self.assertTrue(found.ring_only)
+        self.assertFalse(found.has_pq)
+        self.assertEqual(found.describe(), "/static-web-server, a Rust program built with "
+                         "rustls 0.23.49 (ring 0.17.14)")
+        hint = tls_library.rust_hint(found)
+        self.assertIn("on the ring crypto provider (ring 0.17.14)", hint)
+        self.assertIn("ring has no ML-KEM", hint)
+        self.assertIn("update rustls to 0.23.27 or later", hint)
+        self.assertNotIn("server", hint.replace("static-web-server", ""))
+
+    def test_aws_lc(self):
+        # The repository's rust-rustls-server-good build: both providers'
+        # crates can be linked (ring through another dependency).
+        found = tls_library.parse_rust_program("/app", self.binary(
+            "rustls-0.23.49", "aws-lc-sys-0.33.0", "aws-lc-rs-1.20.0", "ring-0.17.14"))
+        self.assertFalse(found.ring_only)
+        self.assertTrue(found.has_pq)
+        self.assertEqual(found.aws_lc, "aws-lc-rs 1.20.0")
+        self.assertEqual(tls_library.rust_hint(found), "")
+
+    def test_old_rustls(self):
+        found = tls_library.parse_rust_program("/app", self.binary("rustls-0.23.20",
+                                                                   "aws-lc-rs-1.12.0"))
+        self.assertFalse(found.has_pq)
+        self.assertIn("only from 0.23.22", tls_library.rust_hint(found))
+        self.assertFalse(tls_library.parse_rust_program(
+            "/app", self.binary("rustls-0.21.12", "ring-0.16.20")).has_pq)
+
+    def test_not_a_rustls_program(self):
+        self.assertIsNone(tls_library.parse_rust_program("/app", self.binary("ring-0.17.14")))
+        self.assertIsNone(tls_library.parse_rust_program("/app", b"\x7fELF rustls-0.23.49"))
+        # Two rustls versions: which one serves TLS is unknown.
+        self.assertIsNone(tls_library.parse_rust_program(
+            "/app", self.binary("rustls-0.21.12", "rustls-0.23.49", "ring-0.17.14")))
+
+    def test_another_tls_library_gives_no_result(self):
+        # An OpenSSL (or native-tls, BoringSSL...) server with a rustls HTTP
+        # client: rustls may not be what serves TLS, so it is not blamed.
+        for other in ("openssl-0.10.75", "openssl-sys-0.9.111", "native-tls-0.2.14",
+                      "boring-sys-4.18.0", "s2n-tls-0.3.20"):
+            with self.subTest(other=other):
+                self.assertIsNone(tls_library.parse_rust_program("/app", self.binary(
+                    "rustls-0.23.49", "ring-0.17.14", other)))
+        # openssl-probe (certificate paths, used by rustls-native-certs) is
+        # not a TLS library.
+        self.assertIsNotNone(tls_library.parse_rust_program("/app", self.binary(
+            "rustls-0.23.49", "ring-0.17.14", "openssl-probe-0.1.6")))
+
+    def test_rust_note_clears_an_openssl_root_cause(self):
+        # rustls on ring in an image whose system OpenSSL is old: a newer base
+        # image would not help, so root_cause does not say old-openssl.
+        cfg = pqassay.Config(server=pqassay.RoleConfig(dockerfile=Path("D"), context=Path(".")),
+                             client=None)
+        checks = [pqassay.CheckResult("server.interop", "t", "fail", "s", "x", {})]
+        old = tls_library.SystemOpenSSL("libssl3", "3.0.17-1~deb12u2", "dpkg")
+        sws = tls_library.RustProgram("/app", (0, 23, 49), "0.17.14", None)
+        with unittest.mock.patch.object(tls_library, "system_libraries",
+                                        return_value=(old, None, None)), \
+                unittest.mock.patch.object(tls_library, "rust_program", return_value=sws):
+            pqassay.explain_old_openssl(cfg, {"server": "app"}, checks, {})
+        self.assertNotIn("root_cause", checks[0].probe)
+        self.assertIn("ring has no ML-KEM", checks[0].details)
+
+    def test_rust_note_comes_first(self):
+        cfg = pqassay.Config(server=pqassay.RoleConfig(dockerfile=Path("D"), context=Path(".")),
+                             client=None)
+        failed = pqassay.CheckResult("server.interop", "t", "fail", "s", "x", {})
+        checks, environment = [failed], {}
+        openssl = tls_library.SystemOpenSSL("libssl3t64", "3.5.5-1ubuntu3.7", "dpkg")
+        sws = tls_library.RustProgram("/static-web-server", (0, 23, 49), "0.17.14", None)
+        with unittest.mock.patch.object(tls_library, "system_libraries",
+                                        return_value=(openssl, None, None)), \
+                unittest.mock.patch.object(tls_library, "rust_program", return_value=sws):
+            pqassay.explain_old_openssl(cfg, {"server": "app"}, checks, environment)
+        self.assertEqual(environment["server_app_rust"],
+                         "/static-web-server, a Rust program built with rustls 0.23.49 "
+                         "(ring 0.17.14)")
+        self.assertTrue(checks[0].details.startswith("x\n\nRoot cause to check first: the "
+                                                     "container runs /static-web-server"))
+        self.assertNotIn("root_cause", checks[0].probe)
 
 
 class RootCauseSchemaTest(unittest.TestCase):
