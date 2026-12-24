@@ -247,6 +247,11 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
     reference images already present (the verification run of autofix.py).
     build_contexts go to every application build (docker build
     --build-context NAME=DIR)."""
+    if cfg.services:
+        names = ", ".join(f"service-{s.name}" for s in cfg.services)
+        raise ConfigError(f"{names}: this version of pqassay reads service sections but "
+                          "cannot start services yet, so the application would run without "
+                          "them; remove the section to run the checks")
     tls = cfg.server is not None or cfg.client is not None or cfg.endpoint is not None
     ssh_images = ssh_images or ssh_peer_images("pqassay/ssh")
     if build:
