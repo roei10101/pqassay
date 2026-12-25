@@ -59,7 +59,11 @@ role, with the OpenSSH 10.2 client) lists each port that speaks the
 protocol and warns when one gives a classical key exchange
 (`examples/nginx-weak-second-port`, `examples/ssh-weak-second-daemon`). It
 is a warning, a failure with `strict: true`, because pqassay cannot tell
-whether clients reach that port in production. Ports that do not speak the
+whether clients reach that port in production. *(unreleased)* A port that
+stays classical on purpose can be listed in `classical-ports`
+(docs/usage.md): it is then shown as classical on purpose without a
+warning, and an entry that is no longer classical or no longer open gets a
+stale note (`examples/nginx-good-legacy-port`). Ports that do not speak the
 protocol (plain HTTP, metrics, a STARTTLS port such as SMTP; DNS, syslog
 or WireGuard over UDP) are only listed under "How this was tested" (`server_other_ports`,
 `ssh_server_other_ports` in the result's environment), with ports past the

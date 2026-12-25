@@ -1,0 +1,13 @@
+# pqassay configuration (format version 0).
+# GOOD: the site on port 8443 is migrated (X25519MLKEM768 first). The same
+# nginx keeps a TLS 1.2, P-256 endpoint on port 9443 on purpose, for old
+# payment terminals that cannot be upgraded; classical-ports lists it, so
+# server.other-ports shows it as classical on purpose instead of warning,
+# even with strict: true. Any other classical port would still fail.
+version: 0
+strict: true
+server:
+  dockerfile: Dockerfile
+  context: .
+  port: 8443
+  classical-ports: 9443
