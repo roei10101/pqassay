@@ -145,8 +145,11 @@ def docker(*args: str, timeout: float | None = None, check: bool = True,
     if timeout is None:
         timeout = DOCKER_DEFAULT_TIMEOUT_S
     try:
+        # Output is decoded leniently: containers print what the code under
+        # test sends, which is not always text (s_client prints the HTTP/2
+        # frames a server sends once h2 is negotiated over ALPN).
         proc = subprocess.run(cmd, input=stdin, capture_output=True, text=True,
-                              timeout=timeout)
+                              encoding="utf-8", errors="replace", timeout=timeout)
     except FileNotFoundError:
         raise InfraError("the docker CLI is not installed") from None
     except subprocess.TimeoutExpired as exc:

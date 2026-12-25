@@ -309,7 +309,8 @@ def render_markdown(result: dict) -> str:
               "client_app_rust": "Rust program the application container starts (client)",
               "server_app_erlang": "Erlang/OTP in the application image (server)",
               "client_app_erlang": "Erlang/OTP in the application image (client)",
-              "client_key_shares": "Client key shares"}
+              "client_key_shares": "Client key shares",
+              "server_alpn": "Client with ALPN (as browsers send it)"}
     out += ["<details><summary>How this was tested</summary>", ""]
     for key, value in env.items():
         if key == "peers":

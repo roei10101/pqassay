@@ -1,6 +1,7 @@
 {
   "_comment": "Fixes pqassay proposes (checks/autofix.py). 'changes': the exact change proposed for every failing example that has one (checked without Docker by tests/test_autofix.py). 'verify': examples that tests/run_examples.py runs with --suggest-fixes, and the fix status they must get. Every fix template must have a verified example here.",
   "verify": {
+    "nginx-broken-alpn-route": "verified",
     "nginx-broken-old-curves": "verified",
     "postgres-broken-groups": "verified",
     "postgres-broken-default-groups": "verified",
@@ -382,6 +383,16 @@
         "template": "openssh-kexalgorithms",
         "new": [
           "KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group-exchange-sha256"
+        ]
+      }
+    ],
+    "nginx-broken-alpn-route": [
+      {
+        "path": "examples/nginx-broken-alpn-route/nginx.conf",
+        "line": 44,
+        "template": "nginx-ssl-ecdh-curve",
+        "new": [
+          "        ssl_ecdh_curve \"X25519MLKEM768 / X25519:prime256v1\";"
         ]
       }
     ],
