@@ -1,0 +1,1 @@
+`load-balancers:` reads a CloudFormation YAML listener whose `Properties` are written as a flow mapping (`Properties: {Protocol: HTTPS, SslPolicy: ...}`, on one or more lines). Such a listener was left out of the verdict. A policy written as a mapping on the following lines, such as `Fn::If`, is now named as such in the report, instead of as `None`.

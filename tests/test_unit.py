@@ -740,7 +740,7 @@ class WaitUntilReadyTest(unittest.TestCase):
         runs = [c for c in calls if c[0] == "run"]
         self.assertEqual(len(runs), 3)
         stalled = runs[0][runs[0].index("--name") + 1]
-        self.assertIn(("rm", "--force", stalled), calls)
+        self.assertIn(("rm", "--force", "--volumes", stalled), calls)
 
     def test_exit_during_start_up_names_an_out_of_memory_kill(self):
         import subprocess
@@ -1056,8 +1056,11 @@ class ProbeRetryTest(unittest.TestCase):
             if outcome == "timeout":
                 raise pqassay.DockerTimeout("docker command timed out: docker run --rm ...")
             return subprocess.CompletedProcess(args, 0, outcome, "")
+        removed = []
         with mock.patch.object(dockerops, "docker", fake_docker), \
+                mock.patch.object(dockerops, "remove_in_background", removed.append), \
                 mock.patch.object(dockerops, "log", lambda m: None):
+            self.removed = removed
             try:
                 return pqassay.docker_run_probe("img", "-connect", "h:1", timeout=5), calls
             except pqassay.DockerTimeout as exc:
@@ -1067,19 +1070,95 @@ class ProbeRetryTest(unittest.TestCase):
         proc, calls = self.run_with(["ok"])
         self.assertEqual(proc.stdout, "ok")
         self.assertEqual(len(calls), 1)
-        self.assertEqual(calls[0][:3], ("run", "--rm", "--name"))
+        # Not --rm: the timeout ends when the process exits, and the
+        # container is removed in the background afterwards.
+        self.assertEqual(calls[0][:2], ("run", "--name"))
+        self.assertNotIn("--rm", calls[0])
+        self.assertEqual(self.removed, [calls[0][2]])
 
     def test_stall_is_retried_and_removed(self):
         proc, calls = self.run_with(["timeout", "ok"])
         self.assertEqual(proc.stdout, "ok")
-        name = calls[0][3]
-        self.assertEqual(calls[1], ("rm", "--force", name))
-        self.assertNotEqual(calls[2][3], name)
+        name = calls[0][2]
+        self.assertEqual(calls[1], ("rm", "--force", "--volumes", name))
+        self.assertNotEqual(calls[2][2], name)
+        self.assertEqual(self.removed, [calls[2][2]])
 
     def test_application_that_always_hangs_is_still_an_error(self):
         exc, calls = self.run_with(["timeout", "timeout"])
         self.assertIsInstance(exc, pqassay.InfraError)
         self.assertEqual([c[0] for c in calls], ["run", "rm", "run", "rm"])
+
+
+class BackgroundRemovalTest(unittest.TestCase):
+    """A finished probe container is removed after docker run returns; it
+    stays tracked for the run's cleanup until the removal succeeds."""
+
+    def remove(self, outcome):
+        import subprocess
+        from unittest import mock
+        name = "pqassay-probe-test"
+        with dockerops._LIVE_LOCK:
+            dockerops._LIVE_RESOURCES["container"].add(name)
+
+        def fake_run(cmd, **kwargs):
+            self.assertEqual(cmd, ["docker", "rm", "--force", "--volumes", name])
+            if outcome == "timeout":
+                raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+            if outcome == "missing":
+                return subprocess.CompletedProcess(
+                    cmd, 1, "", f"Error response from daemon: No such container: {name}\n")
+            return subprocess.CompletedProcess(cmd, outcome, "", "")
+        with mock.patch.object(dockerops.subprocess, "run", fake_run):
+            dockerops._remove(name)
+        with dockerops._LIVE_LOCK:
+            tracked = name in dockerops._LIVE_RESOURCES["container"]
+            dockerops._LIVE_RESOURCES["container"].discard(name)
+        return tracked
+
+    def test_removed_container_is_no_longer_tracked(self):
+        self.assertFalse(self.remove(0))
+
+    def test_failed_or_slow_removal_stays_tracked(self):
+        self.assertTrue(self.remove(1))
+        self.assertTrue(self.remove("timeout"))
+
+    def test_container_that_was_never_created_is_untracked(self):
+        self.assertFalse(self.remove("missing"))
+
+    def test_removal_thread_is_waited_for_at_exit(self):
+        # A daemon thread was cut off when pqassay ended right after its
+        # last probe, leaving that container behind.
+        from unittest import mock
+        started = []
+        with mock.patch.object(dockerops.threading, "Thread") as thread:
+            thread.return_value.start.side_effect = lambda: started.append(True)
+            dockerops.remove_in_background("pqassay-probe-x")
+        self.assertFalse(thread.call_args.kwargs.get("daemon", False))
+        self.assertEqual(started, [True])
+
+    def test_forced_removal_with_flags_untracks_only_names(self):
+        with dockerops._LIVE_LOCK:
+            dockerops._LIVE_RESOURCES["container"].update({"a", "--volumes"})
+        dockerops._track_resources(("rm", "--force", "--volumes", "a"))
+        with dockerops._LIVE_LOCK:
+            left = set(dockerops._LIVE_RESOURCES["container"]) & {"a", "--volumes"}
+            dockerops._LIVE_RESOURCES["container"].discard("--volumes")
+        self.assertEqual(left, {"--volumes"})
+
+    def test_run_once_is_bounded_until_exit_only(self):
+        import subprocess
+        from unittest import mock
+        calls, removed = [], []
+
+        def fake_docker(*args, **kwargs):
+            calls.append((args, kwargs["timeout"]))
+            return subprocess.CompletedProcess(args, 0, "", "")
+        with mock.patch.object(dockerops, "docker", fake_docker), \
+                mock.patch.object(dockerops, "remove_in_background", removed.append):
+            dockerops.run_once("n1", "--network", "net", "img", timeout=20)
+        self.assertEqual(calls, [(("run", "--name", "n1", "--network", "net", "img"), 20)])
+        self.assertEqual(removed, ["n1"])
 
 
 class OpensslVersionTest(unittest.TestCase):
@@ -1328,6 +1407,24 @@ class ReportEscapingTest(unittest.TestCase):
                   "environment": {"reference": "ref", "legacy": "legacy"},
                   "config_hints": ["src/app.c:3: ```` sneaky"]}
         return pqassay.render_markdown(result)
+
+    def test_long_hints_are_wrapped_not_cut(self):
+        # The general start-up note is over 500 characters: the report cut
+        # it at MAX_LINE_CHARS, mid-sentence.
+        [hint] = pqassay.startup_hints("Error: x", "1", False)
+        self.assertGreater(len(hint), pqassay.MAX_LINE_CHARS)
+        error = f"the application container exited during start-up (exit code 1):\nError: x" \
+                f"\n\nHint: {hint}"
+        report = pqassay.render_markdown({"overall": "error", "error": error, "checks": [],
+                                          "environment": {}})
+        self.assertNotIn("[line truncated]", report)
+        lines = report.splitlines()
+        start = next(i for i, l in enumerate(lines) if l.startswith("Hint: "))
+        wrapped = [lines[start]] + [l[2:] for l in lines[start + 1:] if l.startswith("  ")]
+        self.assertEqual(" ".join(wrapped), f"Hint: {hint}")
+        self.assertTrue(all(len(l) <= pqassay.HINT_WIDTH for l in wrapped))
+        # Only hint lines are wrapped: other long lines keep the cap.
+        self.assertEqual(pqassay.wrap_hints("A" * 500), "A" * 500)
 
     def test_untrusted_text_cannot_close_the_code_block(self):
         report = self.report_for(self.HOSTILE)
@@ -3939,6 +4036,28 @@ class StartupHintsTest(unittest.TestCase):
                        '.s.PGSQL.5432" failed: No such file or directory'):
             with self.subTest(output=output[:40]):
                 self.assertIsNone(pqassay.missing_dependency(output))
+
+    def test_docker_dns_server_misbehaving_names_the_service(self):
+        # Mattermost 11 without its database (recorded 2026-12-24): Go's
+        # resolver on pqassay's internal network says "server misbehaving",
+        # not "no such host", and the general note sent users to
+        # writable-root.
+        output = ('Error: failed to initialize platform: cannot create store: error setting '
+                  'up connections: dial tcp: lookup db on 127.0.0.11:53: server misbehaving')
+        hint = pqassay.startup_hints(output, "1", False)[0]
+        self.assertIn("could not reach the host db, a service it needs", hint)
+        self.assertNotIn("writable-root", hint)
+        self.assertEqual(pqassay.missing_dependency(output), "the host db")
+        # An Internet name is blocked on purpose and often only warned about:
+        # Mattermost logs this before it runs out of memory, and the note
+        # must stay about the memory limit.
+        notices = ('{"level":"warn","msg":"Failed to perform initial product notices fetch",'
+                   '"error":"Get \\"https://notices.mattermost.com/\\": dial tcp: lookup '
+                   'notices.mattermost.com on 127.0.0.11:53: server misbehaving"}')
+        self.assertIsNone(pqassay.missing_dependency(notices))
+        hints = pqassay.startup_hints(notices, "137", True)
+        self.assertEqual(len(hints), 1)
+        self.assertIn("running out of memory", hints[0])
 
     def test_a_restriction_that_stops_a_local_service_keeps_its_hint(self):
         """An image that starts its own database next to the application

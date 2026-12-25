@@ -653,6 +653,53 @@ def erlang_hint(found: ErlangRuntime | None) -> str:
             "sets the ssl option supported_groups, add x25519mlkem768 there, first.")
 
 
+def erlang_keyshare_note(found: ErlangRuntime, started: bool = True) -> str:
+    """What to do about a classical key share an Erlang server took. started
+    is whether the container is known to start Erlang (erlang_started): the
+    note then replaces the OpenSSL group-tuple advice; otherwise it follows
+    that advice as an alternative. Checked 2026-12-24 with RabbitMQ 4 on
+    Erlang/OTP 29.2: with supported_groups [x25519mlkem768, x25519, ...] and
+    honor_ecc_order true the server still took the client's X25519 key
+    share; without x25519 in the list it asked for the hybrid."""
+    what = ("Erlang's ssl server" if started else
+            "If the TLS server is Erlang's ssl application instead, it")
+    return (f" The application image has Erlang/OTP {found.version}. {what} took a client's "
+            "X25519 key share even with x25519mlkem768 first in supported_groups and "
+            "honor_ecc_order set to true (checked with Erlang/OTP 29.2), so OpenSSL's group "
+            "tuples do not apply"
+            + (" to it" if not started else "")
+            + ". Leaving x25519 out of supported_groups made it ask for the hybrid group, at "
+            "the cost of clients that offer only X25519.")
+
+
+# Programs that start an Erlang VM as the container's server, and servers
+# (or process supervisors) that mean the TLS server may be something else,
+# such as nginx or HAProxy in front of RabbitMQ: erlang_started.
+ERLANG_STARTERS = {"rabbitmq-server", "erl", "erlexec", "beam.smp", "iex", "elixir", "mix"}
+OTHER_SERVERS = {"nginx", "openresty", "haproxy", "httpd", "apache2", "apache2ctl", "lighttpd",
+                 "stunnel", "stunnel4", "envoy", "caddy", "traefik", "supervisord",
+                 "s6-svscan", "runsvdir"}
+COMMAND_SPLIT_RE = re.compile(r"[\s;&|()]+")
+
+
+def erlang_started(image: str, command: tuple[str, ...] = ()) -> bool:
+    """Whether the container's start command (ENTRYPOINT and CMD, or
+    pqassay.yml's command) names a program that starts Erlang and no other
+    server or process supervisor. RabbitMQ: docker-entrypoint.sh
+    rabbitmq-server."""
+    inspected = dockerops.docker("image", "inspect", "--format", "{{json .Config}}", image,
+                                 check=False)
+    if inspected.returncode != 0:
+        return False
+    try:
+        config = json.loads(inspected.stdout) or {}
+    except ValueError:
+        return False
+    names = {word.rsplit("/", 1)[-1] for arg in _program_argv(config, command)
+             for word in COMMAND_SPLIT_RE.split(arg) if word}
+    return bool(names & ERLANG_STARTERS) and not names & OTHER_SERVERS
+
+
 # Go programs: crypto/tls offers X25519MLKEM768 by default from Go 1.24, but
 # only when the program's main module declares go 1.24 or later in go.mod.
 # A program whose go.mod declares an older version keeps that version's
@@ -661,6 +708,18 @@ def erlang_hint(found: ErlangRuntime | None) -> str:
 # checked 2026-12-24). The GODEBUG environment variable overrides it.
 GO_BUILDINFO_MAGIC = b"\xff Go buildinf:"
 GO_FIRST_MLKEM = (1, 24)
+# Settings whose default changed in Go 1.24 or earlier, with the old value
+# (src/internal/godebugs/table.go). A build whose main module declares an
+# older go line records some of them in DefaultGODEBUG next to tlsmlkem=0;
+# a build that only sets tlsmlkem=0 itself (a godebug line in go.mod or a
+# //go:debug directive) records none of them. Settings added in later
+# security releases are left out: toolchains differ in whether they know them.
+GO_OLD_LINE_DEFAULTS = {
+    "panicnil": "1", "httplaxcontentlength": "1", "httpmuxgo121": "1",
+    "tls10server": "1", "tlsrsakex": "1", "tlsunsafeekm": "1",
+    "asynctimerchan": "1", "x509keypairleaf": "0", "x509negativeserial": "1",
+    "randseednop": "0", "x509rsacrt": "0", "x509usepolicies": "0",
+}
 # Programs that start the real server and are not it.
 INIT_WRAPPERS = {"tini", "tini-static", "dumb-init", "catatonit"}
 # Programs that switch to a user and then run the server: "gosu USER cmd".
@@ -741,6 +800,14 @@ class GoProgram:
         build's default (None: Go's own default, on)."""
         env = _godebug_value(self.env_godebug or "", "tlsmlkem")
         return env if env is not None else _godebug_value(self.default_godebug, "tlsmlkem")
+
+    @property
+    def old_go_line(self) -> bool:
+        """Whether the build's defaults come from a go line older than 1.24
+        (GO_OLD_LINE_DEFAULTS), rather than from a tlsmlkem=0 the module
+        sets itself."""
+        return any(_godebug_value(self.default_godebug, name) == value
+                   for name, value in GO_OLD_LINE_DEFAULTS.items())
 
     @property
     def has_pq(self) -> bool:
@@ -861,14 +928,15 @@ def _shebang_is_shell(data: bytes) -> bool:
     return bool(words) and words[0].rsplit("/", 1)[-1] in SHELLS
 
 
-def go_program(image: str, command: tuple[str, ...] = (),
-               env: tuple[tuple[str, str], ...] = ()) -> GoProgram | None:
-    """The Go program image starts (with command in place of its CMD and
-    env added to its environment, as pqassay.yml does), or None if the
-    program cannot be found or is not a Go program with build information.
-    A shell start script (`sh /start.sh`, `sh -c "exec prog"`, or a script
-    with a shell #! line) is followed to the program its last `exec` line
-    starts (script_handover)."""
+def _started_binary(image: str, command: tuple[str, ...] = (),
+                    env: tuple[tuple[str, str], ...] = ()
+                    ) -> tuple[str, bytes, dict[str, str]] | None:
+    """(path, contents, environment) of the program image starts (with
+    command in place of its CMD and env added to its environment, as
+    pqassay.yml does), or None if it cannot be found. A shell start script
+    (`sh /start.sh`, `sh -c "exec prog"`, or a script with a shell #! line)
+    is followed to the program its last `exec` line starts
+    (script_handover)."""
     inspected = dockerops.docker("image", "inspect", "--format", "{{json .Config}}", image,
                                  check=False)
     if inspected.returncode != 0:
@@ -919,15 +987,125 @@ def go_program(image: str, command: tuple[str, ...] = (),
                     argv = _program_argv({"Entrypoint": script_handover(
                         data.decode("utf-8", "replace"), argv[1:])}, ())
                     continue
-                info = parse_go_buildinfo(data)
-                if info is None or GO_TLS_MARKER not in data:
-                    return None
-                default = next((line.split("=", 1)[1] for line in info[1].splitlines()
-                                if line.startswith("build\tDefaultGODEBUG=")), "")
-                return GoProgram(path, info[0], default, environment.get("GODEBUG"))
+                return path, data, environment
     finally:
         dockerops.docker("rm", "--force", container, check=False)
     return None
+
+
+def go_program(image: str, command: tuple[str, ...] = (),
+               env: tuple[tuple[str, str], ...] = ()) -> GoProgram | None:
+    """The Go program image starts (_started_binary), or None if the
+    program cannot be found or is not a Go program with build information
+    that uses crypto/tls."""
+    started = _started_binary(image, command, env)
+    if started is None:
+        return None
+    path, data, environment = started
+    info = parse_go_buildinfo(data)
+    if info is None or GO_TLS_MARKER not in data:
+        return None
+    default = next((line.split("=", 1)[1] for line in info[1].splitlines()
+                    if line.startswith("build\tDefaultGODEBUG=")), "")
+    return GoProgram(path, info[0], default, environment.get("GODEBUG"))
+
+
+# Cargo keeps each crate's source path (".../ring-0.17.14/src/...") in the
+# panic locations of a release build, so a Rust program names the TLS crates
+# it was built with. Checked 2026-12-24 with static-web-server (rustls
+# 0.23.49 on ring 0.17.14). A program packed with UPX shows none of them.
+RUSTLS_CRATE_RE = re.compile(rb"[/\\]rustls-(\d+)\.(\d+)\.(\d+)[/\\]")
+RING_CRATE_RE = re.compile(rb"[/\\]ring-(\d+\.\d+\.\d+)[/\\]")
+AWS_LC_CRATE_RE = re.compile(rb"[/\\](aws-lc-(?:rs|sys|fips-sys))-(\d+\.\d+\.\d+)[/\\]")
+# Other TLS libraries a Rust program can serve TLS with. A program that
+# links one of them as well as rustls (an OpenSSL server with a rustls HTTP
+# client, say) gives no result: which library serves TLS is unknown.
+OTHER_TLS_CRATE_RE = re.compile(
+    rb"[/\\](?:openssl|openssl-sys|native-tls|boring|boring-sys|s2n-tls|s2n-tls-sys|"
+    rb"wolfssl|wolfssl-sys|mbedtls|mbedtls-sys-auto)-\d+\.\d+\.\d+[/\\]")
+# rustls versions (crate sources, checked 2026-12-24): the aws-lc-rs provider
+# has X25519MLKEM768 in its default groups from 0.23.22, after the classical
+# ones until 0.23.27 makes "prefer-post-quantum" a default feature. The ring
+# provider has no ML-KEM in any version.
+RUSTLS_FIRST_MLKEM = (0, 23, 22)
+
+
+@dataclass
+class RustProgram:
+    """The Rust program a container starts, with the rustls version and the
+    crypto providers its crate paths name."""
+
+    path: str
+    rustls: tuple[int, int, int]
+    ring: str | None           # ring crate version, if linked
+    aws_lc: str | None         # "aws-lc-rs 1.15.4" (else aws-lc-sys), if linked
+
+    @property
+    def version(self) -> str:
+        return ".".join(map(str, self.rustls))
+
+    @property
+    def ring_only(self) -> bool:
+        """rustls can only use ring: aws-lc is not in the program."""
+        return self.ring is not None and self.aws_lc is None
+
+    @property
+    def has_pq(self) -> bool:
+        """Whether rustls's default groups include X25519MLKEM768 (a program
+        that sets its own groups is not seen here)."""
+        return not self.ring_only and self.rustls >= RUSTLS_FIRST_MLKEM
+
+    def describe(self) -> str:
+        provider = (f"ring {self.ring}" if self.ring_only else
+                    self.aws_lc if self.aws_lc else "provider not named")
+        return f"{self.path}, a Rust program built with rustls {self.version} ({provider})"
+
+
+def parse_rust_program(path: str, data: bytes) -> RustProgram | None:
+    """The rustls version and providers of a Rust program's contents, or
+    None when it names no rustls crate, several rustls versions, or another
+    TLS library's crate as well (OTHER_TLS_CRATE_RE)."""
+    versions = {tuple(int(x) for x in m.groups()) for m in RUSTLS_CRATE_RE.finditer(data)}
+    if len(versions) != 1 or OTHER_TLS_CRATE_RE.search(data):
+        return None
+    ring = sorted({m.group(1).decode() for m in RING_CRATE_RE.finditer(data)}, key=_numeric)
+    aws_lc = sorted({(m.group(1).decode(), m.group(2).decode())
+                     for m in AWS_LC_CRATE_RE.finditer(data)},
+                    key=lambda c: (c[0] != "aws-lc-rs", _numeric(c[1])))
+    return RustProgram(path, versions.pop(), ring[-1] if ring else None,
+                       " ".join(aws_lc[0]) if aws_lc else None)
+
+
+def _numeric(version: str) -> tuple[int, ...]:
+    return tuple(int(x) for x in version.split("."))
+
+
+def rust_program(image: str, command: tuple[str, ...] = (),
+                 env: tuple[tuple[str, str], ...] = ()) -> RustProgram | None:
+    """The rustls-based Rust program image starts (_started_binary), or None."""
+    started = _started_binary(image, command, env)
+    return parse_rust_program(started[0], started[1]) if started else None
+
+
+def rust_hint(found: RustProgram | None) -> str:
+    """Note for a failed interop check when the container's Rust program
+    cannot have X25519MLKEM768 from rustls's defaults, or ""."""
+    if found is None or found.has_pq:
+        return ""
+    start = (f"Root cause to check first: the container runs {found.path}, a Rust program "
+             f"built with rustls {found.version}")
+    tail = (" rustls does not use the system OpenSSL, so the base image does not matter. "
+            "For a program you build yourself, update rustls to 0.23.27 or later with its "
+            "default aws-lc-rs provider (the default features, or the 'aws_lc_rs' and "
+            "'prefer-post-quantum' features, and rustls::crypto::aws_lc_rs instead of "
+            "rustls::crypto::ring); for someone else's program, a release built that way.")
+    if found.ring_only:
+        return (f"{start} on the ring crypto provider (ring {found.ring}), and no aws-lc. "
+                "ring has no ML-KEM, so rustls cannot offer or accept X25519MLKEM768 "
+                "whatever the program's configuration says." + tail)
+    return (f"{start}. rustls has X25519MLKEM768 in its default groups only from 0.23.22 "
+            "(with the aws-lc-rs provider), so this build does not offer or accept it "
+            "unless the program adds it itself." + tail)
 
 
 def go_hint(found: GoProgram | None) -> str:
@@ -947,15 +1125,28 @@ def go_hint(found: GoProgram | None) -> str:
                 "removes X25519MLKEM768 from Go's default groups. Remove that setting or set "
                 "tlsmlkem=1. If it was added for a middlebox that drops large ClientHellos, "
                 "fix or test that path first.")
+    if found.old_go_line:
+        source = ("its main module declares a Go version older than 1.24 in go.mod, so Go "
+                 "keeps that version's defaults (the build records DefaultGODEBUG tlsmlkem=0)")
+        # The binary cannot show whether the module also sets tlsmlkem=0
+        # itself; raising the go line alone would leave such a setting.
+        own = ("raise the go line in go.mod to 1.24 or later or add `godebug tlsmlkem=1` "
+               "there, and remove any `godebug tlsmlkem=0` line or `//go:debug tlsmlkem=0` "
+               "directive the module has (the build information cannot show one next to an "
+               "old go line)")
+    else:
+        source = ("its main module sets tlsmlkem=0 itself, with a `godebug tlsmlkem=0` line in "
+                 "go.mod or a `//go:debug tlsmlkem=0` directive in its main package (the "
+                 "build records DefaultGODEBUG tlsmlkem=0 and none of the older defaults "
+                 "that a go line before 1.24 brings)")
+        own = ("remove that setting or set it to 1; if it was added for a middlebox that "
+               "drops large ClientHellos, fix or test that path first")
     return (f"Root cause to check first: the container runs {found.path}, a Go program built with "
-            f"{found.go_version} but with X25519MLKEM768 off by default: its main module "
-            "declares a Go version older than 1.24 in go.mod, so Go keeps that version's "
-            "defaults (the build records DefaultGODEBUG tlsmlkem=0). Go's TLS stack does not "
-            "use the system OpenSSL, so the base image does not matter. Set GODEBUG=tlsmlkem=1 "
-            "in the program's environment, added to any GODEBUG settings it already has "
-            "(in a Dockerfile: `ENV GODEBUG=${GODEBUG:+$GODEBUG,}tlsmlkem=1`); for your own "
-            "program, raise the go line in go.mod to 1.24 or later or "
-            "add `godebug tlsmlkem=1` there.")
+            f"{found.go_version} but with X25519MLKEM768 off by default: {source}. Go's TLS "
+            "stack does not use the system OpenSSL, so the base image does not matter. Set "
+            "GODEBUG=tlsmlkem=1 in the program's environment, added to any GODEBUG settings "
+            "it already has (in a Dockerfile: `ENV GODEBUG=${GODEBUG:+$GODEBUG,}tlsmlkem=1`); "
+            f"for your own program, {own}.")
 
 
 def interop_hint(found: SystemOpenSSL, negotiated: str | None = None) -> str:

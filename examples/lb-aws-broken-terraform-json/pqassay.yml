@@ -1,0 +1,7 @@
+# pqassay configuration (format version 0).
+# BROKEN: the ALB listener in alb.tf has the post-quantum policy, but the NLB
+# listener in edge/listeners.tf.json (Terraform JSON, written by a generator)
+# has ELBSecurityPolicy-TLS13-1-2-2021-06: TLS 1.3, no post-quantum group.
+version: 0
+load-balancers:
+  path: infra

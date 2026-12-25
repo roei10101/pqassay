@@ -169,7 +169,34 @@ def explain_old_openssl(cfg: Config, app_images: dict[str, str],
                 hints = [tls_library.go_hint(go)] + [h for h in hints if h]
                 if go.version >= tls_library.GO_FIRST_MLKEM:
                     cause = tls_library.GO_TLSMLKEM_OFF
+        else:
+            # A Rust program names its rustls version and crypto provider;
+            # rustls does not use the system OpenSSL either.
+            rust = tls_library.rust_program(app_images[role_name], getattr(role, "command", ()),
+                                            getattr(role, "env", ()))
+            if rust is not None:
+                environment[f"{role_name}_app_rust"] = rust.describe()
+                hints = [h for h in hints if h != tls_library.erlang_hint(erlang)]
+                if not rust.has_pq:
+                    hints = [tls_library.rust_hint(rust)] + [h for h in hints if h]
+                    # The system OpenSSL is not the cause either, so a newer
+                    # base image is not a fix to try (root_cause).
+                    cause = ""
         hint = "\n\n".join(h for h in hints if h)
+        if (role_name == "server" and erlang is not None and erlang.has_pq and go is None
+                and f"{role_name}_app_rust" not in environment):
+            # An Erlang server is not configured with OpenSSL's group tuples.
+            # When the start command does not show that Erlang serves TLS
+            # (nginx or HAProxy in front of it, a supervisor), both apply.
+            started = tls_library.erlang_started(app_images[role_name],
+                                                 getattr(role, "command", ()))
+            note = tls_library.erlang_keyshare_note(erlang, started)
+            for i, check in enumerate(checks):
+                if check.id == "server.keyshare-preference" and \
+                        KEYSHARE_OPENSSL_ADVICE in check.details:
+                    checks[i] = replace(check, details=check.details.replace(
+                        KEYSHARE_OPENSSL_ADVICE,
+                        note if started else KEYSHARE_OPENSSL_ADVICE + note))
         if gnutls is not None and gnutls.users:
             # A program that uses GnuTLS points at its psk_ke setting.
             for i, check in enumerate(checks):
@@ -186,6 +213,10 @@ def explain_old_openssl(cfg: Config, app_images: dict[str, str],
                 checks[i] = replace(check, details=details, probe=probe)
 
 
+# load-balancer.tls-policy: unread files named in the details and the probe.
+UNREAD_FILES_SHOWN = 10
+
+
 def check_load_balancers(root: Path, source_root: Path, strict: bool) -> CheckResult:
     """load-balancer.tls-policy: the AWS ALB/NLB listeners, Google Cloud SSL
     policies, Azure Front Door custom domains and Kubernetes ingress or
@@ -197,6 +228,16 @@ def check_load_balancers(root: Path, source_root: Path, strict: bool) -> CheckRe
         where = root.relative_to(source_root).as_posix() or "."
     except ValueError:
         where = str(root)
+    unread = [f if f.startswith("the files after") else (Path(where) / f).as_posix()
+              for f in iac_lb.unread_files(root)]
+    # A repository decides how many files there are: name a few.
+    shown = unread[:UNREAD_FILES_SHOWN] + (
+        [f"{len(unread) - UNREAD_FILES_SHOWN} more"] if len(unread) > UNREAD_FILES_SHOWN else [])
+    unread_note = ("\nNot read, so not in this verdict (files over "
+                   f"{iac_lb.MAX_FILE_BYTES // 1024} KB that may hold a load balancer "
+                   "setting, Terraform JSON that does not parse, or more files than pqassay "
+                   "reads): " + ", ".join(shown) + ". Check their settings by hand, or point "
+                   "'path' at a smaller directory." if unread else "")
     title = "Load balancers: TLS policy (from infrastructure code)"
     probe = {"peer": "none (read from infrastructure code)", "role": "load-balancer",
              "handshake_ok": False,
@@ -204,7 +245,8 @@ def check_load_balancers(root: Path, source_root: Path, strict: bool) -> CheckRe
                             "kind": l.kind, "provider": l.provider, "policy": l.policy,
                             "explicit": l.explicit, "status": l.status,
                             **({"groups": list(l.groups)} if l.groups is not None else {})}
-                           for l in listeners]}
+                           for l in listeners],
+             **({"unread_files": shown} if unread else {})}
     if not listeners:
         return CheckResult("load-balancer.tls-policy", title, "fail" if strict else "warn",
                            f"No load balancer TLS setting found under {where}.",
@@ -214,7 +256,7 @@ def check_load_balancers(root: Path, source_root: Path, strict: bool) -> CheckRe
                            "Controller annotation with TLS, Azure Front Door custom "
                            "domain (ARM, Bicep, Terraform), or Kubernetes ingress or gateway "
                            f"key exchange list was found under {where}. Check "
-                           "the 'path' setting.", probe)
+                           "the 'path' setting." + unread_note, probe)
     lines = [f"- {(Path(where) / l.path).as_posix()}:{l.line} {l.kind}: {l.describe()}"
              for l in listeners]
     classical = [l for l in listeners if l.status == "classical"]
@@ -233,12 +275,18 @@ def check_load_balancers(root: Path, source_root: Path, strict: bool) -> CheckRe
                    "come from a variable or expression that pqassay cannot read.")
         details = ("\n".join(lines) + "\nMake sure the value allows post-quantum key "
                    "exchange.\n" + advice)
+    elif unread:
+        status = "fail" if strict else "warn"
+        summary = (f"All {len(listeners)} load balancer TLS setting(s) read allow "
+                   f"post-quantum key exchange, but {len(unread)} file(s) were not read.")
+        details = "\n".join(lines)
     else:
         status = "pass"
         summary = (f"All {len(listeners)} load balancer TLS setting(s) allow post-quantum "
                    "key exchange.")
         details = "\n".join(lines) + ("\nRead from the infrastructure code: a deployed load "
                                       "balancer can differ; check it with --endpoint.")
+    details += unread_note
     return CheckResult("load-balancer.tls-policy", title, status, summary, details, probe)
 
 

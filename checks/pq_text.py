@@ -9,6 +9,7 @@ Moved out of pqassay.py unchanged; pqassay.py re-exports every name.
 from __future__ import annotations
 
 import re
+import textwrap
 
 __all__ = [
     "_ANSI_RE",
@@ -17,6 +18,8 @@ __all__ = [
     "MAX_BLOCK_LINES",
     "_clean_line",
     "code_block",
+    "HINT_WIDTH",
+    "wrap_hints",
 ]
 
 
@@ -50,3 +53,23 @@ def code_block(lines) -> list[str]:
     longest = max((len(run) for l in lines for run in re.findall(r"`+", l)), default=0)
     fence = "`" * max(3, longest + 1)
     return [fence, *lines, fence]
+
+
+# pqassay's own hints ("Hint: ..." paragraphs after an error) are often
+# longer than MAX_LINE_CHARS, which cut them off mid-sentence in the report.
+# They are wrapped instead; the block's line cap still keeps the size
+# bounded, and keeps the end, where the hints are.
+HINT_WIDTH = 100
+
+
+def wrap_hints(text: str) -> str:
+    """text with each line that starts with "Hint: " wrapped at HINT_WIDTH,
+    the continuation lines indented, so code_block shows the whole hint."""
+    lines = []
+    for line in text.splitlines():
+        if line.startswith("Hint: ") and len(line) > HINT_WIDTH:
+            lines += textwrap.wrap(line, HINT_WIDTH, subsequent_indent="  ",
+                                   break_on_hyphens=False)
+        else:
+            lines.append(line)
+    return "\n".join(lines)
