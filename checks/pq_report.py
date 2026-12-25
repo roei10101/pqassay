@@ -127,9 +127,13 @@ def _handshake_size_section(checks: list[dict]) -> list[str]:
     """A collapsed table of the bytes each side sent in the OpenSSL
     handshakes of the TLS server checks, and how much the hybrid key
     exchange adds over the classical one. Empty when no probe counted bytes
-    (other roles, or every handshake failed)."""
+    (other roles, or every handshake failed). server.other-ports is left out:
+    its probe is a handshake with another port of the application, whose
+    certificate and settings can differ, so its size says nothing about the
+    port the table describes."""
     rows = [c for c in checks
-            if c["probe"].get("handshake_bytes_written") is not None
+            if not c["id"].endswith(".other-ports")
+            and c["probe"].get("handshake_bytes_written") is not None
             and c["probe"].get("handshake_bytes_read") is not None]
     if not rows:
         return []
