@@ -18,6 +18,7 @@ from pq_result import (GO_MLDSA_CHAIN_NOTE, MLDSA_PEER_SUPPORT, CheckResult, _is
 
 __all__ = [
     "CLIENT_CERTIFICATE_REQUESTED_NOTE",
+    "KEYSHARE_OPENSSL_ADVICE",
     "check_interop",
     "check_fallback",
     "check_downgrade",
@@ -486,6 +487,13 @@ def _blame_mldsa_only_certificate(checks: list[CheckResult]) -> None:
             check.details = f"{check.details} {note}".strip()
 
 
+# How an OpenSSL 3.5 server is made to prefer the hybrid group; replaced in
+# the report when the application's TLS stack is known to be another one
+# (pqassay.explain_old_openssl).
+KEYSHARE_OPENSSL_ADVICE = (" With OpenSSL 3.5, putting the hybrid group in its own tuple "
+                           f"(\"{HYBRID_GROUP} / X25519:P-256\") makes the server prefer it.")
+
+
 def check_keyshare_preference(p: Probe, strict: bool = False,
                               server_has_hybrid: bool = True) -> CheckResult:
     title = "Server: Hybrid preferred when the client's first key share is classical"
@@ -512,8 +520,7 @@ def check_keyshare_preference(p: Probe, strict: bool = False,
         details = ("The client listed X25519 first and sent only an X25519 key share, but also "
                    f"advertised {HYBRID_GROUP}. The server took the classical key share instead "
                    f"of requesting {HYBRID_GROUP} with a HelloRetryRequest. " + severity +
-                   " With OpenSSL 3.5, putting the hybrid group in its own tuple "
-                   f"(\"{HYBRID_GROUP} / X25519:P-256\") makes the server prefer it.")
+                   KEYSHARE_OPENSSL_ADVICE)
     else:
         status = "fail" if strict else "warn"
         summary = "Handshake failed for a client preferring X25519 but supporting the hybrid group."

@@ -246,8 +246,9 @@ def safe(text: str, limit: int = 80) -> str:
     return re.sub(r"[^A-Za-z0-9._/:@${}()-]", "?", text)[:limit]
 
 
-def _files(root: Path):
-    count = 0
+def _candidates(root: Path):
+    """(path, size) of every file under root that may hold a setting, in a
+    stable order, without the limits of _files."""
     stack = [root]
     while stack:
         directory = stack.pop()
@@ -265,14 +266,134 @@ def _files(root: Path):
             if entry.suffix.lower() not in {".tf", ".json", ".bicep", *YAML_SUFFIXES}:
                 continue
             try:
-                if entry.stat().st_size > MAX_FILE_BYTES:
-                    continue
+                size = entry.stat().st_size
             except OSError:
                 continue
+            yield entry, size
+
+
+def _files(root: Path):
+    count = 0
+    for entry, size in _candidates(root):
+        if size > MAX_FILE_BYTES:
+            continue
+        count += 1
+        if count > MAX_FILES:
+            return
+        yield entry
+
+
+# Text that every file with a setting scan() reads contains.
+SETTING_MARKERS = (b"aws_lb_listener", b"aws_alb_listener", b"terraform-aws-modules",
+                   b"google_compute_ssl_policy", b"google_compute_region_ssl_policy",
+                   b"azurerm_cdn_frontdoor_custom_domain", b"customDomains",
+                   b"AWS::ElasticLoadBalancingV2::Listener", b"alb.ingress.kubernetes.io",
+                   b"aws-load-balancer-ssl", b"IngressClassParams", b"ssl-ecdh-curve",
+                   b"ecdhCurves", b"curvePreferences", b"ssl-protocols", b"maxVersion",
+                   b"maxProtocolVersion")
+MAX_MARKER_BYTES = 64 * 1024 * 1024
+
+
+def unread_files(root: Path) -> list[str]:
+    """The files under root that scan() leaves out although they may hold a
+    load balancer setting: those over MAX_FILE_BYTES that contain a setting's
+    name (or are too large to search), Terraform JSON files that do not
+    parse, and a note when more than MAX_FILES files were found."""
+    unread, count = [], 0
+    for entry, size in _candidates(root):
+        rel = safe(entry.relative_to(root).as_posix(), 200)
+        if size <= MAX_FILE_BYTES:
             count += 1
-            if count > MAX_FILES:
-                return
-            yield entry
+            if count == MAX_FILES + 1:
+                unread.append(f"the files after the first {MAX_FILES}")
+            elif count <= MAX_FILES and entry.name.lower().endswith(".tf.json"):
+                try:
+                    json.loads(entry.read_text(encoding="utf-8"))
+                except (OSError, UnicodeDecodeError, ValueError):
+                    unread.append(f"{rel} (not valid JSON)")
+            continue
+        if size > MAX_MARKER_BYTES:
+            unread.append(rel)
+            continue
+        try:
+            data = entry.read_bytes()
+        except OSError:
+            continue
+        if any(marker in data for marker in SETTING_MARKERS):
+            unread.append(rel)
+    notes = [u for u in unread if u.startswith("the files after")]
+    return sorted(u for u in unread if u not in notes) + notes
+
+
+HEREDOC_RE = re.compile(r"<<-?([A-Za-z_][A-Za-z0-9_-]*)[ \t]*\n")
+BICEP_MULTILINE = "'" * 3
+
+
+def _string_end(text: str, i: int, quote: str, templates: bool) -> int:
+    """The index just after the string that starts at text[i] (quote). A
+    string ends at its closing quote or at the end of the line. With
+    templates (HCL), a "${...}" inside it is skipped as a whole, quotes of
+    nested strings included."""
+    j, n = i + 1, len(text)
+    while j < n and text[j] != quote and text[j] != "\n":
+        if text[j] == "\\":
+            j += 2
+        elif templates and text.startswith("${", j):
+            depth, j = 1, j + 2
+            while j < n and depth and text[j] != "\n":
+                if text[j] == quote:
+                    j = _string_end(text, j, quote, templates)
+                    continue
+                depth += {"{": 1, "}": -1}.get(text[j], 0)
+                j += 1
+        else:
+            j += 1
+    return min(j + 1, n)
+
+
+def _blank_comments(text: str, quote: str, hash_comments: bool) -> str:
+    """text with every comment replaced by spaces, newlines kept, so that
+    line numbers stay right: `//` and `/* ... */` (HCL and Bicep), and `#`
+    (HCL). Strings are kept as they are: quoted with quote, HCL heredocs
+    (<<EOT ... EOT, such as a user_data script that runs `cp /a/* /b`) and
+    Bicep multi-line strings (three single quotes). A setting that is
+    commented out is not in force, whatever its value."""
+    out = []
+    i, n = 0, len(text)
+    hcl = hash_comments
+    while i < n:
+        c = text[i]
+        heredoc = HEREDOC_RE.match(text, i) if hcl and c == "<" else None
+        if heredoc:
+            # It ends at a line that holds only the marker (indented for <<-).
+            closing = re.compile(rf"^[ \t]*{re.escape(heredoc.group(1))}[ \t]*$", re.M)
+            m = closing.search(text, heredoc.end())
+            end = n if m is None else m.end()
+            out.append(text[i:end])
+            i = end
+        elif not hcl and text.startswith(BICEP_MULTILINE, i):
+            close = text.find(BICEP_MULTILINE, i + 3)
+            end = n if close < 0 else close + 3
+            out.append(text[i:end])
+            i = end
+        elif c == quote:
+            end = _string_end(text, i, quote, templates=hcl)
+            out.append(text[i:end])
+            i = end
+        elif text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            end = n if end < 0 else end + 2
+            out.append(re.sub(r"[^\n]", " ", text[i:end]))
+            i = end
+        elif text.startswith("//", i) or (hcl and c == "#"):
+            end = text.find("\n", i)
+            end = n if end < 0 else end
+            out.append(" " * (end - i))
+            i = end
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
 
 
 def _literal(value: str) -> str | None:
@@ -332,36 +453,114 @@ def _terraform(text: str, rel: str) -> list[Listener]:
             if depth <= 0 and j > i:
                 break
         i = j + 1
-        if m.group(1).startswith("az"):
-            kind = f"Terraform {m.group(1)}.{safe(m.group(2))}"
-            if m.group(1) == "azurerm_cdn_frontdoor_custom_domain":
-                # azurerm has no key exchange setting: the default applies.
-                found.append(Listener(rel, start + 1, kind, AZURE_DEFAULT, False, "", "azure"))
-            elif _is_azure_domain_type((_literal(attrs.get("type", '""')) or "")
-                                       .split("@", 1)[0]):
-                found.append(_azure_listener(rel, start + 1, kind,
-                                             "\n".join(lines[start:j + 1]), "="))
+        found += _tf_resource(m.group(1), m.group(2), attrs, rel, start + 1,
+                              "\n".join(lines[start:j + 1]), "=")
+    return found
+
+
+def _tf_resource(rtype: str, name: str, attrs: dict[str, str], rel: str, line: int,
+                 block: str, sep: str) -> list[Listener]:
+    """The setting of one Terraform resource, from its top-level attributes
+    as written (HCL expressions, or JSON values in Terraform JSON). block is
+    its whole text, read for Azure's nested TLS settings, with sep between
+    keys and values."""
+    kind = f"Terraform {rtype}.{safe(name)}"
+    if rtype.startswith("az"):
+        if rtype == "azurerm_cdn_frontdoor_custom_domain":
+            # azurerm has no key exchange setting: the default applies.
+            return [Listener(rel, line, kind, AZURE_DEFAULT, False, "", "azure")]
+        if _is_azure_domain_type((_literal(attrs.get("type", '""')) or "").split("@", 1)[0]):
+            return [_azure_listener(rel, line, kind, block, sep)]
+        return []
+    if rtype.startswith("google_"):
+        if "post_quantum_key_exchange" in attrs:
+            value = _literal(attrs["post_quantum_key_exchange"])
+            return [Listener(rel, line, kind, value, True,
+                             "" if value else safe(attrs["post_quantum_key_exchange"]), "gcp")]
+        return [Listener(rel, line, kind, GCP_DEFAULT, False, "", "gcp")]
+    if not _is_tls_listener(attrs.get("protocol"), "ssl_policy" in attrs,
+                            "certificate_arn" in attrs):
+        return []
+    if "ssl_policy" in attrs:
+        policy = _literal(attrs["ssl_policy"])
+        return [Listener(rel, line, kind, policy, True,
+                         "" if policy else safe(attrs["ssl_policy"]))]
+    return [Listener(rel, line, kind, DEFAULT_POLICY, False)]
+
+
+TF_RESOURCE_TYPES = ("aws_lb_listener", "aws_alb_listener", "google_compute_ssl_policy",
+                     "google_compute_region_ssl_policy", "azurerm_cdn_frontdoor_custom_domain",
+                     "azapi_resource")
+
+
+def _json_blocks(value: object):
+    """The objects of a Terraform JSON block value: an object, or an array of
+    objects (both forms are allowed at every level)."""
+    for item in value if isinstance(value, list) else [value]:
+        if isinstance(item, dict):
+            yield item
+
+
+def _terraform_json(text: str, rel: str) -> list[Listener]:
+    """The settings in a Terraform JSON file (*.tf.json, as written by CDK
+    for Terraform and other generators): the same resources as in .tf files,
+    with "${...}" template strings read as expressions."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return []
+    lines = text.splitlines()
+    found = []
+    for top in _json_blocks(data):
+        for resources in _json_blocks(top.get("resource")):
+            for rtype in TF_RESOURCE_TYPES:
+                for named in _json_blocks(resources.get(rtype)):
+                    for name, bodies in named.items():
+                        for body in _json_blocks(bodies):
+                            attrs = {k: json.dumps(v) for k, v in body.items()
+                                     if k in ("protocol", "ssl_policy", "certificate_arn",
+                                              "post_quantum_key_exchange", "type")}
+                            line = next((n + 1 for n, l in enumerate(lines)
+                                         if f'"{name}"' in l), 1)
+                            found += _tf_resource(rtype, name, attrs, rel, line,
+                                                  json.dumps(body, indent=1), ":")
+        for modules in _json_blocks(top.get("module")):
+            for name, bodies in modules.items():
+                for body in _json_blocks(bodies):
+                    found += _alb_module_json(name, body, rel, lines)
+    return found
+
+
+def _alb_module_json(name: str, body: dict, rel: str, lines: list[str]) -> list[Listener]:
+    """The listeners of a terraform-aws-modules/alb module block in
+    Terraform JSON (see _terraform_alb_modules)."""
+    if not ALB_MODULE_SOURCE_RE.search(str(body.get("source", ""))) or "listeners" not in body:
+        return []
+    module = f"Terraform module.{safe(name)}"
+    line = next((n + 1 for n, l in enumerate(lines) if f'"{name}"' in l), 1)
+    listeners = body["listeners"]
+    if not isinstance(listeners, dict):  # "${var.listeners}" or similar
+        return [Listener(rel, line, f"{module} listeners", None, True,
+                         safe(json.dumps(listeners)))]
+    default_protocol = body.get("default_protocol")
+    found = []
+    for key, listener in listeners.items():
+        if not isinstance(listener, dict):
             continue
-        if m.group(1).startswith("google_"):
-            kind = f"Terraform {m.group(1)}.{safe(m.group(2))}"
-            if "post_quantum_key_exchange" in attrs:
-                value = _literal(attrs["post_quantum_key_exchange"])
-                found.append(Listener(rel, start + 1, kind, value, True,
-                                      "" if value else safe(attrs["post_quantum_key_exchange"]),
-                                      "gcp"))
-            else:
-                found.append(Listener(rel, start + 1, kind, GCP_DEFAULT, False, "", "gcp"))
+        attrs = {k: json.dumps(v) for k, v in listener.items()
+                 if k in ("protocol", "ssl_policy", "certificate_arn")}
+        protocol = attrs.get("protocol", None if default_protocol is None
+                             else json.dumps(default_protocol))
+        if not _is_tls_listener(protocol, "ssl_policy" in attrs, "certificate_arn" in attrs):
             continue
-        if not _is_tls_listener(attrs.get("protocol"), "ssl_policy" in attrs,
-                                "certificate_arn" in attrs):
-            continue
-        kind = f"Terraform {m.group(1)}.{safe(m.group(2))}"
+        at = next((n + 1 for n, l in enumerate(lines) if f'"{key}"' in l), line)
+        kind = f"{module} listener {safe(key)}"
         if "ssl_policy" in attrs:
             policy = _literal(attrs["ssl_policy"])
-            found.append(Listener(rel, start + 1, kind, policy, True,
+            found.append(Listener(rel, at, kind, policy, True,
                                   "" if policy else safe(attrs["ssl_policy"])))
         else:
-            found.append(Listener(rel, start + 1, kind, DEFAULT_POLICY, False))
+            found.append(Listener(rel, at, kind, ALB_MODULE_DEFAULT_POLICY, False))
     return found
 
 
@@ -518,6 +717,18 @@ def _cfn_yaml(text: str, rel: str) -> list[Listener]:
                 break
             if k in CFN_LISTENER_KEYS and k not in props:
                 props[k] = v
+        flow = None
+        for side in (entries[idx + 1:], list(reversed(entries[:idx]))):
+            for ln, ind, k, v in side:
+                if ind <= owner[1]:
+                    break
+                if k == "Properties" and ind == indent and v.startswith("{"):
+                    flow = flow or ln
+        if flow is not None:
+            # Properties: {Protocol: HTTPS, SslPolicy: ..., ...}, on one or more lines
+            for k, v in _flow_mapping(text.splitlines(), flow).items():
+                if k in CFN_LISTENER_KEYS:
+                    props.setdefault(k, v)
         if not _is_tls_listener(props.get("Protocol"), "SslPolicy" in props,
                                 "Certificates" in props):
             continue
@@ -526,11 +737,41 @@ def _cfn_yaml(text: str, rel: str) -> list[Listener]:
             policy = _literal(props["SslPolicy"])
             if policy is not None and not POLICY_RE.match(policy):
                 policy = None
-            found.append(Listener(rel, owner[0], kind, policy, True,
-                                  "" if policy else safe(props["SslPolicy"])))
+            raw = safe(props["SslPolicy"]) or "a mapping on the next lines, such as Fn::If"
+            found.append(Listener(rel, owner[0], kind, policy, True, "" if policy else raw))
         else:
             found.append(Listener(rel, owner[0], kind, DEFAULT_POLICY, False))
     return found
+
+
+def _flow_mapping(lines: list[str], line: int) -> dict[str, str]:
+    """The top-level `key: value` pairs of a YAML flow mapping that starts
+    after the first ": {" on line (1-based) and may go on over the next
+    lines; values are kept as written."""
+    text = "\n".join(lines[line - 1:line + 199])
+    text = text[text.index("{", text.index(":")):]
+    pairs, depth, quote, item = {}, 0, "", []
+    for c in text:
+        if quote:
+            quote = "" if c == quote else quote
+        elif c in "'\"":
+            quote = c
+        elif c in "{[":
+            depth += 1
+            if depth == 1:
+                continue
+        elif c in "}]":
+            depth -= 1
+        if depth == 0 or (depth == 1 and not quote and c == ","):
+            key, sep, value = "".join(item).partition(":")
+            if sep:
+                pairs.setdefault(key.strip().strip("\"'"), value.strip())
+            item = []
+            if depth == 0:
+                break
+            continue
+        item.append(c)
+    return pairs
 
 
 @dataclass
@@ -939,11 +1180,14 @@ def scan(root: Path) -> list[Listener]:
         rel = safe(path.relative_to(root).as_posix(), 200)
         suffix = path.suffix.lower()
         if suffix == ".tf":
-            found += _terraform(text, rel) + _terraform_alb_modules(text, rel)
+            code = _blank_comments(text, '"', hash_comments=True)
+            found += _terraform(code, rel) + _terraform_alb_modules(code, rel)
+        elif path.name.lower().endswith(".tf.json"):
+            found += _terraform_json(text, rel)
         elif suffix == ".json":
             found += _cfn_json(text, rel) + _arm_json(text, rel)
         elif suffix == ".bicep":
-            found += _bicep(text, rel)
+            found += _bicep(_blank_comments(text, "'", hash_comments=False), rel)
         else:
             found += _cfn_yaml(text, rel) + _k8s_gateways(text, rel)
             k8s += _k8s_objects(text, rel)

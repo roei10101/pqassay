@@ -279,6 +279,8 @@
   "lb-aws-broken-cloudformation": {"exit": 1, "checks": {"load-balancer.tls-policy": "fail"}},
   "lb-aws-broken-ingress": {"exit": 1, "checks": {"load-balancer.tls-policy": "fail"}},
   "lb-aws-broken-alb-module": {"exit": 1, "checks": {"load-balancer.tls-policy": "fail"}},
+  "lb-aws-broken-commented-policy": {"exit": 1, "checks": {"load-balancer.tls-policy": "fail"}},
+  "lb-aws-broken-terraform-json": {"exit": 1, "checks": {"load-balancer.tls-policy": "fail"}},
   "lb-aws-broken-ingress-class-params": {"exit": 1, "checks": {"load-balancer.tls-policy": "fail"}},
   "lb-aws-warn-variable": {"exit": 0, "checks": {"load-balancer.tls-policy": "warn"}},
   "lb-gcp-good": {"exit": 0, "checks": {"load-balancer.tls-policy": "pass"}},
