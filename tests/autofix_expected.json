@@ -59,6 +59,7 @@
     "ssh-broken-no-fallback": "verified",
     "ssh-weak-no-ntru/pqassay.strict.yml": "verified",
     "ssh-client-broken-downgrade": "verified",
+    "ssh-client-broken-classical-retry/pqassay.strict.yml": "verified",
     "kat-broken-seed-order": "none",
     "bun-broken-ecdh-curve": "verified",
     "php-apache-broken-bookworm": "verified",
@@ -323,6 +324,16 @@
         "template": "image-ubuntu-26.04",
         "new": [
           "FROM ${PQASSAY_BASE_REGISTRY}/ubuntu:26.04@sha256:<new digest>"
+        ]
+      }
+    ],
+    "ssh-client-broken-classical-retry/pqassay.strict.yml": [
+      {
+        "path": "examples/ssh-client-broken-classical-retry/connect.sh",
+        "line": 13,
+        "template": "openssh-kexalgorithms",
+        "new": [
+          "exec ssh -o KexAlgorithms=mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,curve25519-sha256 \"$@\""
         ]
       }
     ],

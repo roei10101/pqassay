@@ -234,6 +234,7 @@ SSH client role (OpenSSH clients):
 | `ssh-client-broken-dh-only-fallback` | post-quantum methods and only `diffie-hellman-group16/18` as classical fallback | all OpenSSH checks pass; the Go server without ML-KEM and Dropbear 2020.81 fail (only the peer matrix catches it) |
 | `ssh-client-broken-interop` | `sntrup761x25519-sha512@openssh.com,curve25519-sha256` | interop fails |
 | `ssh-client-broken-ignores-errors` | `mlkem768x25519-sha256` only, always exits 0 | fallback fails despite exit code 0 |
+| `ssh-client-broken-classical-retry` | OpenSSH 10.2 defaults, but the wrapper connects again with `-o KexAlgorithms=curve25519-sha256` when the first attempt fails | `ssh-client.no-classical-retry` warns (fails with `pqassay.strict.yml`); every other check passes |
 
 Real application stacks, each with a good migration and the most common way
 the migration goes wrong in that stack (summary per stack in

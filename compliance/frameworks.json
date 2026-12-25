@@ -350,7 +350,7 @@
       "citation": "Appendix A, section 5",
       "requirement": "Protocol negotiation resists downgrade attacks, and devices can be configured to use only acceptable algorithms.",
       "evidence": [
-        {"type": "check", "checks": ["server.downgrade", "server.keyshare-preference", "server.alpn-route", "client.downgrade", "client.no-classical-retry", "ssh-server.downgrade", "ssh-client.downgrade", "ssh-server.ntru-clients"], "strength": "partial",
+        {"type": "check", "checks": ["server.downgrade", "server.keyshare-preference", "server.alpn-route", "client.downgrade", "client.no-classical-retry", "ssh-client.no-classical-retry", "ssh-server.downgrade", "ssh-client.downgrade", "ssh-server.ntru-clients"], "strength": "partial",
          "note": "Honest peers that support post-quantum key exchange end up with it, and a client does not retry classically after a broken handshake. These are configuration checks, not an active man-in-the-middle test; TLS 1.3 transcript binding is what stops an active downgrade."},
         {"type": "check", "checks": ["server.peer.*-default", "client.peer.*-default", "ssh-server.peer.*", "ssh-client.peer.*"], "strength": "partial",
          "note": "The same with the peer matrix (Go, rustls, Java, BoringSSL, OpenSSL; OpenSSH, Dropbear, PuTTY, libssh)."}
