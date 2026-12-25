@@ -694,7 +694,8 @@ load-balancers:
 `.terraform`, `node_modules` and similar directories) and finds the HTTPS and
 TLS listeners in:
 
-- Terraform: `aws_lb_listener` and `aws_alb_listener` resources (`ssl_policy`),
+- Terraform, in `.tf` files and *(unreleased)* Terraform JSON (`.tf.json`, as
+  written by CDK for Terraform): `aws_lb_listener` and `aws_alb_listener` resources (`ssl_policy`),
   and the `listeners` map of the `terraform-aws-modules/alb` module, whose
   listeners default to `ELBSecurityPolicy-TLS13-1-3-2021-06` (no
   post-quantum group) when they set no `ssl_policy`;
@@ -749,7 +750,9 @@ those listeners take one.
 - **Warning** (failure with `strict: true`): a policy is not a literal (a
   Terraform variable, a CloudFormation `Ref`, a Bicep parameter, an ARM
   expression), so its value is unknown here;
-  or no listener was found under `path`.
+  or no listener was found under `path`; or *(unreleased)* a file over 512 KB
+  that names a load balancer setting, or a `.tf.json` file that does not
+  parse, was not read (the report names up to 10 of them).
 
 The check reads code; it deploys and contacts nothing. It says what the code
 configures, not what is running: to test a deployed load balancer, use
