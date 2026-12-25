@@ -602,10 +602,12 @@ def wait_until_ready(network: str, probe_image: str, app: str, host: str, port: 
         name = f"pqassay-ready-{uuid.uuid4().hex[:12]}"
         attempts += 1
         try:
-            proc = dockerops.docker("run", "--rm", "--name", name, "--network", network,
-                                    "--entrypoint", "bash", probe_image,
-                                    "-c", f"exec 3<>/dev/tcp/{host}/{port}",
-                                    timeout=READY_ATTEMPT_TIMEOUT_S, check=False)
+            # Bounded until the attempt's process exits, not until its
+            # container is removed (dockerops.run_once).
+            proc = dockerops.run_once(name, "--network", network,
+                                      "--entrypoint", "bash", probe_image,
+                                      "-c", f"exec 3<>/dev/tcp/{host}/{port}",
+                                      timeout=READY_ATTEMPT_TIMEOUT_S)
         except DockerTimeout:
             # One attempt can stall on a loaded runner (a slow container
             # start, or a connection attempt the application does not answer

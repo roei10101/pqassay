@@ -33,6 +33,8 @@ __all__ = [
     "TIMEOUT_TAIL_LINES",
     "DockerTimeout",
     "_LIVE_RESOURCES",
+    "run_once",
+    "remove_in_background",
     "_LIVE_LOCK",
     "_LIVE_DIRS",
     "_track_resources",
@@ -300,22 +302,56 @@ def missing_image_error(proc: subprocess.CompletedProcess) -> str | None:
             "build or pull it, then run pqassay again.")
 
 
+# How long a background removal of a finished container may take.
+REMOVE_TIMEOUT_S = 120
+
+
+def _remove(name: str) -> None:
+    try:
+        proc = subprocess.run(["docker", "rm", "--force", name], capture_output=True,
+                              timeout=REMOVE_TIMEOUT_S)
+    except (OSError, subprocess.TimeoutExpired):
+        return  # still tracked: the run's cleanup removes it
+    if proc.returncode == 0:
+        with _LIVE_LOCK:
+            _LIVE_RESOURCES["container"].discard(name)
+
+
+def remove_in_background(name: str) -> None:
+    """Remove a container whose process has exited, without waiting for it.
+    It stays in _LIVE_RESOURCES until the removal succeeds, so the run's
+    cleanup removes it if the background removal fails or is still going."""
+    threading.Thread(target=_remove, args=(name,), daemon=True).start()
+
+
+def run_once(name: str, *args: str, timeout: float, stdin: str | None = None
+             ) -> subprocess.CompletedProcess:
+    """`docker run --name NAME ARGS`, bounded by timeout from the start until
+    the container's process exits, then removed in the background.
+
+    Not --rm: with it, `docker run` returns only once the container is also
+    removed (the docker CLI waits for the "removed" condition), so the
+    timeout covered the removal too. On a loaded CI runner removing a
+    container (unmounting its file system, releasing its network endpoint)
+    has taken over 20 seconds, and probes whose output was already complete
+    ended in DockerTimeout. A process that really hangs still does."""
+    proc = docker("run", "--name", name, *args, timeout=timeout, check=False, stdin=stdin)
+    remove_in_background(name)
+    return proc
+
+
 def docker_run_probe(*args: str, timeout: float, stdin: str | None = None
                      ) -> subprocess.CompletedProcess:
-    """`docker run --rm ARGS` for one probe container, retried once if it
-    times out. On shared CI runners a single handshake occasionally stalls
-    for the whole timeout (seen with a cold JVM under load); a second
+    """`docker run ARGS` for one probe container (run_once), retried once if
+    it times out. On shared CI runners a single handshake occasionally
+    stalls for the whole timeout (seen with a cold JVM under load); a second
     attempt tells such a stall from an application that always hangs, which
     still ends in DockerTimeout. The container gets a name so that a
     timed-out one is removed instead of left running."""
     for attempt in range(1, PROBE_ATTEMPTS + 1):
         name = f"pqassay-probe-{uuid.uuid4().hex[:12]}"
         try:
-            proc = docker("run", "--rm", "--name", name, *args, timeout=timeout,
-                          check=False, stdin=stdin)
-            # --rm removed it; stop tracking it for the run-deadline cleanup.
-            with _LIVE_LOCK:
-                _LIVE_RESOURCES["container"].discard(name)
+            proc = run_once(name, *args, timeout=timeout, stdin=stdin)
             missing = missing_image_error(proc)
             if missing:
                 raise InfraError(missing)

@@ -969,8 +969,11 @@ class ProbeRetryTest(unittest.TestCase):
             if outcome == "timeout":
                 raise pqassay.DockerTimeout("docker command timed out: docker run --rm ...")
             return subprocess.CompletedProcess(args, 0, outcome, "")
+        removed = []
         with mock.patch.object(dockerops, "docker", fake_docker), \
+                mock.patch.object(dockerops, "remove_in_background", removed.append), \
                 mock.patch.object(dockerops, "log", lambda m: None):
+            self.removed = removed
             try:
                 return pqassay.docker_run_probe("img", "-connect", "h:1", timeout=5), calls
             except pqassay.DockerTimeout as exc:
@@ -980,19 +983,69 @@ class ProbeRetryTest(unittest.TestCase):
         proc, calls = self.run_with(["ok"])
         self.assertEqual(proc.stdout, "ok")
         self.assertEqual(len(calls), 1)
-        self.assertEqual(calls[0][:3], ("run", "--rm", "--name"))
+        # Not --rm: the timeout ends when the process exits, and the
+        # container is removed in the background afterwards.
+        self.assertEqual(calls[0][:2], ("run", "--name"))
+        self.assertNotIn("--rm", calls[0])
+        self.assertEqual(self.removed, [calls[0][2]])
 
     def test_stall_is_retried_and_removed(self):
         proc, calls = self.run_with(["timeout", "ok"])
         self.assertEqual(proc.stdout, "ok")
-        name = calls[0][3]
+        name = calls[0][2]
         self.assertEqual(calls[1], ("rm", "--force", name))
-        self.assertNotEqual(calls[2][3], name)
+        self.assertNotEqual(calls[2][2], name)
+        self.assertEqual(self.removed, [calls[2][2]])
 
     def test_application_that_always_hangs_is_still_an_error(self):
         exc, calls = self.run_with(["timeout", "timeout"])
         self.assertIsInstance(exc, pqassay.InfraError)
         self.assertEqual([c[0] for c in calls], ["run", "rm", "run", "rm"])
+
+
+class BackgroundRemovalTest(unittest.TestCase):
+    """A finished probe container is removed after docker run returns; it
+    stays tracked for the run's cleanup until the removal succeeds."""
+
+    def remove(self, outcome):
+        import subprocess
+        from unittest import mock
+        name = "pqassay-probe-test"
+        with dockerops._LIVE_LOCK:
+            dockerops._LIVE_RESOURCES["container"].add(name)
+
+        def fake_run(cmd, **kwargs):
+            self.assertEqual(cmd, ["docker", "rm", "--force", name])
+            if outcome == "timeout":
+                raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+            return subprocess.CompletedProcess(cmd, outcome, b"", b"")
+        with mock.patch.object(dockerops.subprocess, "run", fake_run):
+            dockerops._remove(name)
+        with dockerops._LIVE_LOCK:
+            tracked = name in dockerops._LIVE_RESOURCES["container"]
+            dockerops._LIVE_RESOURCES["container"].discard(name)
+        return tracked
+
+    def test_removed_container_is_no_longer_tracked(self):
+        self.assertFalse(self.remove(0))
+
+    def test_failed_or_slow_removal_stays_tracked(self):
+        self.assertTrue(self.remove(1))
+        self.assertTrue(self.remove("timeout"))
+
+    def test_run_once_is_bounded_until_exit_only(self):
+        import subprocess
+        from unittest import mock
+        calls, removed = [], []
+
+        def fake_docker(*args, **kwargs):
+            calls.append((args, kwargs["timeout"]))
+            return subprocess.CompletedProcess(args, 0, "", "")
+        with mock.patch.object(dockerops, "docker", fake_docker), \
+                mock.patch.object(dockerops, "remove_in_background", removed.append):
+            dockerops.run_once("n1", "--network", "net", "img", timeout=20)
+        self.assertEqual(calls, [(("run", "--name", "n1", "--network", "net", "img"), 20)])
+        self.assertEqual(removed, ["n1"])
 
 
 class OpensslVersionTest(unittest.TestCase):
