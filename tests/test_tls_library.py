@@ -60,7 +60,7 @@ REAL_GO_PROGRAM = tls_library.go_program
 def setUpModule():
     # explain_old_openssl also reads the container's program; these tests
     # never run Docker.
-    for name in ("go_program", "erlang_runtime"):
+    for name in ("go_program", "rust_program", "erlang_runtime"):
         patcher = unittest.mock.patch.object(tls_library, name, return_value=None)
         patcher.start()
         unittest.addModuleCleanup(patcher.stop)
@@ -103,6 +103,8 @@ class GoProgramTest(unittest.TestCase):
         self.assertEqual(etcd.describe(), "/usr/bin/etcd, a Go program built with go1.25.0 "
                          "(no X25519MLKEM768, built with tlsmlkem=0 as its default)")
         self.assertIn("Set GODEBUG=tlsmlkem=1", tls_library.go_hint(etcd))
+        self.assertTrue(etcd.old_go_line)
+        self.assertIn("declares a Go version older than 1.24", tls_library.go_hint(etcd))
         # The environment wins over the build's default, and the last
         # setting in GODEBUG wins.
         self.assertTrue(tls_library.GoProgram("p", "go1.25.0", "tlsmlkem=0",
@@ -117,6 +119,38 @@ class GoProgramTest(unittest.TestCase):
         old = tls_library.GoProgram("p", "go1.23.4", "", "tlsmlkem=1")
         self.assertFalse(old.has_pq)
         self.assertIn("built with Go 1.24 or later", tls_library.go_hint(old))
+
+    def test_go_hint_names_a_godebug_directive(self):
+        """A module on a current go line that sets tlsmlkem=0 itself (a
+        godebug line in go.mod, checked 2026-12-24 with miniflux on go 1.27
+        built by go1.27.5) records only that setting; the note must not
+        blame the go line, and raising it would change nothing."""
+        own = tls_library.GoProgram("/usr/bin/miniflux", "go1.27.5", "tlsmlkem=0", None)
+        self.assertFalse(own.has_pq)
+        self.assertFalse(own.old_go_line)
+        hint = tls_library.go_hint(own)
+        self.assertIn("its main module sets tlsmlkem=0 itself", hint)
+        self.assertIn("`godebug tlsmlkem=0` line in go.mod", hint)
+        self.assertIn("remove that setting or set it to 1", hint)
+        self.assertIn("Set GODEBUG=tlsmlkem=1", hint)
+        self.assertNotIn("older than 1.24 in go.mod", hint)
+        self.assertNotIn("raise the go line", hint)
+        # Another setting of a current go line next to it changes nothing.
+        self.assertFalse(tls_library.GoProgram("p", "go1.27.5", "tlsmlkem=0,tlssha1=1",
+                                               None).old_go_line)
+        # Ubuntu 26.04 rclone 1.60 (Go 1.26.0, checked 2026-12-24) records the
+        # whole set of an old go line, among them randseednop=0.
+        rclone = tls_library.GoProgram(
+            "/usr/bin/rclone", "go1.26.0",
+            "asynctimerchan=1,gotestjsonbuildtext=1,panicnil=1,randseednop=0,tlsmlkem=0,"
+            "x509rsacrt=0,x509usepolicies=0", None)
+        self.assertTrue(rclone.old_go_line)
+        hint = tls_library.go_hint(rclone)
+        self.assertIn("raise the go line", hint)
+        # An old go line can hide the module's own tlsmlkem=0 (both give the
+        # same DefaultGODEBUG entry), and raising the line keeps that one.
+        self.assertIn("and remove any `godebug tlsmlkem=0` line or `//go:debug tlsmlkem=0` "
+                      "directive", hint)
 
     def test_go_hint_does_not_call_a_client_the_server(self):
         """The note goes on the server and the client role alike (Ubuntu
@@ -269,6 +303,103 @@ class GoProgramTest(unittest.TestCase):
         self.assertTrue(checks[0].details.startswith("x\n\nRoot cause to check first: the "
                                                      "container runs /usr/bin/etcd"))
         self.assertEqual(checks[0].probe["root_cause"], "go-tlsmlkem-off")
+
+
+class RustProgramTest(unittest.TestCase):
+    """A Rust program names the rustls version and crypto provider it was
+    built with in its crate paths."""
+
+    @staticmethod
+    def binary(*crates: str) -> bytes:
+        registry = "/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f"
+        return b"\x7fELF" + b"".join(f"\0{registry}/{c}/src/lib.rs\0".encode() for c in crates)
+
+    def test_ring_only(self):
+        # static-web-server (checked 2026-12-24): rustls 0.23.49, ring 0.17.14.
+        found = tls_library.parse_rust_program(
+            "/static-web-server",
+            self.binary("rustls-0.23.49", "ring-0.17.14", "tokio-rustls-0.26.6"))
+        self.assertEqual(found.rustls, (0, 23, 49))
+        self.assertTrue(found.ring_only)
+        self.assertFalse(found.has_pq)
+        self.assertEqual(found.describe(), "/static-web-server, a Rust program built with "
+                         "rustls 0.23.49 (ring 0.17.14)")
+        hint = tls_library.rust_hint(found)
+        self.assertIn("on the ring crypto provider (ring 0.17.14)", hint)
+        self.assertIn("ring has no ML-KEM", hint)
+        self.assertIn("update rustls to 0.23.27 or later", hint)
+        self.assertNotIn("server", hint.replace("static-web-server", ""))
+
+    def test_aws_lc(self):
+        # The repository's rust-rustls-server-good build: both providers'
+        # crates can be linked (ring through another dependency).
+        found = tls_library.parse_rust_program("/app", self.binary(
+            "rustls-0.23.49", "aws-lc-sys-0.33.0", "aws-lc-rs-1.20.0", "ring-0.17.14"))
+        self.assertFalse(found.ring_only)
+        self.assertTrue(found.has_pq)
+        self.assertEqual(found.aws_lc, "aws-lc-rs 1.20.0")
+        self.assertEqual(tls_library.rust_hint(found), "")
+
+    def test_old_rustls(self):
+        found = tls_library.parse_rust_program("/app", self.binary("rustls-0.23.20",
+                                                                   "aws-lc-rs-1.12.0"))
+        self.assertFalse(found.has_pq)
+        self.assertIn("only from 0.23.22", tls_library.rust_hint(found))
+        self.assertFalse(tls_library.parse_rust_program(
+            "/app", self.binary("rustls-0.21.12", "ring-0.16.20")).has_pq)
+
+    def test_not_a_rustls_program(self):
+        self.assertIsNone(tls_library.parse_rust_program("/app", self.binary("ring-0.17.14")))
+        self.assertIsNone(tls_library.parse_rust_program("/app", b"\x7fELF rustls-0.23.49"))
+        # Two rustls versions: which one serves TLS is unknown.
+        self.assertIsNone(tls_library.parse_rust_program(
+            "/app", self.binary("rustls-0.21.12", "rustls-0.23.49", "ring-0.17.14")))
+
+    def test_another_tls_library_gives_no_result(self):
+        # An OpenSSL (or native-tls, BoringSSL...) server with a rustls HTTP
+        # client: rustls may not be what serves TLS, so it is not blamed.
+        for other in ("openssl-0.10.75", "openssl-sys-0.9.111", "native-tls-0.2.14",
+                      "boring-sys-4.18.0", "s2n-tls-0.3.20"):
+            with self.subTest(other=other):
+                self.assertIsNone(tls_library.parse_rust_program("/app", self.binary(
+                    "rustls-0.23.49", "ring-0.17.14", other)))
+        # openssl-probe (certificate paths, used by rustls-native-certs) is
+        # not a TLS library.
+        self.assertIsNotNone(tls_library.parse_rust_program("/app", self.binary(
+            "rustls-0.23.49", "ring-0.17.14", "openssl-probe-0.1.6")))
+
+    def test_rust_note_clears_an_openssl_root_cause(self):
+        # rustls on ring in an image whose system OpenSSL is old: a newer base
+        # image would not help, so root_cause does not say old-openssl.
+        cfg = pqassay.Config(server=pqassay.RoleConfig(dockerfile=Path("D"), context=Path(".")),
+                             client=None)
+        checks = [pqassay.CheckResult("server.interop", "t", "fail", "s", "x", {})]
+        old = tls_library.SystemOpenSSL("libssl3", "3.0.17-1~deb12u2", "dpkg")
+        sws = tls_library.RustProgram("/app", (0, 23, 49), "0.17.14", None)
+        with unittest.mock.patch.object(tls_library, "system_libraries",
+                                        return_value=(old, None, None)), \
+                unittest.mock.patch.object(tls_library, "rust_program", return_value=sws):
+            pqassay.explain_old_openssl(cfg, {"server": "app"}, checks, {})
+        self.assertNotIn("root_cause", checks[0].probe)
+        self.assertIn("ring has no ML-KEM", checks[0].details)
+
+    def test_rust_note_comes_first(self):
+        cfg = pqassay.Config(server=pqassay.RoleConfig(dockerfile=Path("D"), context=Path(".")),
+                             client=None)
+        failed = pqassay.CheckResult("server.interop", "t", "fail", "s", "x", {})
+        checks, environment = [failed], {}
+        openssl = tls_library.SystemOpenSSL("libssl3t64", "3.5.5-1ubuntu3.7", "dpkg")
+        sws = tls_library.RustProgram("/static-web-server", (0, 23, 49), "0.17.14", None)
+        with unittest.mock.patch.object(tls_library, "system_libraries",
+                                        return_value=(openssl, None, None)), \
+                unittest.mock.patch.object(tls_library, "rust_program", return_value=sws):
+            pqassay.explain_old_openssl(cfg, {"server": "app"}, checks, environment)
+        self.assertEqual(environment["server_app_rust"],
+                         "/static-web-server, a Rust program built with rustls 0.23.49 "
+                         "(ring 0.17.14)")
+        self.assertTrue(checks[0].details.startswith("x\n\nRoot cause to check first: the "
+                                                     "container runs /static-web-server"))
+        self.assertNotIn("root_cause", checks[0].probe)
 
 
 class RootCauseSchemaTest(unittest.TestCase):
@@ -856,6 +987,83 @@ class JavaRuntimeTest(unittest.TestCase):
         self.assertLess(details.index("JDK 25.0.5"), details.index("ships OpenSSL 3.0.13"))
         # A Java runtime with post-quantum key exchange adds no note.
         self.assertEqual(tls_library.java_hint(tls_library.JavaRuntime("25.0.5", "x")), "")
+
+
+class ErlangKeyshareAdviceTest(unittest.TestCase):
+    """An Erlang server that takes a classical key share is not told to use
+    OpenSSL's group tuples (RabbitMQ 4 on Erlang/OTP 29.2, 2026-12-24)."""
+
+    def run_explain(self, erlang, go=None, started=True):
+        cfg = pqassay.Config(server=pqassay.RoleConfig(dockerfile=Path("D"), context=Path(".")),
+                             client=None)
+        probe = pqassay.Probe(peer="ref", peer_args="-groups X25519:X25519MLKEM768",
+                              handshake_ok=True, group="X25519")
+        check = pqassay.check_keyshare_preference(probe)
+        self.assertIn(pqassay.KEYSHARE_OPENSSL_ADVICE, check.details)
+        checks = [check]
+        openssl = tls_library.SystemOpenSSL("libssl3t64", "3.5.5-1ubuntu3.7", "dpkg")
+        with unittest.mock.patch.object(tls_library, "system_libraries",
+                                        return_value=(openssl, None, None)), \
+                unittest.mock.patch.object(tls_library, "erlang_runtime", return_value=erlang), \
+                unittest.mock.patch.object(tls_library, "go_program", return_value=go), \
+                unittest.mock.patch.object(tls_library, "erlang_started", return_value=started):
+            pqassay.explain_old_openssl(cfg, {"server": "app"}, checks, {})
+        return checks[0]
+
+    def test_erlang_server_gets_its_own_advice(self):
+        erlang = tls_library.ErlangRuntime("29.2", "/opt/erlang/lib/erlang/releases/29/OTP_VERSION")
+        check = self.run_explain(erlang)
+        self.assertEqual(check.status, "warn")
+        self.assertNotIn("own tuple", check.details)
+        self.assertIn("The application image has Erlang/OTP 29.2. Erlang's ssl server took a "
+                      "client's X25519 key share even with x25519mlkem768 first in "
+                      "supported_groups and honor_ecc_order set to true", check.details)
+        # Only what was tried is claimed.
+        self.assertNotIn("no ssl option", check.details)
+
+    def test_erlang_behind_another_server_keeps_both(self):
+        # nginx or HAProxy in front of RabbitMQ, or a supervisor starting
+        # both: the TLS server may not be Erlang, so the OpenSSL advice stays
+        # and the Erlang note follows as an alternative.
+        erlang = tls_library.ErlangRuntime("29.2", "/opt/erlang/lib/erlang/releases/29/OTP_VERSION")
+        check = self.run_explain(erlang, started=False)
+        self.assertEqual(check.status, "warn")
+        self.assertIn(pqassay.KEYSHARE_OPENSSL_ADVICE, check.details)
+        self.assertIn("If the TLS server is Erlang's ssl application instead, it took a "
+                      "client's X25519 key share", check.details)
+        self.assertLess(check.details.index("own tuple"), check.details.index("Erlang/OTP 29.2"))
+
+    def test_erlang_started_reads_the_start_command(self):
+        import json
+        import subprocess
+        def started(config, command=()):
+            out = json.dumps(config)
+            fake = lambda *a, **k: subprocess.CompletedProcess(a, 0, out + "\n", "")
+            with unittest.mock.patch.object(tls_library.dockerops, "docker", fake):
+                return tls_library.erlang_started("img", command)
+        # The official RabbitMQ image (checked 2026-12-24).
+        rabbit = {"Entrypoint": ["docker-entrypoint.sh"], "Cmd": ["rabbitmq-server"]}
+        self.assertTrue(started(rabbit))
+        self.assertTrue(started({"Entrypoint": ["tini", "--"], "Cmd": ["/app/bin/erl"]}))
+        self.assertFalse(started({"Cmd": ["nginx", "-g", "daemon off;"]}))
+        self.assertFalse(started({"Cmd": ["sh", "-c", "rabbitmq-server & exec nginx"]}))
+        self.assertFalse(started({"Cmd": ["supervisord", "-n"]}))
+        self.assertFalse(started({"Entrypoint": ["/start.sh"]}))
+        # pqassay.yml's command replaces CMD.
+        self.assertFalse(started(rabbit, ("haproxy", "-f", "/etc/haproxy.cfg")))
+        fail = lambda *a, **k: subprocess.CompletedProcess(a, 1, "", "no such image")
+        with unittest.mock.patch.object(tls_library.dockerops, "docker", fail):
+            self.assertFalse(tls_library.erlang_started("img"))
+
+    def test_other_stacks_keep_the_openssl_advice(self):
+        self.assertIn("own tuple", self.run_explain(None).details)
+        go = tls_library.GoProgram("/srv", "go1.27.5", "", None)
+        erlang = tls_library.ErlangRuntime("29.2", "/opt/erlang/lib/erlang/releases/29/OTP_VERSION")
+        self.assertIn("own tuple", self.run_explain(erlang, go).details)
+        # An Erlang without the hybrid fails interop; this note is not for it.
+        old = tls_library.ErlangRuntime("27.3.4.6", "/usr/lib/erlang/releases/27/OTP_VERSION")
+        self.assertIn("own tuple", self.run_explain(old).details)
+        self.assertNotIn("Erlang/OTP 27", self.run_explain(old).details)
 
 
 if __name__ == "__main__":

@@ -88,8 +88,17 @@ DEPENDENCY_REFUSED_RE = re.compile(
     r"(?:dial tcp|ECONNREFUSED|connect to|connection to server at)\s*"
     r"\[?(?P<host>[\w.:-]*?)\]?:(?P<port>\d{2,5})\b[^\n]*?(?:connection refused|$)"
     r"|port (?P<port2>\d{2,5}) failed: Connection refused", re.I | re.M)
+# Go's resolver reports "server misbehaving" when Docker's embedded DNS
+# (127.0.0.11) cannot answer: on pqassay's internal network it forwards a name
+# it does not know and gets no answer (Mattermost 11 without its database,
+# checked 2026-12-24: "lookup db on 127.0.0.11:53: server misbehaving"). Only
+# a one-label name counts there: a name with dots is an Internet host, which
+# the network blocks on purpose, and applications often only warn about it
+# (Mattermost's product notices fetch, logged before it ran out of memory).
 DEPENDENCY_DNS_RE = re.compile(
-    r"\blookup (?P<host>[\w.-]+)[^\n]*no such host|getaddrinfo (?:ENOTFOUND|EAI_AGAIN) "
+    r"\blookup (?P<host>[\w.-]+(?=[^\n]*no such host)"
+    r"|[\w-]+(?= on [^\s:]+:\d+: server misbehaving))"
+    r"|getaddrinfo (?:ENOTFOUND|EAI_AGAIN) "
     r"(?P<host2>[\w.-]+)|could not translate host name \"(?P<host3>[\w.-]+)\""
     r"|host not found in upstream \"(?P<host4>[\w.-]+)", re.I)
 NGINX_UPSTREAM_RE = re.compile(r'host not found in upstream "([\w.-]+)')
@@ -646,17 +655,19 @@ def wait_until_ready(network: str, probe_image: str, app: str, host: str, port: 
         # wait stays within startup-timeout (plus the container start).
         wait_s = max(1, min(READY_ANSWER_TIMEOUT_S, math.ceil(deadline - now)))
         try:
-            proc = dockerops.docker("run", "--rm", "--name", name, "--network", network,
-                                    "--env", f"H={host}", "--env", f"P={port}",
-                                    "--entrypoint", "bash", probe_image, "-c",
-                                    READY_SCRIPTS[answer].format(t=wait_s),
-                                    timeout=READY_ATTEMPT_TIMEOUT_S, check=False)
+            # Bounded until the attempt's process exits, not until its
+            # container is removed (dockerops.run_once).
+            proc = dockerops.run_once(name, "--network", network,
+                                      "--env", f"H={host}", "--env", f"P={port}",
+                                      "--entrypoint", "bash", probe_image, "-c",
+                                      READY_SCRIPTS[answer].format(t=wait_s),
+                                      timeout=READY_ATTEMPT_TIMEOUT_S)
         except DockerTimeout:
             # One attempt can stall on a loaded runner (a slow container
             # start, or a connection attempt the application does not answer
             # yet). That means "not ready yet", like a refused connection:
             # remove the attempt and try again until the deadline.
-            dockerops.docker("rm", "--force", name, timeout=30, check=False)
+            dockerops.docker("rm", "--force", "--volumes", name, timeout=30, check=False)
             continue
         if proc.returncode == 0:
             return
