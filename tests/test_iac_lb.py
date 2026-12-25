@@ -6,6 +6,7 @@ import json
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -520,6 +521,126 @@ class ScanTest(unittest.TestCase):
         self.assertEqual(listener.status, "unknown")
 
 
+    def test_commented_out_settings_are_not_read(self):
+        # A policy in a block comment is not in force: the one before it is.
+        tf = ('resource "aws_lb_listener" "a" {\n'
+              '  protocol   = "HTTPS"\n'
+              '  ssl_policy = "ELBSecurityPolicy-TLS13-1-2-2021-06"\n'
+              '  /*\n'
+              f'  ssl_policy = "{PQ}"\n'
+              '  */\n'
+              '}\n'
+              '/* resource "aws_lb_listener" "old" {\n'
+              '  protocol = "HTTPS"\n'
+              '} */\n'
+              'resource "aws_lb_listener" "b" { // HTTPS\n'
+              '  protocol   = "HTTPS"\n'
+              f'  ssl_policy = "{PQ}" /* was 2016-08 */\n'
+              '  certificate_arn = "arn:aws:acm:x:1:certificate/a#b//c"\n'
+              '}\n')
+        self.assertEqual(self.scan({"lb.tf": tf}),
+                         [("lb.tf", 1, "ELBSecurityPolicy-TLS13-1-2-2021-06", True, "classical"),
+                          ("lb.tf", 11, PQ, True, "pq")])
+        bicep = ("resource fd 'Microsoft.Cdn/profiles/customDomains@2025-06-01' = {\n"
+                 "  properties: {\n"
+                 "    tlsSettings: {\n"
+                 "      // serverTlsGroupPolicy: 'Standard'\n"
+                 "      /* serverTlsGroupPolicy: 'Standard' */\n"
+                 "      serverTlsGroupPolicy: 'Custom'\n"
+                 "      serverTlsGroups: [ 'X25519', 'prime256v1' ]\n"
+                 "    }\n"
+                 "  }\n"
+                 "}\n")
+        self.assertEqual([s[4] for s in self.scan({"fd.bicep": bicep})], ["classical"])
+
+    def test_terraform_json(self):
+        # CDK for Terraform writes cdk.tf.json: the same resources as .tf
+        # files, in either the object or the array form.
+        tf_json = json.dumps({
+            "resource": {
+                "aws_lb_listener": {
+                    "https": {"protocol": "HTTPS", "ssl_policy": "ELBSecurityPolicy-2016-08"},
+                    "pq": [{"protocol": "TLS", "ssl_policy": PQ}],
+                    "plain": {"protocol": "HTTP"},
+                    "var": {"protocol": "HTTPS", "ssl_policy": "${var.policy}"},
+                    "nopolicy": {"protocol": "HTTPS", "certificate_arn": "arn:x"}},
+                "google_compute_ssl_policy": {"deferred": {"post_quantum_key_exchange": "DEFERRED"}}},
+            "module": {"alb": {"source": "terraform-aws-modules/alb/aws",
+                               "listeners": {"web": {"protocol": "HTTPS"}, "http": {"port": 80}}}},
+        }, indent=2)
+        listeners = self.scan({"cdktf.out/stacks/app/cdk.tf.json": tf_json,
+                               "array.tf.json": json.dumps(
+                                   [{"resource": [{"aws_alb_listener": [{"a": [
+                                       {"protocol": "HTTPS"}]}]}]}])})
+        self.assertEqual(sorted(((p, pol, status) for p, _, pol, _, status in listeners),
+                                key=str), sorted([
+            ("array.tf.json", "ELBSecurityPolicy-2016-08", "classical"),
+            ("cdktf.out/stacks/app/cdk.tf.json", None, "unknown"),
+            ("cdktf.out/stacks/app/cdk.tf.json", "DEFERRED", "classical"),
+            ("cdktf.out/stacks/app/cdk.tf.json", "ELBSecurityPolicy-2016-08", "classical"),
+            ("cdktf.out/stacks/app/cdk.tf.json", "ELBSecurityPolicy-2016-08", "classical"),
+            ("cdktf.out/stacks/app/cdk.tf.json", "ELBSecurityPolicy-TLS13-1-3-2021-06", "classical"),
+            ("cdktf.out/stacks/app/cdk.tf.json", PQ, "pq")], key=str))
+        # Not read as CloudFormation or ARM templates.
+        self.assertEqual(self.scan({"x.tf.json": "{\"Resources\": {}}"}), [])
+
+
+    def test_cloudformation_yaml_flow_mapping(self):
+        yaml = ("Resources:\n"
+                "  Flow:\n"
+                "    Type: \"AWS::ElasticLoadBalancingV2::Listener\"\n"
+                "    Properties: {Protocol: HTTPS, Port: 443, SslPolicy: ELBSecurityPolicy-2016-08,\n"
+                "                 Certificates: [{CertificateArn: \"arn:x,y\"}]}\n"
+                "  Pq:\n"
+                "    Properties: {Protocol: TLS, SslPolicy: '" + PQ + "'}\n"
+                "    Type: AWS::ElasticLoadBalancingV2::Listener\n"
+                "  Http:\n"
+                "    Type: AWS::ElasticLoadBalancingV2::Listener\n"
+                "    Properties: {Protocol: HTTP, Port: 80}\n"
+                "  Expression:\n"
+                "    Type: AWS::ElasticLoadBalancingV2::Listener\n"
+                "    Properties:\n"
+                "      Protocol: HTTPS\n"
+                "      SslPolicy:\n"
+                "        Fn::If: [IsProd, " + PQ + ", ELBSecurityPolicy-2016-08]\n")
+        self.assertEqual(self.scan({"t.yaml": yaml}),
+                         [("t.yaml", 2, "ELBSecurityPolicy-2016-08", True, "classical"),
+                          ("t.yaml", 6, PQ, True, "pq"),
+                          ("t.yaml", 12, None, True, "unknown")])
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "t.yaml").write_text(yaml)
+            unknown = iac_lb.scan(Path(tmp))[-1]
+        self.assertIn("Fn::If", unknown.describe())
+
+
+    def test_blank_comments_keeps_strings_and_lines(self):
+        text = 'a = "x#y//z/*w*/" # c\n/* q\n r */ b // d\nc = "e\\"#" # f\n'
+        blanked = iac_lb._blank_comments(text, '"', hash_comments=True)
+        self.assertEqual(blanked.splitlines(),
+                         ['a = "x#y//z/*w*/"    ', '    ', '      b     ', 'c = "e\\"#"    '])
+        self.assertEqual(len(blanked), len(text))
+
+    def test_comment_markers_inside_heredocs_and_templates_are_kept(self):
+        # A glob in a user_data script or an ARN in a policy heredoc must not
+        # open a comment that hides the listener after it.
+        listener = ('resource "aws_lb_listener" "https" {\n  protocol = "HTTPS"\n'
+                    '  ssl_policy = "ELBSecurityPolicy-TLS13-1-2-2021-06"\n}\n')
+        tf = ('resource "aws_instance" "web" {\n  user_data = <<-EOT\n    #!/bin/bash\n'
+              '    cp /opt/app/* /srv/   # copy\n  EOT\n}\n'
+              'resource "aws_iam_policy" "p" {\n  policy = <<EOF\n'
+              '{"Resource": "arn:aws:s3:::b/*"}\nEOF\n}\n'
+              'locals {\n  a = "${lookup(var.m, "k/*")}"\n}\n' + listener + '/* x */\n')
+        self.assertEqual(self.scan({"a.tf": tf}),
+                         [("a.tf", 15, "ELBSecurityPolicy-TLS13-1-2-2021-06", True,
+                           "classical")])
+        multiline = "'" * 3
+        bicep = (f"var script = {multiline}\ncp /a/* /b\n{multiline}\n"
+                 "resource d 'Microsoft.Cdn/profiles/customDomains@2026-07-01' = {\n"
+                 "  properties: { tlsSettings: { serverTlsGroupPolicy: 'Custom', "
+                 "serverTlsGroups: [ 'X25519' ] } }\n}\n// */\n")
+        self.assertEqual([s[-1] for s in self.scan({"fd.bicep": bicep})], ["classical"])
+
+
 class CheckTest(unittest.TestCase):
     def run_pqassay(self, files: dict[str, str], strict=False):
         with tempfile.TemporaryDirectory() as tmp:
@@ -587,6 +708,58 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(self.run_pqassay({})[1]["checks"][0]["status"], "warn")
         code, result = self.run_pqassay({}, strict=True)
         self.assertEqual((code, result["checks"][0]["status"]), (1, "fail"))
+
+    def test_large_files_with_settings_are_named_and_warn(self):
+        pq_tf = (f'resource "aws_lb_listener" "a" {{\n  protocol = "HTTPS"\n'
+                 f'  ssl_policy = "{PQ}"\n}}\n')
+        padding = "#" * iac_lb.MAX_FILE_BYTES
+        big_tf = ('resource "aws_lb_listener" "big" {\n  protocol = "HTTPS"\n'
+                  '  ssl_policy = "ELBSecurityPolicy-2016-08"\n}\n' + padding)
+        big_lock = '{"lockfileVersion": 3, "x": "' + "a" * iac_lb.MAX_FILE_BYTES + '"}'
+        code, result = self.run_pqassay({"infra/a.tf": pq_tf, "infra/big.tf": big_tf,
+                                         "infra/package-lock.json": big_lock})
+        [check] = result["checks"]
+        self.assertEqual((code, check["status"]), (0, "warn"))
+        self.assertIn("1 file(s) were not read", check["summary"])
+        self.assertIn("infra/big.tf", check["details"])
+        self.assertNotIn("package-lock", check["details"])
+        self.assertEqual(check["probe"]["unread_files"], ["infra/big.tf"])
+        code, result = self.run_pqassay({"infra/a.tf": pq_tf, "infra/big.tf": big_tf},
+                                        strict=True)
+        self.assertEqual((code, result["checks"][0]["status"]), (1, "fail"))
+        # Without large files the result is unchanged.
+        code, result = self.run_pqassay({"infra/a.tf": pq_tf,
+                                         "infra/package-lock.json": big_lock})
+        self.assertEqual(result["checks"][0]["status"], "pass")
+        self.assertNotIn("unread_files", result["checks"][0]["probe"])
+
+    def test_file_limit_is_named(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.object(iac_lb, "MAX_FILES", 2):
+            for n in range(3):
+                Path(tmp, f"{n}.yaml").write_text("a: b\n")
+            self.assertEqual(iac_lb.unread_files(Path(tmp)), ["the files after the first 2"])
+
+    def test_terraform_json_that_does_not_parse_is_named(self):
+        pq_tf = (f'resource "aws_lb_listener" "a" {{\n  protocol = "HTTPS"\n'
+                 f'  ssl_policy = "{PQ}"\n}}\n')
+        code, result = self.run_pqassay({"infra/a.tf": pq_tf,
+                                         "infra/gen.tf.json": '{"resource": {"aws_lb_listener":'})
+        [check] = result["checks"]
+        self.assertEqual((code, check["status"]), (0, "warn"))
+        self.assertIn("infra/gen.tf.json (not valid JSON)", check["details"])
+
+    def test_many_unread_files_are_named_only_up_to_a_limit(self):
+        shown = pqassay.UNREAD_FILES_SHOWN
+        big = ('resource "aws_lb_listener" "big" {\n  protocol = "HTTPS"\n}\n'
+               + "#" * iac_lb.MAX_FILE_BYTES)
+        _code, result = self.run_pqassay({f"infra/big{n:02}.tf": big for n in range(shown + 5)})
+        [check] = result["checks"]
+        self.assertIn("infra/big00.tf", check["details"])
+        self.assertNotIn(f"infra/big{shown:02}.tf", check["details"])
+        self.assertIn(", 5 more.", check["details"])
+        self.assertEqual(len(check["probe"]["unread_files"]), shown + 1)
+
 
     def test_config_errors(self):
         for section, message in (("load-balancers:\n  path: missing\n", "not a directory"),

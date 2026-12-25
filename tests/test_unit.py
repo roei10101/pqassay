@@ -1242,6 +1242,24 @@ class ReportEscapingTest(unittest.TestCase):
                   "config_hints": ["src/app.c:3: ```` sneaky"]}
         return pqassay.render_markdown(result)
 
+    def test_long_hints_are_wrapped_not_cut(self):
+        # The general start-up note is over 500 characters: the report cut
+        # it at MAX_LINE_CHARS, mid-sentence.
+        [hint] = pqassay.startup_hints("Error: x", "1", False)
+        self.assertGreater(len(hint), pqassay.MAX_LINE_CHARS)
+        error = f"the application container exited during start-up (exit code 1):\nError: x" \
+                f"\n\nHint: {hint}"
+        report = pqassay.render_markdown({"overall": "error", "error": error, "checks": [],
+                                          "environment": {}})
+        self.assertNotIn("[line truncated]", report)
+        lines = report.splitlines()
+        start = next(i for i, l in enumerate(lines) if l.startswith("Hint: "))
+        wrapped = [lines[start]] + [l[2:] for l in lines[start + 1:] if l.startswith("  ")]
+        self.assertEqual(" ".join(wrapped), f"Hint: {hint}")
+        self.assertTrue(all(len(l) <= pqassay.HINT_WIDTH for l in wrapped))
+        # Only hint lines are wrapped: other long lines keep the cap.
+        self.assertEqual(pqassay.wrap_hints("A" * 500), "A" * 500)
+
     def test_untrusted_text_cannot_close_the_code_block(self):
         report = self.report_for(self.HOSTILE)
         lines = report.splitlines()
@@ -3823,6 +3841,28 @@ class StartupHintsTest(unittest.TestCase):
                        '.s.PGSQL.5432" failed: No such file or directory'):
             with self.subTest(output=output[:40]):
                 self.assertIsNone(pqassay.missing_dependency(output))
+
+    def test_docker_dns_server_misbehaving_names_the_service(self):
+        # Mattermost 11 without its database (recorded 2026-12-24): Go's
+        # resolver on pqassay's internal network says "server misbehaving",
+        # not "no such host", and the general note sent users to
+        # writable-root.
+        output = ('Error: failed to initialize platform: cannot create store: error setting '
+                  'up connections: dial tcp: lookup db on 127.0.0.11:53: server misbehaving')
+        hint = pqassay.startup_hints(output, "1", False)[0]
+        self.assertIn("could not reach the host db, a service it needs", hint)
+        self.assertNotIn("writable-root", hint)
+        self.assertEqual(pqassay.missing_dependency(output), "the host db")
+        # An Internet name is blocked on purpose and often only warned about:
+        # Mattermost logs this before it runs out of memory, and the note
+        # must stay about the memory limit.
+        notices = ('{"level":"warn","msg":"Failed to perform initial product notices fetch",'
+                   '"error":"Get \\"https://notices.mattermost.com/\\": dial tcp: lookup '
+                   'notices.mattermost.com on 127.0.0.11:53: server misbehaving"}')
+        self.assertIsNone(pqassay.missing_dependency(notices))
+        hints = pqassay.startup_hints(notices, "137", True)
+        self.assertEqual(len(hints), 1)
+        self.assertIn("running out of memory", hints[0])
 
     def test_a_restriction_that_stops_a_local_service_keeps_its_hint(self):
         """An image that starts its own database next to the application

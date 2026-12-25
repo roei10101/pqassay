@@ -87,8 +87,17 @@ DEPENDENCY_REFUSED_RE = re.compile(
     r"(?:dial tcp|ECONNREFUSED|connect to|connection to server at)\s*"
     r"\[?(?P<host>[\w.:-]*?)\]?:(?P<port>\d{2,5})\b[^\n]*?(?:connection refused|$)"
     r"|port (?P<port2>\d{2,5}) failed: Connection refused", re.I | re.M)
+# Go's resolver reports "server misbehaving" when Docker's embedded DNS
+# (127.0.0.11) cannot answer: on pqassay's internal network it forwards a name
+# it does not know and gets no answer (Mattermost 11 without its database,
+# checked 2026-12-24: "lookup db on 127.0.0.11:53: server misbehaving"). Only
+# a one-label name counts there: a name with dots is an Internet host, which
+# the network blocks on purpose, and applications often only warn about it
+# (Mattermost's product notices fetch, logged before it ran out of memory).
 DEPENDENCY_DNS_RE = re.compile(
-    r"\blookup (?P<host>[\w.-]+)[^\n]*no such host|getaddrinfo (?:ENOTFOUND|EAI_AGAIN) "
+    r"\blookup (?P<host>[\w.-]+(?=[^\n]*no such host)"
+    r"|[\w-]+(?= on [^\s:]+:\d+: server misbehaving))"
+    r"|getaddrinfo (?:ENOTFOUND|EAI_AGAIN) "
     r"(?P<host2>[\w.-]+)|could not translate host name \"(?P<host3>[\w.-]+)\""
     r"|host not found in upstream \"(?P<host4>[\w.-]+)", re.I)
 NGINX_UPSTREAM_RE = re.compile(r'host not found in upstream "([\w.-]+)')
