@@ -267,6 +267,14 @@ def render_markdown(result: dict) -> str:
             out += ["</details>"]
         out.append("")
 
+    if result.get("server_name_hints"):
+        out += ["### Server names not tested", "",
+                "These configuration lines list only classical groups, but every probe got the "
+                "hybrid group under the one server name tested. A server that picks its TLS "
+                "settings by name (SNI) may use them for its real host names (found by a text "
+                "search, so they may also be unrelated):", ""]
+        out += code_block(result["server_name_hints"])
+        out += [""]
     if problems and result.get("config_hints"):
         out += ["### Where to look", "",
                 "Lines that look like key exchange configuration (found by a text search, so "

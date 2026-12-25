@@ -24,7 +24,7 @@ import pq_shares
 import pq_services
 from pq_chain import chain_needs_check, check_certificate_chain
 from pq_config import (EndpointConfig, RoleConfig, UpstreamConfig, command_kept_out,
-                       server_env_args)
+                       network_aliases, server_env_args)
 from pq_constants import (CLASSICAL_SIGALGS, HYBRID_GROUP, OTHER_HYBRID_GROUPS, PURE_MLKEM_GROUPS,
                           SERVER_PEER_PROFILES, PeerProfile)
 from pq_errors import InfraError
@@ -98,7 +98,10 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
     network = f"pqassay-{run_id}"
     app = f"pqassay-app-{run_id}"
     behind = f"pqassay-upstream-{run_id}"
-    host = "app-under-test"
+    # The name clients use when pqassay.yml sets one: every probe sends it as
+    # the server name, so a server that picks its settings by name answers
+    # with the settings its real clients get.
+    host = role.host
     # --internal: no route to the outside world. The app can only talk to the
     # reference peers on this network (and, behind a proxy, to its upstream).
     mtls_tmp = tempfile.TemporaryDirectory(prefix="pqassay-mtls-") \
@@ -136,7 +139,7 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
                                   f"{time.monotonic() - started:.1f}s")
                 with command_kept_out(role):
                     dockerops.docker("run", "--detach", "--name", app, "--network", network,
-                                     "--network-alias", host, *_hardened_run_args(role), *app_args,
+                                     *network_aliases(role), *_hardened_run_args(role), *app_args,
                                      *env_args, app_image, *role.command, timeout=120)
                 started = time.monotonic()
                 wait_until_ready(network, ref_image, app, host, role.port, role.startup_timeout,
