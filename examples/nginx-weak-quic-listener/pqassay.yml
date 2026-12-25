@@ -1,0 +1,12 @@
+# pqassay configuration (format version 0).
+# WEAK: the TCP listener on port 8443 is migrated, but the HTTP/3 (QUIC)
+# listener on UDP port 8443, in its own server block, keeps
+# ssl_ecdh_curve X25519:prime256v1. Without quic-port only TCP is tested;
+# server.other-ports finds the QUIC listener and warns
+# (pqassay.strict.yml: fails). With quic-port: 8443 the QUIC checks would
+# test it directly.
+version: 0
+server:
+  dockerfile: Dockerfile
+  context: .
+  port: 8443

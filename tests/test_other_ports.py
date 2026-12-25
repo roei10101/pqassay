@@ -12,6 +12,7 @@ sys.path.insert(0, str(ROOT / "checks"))
 
 import dockerops  # noqa: E402
 import pq_ports  # noqa: E402
+import pq_probes  # noqa: E402
 import pq_server_role  # noqa: E402
 import ssh_kex  # noqa: E402
 from pq_probes import Probe  # noqa: E402
@@ -33,6 +34,10 @@ PROC = """\
 """
 
 
+UDP_HEADER = ("   sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt"
+              "   uid  timeout inode ref pointer drops\n")
+
+
 def tls(group, ok=True):
     return Probe(peer="reference", peer_args=[], handshake_ok=ok, group=group)
 
@@ -44,30 +49,44 @@ class ParseTest(unittest.TestCase):
         # and not the established connection.
         self.assertEqual(pq_ports.parse_proc_net_tcp(PROC), [3306, 6667, 8443, 9419])
 
-    def test_listening_ports_reads_the_helper_output(self):
-        done = subprocess.CompletedProcess([], 1, PROC, "cat: /proc/net/tcp6: No such file")
+    def test_udp_sockets(self):
+        # 8443 unbound (QUIC); not 53 on loopback, not a connected socket.
+        udp = (UDP_HEADER
+               + "  10: 00000000:20FB 00000000:0000 07 00000000:00000000 00:00000000 00000000 0 0 1 2 0 0\n"
+               + "  11: 0100007F:0035 00000000:0000 07 00000000:00000000 00:00000000 00000000 0 0 1 2 0 0\n"
+               + "  12: 0B0012AC:9C40 020012AC:01BB 01 00000000:00000000 00:00000000 00000000 0 0 1 2 0 0\n")
+        self.assertEqual(pq_ports.parse_proc_net_tcp(udp, pq_ports.UNBOUND_UDP_STATE), [8443])
+
+    def test_listening_sockets_reads_the_helper_output(self):
+        out = ("== tcp\n" + PROC + "== tcp6\n== udp\n" + UDP_HEADER
+               + "   1: 00000000:20FB 00000000:0000 07 00000000:00000000 00:00000000 00000000 0 0 1 2 0 0\n"
+               + "== udp6\n")
+        done = subprocess.CompletedProcess([], 0, out, "")
         with mock.patch.object(dockerops, "docker_run_probe", return_value=done) as run:
-            self.assertEqual(pq_ports.listening_ports("app-1", "ref"), [3306, 6667, 8443, 9419])
+            self.assertEqual(pq_ports.listening_sockets("app-1", "ref"),
+                             ([3306, 6667, 8443, 9419], [8443]))
         args = run.call_args.args
         self.assertEqual(args[args.index("--network") + 1], "container:app-1")
+        self.assertIn("udp6", args[-1])
         for flag in ("--read-only", "no-new-privileges", "65534:65534"):
             self.assertIn(flag, args)
-        self.assertIn("/proc/net/tcp6", args)
         empty = subprocess.CompletedProcess([], 1, "", "no such container")
         with mock.patch.object(dockerops, "docker_run_probe", return_value=empty), \
                 mock.patch.object(dockerops, "log"):
-            self.assertIsNone(pq_ports.listening_ports("app-1", "ref"))
+            self.assertIsNone(pq_ports.listening_sockets("app-1", "ref"))
 
 
 class CheckTest(unittest.TestCase):
     def test_not_reported_without_another_tls_port(self):
         self.assertIsNone(pq_ports.check_other_ports("server", 8443, [], {}, False))
         self.assertIsNone(pq_ports.check_other_ports(
-            "server", 8443, [9090], {9090: tls(None, ok=False)}, False))
+            "server", 8443, ["9090"], {"9090": tls(None, ok=False)}, False))
 
     def test_classical_port_warns_and_strict_fails(self):
-        probes = {9443: tls("X25519"), 9444: tls("X25519MLKEM768"), 9090: tls(None, ok=False)}
-        check = pq_ports.check_other_ports("server", 8443, [9090, 9443, 9444], probes, False)
+        probes = {"9443": tls("X25519"), "9444": tls("X25519MLKEM768"),
+                  "9090": tls(None, ok=False)}
+        check = pq_ports.check_other_ports("server", 8443, ["9090", "9443", "9444"], probes,
+                                           False)
         self.assertEqual((check.id, check.status), ("server.other-ports", "warn"))
         self.assertIn("port 9443", check.summary)
         self.assertIn("tested port 8443", check.summary)
@@ -75,17 +94,18 @@ class CheckTest(unittest.TestCase):
         self.assertIn("- port 9444: X25519MLKEM768\n", check.details)
         self.assertNotIn("9090", check.details)
         self.assertEqual(check.probe["group"], "X25519")
-        strict = pq_ports.check_other_ports("server", 8443, [9443], {9443: tls("X25519")}, True)
+        strict = pq_ports.check_other_ports("server", 8443, ["9443"], {"9443": tls("X25519")},
+                                            True)
         self.assertEqual(strict.status, "fail")
 
     def test_post_quantum_ports_pass(self):
         check = pq_ports.check_other_ports(
-            "server", 8443, [9443, 9444],
-            {9443: tls("X25519MLKEM768"), 9444: tls("SecP256r1MLKEM768")}, True)
+            "server", 8443, ["9443", "9444"],
+            {"9443": tls("X25519MLKEM768"), "9444": tls("SecP256r1MLKEM768")}, True)
         self.assertEqual(check.status, "pass")
 
     def test_ports_past_the_limit_are_listed(self):
-        ports = list(range(9000, 9000 + pq_ports.MAX_OTHER_PORTS + 2))
+        ports = [str(p) for p in range(9000, 9000 + pq_ports.MAX_OTHER_PORTS + 2)]
         probes = {p: tls("X25519MLKEM768") for p in ports[:pq_ports.MAX_OTHER_PORTS]}
         check = pq_ports.check_other_ports("server", 8443, ports, probes, False)
         self.assertIn(f"not probed (more than {pq_ports.MAX_OTHER_PORTS} ports): 9010, 9011",
@@ -98,16 +118,16 @@ class CheckTest(unittest.TestCase):
                              group="curve25519-sha256", server_kex=["curve25519-sha256"])
         no_common = SshProbe(peer="openssh-10", peer_args=[], server_kex=["diffie-hellman-group1-sha1"])
         not_ssh = SshProbe(peer="openssh-10", peer_args=[])
-        check = pq_ports.check_other_ports("ssh-server", 2222, [2223, 2224, 8080],
-                                           {2223: classical, 2224: no_common, 8080: not_ssh},
-                                           False)
+        check = pq_ports.check_other_ports("ssh-server", 2222, ["2223", "2224", "8080"],
+                                           {"2223": classical, "2224": no_common,
+                                            "8080": not_ssh}, False)
         self.assertEqual((check.id, check.status), ("ssh-server.other-ports", "warn"))
         self.assertIn("- port 2223: curve25519-sha256 (no post-quantum key exchange method)",
                       check.details)
         self.assertIn("- port 2224: no key exchange method in common", check.details)
         self.assertIn("mlkem768x25519-sha256 first", check.details)
-        self.assertEqual(pq_ports.other_ports_summary([2223, 8080], {2223: classical,
-                                                                     8080: not_ssh}),
+        self.assertEqual(pq_ports.other_ports_summary(["2223", "8080"], {"2223": classical,
+                                                                         "8080": not_ssh}),
                          "2223 (curve25519-sha256), 8080 (not SSH); listening sockets read "
                          "once, after the probes: a port opened later or only on demand is "
                          "not seen")
@@ -116,18 +136,33 @@ class CheckTest(unittest.TestCase):
         self.assertTrue(pq_ports.other_ports_summary(None, {}).startswith(
             "not judged: the application's listening sockets could not be read"))
         self.assertTrue(pq_ports.other_ports_summary([], {}).startswith("none; "))
+        silent = Probe(peer="reference-quic", peer_args=[])
+        self.assertIn("8443/udp (not QUIC)", pq_ports.other_ports_summary(
+            ["8443/udp"], {"8443/udp": silent}))
+        self.assertIn("43182/udp (not QUIC; an ephemeral port, perhaps a client socket)",
+                      pq_ports.other_ports_summary(["43182/udp"], {"43182/udp": silent}))
+
+    def test_udp_ports_in_the_ephemeral_range_come_last(self):
+        # An unconnected client socket (sendto) looks like a listener.
+        seen = []
+        with mock.patch.object(pq_ports, "listening_sockets",
+                               return_value=([], [43182, 443, 5353])):
+            ports, _ = pq_ports.probe_other_ports(
+                "app", "ref", 8443, lambda p: None,
+                quic_probe=lambda p: seen.append(p) or Probe(peer="q", peer_args=[]))
+        self.assertEqual(ports, ["443/udp", "5353/udp", "43182/udp"])
 
     def test_a_port_that_asks_for_a_client_certificate_is_judged_by_its_group(self):
         # The key exchange is chosen before the certificate is asked for
         # (TLS 1.3): its clients get that group.
         probe = tls("prime256v1")
         probe.client_certificate_requested = True
-        check = pq_ports.check_other_ports("server", 8443, [9443], {9443: probe}, False)
+        check = pq_ports.check_other_ports("server", 8443, ["9443"], {"9443": probe}, False)
         self.assertEqual(check.status, "warn")
         self.assertIn("- port 9443: prime256v1 (no post-quantum group); it asks for a client "
                       "certificate", check.details)
         self.assertIn("9443 (prime256v1, asks for a client certificate)",
-                      pq_ports.other_ports_summary([9443], {9443: probe}))
+                      pq_ports.other_ports_summary(["9443"], {"9443": probe}))
 
 
 class TlsPortProbeTest(unittest.TestCase):
@@ -152,22 +187,34 @@ class RoleTest(unittest.TestCase):
             seen.append((network, host, port))
             return tls("X25519" if port == 9443 else None, ok=port == 9443)
 
-        with mock.patch.object(pq_ports, "listening_ports", return_value=[8443, 9443, 9901]), \
+        def quic(network, image, host, port, args):
+            seen.append(("quic", host, port))
+            return Probe(peer="reference-quic", peer_args=["-quic"], handshake_ok=True,
+                         group="X25519MLKEM768")
+
+        with mock.patch.object(pq_ports, "listening_sockets",
+                               return_value=([8443, 9443, 9901], [8443, 9443])), \
                 mock.patch.object(pq_ports, "run_tls_port_probe", side_effect=probe), \
+                mock.patch.object(pq_probes, "run_quic_probe", side_effect=quic), \
                 mock.patch.object(dockerops, "log"):
             environment: dict = {}
             [check] = pq_server_role.other_tls_ports("net", "ref", "app", "app.example.com",
-                                                     8443, False, environment)
-        self.assertEqual(sorted(seen), [("net", "app.example.com", 9443),
-                                        ("net", "app.example.com", 9901)])
+                                                     8443, False, quic_port=9443,
+                                                     environment=environment)
+        # UDP 8443 is not the quic-port, so it is probed with QUIC.
+        self.assertEqual(sorted(seen, key=str), sorted([
+            ("net", "app.example.com", 9443), ("net", "app.example.com", 9901),
+            ("quic", "app.example.com", 8443)], key=str))
         self.assertEqual(check.status, "warn")
+        self.assertIn("- port 8443/udp (QUIC): X25519MLKEM768\n", check.details)
+        self.assertIn("set 'quic-port: 8443'", check.details)
         self.assertTrue(environment["server_other_ports"].startswith(
-            "9443 (X25519), 9901 (not TLS); "))
+            "9443 (X25519), 9901 (not TLS), 8443/udp (X25519MLKEM768); "))
         # Sockets that could not be read: no check, but the report says so.
-        with mock.patch.object(pq_ports, "listening_ports", return_value=None), \
+        with mock.patch.object(pq_ports, "listening_sockets", return_value=None), \
                 mock.patch.object(dockerops, "log"):
             self.assertEqual(pq_server_role.other_tls_ports("net", "ref", "app", "h", 8443,
-                                                            False, environment), [])
+                                                            False, environment=environment), [])
         self.assertTrue(environment["server_other_ports"].startswith("not judged"))
 
     def test_ssh_server_role_probes_other_ports(self):
@@ -178,7 +225,7 @@ class RoleTest(unittest.TestCase):
             return SshProbe(peer=peer, peer_args=args, handshake_ok=True,
                             group="curve25519-sha256", server_kex=["curve25519-sha256"])
 
-        with mock.patch.object(pq_ports, "listening_ports", return_value=[22, 2222]), \
+        with mock.patch.object(pq_ports, "listening_sockets", return_value=([22, 2222], [68])), \
                 mock.patch.object(ssh_kex, "run_ssh_probe", side_effect=probe), \
                 mock.patch.object(dockerops, "log"):
             environment: dict = {}

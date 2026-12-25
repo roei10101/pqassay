@@ -41,6 +41,7 @@ nginx (Ubuntu 26.04 package, system OpenSSL 3.5), configured with
 | `nginx-good-migration` | `"X25519MLKEM768 / X25519:P-256"` | all pass |
 | `nginx-broken-alpn-route` | nginx stream routes by ALPN (`ssl_preread`): clients that ask for `h2` or `http/1.1` reach a listener with `ssl_ecdh_curve X25519:prime256v1`, the others a migrated one | `server.alpn-route` fails; every other check passes, since they send no ALPN |
 | `nginx-weak-second-port` | nginx with the migrated site on 8443 and an admin API on 9443 that keeps `ssl_ecdh_curve X25519:prime256v1` | every check on 8443 passes; `server.other-ports` warns on 9443 (fails with `pqassay.strict.yml`, verified fix) |
+| `nginx-weak-quic-listener` | nginx with the migrated TCP listener on 8443 and an HTTP/3 (QUIC) listener on UDP 8443, in its own server block, with `ssl_ecdh_curve X25519:prime256v1`; no `quic-port` | every TCP check passes; `server.other-ports` warns on 8443/udp and advises `quic-port` (fails with `pqassay.strict.yml`, verified fix) |
 | `nginx-broken-old-curves` | `X25519:secp384r1` (a pre-PQC hardening line) | interop and downgrade fail |
 | `nginx-broken-tls12-only` | nginx on OpenSSL 3.5 with default groups, `ssl_protocols TLSv1.2;` | interop and downgrade fail (post-quantum key exchange needs TLS 1.3) |
 | `nginx-weak-flat-list` | `X25519MLKEM768:X25519:P-256` | passes with a key-share preference warning |
