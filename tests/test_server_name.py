@@ -65,7 +65,7 @@ class ServerNameConfigTest(unittest.TestCase):
                 ("'a b'", "must be a host name such as app.example.com")):
             with self.subTest(value=value):
                 self.assertIn(message, self.error(SERVER + f"  server-name: {value}\n"))
-        for section in ("client:\n  image: app:1\n", "ssh-server:\n  image: app:1\n  port: 22\n"):
+        for section in ("ssh-server:\n  image: app:1\n  port: 22\n", "kat:\n  image: app:1\n"):
             with self.subTest(section=section):
                 self.assertIn("unknown keys",
                               self.error("version: 0\n" + section + "  server-name: a.example\n"))

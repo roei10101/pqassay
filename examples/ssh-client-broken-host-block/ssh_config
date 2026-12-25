@@ -1,0 +1,9 @@
+# The application's SSH client configuration. The migration left the
+# defaults (mlkem768x25519-sha256 first) for every host, except the one it
+# talks to: its old pin to a classical method was never removed.
+Host git.example.com
+    KexAlgorithms curve25519-sha256
+
+Host *
+    BatchMode yes
+    ConnectTimeout 10

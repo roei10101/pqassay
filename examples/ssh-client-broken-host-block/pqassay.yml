@@ -1,0 +1,10 @@
+# pqassay configuration (format version 0).
+# Paths are relative to the directory of this file.
+version: 0
+ssh-client:
+  dockerfile: Dockerfile
+  context: .
+  # The name the application connects to in production. Without it the
+  # application connects to pqassay-ssh-server, its ssh_config Host block
+  # for git.example.com never applies, and every check passes.
+  server-name: git.example.com
