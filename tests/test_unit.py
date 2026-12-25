@@ -768,12 +768,26 @@ class WaitUntilReadyTest(unittest.TestCase):
         self.assertIn("H=app", runs[0])
         self.assertIn("P=4433", runs[0])
 
-    def test_tcp_without_an_answer_gets_its_own_error(self):
-        with self.assertRaises(pqassay.InfraError) as ctx:
-            self.run_with([2], timeout_s=0.05, answer="ssh")
-        message = str(ctx.exception)
-        self.assertIn("accepted TCP connections on port 4433 but did not answer in SSH", message)
-        self.assertIn("says nothing about its key exchange", message)
+    def test_tcp_without_an_answer_is_probed_anyway(self):
+        # A server that drops a ClientHello it does not expect, or waits for a
+        # PROXY header, was judged by the checks before: it still is, once
+        # the deadline has passed, and the log says why.
+        from unittest import mock
+        with mock.patch.object(pqassay.dockerops, "log") as log:
+            calls = self.run_with([2], timeout_s=0.05, answer="ssh")
+        self.assertTrue(any(c[0] == "run" for c in calls))
+        self.assertIn("accepted TCP connections on port 4433 but did not answer in SSH",
+                      log.call_args.args[0])
+        self.assertIn("probing it anyway", log.call_args.args[0])
+        # Without any accepted connection it is still a start-up error.
+        with self.assertRaisesRegex(pqassay.InfraError, "did not accept TCP connections"):
+            self.run_with([1], timeout_s=0.05, answer="tls")
+
+    def test_an_attempt_waits_no_longer_than_the_deadline(self):
+        calls = self.run_with([0], timeout_s=3, answer="tls")
+        run = next(c for c in calls if c[0] == "run")
+        script = run[run.index("-c") + 1]
+        self.assertRegex(script, r"timeout [123] openssl s_client")
 
     def test_ready_scripts_parse_and_answer_only_in_their_protocol(self):
         import subprocess

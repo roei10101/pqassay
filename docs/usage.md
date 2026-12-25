@@ -106,8 +106,10 @@ answer counts, a TLS alert or a refusal included: a TLS server must send
 some TLS bytes back to a ClientHello, an SSH server its `SSH-` banner, and
 a STARTTLS server its greeting (SMTP, IMAP, MySQL) or a reply to the upgrade
 request (PostgreSQL's SSLRequest, LDAP's StartTLS). A port that accepts
-connections but never answers within the time gets its own error, which
-says that nothing about the key exchange was tested. Services
+connections but never answers within `startup-timeout` is probed anyway
+once that time has passed, and the checks judge it (a server that drops a
+ClientHello it does not expect, or waits for a PROXY protocol header, fails
+them as before). Services
 (`service-NAME`) still count as ready once they accept connections.
 `upstream` (needs `server`) is the application behind a TLS-terminating
 reverse proxy; the server role then builds the proxy, the check
