@@ -79,11 +79,18 @@ def run_proxy_upstream_probe(role: RoleConfig, upstream: UpstreamConfig, ref_ima
                                      *network_aliases(role), *_hardened_run_args(role),
                                      *env_args, proxy_image, *role.command, timeout=120)
                 wait_until_ready(network, ref_image, proxy, role.host, role.port,
-                                 role.startup_timeout, services=pq_services.ready_services())
+                                 role.startup_timeout, services=pq_services.ready_services(),
+                                 answer=role.starttls or "tls")
+                # Only what the forwarding request causes: the readiness
+                # ClientHello can reach the upstream too (a proxy that opens
+                # its upstream connection at once), and the check reads the
+                # first handshake of the trace.
+                before = dockerops.docker("logs", reference, check=False)
                 run_forwarding_probe(network, ref_image, role.host, role.port,
                                      upstream.path)
                 logs = dockerops.docker("logs", reference, check=False)
-                return logs.stdout + logs.stderr
+                return (logs.stdout[len(before.stdout):]
+                        + logs.stderr[len(before.stderr):])
         finally:
             dockerops.docker("rm", "--force", proxy, reference, check=False)
             dockerops.docker("network", "rm", network, check=False)

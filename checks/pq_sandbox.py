@@ -9,6 +9,7 @@ Moved out of pqassay.py unchanged; pqassay.py re-exports every name.
 
 from __future__ import annotations
 
+import math
 import re
 import time
 import uuid
@@ -574,39 +575,92 @@ def exit_hints(scanned: str, shown: str, exit_code: str, oom_killed: bool,
     return first + [hint for hint in every if hint not in first]
 
 
+# What counts as ready, besides an accepted TCP connection (wait_until_ready
+# answer=...). A port can accept connections before the server behind it
+# answers: a launcher or supervisor that binds first and hands over later, an
+# application still loading its certificates. Probed that early, every check
+# failed and blamed the group list. Any answer in the protocol counts, a TLS
+# alert or a refusal included, so a broken server is still judged by the
+# checks rather than turned into a start-up timeout.
+# - "tls": the reference client's ClientHello gets any TLS bytes back
+#   (s_client reads more than 0 bytes: a ServerHello or an alert).
+# - "ssh": the server sends its "SSH-" banner.
+# - a STARTTLS protocol: the server's greeting (smtp, imap, mysql speak
+#   first), or a reply to the protocol's upgrade request (postgres: SSLRequest,
+#   answered "S" or "N"; ldap: the StartTLS extended request).
+# The answer check sends no application data and completes at most one
+# handshake, which no check measures (the probes start afterwards).
+READY_ANSWER_TIMEOUT_S = 10
+_TCP = 'exec 3<>"/dev/tcp/$H/$P" || exit 1\n'
+_FIRST_BYTE = 'test "$(timeout {t} head -c1 <&3 | wc -c)" -ge 1 && exit 0; exit 2\n'
+READY_SCRIPTS = {
+    "tcp": _TCP + "exit 0\n",
+    "tls": (_TCP + "exec 3>&-\n"
+            'timeout {t} openssl s_client -connect "$H:$P" -servername "$H" </dev/null 2>&1 '
+            "| grep -Eq '^SSL handshake has read [1-9]' && exit 0; exit 2\n"),
+    "ssh": _TCP + 'test "$(timeout {t} head -c4 <&3)" = "SSH-" && exit 0; exit 2\n',
+    "smtp": _TCP + _FIRST_BYTE,
+    "imap": _TCP + _FIRST_BYTE,
+    "mysql": _TCP + _FIRST_BYTE,
+    "postgres": _TCP + "printf '\\000\\000\\000\\010\\004\\322\\026\\057' >&3\n" + _FIRST_BYTE,
+    "ldap": (_TCP + "printf '\\060\\035\\002\\001\\001\\167\\030\\200\\026"
+             "1.3.6.1.4.1.1466.20037' >&3\n" + _FIRST_BYTE),
+}
+READY_ANSWER_NAMES = {"tls": "TLS", "ssh": "SSH", "smtp": "SMTP", "imap": "IMAP",
+                      "mysql": "MySQL", "postgres": "PostgreSQL", "ldap": "LDAP"}
+
+
+def _raise_if_exited(app: str, section: str, what: str,
+                     services: tuple[tuple[str, int], ...]) -> None:
+    """InfraError with the start-up hints when the container no longer runs."""
+    state = dockerops.docker("inspect", "--format", "{{.State.Running}} {{.State.ExitCode}} "
+                             "{{.State.OOMKilled}} {{.Config.User}}", app, check=False)
+    running, _, rest = state.stdout.strip().partition(" ")
+    if running == "true":
+        return
+    logs = dockerops.docker("logs", "--tail", str(EXIT_LOG_SCAN_LINES), app, check=False)
+    scanned = (logs.stdout + "\n" + logs.stderr).strip()
+    output, earlier = exit_output(logs.stdout, logs.stderr)
+    exit_code, _, rest = rest.partition(" ")
+    oom, _, user = rest.partition(" ")
+    hints = exit_hints(scanned, output, exit_code, oom == "true", section, user=user,
+                       memory_mb=container_memory_mb(app),
+                       lifted=lifted_restrictions(app), services=services)
+    raise InfraError(f"{what} container exited during start-up "
+                     f"(exit code {exit_code or 'unknown'}):\n"
+                     + (f"[earlier in its output]\n{earlier}\n[...]\n" if earlier else "")
+                     + output
+                     + "".join(f"\n\nHint: {hint}" for hint in hints))
+
+
 def wait_until_ready(network: str, probe_image: str, app: str, host: str, port: int,
                      timeout_s: int = READY_TIMEOUT_S, section: str = "server",
                      what: str = "the application",
-                     services: tuple[tuple[str, int], ...] = ()) -> None:
+                     services: tuple[tuple[str, int], ...] = (),
+                     answer: str = "tcp") -> None:
+    """Wait until host:port accepts a TCP connection and, unless answer is
+    "tcp", answers in its protocol (READY_SCRIPTS); raise InfraError when the
+    container exits, or when the deadline passes without an accepted
+    connection. A port that accepted connections but never answered by the
+    deadline is probed anyway: the checks then judge it as before this wait
+    for an answer (a server that drops a ClientHello it does not expect, or
+    waits for a PROXY protocol header, fails them with their own advice)."""
     deadline = time.monotonic() + timeout_s
-    attempts = 0
-    while time.monotonic() < deadline:
-        state = dockerops.docker("inspect", "--format", "{{.State.Running}} {{.State.ExitCode}} "
-                                 "{{.State.OOMKilled}} {{.Config.User}}", app, check=False)
-        running, _, rest = state.stdout.strip().partition(" ")
-        if running != "true":
-            logs = dockerops.docker("logs", "--tail", str(EXIT_LOG_SCAN_LINES), app,
-                                    check=False)
-            scanned = (logs.stdout + "\n" + logs.stderr).strip()
-            output, earlier = exit_output(logs.stdout, logs.stderr)
-            exit_code, _, rest = rest.partition(" ")
-            oom, _, user = rest.partition(" ")
-            hints = exit_hints(scanned, output, exit_code, oom == "true", section, user=user,
-                               memory_mb=container_memory_mb(app),
-                               lifted=lifted_restrictions(app), services=services)
-            raise InfraError(f"{what} container exited during start-up "
-                             f"(exit code {exit_code or 'unknown'}):\n"
-                             + (f"[earlier in its output]\n{earlier}\n[...]\n" if earlier else "")
-                             + output
-                             + "".join(f"\n\nHint: {hint}" for hint in hints))
+    attempts = silent = 0
+    while (now := time.monotonic()) < deadline:
+        _raise_if_exited(app, section, what, services)
         name = f"pqassay-ready-{uuid.uuid4().hex[:12]}"
         attempts += 1
+        # An attempt waits at most until the deadline for its answer, so the
+        # wait stays within startup-timeout (plus the container start).
+        wait_s = max(1, min(READY_ANSWER_TIMEOUT_S, math.ceil(deadline - now)))
         try:
             # Bounded until the attempt's process exits, not until its
             # container is removed (dockerops.run_once).
             proc = dockerops.run_once(name, "--network", network,
-                                      "--entrypoint", "bash", probe_image,
-                                      "-c", f"exec 3<>/dev/tcp/{host}/{port}",
+                                      "--env", f"H={host}", "--env", f"P={port}",
+                                      "--entrypoint", "bash", probe_image, "-c",
+                                      READY_SCRIPTS[answer].format(t=wait_s),
                                       timeout=READY_ATTEMPT_TIMEOUT_S)
         except DockerTimeout:
             # One attempt can stall on a loaded runner (a slow container
@@ -617,6 +671,8 @@ def wait_until_ready(network: str, probe_image: str, app: str, host: str, port: 
             continue
         if proc.returncode == 0:
             return
+        if proc.returncode == 2:
+            silent += 1
         time.sleep(1)
     hint = ("" if timeout_s >= MAX_STARTUP_TIMEOUT_S else
             "; if it needs longer to start, raise 'startup-timeout' in pqassay.yml")
@@ -626,6 +682,14 @@ def wait_until_ready(network: str, probe_image: str, app: str, host: str, port: 
     logs = dockerops.docker("logs", "--tail", str(READY_TIMEOUT_LOG_LINES), app, check=False)
     output = (logs.stdout + logs.stderr).strip()
     tried = f" ({attempts} connection attempt{'s' if attempts != 1 else ''})" if attempts else ""
+    if silent:
+        _raise_if_exited(app, section, what, services)
+        dockerops.log(
+            f"{what} accepted TCP connections on port {port} but did not answer in "
+            f"{READY_ANSWER_NAMES[answer]} within {timeout_s} seconds ({silent} of {attempts} "
+            "attempts connected, then got nothing back or saw the connection closed); "
+            "probing it anyway")
+        return
     raise InfraError(f"{what} did not accept TCP connections on port {port} "
                      f"within {timeout_s} seconds{tried}{hint}"
                      + (f":\n{output}" if output else ""))

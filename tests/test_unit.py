@@ -713,7 +713,7 @@ class WaitUntilReadyTest(unittest.TestCase):
     """A readiness attempt that times out means "not ready yet": the wait
     goes on until its deadline instead of aborting the run."""
 
-    def run_with(self, outcomes, timeout_s=30):
+    def run_with(self, outcomes, timeout_s=30, answer="tcp"):
         import subprocess
         from unittest import mock
         calls = []
@@ -731,7 +731,8 @@ class WaitUntilReadyTest(unittest.TestCase):
             return subprocess.CompletedProcess(args, outcome, "", "")
         with mock.patch.object(dockerops, "docker", fake_docker), \
                 mock.patch.object(pqassay.time, "sleep", lambda s: None):
-            pqassay.wait_until_ready("net", "probe", "app", "app", 4433, timeout_s)
+            pqassay.wait_until_ready("net", "probe", "app", "app", 4433, timeout_s,
+                                     answer=answer)
         return calls
 
     def test_stalled_attempt_is_removed_and_retried(self):
@@ -756,6 +757,92 @@ class WaitUntilReadyTest(unittest.TestCase):
             self.assertIn("InnoDB initialization", str(ctx.exception))
             self.assertEqual(oom in str(ctx.exception), killed)
         self.assertIn("512m", pqassay._hardened_run_args())
+
+    def test_waits_for_a_protocol_answer(self):
+        # 1: no TCP yet; 2: TCP accepted but no answer; 0: answered.
+        calls = self.run_with([1, 2, 2, 0], answer="tls")
+        runs = [c for c in calls if c[0] == "run"]
+        self.assertEqual(len(runs), 4)
+        script = runs[0][runs[0].index("-c") + 1]
+        self.assertIn("openssl s_client", script)
+        self.assertIn("H=app", runs[0])
+        self.assertIn("P=4433", runs[0])
+
+    def test_tcp_without_an_answer_is_probed_anyway(self):
+        # A server that drops a ClientHello it does not expect, or waits for a
+        # PROXY header, was judged by the checks before: it still is, once
+        # the deadline has passed, and the log says why.
+        from unittest import mock
+        with mock.patch.object(pqassay.dockerops, "log") as log:
+            calls = self.run_with([2], timeout_s=0.05, answer="ssh")
+        self.assertTrue(any(c[0] == "run" for c in calls))
+        self.assertIn("accepted TCP connections on port 4433 but did not answer in SSH",
+                      log.call_args.args[0])
+        self.assertIn("probing it anyway", log.call_args.args[0])
+        # Without any accepted connection it is still a start-up error.
+        with self.assertRaisesRegex(pqassay.InfraError, "did not accept TCP connections"):
+            self.run_with([1], timeout_s=0.05, answer="tls")
+
+    def test_an_attempt_waits_no_longer_than_the_deadline(self):
+        calls = self.run_with([0], timeout_s=3, answer="tls")
+        run = next(c for c in calls if c[0] == "run")
+        script = run[run.index("-c") + 1]
+        self.assertRegex(script, r"timeout [123] openssl s_client")
+
+    def test_ready_scripts_parse_and_answer_only_in_their_protocol(self):
+        import subprocess
+        import pq_sandbox
+        from pq_config import STARTTLS_PROTOCOLS
+        self.assertEqual(set(pq_sandbox.READY_SCRIPTS),
+                         {"tcp", "tls", "ssh", *STARTTLS_PROTOCOLS})
+        for answer, script in pq_sandbox.READY_SCRIPTS.items():
+            with self.subTest(answer=answer):
+                text = script.format(t=pq_sandbox.READY_ANSWER_TIMEOUT_S)
+                self.assertEqual(subprocess.run(["bash", "-n", "-c", text]).returncode, 0)
+                # Nothing that a later check measures: no request after a
+                # handshake, at most one handshake.
+                self.assertLessEqual(text.count("s_client"), 1)
+                self.assertNotIn("GET ", text)
+
+    def test_ready_scripts_against_local_servers(self):
+        # The scripts as bash runs them, against throwaway local listeners.
+        import shutil
+        import socket
+        import subprocess
+        import threading
+        import pq_sandbox
+        if not shutil.which("timeout") or not shutil.which("head"):
+            self.skipTest("coreutils missing")
+
+        def serve(reply, expect=0):
+            server = socket.socket()
+            server.bind(("127.0.0.1", 0))
+            server.listen(1)
+
+            def run():
+                conn, _ = server.accept()
+                if expect:
+                    conn.recv(expect)
+                if reply:
+                    conn.sendall(reply)
+                conn.close()
+            threading.Thread(target=run, daemon=True).start()
+            return server.getsockname()[1]
+
+        def ready(answer, port):
+            script = pq_sandbox.READY_SCRIPTS[answer].format(t=2)
+            return subprocess.run(["bash", "-c", script], env={"H": "127.0.0.1", "P": str(port),
+                                  "PATH": "/usr/bin:/bin"}).returncode
+        self.assertEqual(ready("ssh", serve(b"SSH-2.0-OpenSSH_10.2\r\n")), 0)
+        self.assertEqual(ready("ssh", serve(b"")), 2)
+        self.assertEqual(ready("smtp", serve(b"220 mail ESMTP\r\n")), 0)
+        self.assertEqual(ready("postgres", serve(b"N", expect=8)), 0)
+        self.assertEqual(ready("ldap", serve(b"0\x0c", expect=31)), 0)
+        closed = socket.socket()
+        closed.bind(("127.0.0.1", 0))
+        port = closed.getsockname()[1]
+        closed.close()
+        self.assertEqual(ready("tcp", port), 1)
 
     def test_deadline_still_ends_the_wait(self):
         with self.assertRaises(pqassay.InfraError) as ctx:

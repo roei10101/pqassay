@@ -737,7 +737,7 @@ def run_ssh_server_role(role: RoleConfig, peer_images: dict[str, str], app_image
                          timeout=120)
         started = time.monotonic()
         wait_until_ready(network, modern, app, host, role.port, role.startup_timeout,
-                         section="ssh-server")
+                         section="ssh-server", answer="ssh")
         dockerops.log(f"ssh-server role: application ready after {time.monotonic() - started:.1f}s")
         started = time.monotonic()
         # What the server logs from here on is about the probes' connections.
