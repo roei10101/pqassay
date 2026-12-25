@@ -183,6 +183,20 @@ def explain_old_openssl(cfg: Config, app_images: dict[str, str],
                     # base image is not a fix to try (root_cause).
                     cause = ""
         hint = "\n\n".join(h for h in hints if h)
+        if (role_name == "server" and erlang is not None and erlang.has_pq and go is None
+                and f"{role_name}_app_rust" not in environment):
+            # An Erlang server is not configured with OpenSSL's group tuples.
+            # When the start command does not show that Erlang serves TLS
+            # (nginx or HAProxy in front of it, a supervisor), both apply.
+            started = tls_library.erlang_started(app_images[role_name],
+                                                 getattr(role, "command", ()))
+            note = tls_library.erlang_keyshare_note(erlang, started)
+            for i, check in enumerate(checks):
+                if check.id == "server.keyshare-preference" and \
+                        KEYSHARE_OPENSSL_ADVICE in check.details:
+                    checks[i] = replace(check, details=check.details.replace(
+                        KEYSHARE_OPENSSL_ADVICE,
+                        note if started else KEYSHARE_OPENSSL_ADVICE + note))
         if gnutls is not None and gnutls.users:
             # A program that uses GnuTLS points at its psk_ke setting.
             for i, check in enumerate(checks):
