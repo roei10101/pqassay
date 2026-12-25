@@ -398,7 +398,7 @@ on the command line). It knows these key exchange settings:
 - Go: `CurvePreferences`, `MaxVersion` below TLS 1.3, a `go.mod` go line older than 1.24,
   `tlsmlkem=0` in `go.mod`, `//go:debug` or a Dockerfile `ENV GODEBUG`; when the
   report finds that the program the container starts is a Go binary built with `tlsmlkem=0` as its
-  default (a prebuilt program whose `go.mod` is older than 1.24), `tlsmlkem=1` added to the
+  default (a prebuilt program whose `go.mod` is older than 1.24 or sets `tlsmlkem=0`), `tlsmlkem=1` added to the
   GODEBUG of the Dockerfile's built stage, keeping the settings it has or inherits
 - Node: `ecdhCurve`
 - Python: `set_ecdh_curve`, `set_groups`, `maximum_version` below TLS 1.3; if `set_groups` (Python 3.15+) does not verify, the `set_ecdh_curve` call is removed instead

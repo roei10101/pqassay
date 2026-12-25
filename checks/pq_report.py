@@ -14,7 +14,7 @@ import autofix
 from pq_config import PROFILES, SANDBOX_ROLES
 from pq_constants import HYBRID_GROUP, REPORT_MARKER
 from pq_result import _is_hybrid, _is_pq
-from pq_text import code_block
+from pq_text import code_block, wrap_hints
 
 __all__ = [
     "ICONS",
@@ -194,7 +194,7 @@ def render_markdown(result: dict) -> str:
         out.append("")
 
     if overall == "error":
-        out += [*code_block(result.get("error", "unknown error")), ""]
+        out += [*code_block(wrap_hints(result.get("error", "unknown error"))), ""]
         for _, key, who in SANDBOX_ROLES:
             sandbox = result.get("environment", {}).get(key)
             if sandbox:
@@ -305,6 +305,8 @@ def render_markdown(result: dict) -> str:
               "client_app_java": "Java runtime in the application image (client)",
               "server_app_go": "Go program the application container starts (server)",
               "client_app_go": "Go program the application container starts (client)",
+              "server_app_rust": "Rust program the application container starts (server)",
+              "client_app_rust": "Rust program the application container starts (client)",
               "server_app_erlang": "Erlang/OTP in the application image (server)",
               "client_app_erlang": "Erlang/OTP in the application image (client)",
               "client_key_shares": "Client key shares"}

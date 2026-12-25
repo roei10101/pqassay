@@ -167,6 +167,19 @@ def explain_old_openssl(cfg: Config, app_images: dict[str, str],
                 hints = [tls_library.go_hint(go)] + [h for h in hints if h]
                 if go.version >= tls_library.GO_FIRST_MLKEM:
                     cause = tls_library.GO_TLSMLKEM_OFF
+        else:
+            # A Rust program names its rustls version and crypto provider;
+            # rustls does not use the system OpenSSL either.
+            rust = tls_library.rust_program(app_images[role_name], getattr(role, "command", ()),
+                                            getattr(role, "env", ()))
+            if rust is not None:
+                environment[f"{role_name}_app_rust"] = rust.describe()
+                hints = [h for h in hints if h != tls_library.erlang_hint(erlang)]
+                if not rust.has_pq:
+                    hints = [tls_library.rust_hint(rust)] + [h for h in hints if h]
+                    # The system OpenSSL is not the cause either, so a newer
+                    # base image is not a fix to try (root_cause).
+                    cause = ""
         hint = "\n\n".join(h for h in hints if h)
         if gnutls is not None and gnutls.users:
             # A program that uses GnuTLS points at its psk_ke setting.
