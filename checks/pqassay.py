@@ -70,6 +70,7 @@ from pq_session import *  # noqa: F401,F403  session resumption
 from pq_chain import *  # noqa: F401,F403  certificate chain
 from pq_perf import *  # noqa: F401,F403  performance budget
 from pq_shares import *  # noqa: F401,F403  invalid hybrid key shares
+from pq_alpn import *  # noqa: F401,F403  clients that send ALPN
 from pq_server_checks import *  # noqa: F401,F403  server-role TLS checks
 from pq_client_checks import *  # noqa: F401,F403  client-role TLS checks
 from pq_matrix import *  # noqa: F401,F403  peer matrix verdict
@@ -211,6 +212,10 @@ def explain_old_openssl(cfg: Config, app_images: dict[str, str],
                 checks[i] = replace(check, details=details, probe=probe)
 
 
+# load-balancer.tls-policy: unread files named in the details and the probe.
+UNREAD_FILES_SHOWN = 10
+
+
 def check_load_balancers(root: Path, source_root: Path, strict: bool) -> CheckResult:
     """load-balancer.tls-policy: the AWS ALB/NLB listeners, Google Cloud SSL
     policies, Azure Front Door custom domains and Kubernetes ingress or
@@ -222,6 +227,16 @@ def check_load_balancers(root: Path, source_root: Path, strict: bool) -> CheckRe
         where = root.relative_to(source_root).as_posix() or "."
     except ValueError:
         where = str(root)
+    unread = [f if f.startswith("the files after") else (Path(where) / f).as_posix()
+              for f in iac_lb.unread_files(root)]
+    # A repository decides how many files there are: name a few.
+    shown = unread[:UNREAD_FILES_SHOWN] + (
+        [f"{len(unread) - UNREAD_FILES_SHOWN} more"] if len(unread) > UNREAD_FILES_SHOWN else [])
+    unread_note = ("\nNot read, so not in this verdict (files over "
+                   f"{iac_lb.MAX_FILE_BYTES // 1024} KB that may hold a load balancer "
+                   "setting, Terraform JSON that does not parse, or more files than pqassay "
+                   "reads): " + ", ".join(shown) + ". Check their settings by hand, or point "
+                   "'path' at a smaller directory." if unread else "")
     title = "Load balancers: TLS policy (from infrastructure code)"
     probe = {"peer": "none (read from infrastructure code)", "role": "load-balancer",
              "handshake_ok": False,
@@ -229,7 +244,8 @@ def check_load_balancers(root: Path, source_root: Path, strict: bool) -> CheckRe
                             "kind": l.kind, "provider": l.provider, "policy": l.policy,
                             "explicit": l.explicit, "status": l.status,
                             **({"groups": list(l.groups)} if l.groups is not None else {})}
-                           for l in listeners]}
+                           for l in listeners],
+             **({"unread_files": shown} if unread else {})}
     if not listeners:
         return CheckResult("load-balancer.tls-policy", title, "fail" if strict else "warn",
                            f"No load balancer TLS setting found under {where}.",
@@ -239,7 +255,7 @@ def check_load_balancers(root: Path, source_root: Path, strict: bool) -> CheckRe
                            "Controller annotation with TLS, Azure Front Door custom "
                            "domain (ARM, Bicep, Terraform), or Kubernetes ingress or gateway "
                            f"key exchange list was found under {where}. Check "
-                           "the 'path' setting.", probe)
+                           "the 'path' setting." + unread_note, probe)
     lines = [f"- {(Path(where) / l.path).as_posix()}:{l.line} {l.kind}: {l.describe()}"
              for l in listeners]
     classical = [l for l in listeners if l.status == "classical"]
@@ -258,13 +274,39 @@ def check_load_balancers(root: Path, source_root: Path, strict: bool) -> CheckRe
                    "come from a variable or expression that pqassay cannot read.")
         details = ("\n".join(lines) + "\nMake sure the value allows post-quantum key "
                    "exchange.\n" + advice)
+    elif unread:
+        status = "fail" if strict else "warn"
+        summary = (f"All {len(listeners)} load balancer TLS setting(s) read allow "
+                   f"post-quantum key exchange, but {len(unread)} file(s) were not read.")
+        details = "\n".join(lines)
     else:
         status = "pass"
         summary = (f"All {len(listeners)} load balancer TLS setting(s) allow post-quantum "
                    "key exchange.")
         details = "\n".join(lines) + ("\nRead from the infrastructure code: a deployed load "
                                       "balancer can differ; check it with --endpoint.")
+    details += unread_note
     return CheckResult("load-balancer.tls-policy", title, status, summary, details, probe)
+
+
+def untested_server_names(cfg: Config, checks: list[CheckResult],
+                          hints: list[str]) -> tuple[list[CheckResult], list[str]]:
+    """(checks, the result's server_name_hints). Without 'server-name' every
+    probe sent pqassay's own name, which a server that picks its settings by
+    name (SNI) answers with its defaults: a classical-only group list left in
+    the configuration may still apply to the real host name. Said when the
+    server passed interop, where nothing else would point at it."""
+    if cfg.server is None or cfg.server.server_name is not None:
+        return checks, []
+    interop = next((c for c in checks if c.id == "server.interop"), None)
+    if interop is None or interop.status != "pass":
+        return checks, []
+    untested = classical_only_lines(hints)
+    if not untested:
+        return checks, []
+    note = untested_names_note(cfg.server.host)
+    return ([replace(c, details=f"{c.details} {note}") if c is interop else c for c in checks],
+            untested[:5])
 
 
 def run_checks(cfg: Config, ref_image: str, legacy_image: str,
@@ -324,11 +366,13 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                 "client role: " + controls.run_client_controls(ref_image, legacy_image))
     # Services start once for this phase, before the application, and are
     # removed when its roles are done.
+    alpn_found: str | None = None
     with pq_services.services_started(cfg.services, ref_image, allow_pull) as service_sources:
         if cfg.server is not None:
             server_checks, app_log = run_server_role(cfg.server, ref_image, legacy_image,
                                                      app_images["server"], cfg.strict,
                                                      cfg.upstream, app_images.get("upstream"))
+            server_checks, alpn_found = split_alpn_route(server_checks)
             checks += server_checks
             roles.append("server")
         if cfg.client is not None and (cfg.client.quic or cfg.client.grpc):
@@ -350,10 +394,16 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
             roles.append("client")
     scope = []
     if cfg.endpoint is not None:
-        checks += run_endpoint(cfg.endpoint, ref_image, legacy_image, cfg.strict)
+        endpoint_checks, alpn_found = split_alpn_route(
+            run_endpoint(cfg.endpoint, ref_image, legacy_image, cfg.strict))
+        checks += endpoint_checks
         scope.append(f"TLS 1.3, {_tls_scope(cfg.endpoint)}, live endpoint "
                      f"{cfg.endpoint.address}")
     environment: dict = {}
+    if alpn_found is not None:
+        # What the client with ALPN got: also how a fix verification tells a
+        # passed server.alpn-route from one that was not judged.
+        environment["server_alpn"] = alpn_found
     if tls:
         environment["reference"] = openssl_version(ref_image)
         environment["legacy"] = openssl_version(legacy_image)
@@ -369,6 +419,12 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
     if roles:
         scope.append(f"TLS 1.3, {_tls_scope(cfg.server or cfg.client)}, application as "
                      f"{' and '.join(roles)}")
+        if cfg.server is not None:
+            # A server can pick its TLS settings by name (SNI), so the name
+            # tested is part of what a pass covers.
+            scope.append(f"every server probe sent the server name {cfg.server.host}"
+                         + ("" if cfg.server.server_name else
+                            " (set server-name to the name clients use)"))
         if cfg.server is not None and cfg.server.starttls:
             scope.append(f"server reached over STARTTLS ({cfg.server.starttls}): OpenSSL "
                          "clients only, no peer matrix or invalid key share probes")
@@ -381,7 +437,8 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
             app_log = "\n".join(filter(None, [app_log, ssh_log]))
             ssh_roles.append("SSH server")
         if cfg.ssh_client is not None:
-            checks += ssh_kex.run_ssh_client_role(ssh_images, app_images["ssh-client"])
+            checks += ssh_kex.run_ssh_client_role(ssh_images, app_images["ssh-client"],
+                                                 cfg.strict)
             ssh_roles.append("SSH client")
         for name in SSH_PEER_NAMES:
             if name.startswith("openssh-"):
@@ -444,6 +501,7 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
     for h in sorted((h for per in found for h in per), key=hint_rank):
         if h not in hints:
             hints.append(h)
+    checks, untested = untested_server_names(cfg, checks, hints)
     return {
         "schema_version": RESULT_SCHEMA_VERSION,
         "tool": "pqassay",
@@ -454,6 +512,7 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
         "checks": [{**asdict(c), "level": parameter_level(c.probe)} for c in checks],
         "environment": environment,
         "config_hints": hints[:15],
+        **({"server_name_hints": untested} if untested else {}),
         "app_log_tail": app_log[-4000:],
         **({"endpoint": cfg.endpoint.address} if cfg.endpoint is not None else {}),
         **({"policy": policy} if policy else {}),

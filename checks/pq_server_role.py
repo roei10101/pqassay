@@ -17,14 +17,16 @@ from pathlib import Path
 
 import cnsa_exclusive
 import dockerops
+import pq_alpn
 import pq_chain
 import pq_probes
 import pq_session
 import pq_shares
 import pq_services
+from pq_alpn import judge_alpn_route
 from pq_chain import chain_needs_check, check_certificate_chain
 from pq_config import (EndpointConfig, RoleConfig, UpstreamConfig, command_kept_out,
-                       server_env_args)
+                       network_aliases, server_env_args)
 from pq_constants import (CLASSICAL_SIGALGS, HYBRID_GROUP, OTHER_HYBRID_GROUPS, PURE_MLKEM_GROUPS,
                           SERVER_PEER_PROFILES, PeerProfile)
 from pq_errors import InfraError
@@ -98,7 +100,10 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
     network = f"pqassay-{run_id}"
     app = f"pqassay-app-{run_id}"
     behind = f"pqassay-upstream-{run_id}"
-    host = "app-under-test"
+    # The name clients use when pqassay.yml sets one: every probe sends it as
+    # the server name, so a server that picks its settings by name answers
+    # with the settings its real clients get.
+    host = role.host
     # --internal: no route to the outside world. The app can only talk to the
     # reference peers on this network (and, behind a proxy, to its upstream).
     mtls_tmp = tempfile.TemporaryDirectory(prefix="pqassay-mtls-") \
@@ -136,7 +141,7 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
                                   f"{time.monotonic() - started:.1f}s")
                 with command_kept_out(role):
                     dockerops.docker("run", "--detach", "--name", app, "--network", network,
-                                     "--network-alias", host, *_hardened_run_args(role), *app_args,
+                                     *network_aliases(role), *_hardened_run_args(role), *app_args,
                                      *env_args, app_image, *role.command, timeout=120)
                 started = time.monotonic()
                 wait_until_ready(network, ref_image, app, host, role.port, role.startup_timeout,
@@ -262,6 +267,9 @@ def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
         quic_peers = [pq_probes.run_peer_probe(network, prof, host, role.quic_port)
                       for prof in quic_profiles]
     chain = pq_chain.run_chain_probe(network, ref_image, host, port, starttls)
+    # The peers and the probes above send no ALPN; browsers and HTTP
+    # libraries do, and a router can send them elsewhere.
+    alpn = None if starttls else pq_alpn.run_alpn_probe(network, ref_image, host, port)
     dockerops.log(f"server role: OpenSSL probes finished in {time.monotonic() - started:.1f}s")
     # Invalid hybrid shares only mean something for a server that accepts
     # the hybrid group at all.
@@ -293,6 +301,12 @@ def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
                    check_quic_fallback(quic[2])]
         checks += [check_peer(prof, probe, role.require_group)
                    for prof, probe in zip(quic_profiles, quic_peers)]
+    if alpn is not None:
+        # Always appended; run_checks keeps it only when it fails and records
+        # the outcome in the environment (pq_alpn.split_alpn_route).
+        checks.append(judge_alpn_route(alpn, downgrade, lambda: (
+            pq_alpn.run_alpn_probe(network, ref_image, host, port),
+            pq_probes.run_probe(network, ref_image, "reference", host, port, tls))))
     if share_check is not None:
         checks.append(check_hybrid_share_validation(*share_check, strict))
     if session is not None:

@@ -39,6 +39,7 @@ nginx (Ubuntu 26.04 package, system OpenSSL 3.5), configured with
 | Example | `ssl_ecdh_curve` | Expected |
 | --- | --- | --- |
 | `nginx-good-migration` | `"X25519MLKEM768 / X25519:P-256"` | all pass |
+| `nginx-broken-alpn-route` | nginx stream routes by ALPN (`ssl_preread`): clients that ask for `h2` or `http/1.1` reach a listener with `ssl_ecdh_curve X25519:prime256v1`, the others a migrated one | `server.alpn-route` fails; every other check passes, since they send no ALPN |
 | `nginx-broken-old-curves` | `X25519:secp384r1` (a pre-PQC hardening line) | interop and downgrade fail |
 | `nginx-broken-tls12-only` | nginx on OpenSSL 3.5 with default groups, `ssl_protocols TLSv1.2;` | interop and downgrade fail (post-quantum key exchange needs TLS 1.3) |
 | `nginx-weak-flat-list` | `X25519MLKEM768:X25519:P-256` | passes with a key-share preference warning |
@@ -85,6 +86,7 @@ the setting that most often undoes the migration:
 | `caddy-broken-curves/pqassay.quic.yml` | the same broken Caddy over QUIC | QUIC interop and QUIC downgrade fail too: Caddy uses one TLS config for TCP and QUIC |
 | `traefik-good` | Traefik 3.8, no `curvePreferences`: Go's defaults apply | all pass |
 | `traefik-broken-curve-preferences` | `curvePreferences: [CurveP256, X25519]` | interop and downgrade fail |
+| `traefik-broken-sni-options` | the default TLS options migrated, but the router for `app.example.com` keeps its own `legacy` options with `curvePreferences: [X25519, CurveP256]`; `server-name: app.example.com` makes the probes ask for that name | interop and downgrade fail; without `server-name` every check passes, because no router matches the name `app-under-test` |
 | `traefik-broken-pq-only` | `minVersion: VersionTLS13` and `curvePreferences: [X25519MLKEM768]`, which is what Traefik's own start-up warning recommends | fallback fails: clients without post-quantum support are locked out |
 | `openresty-good` | OpenResty 1.31 (`content_by_lua_block`), no `ssl_ecdh_curve`: OpenResty bundles its own OpenSSL (3.5.10 here; 3.5.4 in 1.27.1.2-9), whatever the distribution | all pass |
 | `openresty-broken-ecdh-curve` | `ssl_ecdh_curve X25519:prime256v1:secp384r1` | interop and downgrade fail |
@@ -232,6 +234,7 @@ SSH client role (OpenSSH clients):
 | `ssh-client-broken-dh-only-fallback` | post-quantum methods and only `diffie-hellman-group16/18` as classical fallback | all OpenSSH checks pass; the Go server without ML-KEM and Dropbear 2020.81 fail (only the peer matrix catches it) |
 | `ssh-client-broken-interop` | `sntrup761x25519-sha512@openssh.com,curve25519-sha256` | interop fails |
 | `ssh-client-broken-ignores-errors` | `mlkem768x25519-sha256` only, always exits 0 | fallback fails despite exit code 0 |
+| `ssh-client-broken-classical-retry` | OpenSSH 10.2 defaults, but the wrapper connects again with `-o KexAlgorithms=curve25519-sha256` when the first attempt fails | `ssh-client.no-classical-retry` warns (fails with `pqassay.strict.yml`); every other check passes |
 
 Real application stacks, each with a good migration and the most common way
 the migration goes wrong in that stack (summary per stack in
@@ -350,6 +353,8 @@ AWS and Google Cloud load balancer TLS policies in infrastructure code
 | `lb-aws-broken-cloudformation` | CloudFormation (JSON) listener with `ELBSecurityPolicy-TLS13-1-2-2021-06`, TLS 1.3 but no post-quantum group | fails |
 | `lb-aws-broken-ingress` | Ingress with a certificate and no `ssl-policy`, and an NLB Service with `ELBSecurityPolicy-TLS13-1-2-2021-06` (no post-quantum group) | fails |
 | `lb-aws-broken-alb-module` | `terraform-aws-modules/alb` HTTPS listener with no `ssl_policy` (the module's default `ELBSecurityPolicy-TLS13-1-3-2021-06`), next to an NLB listener resource with a PQ policy | fails |
+| `lb-aws-broken-commented-policy` | Terraform HTTPS listener with `ELBSecurityPolicy-TLS13-1-2-2021-06`; the PQ policy after it is inside a `/* */` comment | fails |
+| `lb-aws-broken-terraform-json` | Terraform ALB listener with the PQ policy, and an NLB listener in Terraform JSON (`edge/listeners.tf.json`) with `ELBSecurityPolicy-TLS13-1-2-2021-06` | fails |
 | `lb-aws-broken-ingress-class-params` | Ingress with the PQ `ssl-policy` annotation, overridden by its IngressClassParams `spec.sslPolicy: ELBSecurityPolicy-TLS13-1-2-2021-06` | fails |
 | `lb-aws-warn-variable` | Terraform `ssl_policy = var.ssl_policy`: the value is not known from the code | warns |
 | `lb-gcp-good` | Google Cloud SSL policy with `post_quantum_key_exchange = "ENABLED"` on an HTTPS target proxy | pass |

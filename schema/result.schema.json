@@ -178,6 +178,11 @@
                   }
                 }
               },
+              "unread_files": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "load-balancer.tls-policy only: files under the path that may hold a load balancer setting but were too large to read (over 512 KB), or Terraform JSON files that do not parse (marked \"(not valid JSON)\"), relative to the root of the code under test, sorted; then a note that the file limit was reached. At most 10 names, then \"N more\"."
+              },
               "accepted_pq_groups": {
                 "type": "array",
                 "items": {
@@ -341,6 +346,13 @@
       }
     },
     "config_hints": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "server_name_hints": {
+      "description": "Configuration lines that list only classical groups while the server passed under the one server name tested (no server-name set): a server that picks its TLS settings by name may use them for its real host names.",
       "type": "array",
       "items": {
         "type": "string"

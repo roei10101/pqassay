@@ -1,0 +1,11 @@
+# pqassay configuration (format version 0).
+# Paths are relative to the directory of this file.
+version: 0
+server:
+  dockerfile: Dockerfile
+  context: .
+  port: 8443
+  # The name clients use. Without it every probe sends app-under-test,
+  # which no router matches, and gets the migrated default options: the
+  # run would pass.
+  server-name: app.example.com
