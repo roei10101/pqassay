@@ -1,0 +1,10 @@
+# pqassay configuration (format version 0).
+# WEAK: the SSH server on port 2222 is migrated (OpenSSH 10.2 defaults), but
+# a second sshd for deploy tooling on port 2223 keeps
+# KexAlgorithms curve25519-sha256,ecdh-sha2-nistp256. The probes test 2222;
+# ssh-server.other-ports warns (pqassay.strict.yml: fails).
+version: 0
+ssh-server:
+  dockerfile: Dockerfile
+  context: .
+  port: 2222

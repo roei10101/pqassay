@@ -311,7 +311,9 @@ def render_markdown(result: dict) -> str:
               "server_app_erlang": "Erlang/OTP in the application image (server)",
               "client_app_erlang": "Erlang/OTP in the application image (client)",
               "client_key_shares": "Client key shares",
-              "server_alpn": "Client with ALPN (as browsers send it)"}
+              "server_alpn": "Client with ALPN (as browsers send it)",
+              "server_other_ports": "Other listening ports (TLS server)",
+              "ssh_server_other_ports": "Other listening ports (SSH server)"}
     out += ["<details><summary>How this was tested</summary>", ""]
     for key, value in env.items():
         if key == "peers":

@@ -1,0 +1,10 @@
+# pqassay configuration (format version 0).
+# As pqassay.yml, with strict: true: ssh-server.other-ports fails, since the
+# deploy sshd on port 2223 gives a client offering mlkem768x25519-sha256 a
+# classical key exchange.
+version: 0
+strict: true
+ssh-server:
+  dockerfile: Dockerfile
+  context: .
+  port: 2222

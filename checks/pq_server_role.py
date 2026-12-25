@@ -19,6 +19,7 @@ import cnsa_exclusive
 import dockerops
 import pq_alpn
 import pq_chain
+import pq_ports
 import pq_probes
 import pq_session
 import pq_shares
@@ -55,6 +56,7 @@ __all__ = [
     "restriction_error",
     "accepted_pq_groups",
     "run_server_role",
+    "other_tls_ports",
     "probe_tls_server",
     "UNREACHABLE_RE",
     "run_endpoint",
@@ -95,7 +97,8 @@ def accepted_pq_groups(network: str, ref_image: str, host: str, port: int,
 
 def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
                     app_image: str, strict: bool, upstream: UpstreamConfig | None = None,
-                    upstream_image: str | None = None) -> tuple[list[CheckResult], str]:
+                    upstream_image: str | None = None,
+                    environment: dict | None = None) -> tuple[list[CheckResult], str]:
     run_id = uuid.uuid4().hex[:12]
     network = f"pqassay-{run_id}"
     app = f"pqassay-app-{run_id}"
@@ -150,6 +153,8 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
                               f"{time.monotonic() - started:.1f}s")
                 checks = probe_tls_server(network, host, role.port, role, ref_image, legacy_image,
                                           strict, profiles=profiles, mtls=mtls_tmp is not None)
+                checks += other_tls_ports(network, ref_image, app, host, role.port, strict,
+                                          environment)
                 if upstream is not None:
                     forwarding = run_forwarding_probe(network, ref_image, host, role.port,
                                                       upstream.path)
@@ -175,6 +180,21 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
                   if c.id == "server.proxy-forwarding" else c for c in checks]
         checks.append(check_proxy_upstream_group(trace, upstream, strict))
     return checks, log_text
+
+
+def other_tls_ports(network: str, ref_image: str, app: str, host: str, port: int,
+                    strict: bool, environment: dict | None = None) -> list[CheckResult]:
+    """server.other-ports, when the application listens on another port
+    that speaks TLS (pq_ports.py). environment["server_other_ports"] says
+    what every other port gave, or that they could not be read."""
+    ports, probes = pq_ports.probe_other_ports(app, ref_image, port, lambda p: (
+        pq_ports.run_tls_port_probe(network, ref_image, host, p)))
+    summary = pq_ports.other_ports_summary(ports, probes)
+    dockerops.log("server role: other listening ports: " + summary)
+    if environment is not None:
+        environment["server_other_ports"] = summary
+    check = pq_ports.check_other_ports("server", port, ports or [], probes, strict)
+    return [check] if check else []
 
 
 def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,

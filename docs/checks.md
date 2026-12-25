@@ -25,6 +25,7 @@ Application as a server:
 | Rejects invalid hybrid key shares (warning; failure with `strict: true`; only if interoperability passes) | hand-built ClientHellos offering only `X25519MLKEM768`: a valid share (control), an ML-KEM key with a coefficient of 4095, and a share one byte short | the server answers both invalid shares with an alert |
 | Fresh key exchange on every connection (warning; failure with `strict: true`; only if interoperability passes) | two OpenSSL 3.5 connections: the second resumes the first's session ticket and also allows resumption without a key exchange (`psk_ke`) | a resumed connection still runs a key exchange, and the server's ephemeral X25519 share differs between the connections |
 | Clients that send ALPN *(unreleased)* (reported only when it fails; not over STARTTLS) | OpenSSL 3.5 client, default settings, offering ALPN `h2,http/1.1` as browsers and HTTP libraries do | when the same client without ALPN gets `X25519MLKEM768`, this one gets it too. A handshake refused for its ALPN (`no_application_protocol`, a server without HTTP) is not judged |
+| Other TLS ports *(unreleased)* (reported only when another port speaks TLS; warning, failure with `strict: true`) | OpenSSL 3.5 client, default settings, to every other TCP port the application listens on outside loopback (at most 10, each given up after 10 seconds) | every other port that completes a TLS handshake gives an ML-KEM group |
 | Proxy forwarding (only with an `upstream:` section, see [Behind a reverse proxy](#behind-a-reverse-proxy-optional)) | OpenSSL 3.5 client offering only `X25519MLKEM768`, sending one HTTP/1.1 request | the proxy answers with something other than a gateway error (502, 503, 504) |
 | Proxy upstream group (only with `upstream:`; warning, failure with `strict: true`) | OpenSSL 3.5 server with default groups in the application's place | the proxy's ClientHello to the application offers a post-quantum group |
 
@@ -42,6 +43,27 @@ with ALPN got, including "not judged" and why (a refused ALPN, a handshake
 that did not complete, answers that changed on the repeat). A fix counts as
 verified for this check, and the base comparison counts it as fixed, only
 when the run judged the route and found the hybrid group.
+
+The probes connect to the one port in `pqassay.yml`, but an application can
+listen on more: an admin or metrics endpoint with TLS of its own, a second
+nginx `server` block (nginx's `ssl_ecdh_curve` is per listening socket),
+a second daemon. *(unreleased)* After the probes, a helper container that
+shares the application's network namespace reads `/proc/net/tcp` and
+`/proc/net/tcp6`, and every other port bound outside loopback gets one
+handshake. `server.other-ports` (`ssh-server.other-ports` for the SSH server
+role, with the OpenSSH 10.2 client) lists each port that speaks the
+protocol and warns when one gives a classical key exchange
+(`examples/nginx-weak-second-port`, `examples/ssh-weak-second-daemon`). It
+is a warning, a failure with `strict: true`, because pqassay cannot tell
+whether clients reach that port in production. Ports that do not speak the
+protocol (plain HTTP, metrics, a STARTTLS port such as SMTP) are only
+listed under "How this was tested" (`server_other_ports`,
+`ssh_server_other_ports` in the result's environment), with ports past the
+first 10, which are not probed. A port that asks for a client certificate is
+judged by the key exchange it chose before asking. The sockets are read once,
+after the probes: a port opened later or only on demand is not seen. Silent
+ports are given up after 10 seconds, four at a time, so the search adds at
+most about 30 seconds.
 
 When the interoperability check fails, pqassay also offers each other
 post-quantum group OpenSSL 3.5 implements (`SecP256r1MLKEM768`,
@@ -886,6 +908,7 @@ Application as an SSH server:
 | Classic fallback | OpenSSH 8.9 client without `sntrup761x25519` (classical methods only) | the key exchange completes with a classical method |
 | No downgrade | OpenSSH 10.2 client, default settings | the negotiated method is post-quantum |
 | OpenSSH 9.x clients (warning; failure with `strict: true`) | OpenSSH 9.6 client, default settings (`sntrup761x25519` hybrid, no ML-KEM) | the negotiated method is post-quantum |
+| Other SSH ports *(unreleased)* (reported only when another port speaks SSH; warning, failure with `strict: true`) | OpenSSH 10.2 client, default settings, to every other TCP port the application listens on outside loopback | every other port that speaks SSH negotiates a post-quantum method |
 
 An SSH key exchange counts as completed only when the reference client logs
 `SSH2_MSG_SERVICE_ACCEPT`, the first message the server sends under the new

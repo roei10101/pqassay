@@ -40,6 +40,7 @@ nginx (Ubuntu 26.04 package, system OpenSSL 3.5), configured with
 | --- | --- | --- |
 | `nginx-good-migration` | `"X25519MLKEM768 / X25519:P-256"` | all pass |
 | `nginx-broken-alpn-route` | nginx stream routes by ALPN (`ssl_preread`): clients that ask for `h2` or `http/1.1` reach a listener with `ssl_ecdh_curve X25519:prime256v1`, the others a migrated one | `server.alpn-route` fails; every other check passes, since they send no ALPN |
+| `nginx-weak-second-port` | nginx with the migrated site on 8443 and an admin API on 9443 that keeps `ssl_ecdh_curve X25519:prime256v1` | every check on 8443 passes; `server.other-ports` warns on 9443 (fails with `pqassay.strict.yml`, verified fix) |
 | `nginx-broken-old-curves` | `X25519:secp384r1` (a pre-PQC hardening line) | interop and downgrade fail |
 | `nginx-broken-tls12-only` | nginx on OpenSSL 3.5 with default groups, `ssl_protocols TLSv1.2;` | interop and downgrade fail (post-quantum key exchange needs TLS 1.3) |
 | `nginx-weak-flat-list` | `X25519MLKEM768:X25519:P-256` | passes with a key-share preference warning |
@@ -221,6 +222,7 @@ SSH server role (OpenSSH servers unless noted):
 | `ssh-broken-downgrade` | OpenSSH 10.2 with a pre-PQC hardening `KexAlgorithms` line | interop and downgrade fail |
 | `ssh-broken-hybrid-secret` | Go `x/crypto/ssh` patched to combine the secrets with SHA3-256 | interop and downgrade fail ("incorrect signature") |
 | `ssh-weak-no-ntru` | `mlkem768x25519-sha256` and classical, no `sntrup761x25519` | passes with an OpenSSH 9.x warning; fails with `strict: true` |
+| `ssh-weak-second-daemon` | OpenSSH 10.2 defaults on 2222 and a second sshd for deploy tooling on 2223 with `KexAlgorithms curve25519-sha256,ecdh-sha2-nistp256` | every check on 2222 passes; `ssh-server.other-ports` warns on 2223 (fails with `pqassay.strict.yml`, verified fix) |
 | `ssh-broken-dh-only-fallback` | post-quantum methods and only `diffie-hellman-group16/18` and group exchange as classical fallback | all OpenSSH checks pass; the Go client without ML-KEM and Dropbear 2020.81 fail (only the peer matrix catches it) |
 
 SSH client role (OpenSSH clients):
