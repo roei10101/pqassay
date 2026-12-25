@@ -32,7 +32,7 @@
       "description": "The application as an SSH server. pqassay checks key exchange with OpenSSH clients of different ages."
     },
     "ssh-client": {
-      "$ref": "#/$defs/clientRole",
+      "$ref": "#/$defs/sshClientRole",
       "description": "The application as an SSH client. The container must connect once to $PQASSAY_HOST:$PQASSAY_PORT, verify the host key in $PQASSAY_KNOWN_HOSTS, log in as $PQASSAY_SSH_USER with the key in $PQASSAY_SSH_KEY, and exit 0 only if that succeeded."
     },
     "kat": {
@@ -188,6 +188,24 @@
         "image": {"$ref": "#/$defs/image"}
       }
     },
+    "sshClientRole": {
+      "type": "object",
+      "not": {"$ref": "#/$defs/imageOrBuild"},
+      "additionalProperties": false,
+      "properties": {
+        "dockerfile": {"$ref": "#/$defs/dockerfile"},
+        "context": {"$ref": "#/$defs/context"},
+        "target": {"$ref": "#/$defs/target"},
+        "image": {"$ref": "#/$defs/image"},
+        "server-name": {"$ref": "#/$defs/clientServerName"}
+      }
+    },
+    "clientServerName": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\\.?$",
+      "maxLength": 253,
+      "description": "The host name the application connects to in production, e.g. 'git.example.com'. $PQASSAY_HOST is this name and the reference servers answer to it (their TLS certificate names it; the SSH host key is listed under it in $PQASSAY_KNOWN_HOSTS), so a client that picks its settings by the name it connects to (an ssh_config Host block, a per-host TLS setting) is tested with the settings it uses for that name. A host name, not an IP address. Not with quic, grpc or profile: cnsa2-exclusive yet. Default: pqassay-server (TLS) or pqassay-ssh-server (SSH)."
+    },
     "tlsServerRole": {
       "type": "object",
       "not": {"$ref": "#/$defs/imageOrBuild"},
@@ -313,7 +331,8 @@
         "grpc": {
           "type": "boolean",
           "description": "The application is a gRPC client (gRPC over TLS, HTTP/2). Instead of the OpenSSL servers, it connects to grpc-go servers at $PQASSAY_HOST:$PQASSAY_PORT; every method returns an empty response. Checks client.grpc-interop, client.grpc-fallback and client.grpc-downgrade."
-        }
+        },
+        "server-name": {"$ref": "#/$defs/clientServerName"}
       }
     }
   }

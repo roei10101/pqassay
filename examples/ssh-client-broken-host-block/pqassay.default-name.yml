@@ -1,0 +1,7 @@
+# The same application tested under pqassay's own server name: every check
+# passes, and the report points at the classical-only KexAlgorithms line
+# under "Server names not tested".
+version: 0
+ssh-client:
+  dockerfile: Dockerfile
+  context: .

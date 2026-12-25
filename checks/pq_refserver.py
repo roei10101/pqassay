@@ -21,6 +21,7 @@ from pq_probes import MTLS_IDENTITIES, peer_image_tag
 
 __all__ = [
     "wait_for_listening_server",
+    "reference_aliases",
     "start_openssl_trace_server",
     "start_peer_server",
     "EC_P256_KEY",
@@ -48,13 +49,22 @@ def wait_for_listening_server(name: str) -> None:
     raise InfraError(f"the reference server did not start within {READY_TIMEOUT_S} seconds")
 
 
+def reference_aliases(host: str = SERVER_HOST) -> list[str]:
+    """docker run arguments that name a client-role reference server on its
+    network: SERVER_HOST, and host when the client section's server-name
+    sets another one."""
+    names = [SERVER_HOST, *([host] if host != SERVER_HOST else [])]
+    return [arg for name in names for arg in ("--network-alias", name)]
+
+
 def start_openssl_trace_server(network: str, name: str, peer_image: str,
-                               server_args: list[str], server_dir: Path) -> None:
+                               server_args: list[str], server_dir: Path,
+                               host: str = SERVER_HOST) -> None:
     """Start the OpenSSL reference server of a client-role probe (s_server
     with -trace, so that the offered and negotiated groups can be read from
     its logs) and wait until it listens."""
     dockerops.docker("run", "--detach", "--name", name, "--network", network,
-                     "--network-alias", SERVER_HOST, "--cap-drop", "ALL",
+                     *reference_aliases(host), "--cap-drop", "ALL",
                      "--security-opt", "no-new-privileges",
                      "--volume", f"{server_dir}:/pqassay:ro",
                      # s_server writes its trace through stdio; without stdbuf the end of
@@ -66,12 +76,13 @@ def start_openssl_trace_server(network: str, name: str, peer_image: str,
     wait_for_listening_server(name)
 
 
-def start_peer_server(network: str, name: str, profile: PeerProfile, server_dir: Path) -> None:
+def start_peer_server(network: str, name: str, profile: PeerProfile, server_dir: Path,
+                      host: str = SERVER_HOST) -> None:
     """Start the peer matrix server of a client-role probe (it prints one
     JSON line per connection) and wait until it listens."""
     env_args = [arg for pair in profile.env for arg in ("--env", pair)]
     dockerops.docker("run", "--detach", "--name", name, "--network", network,
-                     "--network-alias", SERVER_HOST, "--cap-drop", "ALL",
+                     *reference_aliases(host), "--cap-drop", "ALL",
                      "--security-opt", "no-new-privileges", "--read-only", "--tmpfs", "/tmp",
                      "--volume", f"{server_dir}:/pqassay:ro", *env_args,
                      peer_image_tag(profile.image), "-accept", str(SERVER_PORT),

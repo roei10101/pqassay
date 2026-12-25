@@ -278,21 +278,39 @@ def check_load_balancers(root: Path, source_root: Path, strict: bool) -> CheckRe
 def untested_server_names(cfg: Config, checks: list[CheckResult],
                           hints: list[str]) -> tuple[list[CheckResult], list[str]]:
     """(checks, the result's server_name_hints). Without 'server-name' every
-    probe sent pqassay's own name, which a server that picks its settings by
-    name (SNI) answers with its defaults: a classical-only group list left in
-    the configuration may still apply to the real host name. Said when the
-    server passed interop, where nothing else would point at it."""
-    if cfg.server is None or cfg.server.server_name is not None:
-        return checks, []
-    interop = next((c for c in checks if c.id == "server.interop"), None)
-    if interop is None or interop.status != "pass":
-        return checks, []
-    untested = classical_only_lines(hints)
-    if not untested:
-        return checks, []
-    note = untested_names_note(cfg.server.host)
-    return ([replace(c, details=f"{c.details} {note}") if c is interop else c for c in checks],
-            untested[:5])
+    probe used pqassay's own name: a server that picks its settings by name
+    (SNI) answers it with its defaults, and a client that picks its settings
+    by the name it connects to (an ssh_config Host block) uses the ones it
+    has for that name. A classical-only list left in the configuration may
+    still apply to a real host name. Said on the role's interop check when it
+    passed, where nothing else would point at it. Not said for a client
+    whose no-classical-retry check warned or failed: that check already
+    explains a classical-only list (the retry's)."""
+    roles = (("server", cfg.server, "server.interop", None, classical_only_lines,
+              lambda: untested_names_note(cfg.server.host)),
+             ("client", cfg.client, "client.interop", "client.no-classical-retry",
+              classical_only_lines,
+              lambda: untested_client_names_note("client", SERVER_HOST, ssh=False)),
+             ("ssh-client", cfg.ssh_client, "ssh-client.interop",
+              "ssh-client.no-classical-retry", classical_only_kex_lines,
+              lambda: untested_client_names_note("ssh-client", ssh_kex.SSH_SERVER_HOST,
+                                                 ssh=True)))
+    status = {c.id: c.status for c in checks}
+    notes: dict[str, str] = {}
+    untested: list[str] = []
+    for _section, role, check_id, retry_id, lines_of, note in roles:
+        if role is None or role.server_name is not None:
+            continue
+        if status.get(check_id) != "pass" or status.get(retry_id, "pass") != "pass":
+            continue
+        lines = lines_of(hints)
+        if not lines:
+            continue
+        notes[check_id] = note()
+        untested += [line for line in lines[:5] if line not in untested]
+    checks = [replace(c, details=" ".join(filter(None, [c.details, notes[c.id]])))
+              if c.id in notes else c for c in checks]
+    return checks, untested
 
 
 def run_checks(cfg: Config, ref_image: str, legacy_image: str,
@@ -376,7 +394,8 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                                       cfg.client.client_certificate,
                                       cfg.client.require_signature_source,
                                       cfg.client.require_cipher_suite,
-                                      environment=role_environment)
+                                      environment=role_environment,
+                                      server_name=cfg.client.server_name)
             roles.append("client")
     scope = []
     if cfg.endpoint is not None:
@@ -424,7 +443,7 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
             ssh_roles.append("SSH server")
         if cfg.ssh_client is not None:
             checks += ssh_kex.run_ssh_client_role(ssh_images, app_images["ssh-client"],
-                                                 cfg.strict)
+                                                 cfg.ssh_client.server_name, cfg.strict)
             ssh_roles.append("SSH client")
         for name in SSH_PEER_NAMES:
             if name.startswith("openssh-"):

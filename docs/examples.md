@@ -233,6 +233,7 @@ SSH client role (OpenSSH clients):
 | `ssh-client-broken-downgrade` | `curve25519-sha256,mlkem768x25519-sha256` | downgrade fails |
 | `ssh-client-broken-dh-only-fallback` | post-quantum methods and only `diffie-hellman-group16/18` as classical fallback | all OpenSSH checks pass; the Go server without ML-KEM and Dropbear 2020.81 fail (only the peer matrix catches it) |
 | `ssh-client-broken-interop` | `sntrup761x25519-sha512@openssh.com,curve25519-sha256` | interop fails |
+| `ssh-client-broken-host-block` | OpenSSH 10.2 defaults, but the application's ssh_config keeps `KexAlgorithms curve25519-sha256` in the `Host git.example.com` block; `server-name: git.example.com` makes the application connect under that name | interop, downgrade and the post-quantum peers fail; with `pqassay.default-name.yml` (no `server-name`) every check passes and "Server names not tested" shows the `KexAlgorithms` line |
 | `ssh-client-broken-ignores-errors` | `mlkem768x25519-sha256` only, always exits 0 | fallback fails despite exit code 0 |
 | `ssh-client-broken-classical-retry` | OpenSSH 10.2 defaults, but the wrapper connects again with `-o KexAlgorithms=curve25519-sha256` when the first attempt fails | `ssh-client.no-classical-retry` warns (fails with `pqassay.strict.yml`); every other check passes |
 
