@@ -739,7 +739,7 @@ class WaitUntilReadyTest(unittest.TestCase):
         runs = [c for c in calls if c[0] == "run"]
         self.assertEqual(len(runs), 3)
         stalled = runs[0][runs[0].index("--name") + 1]
-        self.assertIn(("rm", "--force", stalled), calls)
+        self.assertIn(("rm", "--force", "--volumes", stalled), calls)
 
     def test_exit_during_start_up_names_an_out_of_memory_kill(self):
         import subprocess
@@ -993,7 +993,7 @@ class ProbeRetryTest(unittest.TestCase):
         proc, calls = self.run_with(["timeout", "ok"])
         self.assertEqual(proc.stdout, "ok")
         name = calls[0][2]
-        self.assertEqual(calls[1], ("rm", "--force", name))
+        self.assertEqual(calls[1], ("rm", "--force", "--volumes", name))
         self.assertNotEqual(calls[2][2], name)
         self.assertEqual(self.removed, [calls[2][2]])
 
@@ -1015,10 +1015,13 @@ class BackgroundRemovalTest(unittest.TestCase):
             dockerops._LIVE_RESOURCES["container"].add(name)
 
         def fake_run(cmd, **kwargs):
-            self.assertEqual(cmd, ["docker", "rm", "--force", name])
+            self.assertEqual(cmd, ["docker", "rm", "--force", "--volumes", name])
             if outcome == "timeout":
                 raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
-            return subprocess.CompletedProcess(cmd, outcome, b"", b"")
+            if outcome == "missing":
+                return subprocess.CompletedProcess(
+                    cmd, 1, "", f"Error response from daemon: No such container: {name}\n")
+            return subprocess.CompletedProcess(cmd, outcome, "", "")
         with mock.patch.object(dockerops.subprocess, "run", fake_run):
             dockerops._remove(name)
         with dockerops._LIVE_LOCK:
@@ -1032,6 +1035,29 @@ class BackgroundRemovalTest(unittest.TestCase):
     def test_failed_or_slow_removal_stays_tracked(self):
         self.assertTrue(self.remove(1))
         self.assertTrue(self.remove("timeout"))
+
+    def test_container_that_was_never_created_is_untracked(self):
+        self.assertFalse(self.remove("missing"))
+
+    def test_removal_thread_is_waited_for_at_exit(self):
+        # A daemon thread was cut off when pqassay ended right after its
+        # last probe, leaving that container behind.
+        from unittest import mock
+        started = []
+        with mock.patch.object(dockerops.threading, "Thread") as thread:
+            thread.return_value.start.side_effect = lambda: started.append(True)
+            dockerops.remove_in_background("pqassay-probe-x")
+        self.assertFalse(thread.call_args.kwargs.get("daemon", False))
+        self.assertEqual(started, [True])
+
+    def test_forced_removal_with_flags_untracks_only_names(self):
+        with dockerops._LIVE_LOCK:
+            dockerops._LIVE_RESOURCES["container"].update({"a", "--volumes"})
+        dockerops._track_resources(("rm", "--force", "--volumes", "a"))
+        with dockerops._LIVE_LOCK:
+            left = set(dockerops._LIVE_RESOURCES["container"]) & {"a", "--volumes"}
+            dockerops._LIVE_RESOURCES["container"].discard("--volumes")
+        self.assertEqual(left, {"--volumes"})
 
     def test_run_once_is_bounded_until_exit_only(self):
         import subprocess

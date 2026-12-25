@@ -613,7 +613,7 @@ def wait_until_ready(network: str, probe_image: str, app: str, host: str, port: 
             # start, or a connection attempt the application does not answer
             # yet). That means "not ready yet", like a refused connection:
             # remove the attempt and try again until the deadline.
-            dockerops.docker("rm", "--force", name, timeout=30, check=False)
+            dockerops.docker("rm", "--force", "--volumes", name, timeout=30, check=False)
             continue
         if proc.returncode == 0:
             return
