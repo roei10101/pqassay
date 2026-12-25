@@ -926,6 +926,33 @@ class DockerTimeoutTest(unittest.TestCase):
         self.assertNotIn("last output", message)
 
 
+class BinaryOutputTest(unittest.TestCase):
+    """A container may print bytes that are not UTF-8: with ALPN h2
+    negotiated, s_client prints the server's HTTP/2 SETTINGS frame (seen with
+    nginx and etcd behind server.alpn-route). The probe is still read."""
+
+    def test_probe_reads_output_with_binary_frames(self):
+        import tempfile
+        from unittest import mock
+        summary = (b"New, TLSv1.3, Cipher is TLS_AES_256_GCM_SHA384\n"
+                   b"Negotiated TLS1.3 group: X25519MLKEM768\n"
+                   b"ALPN protocol: h2\n"
+                   # An HTTP/2 SETTINGS frame and a WINDOW_UPDATE.
+                   b"\x00\x00\x12\x04\x00\x00\x00\x00\x00\x00\x03\x00\x00\x00\x80"
+                   b"\x00\x04\x00\x01\x00\x00\x00\x05\x00\xff\xff\xff"
+                   b"\x00\x00\x04\x08\x00\x00\x00\x00\x00\x7f\xff\x00\x00\n")
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "out").write_bytes(summary)
+            fake = Path(d) / "docker"
+            fake.write_text(f"#!/bin/sh\ncat '{d}/out'\n")
+            fake.chmod(0o755)
+            with mock.patch.dict(os.environ, {"PATH": f"{d}:{os.environ['PATH']}"}):
+                probe = pq_probes.run_probe("net", "img", "reference", "h", 443,
+                                            ["-alpn", "h2,http/1.1"])
+        self.assertEqual(probe.group, "X25519MLKEM768")
+        self.assertEqual(probe.cipher, "TLS_AES_256_GCM_SHA384")
+
+
 class ProbeRetryTest(unittest.TestCase):
     """docker_run_probe retries a timed-out probe once and removes it."""
 
@@ -1214,6 +1241,24 @@ class ReportEscapingTest(unittest.TestCase):
                   "environment": {"reference": "ref", "legacy": "legacy"},
                   "config_hints": ["src/app.c:3: ```` sneaky"]}
         return pqassay.render_markdown(result)
+
+    def test_long_hints_are_wrapped_not_cut(self):
+        # The general start-up note is over 500 characters: the report cut
+        # it at MAX_LINE_CHARS, mid-sentence.
+        [hint] = pqassay.startup_hints("Error: x", "1", False)
+        self.assertGreater(len(hint), pqassay.MAX_LINE_CHARS)
+        error = f"the application container exited during start-up (exit code 1):\nError: x" \
+                f"\n\nHint: {hint}"
+        report = pqassay.render_markdown({"overall": "error", "error": error, "checks": [],
+                                          "environment": {}})
+        self.assertNotIn("[line truncated]", report)
+        lines = report.splitlines()
+        start = next(i for i, l in enumerate(lines) if l.startswith("Hint: "))
+        wrapped = [lines[start]] + [l[2:] for l in lines[start + 1:] if l.startswith("  ")]
+        self.assertEqual(" ".join(wrapped), f"Hint: {hint}")
+        self.assertTrue(all(len(l) <= pqassay.HINT_WIDTH for l in wrapped))
+        # Only hint lines are wrapped: other long lines keep the cap.
+        self.assertEqual(pqassay.wrap_hints("A" * 500), "A" * 500)
 
     def test_untrusted_text_cannot_close_the_code_block(self):
         report = self.report_for(self.HOSTILE)
@@ -3796,6 +3841,28 @@ class StartupHintsTest(unittest.TestCase):
                        '.s.PGSQL.5432" failed: No such file or directory'):
             with self.subTest(output=output[:40]):
                 self.assertIsNone(pqassay.missing_dependency(output))
+
+    def test_docker_dns_server_misbehaving_names_the_service(self):
+        # Mattermost 11 without its database (recorded 2026-12-24): Go's
+        # resolver on pqassay's internal network says "server misbehaving",
+        # not "no such host", and the general note sent users to
+        # writable-root.
+        output = ('Error: failed to initialize platform: cannot create store: error setting '
+                  'up connections: dial tcp: lookup db on 127.0.0.11:53: server misbehaving')
+        hint = pqassay.startup_hints(output, "1", False)[0]
+        self.assertIn("could not reach the host db, a service it needs", hint)
+        self.assertNotIn("writable-root", hint)
+        self.assertEqual(pqassay.missing_dependency(output), "the host db")
+        # An Internet name is blocked on purpose and often only warned about:
+        # Mattermost logs this before it runs out of memory, and the note
+        # must stay about the memory limit.
+        notices = ('{"level":"warn","msg":"Failed to perform initial product notices fetch",'
+                   '"error":"Get \\"https://notices.mattermost.com/\\": dial tcp: lookup '
+                   'notices.mattermost.com on 127.0.0.11:53: server misbehaving"}')
+        self.assertIsNone(pqassay.missing_dependency(notices))
+        hints = pqassay.startup_hints(notices, "137", True)
+        self.assertEqual(len(hints), 1)
+        self.assertIn("running out of memory", hints[0])
 
     def test_a_restriction_that_stops_a_local_service_keeps_its_hint(self):
         """An image that starts its own database next to the application

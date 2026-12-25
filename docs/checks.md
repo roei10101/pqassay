@@ -24,8 +24,24 @@ Application as a server:
 | Key-share preference (warning; failure with `strict: true`) | OpenSSL 3.5 client listing `X25519` first but supporting `X25519MLKEM768` | the server still selects `X25519MLKEM768` |
 | Rejects invalid hybrid key shares (warning; failure with `strict: true`; only if interoperability passes) | hand-built ClientHellos offering only `X25519MLKEM768`: a valid share (control), an ML-KEM key with a coefficient of 4095, and a share one byte short | the server answers both invalid shares with an alert |
 | Fresh key exchange on every connection (warning; failure with `strict: true`; only if interoperability passes) | two OpenSSL 3.5 connections: the second resumes the first's session ticket and also allows resumption without a key exchange (`psk_ke`) | a resumed connection still runs a key exchange, and the server's ephemeral X25519 share differs between the connections |
+| Clients that send ALPN *(unreleased)* (reported only when it fails; not over STARTTLS) | OpenSSL 3.5 client, default settings, offering ALPN `h2,http/1.1` as browsers and HTTP libraries do | when the same client without ALPN gets `X25519MLKEM768`, this one gets it too. A handshake refused for its ALPN (`no_application_protocol`, a server without HTTP) is not judged |
 | Proxy forwarding (only with an `upstream:` section, see [Behind a reverse proxy](#behind-a-reverse-proxy-optional)) | OpenSSL 3.5 client offering only `X25519MLKEM768`, sending one HTTP/1.1 request | the proxy answers with something other than a gateway error (502, 503, 504) |
 | Proxy upstream group (only with `upstream:`; warning, failure with `strict: true`) | OpenSSL 3.5 server with default groups in the application's place | the proxy's ClientHello to the application offers a post-quantum group |
+
+The other probes send no ALPN. A server, or a router in front of it, can
+pick its TLS listener by the ALPN protocols in the ClientHello (nginx stream
+with `ssl_preread` and `$ssl_preread_alpn_protocols`, Envoy filter chains
+matched on `application_protocols`, HAProxy or Traefik rules on ALPN), so a
+migration of only the listener that clients without ALPN reach would pass
+while every browser keeps a classical group. The check
+`server.alpn-route` catches that (`examples/nginx-broken-alpn-route`).
+A classical group with ALPN fails only when it repeats: both probes run
+once more, so one odd handshake (a load balancer with an old and a new
+backend) is not a failure. "How this was tested" always says what the client
+with ALPN got, including "not judged" and why (a refused ALPN, a handshake
+that did not complete, answers that changed on the repeat). A fix counts as
+verified for this check, and the base comparison counts it as fixed, only
+when the run judged the route and found the hybrid group.
 
 When the interoperability check fails, pqassay also offers each other
 post-quantum group OpenSSL 3.5 implements (`SecP256r1MLKEM768`,
@@ -918,10 +934,23 @@ Application as an SSH client:
 | Interoperability | OpenSSH 10.2 sshd accepting only `mlkem768x25519-sha256` | the client logs in after a key exchange with `mlkem768x25519-sha256` |
 | Classic fallback | OpenSSH 8.9 sshd without `sntrup761x25519` | the client logs in after a classical key exchange |
 | Prefers post-quantum | OpenSSH 10.2 sshd, default settings | the negotiated method is post-quantum |
+| No classical retry after a reset connection *(unreleased)* (warning; failure with `strict: true`; for a client that offers a post-quantum method) | Go `x/crypto/ssh` playing a middlebox: it sends its own KEXINIT, reads each connection's KEXINIT and resets the connection | every connection after the reset still offers a post-quantum method; inconclusive (a warning) when the middlebox saw no post-quantum offer |
 
 For the SSH client role, the method, the completion of the key exchange and
 the login are read from sshd's own debug log. As for TLS, the client's exit
 code must agree with it.
+
+A client that answers a failed post-quantum key exchange by connecting again
+with a classical one can be downgraded by anyone on the network path, who
+only has to reset the first connection. The TLS client role checks this with
+`client.no-classical-retry`; for SSH, `ssh-client.no-classical-retry` resets
+the application's connection right after its KEXINIT and reads what the
+next connection offers (`examples/ssh-client-broken-classical-retry`). A
+client that does not connect again passes; one that never offered the middlebox
+a post-quantum method gets an inconclusive warning, as for TLS. It is
+reported for every client that offers a post-quantum method, also
+`sntrup761x25519` alone (OpenSSH 9.x, `examples/ssh-client-baseline`): a
+reset can downgrade that offer too. A client that offers none gets no row.
 
 The SSH client also connects to Go `golang.org/x/crypto/ssh`, Dropbear and
 libssh servers, one report row each:
@@ -1074,6 +1103,18 @@ source is in the build context). Found with etcd 3.5.16 from the Ubuntu
 26.04 packages (Go 1.25, `go 1.22`) and with rclone, a Go 1.26 client
 started by a script. Examples: `etcd-broken-go-tlsmlkem`,
 `rclone-client-broken-go-tlsmlkem` *(unreleased)*.
+
+Rust programs that use rustls are read from the same program *(unreleased)*.
+A release build keeps the source paths of its crates, so the program names
+its rustls version and crypto provider (`ring` or `aws-lc-rs`). The `ring`
+provider has no ML-KEM in any version, and rustls has X25519MLKEM768 in its
+default groups only from 0.23.22, with `aws-lc-rs` (preferred from 0.23.27).
+When interop fails for a program that uses rustls with `ring` only, or a
+rustls older than 0.23.22, the failure says so first and names the change.
+A program packed with UPX, one that links two rustls versions, or one that
+also links another TLS library (OpenSSL, native-tls, BoringSSL, s2n-tls) is
+not guessed, and the system OpenSSL is not named as the root cause of a
+rustls program. Found with static-web-server (rustls 0.23.49 on ring 0.17.14).
 
 GnuTLS is read too. The report names its package next to the
 system OpenSSL, and when interop fails and the GnuTLS library does not know

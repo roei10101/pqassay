@@ -1,6 +1,7 @@
 {
   "_comment": "Fixes pqassay proposes (checks/autofix.py). 'changes': the exact change proposed for every failing example that has one (checked without Docker by tests/test_autofix.py). 'verify': examples that tests/run_examples.py runs with --suggest-fixes, and the fix status they must get. Every fix template must have a verified example here.",
   "verify": {
+    "nginx-broken-alpn-route": "verified",
     "nginx-broken-old-curves": "verified",
     "postgres-broken-groups": "verified",
     "postgres-broken-default-groups": "verified",
@@ -41,6 +42,7 @@
     "go-net-http-broken-gomod-1.23": "verified",
     "go-net-http-broken-max-tls12": "verified",
     "traefik-broken-curve-preferences": "verified",
+    "traefik-broken-sni-options": "verified",
     "java-https-broken-named-groups": "verified",
     "elixir-ssl-broken-supported-groups": "verified",
     "python-ssl-broken-ecdh-curve": "verified",
@@ -57,6 +59,7 @@
     "ssh-broken-no-fallback": "verified",
     "ssh-weak-no-ntru/pqassay.strict.yml": "verified",
     "ssh-client-broken-downgrade": "verified",
+    "ssh-client-broken-classical-retry/pqassay.strict.yml": "verified",
     "kat-broken-seed-order": "none",
     "bun-broken-ecdh-curve": "verified",
     "php-apache-broken-bookworm": "verified",
@@ -324,6 +327,16 @@
         ]
       }
     ],
+    "ssh-client-broken-classical-retry/pqassay.strict.yml": [
+      {
+        "path": "examples/ssh-client-broken-classical-retry/connect.sh",
+        "line": 13,
+        "template": "openssh-kexalgorithms",
+        "new": [
+          "exec ssh -o KexAlgorithms=mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,curve25519-sha256 \"$@\""
+        ]
+      }
+    ],
     "ssh-client-broken-no-fallback": [
       {
         "path": "examples/ssh-client-broken-no-fallback/connect.sh",
@@ -381,6 +394,16 @@
         "template": "openssh-kexalgorithms",
         "new": [
           "KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group-exchange-sha256"
+        ]
+      }
+    ],
+    "nginx-broken-alpn-route": [
+      {
+        "path": "examples/nginx-broken-alpn-route/nginx.conf",
+        "line": 44,
+        "template": "nginx-ssl-ecdh-curve",
+        "new": [
+          "        ssl_ecdh_curve \"X25519MLKEM768 / X25519:prime256v1\";"
         ]
       }
     ],
@@ -790,6 +813,16 @@
           "        - X25519MLKEM768",
           "        - CurveP256",
           "        - X25519"
+        ]
+      }
+    ],
+    "traefik-broken-sni-options": [
+      {
+        "path": "examples/traefik-broken-sni-options/dynamic.yml",
+        "line": 35,
+        "template": "traefik-curve-preferences",
+        "new": [
+          "      curvePreferences: [X25519MLKEM768, X25519, CurveP256]"
         ]
       }
     ],

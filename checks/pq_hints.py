@@ -21,6 +21,10 @@ __all__ = [
     "PQASSAY_CONFIG_NAME_RE",
     "is_pqassay_config",
     "find_config_hints",
+    "CLASSICAL_GROUP_RE",
+    "PQ_GROUP_RE",
+    "classical_only_lines",
+    "untested_names_note",
 ]
 
 
@@ -110,3 +114,42 @@ def find_config_hints(root: Path, source_root: Path, limit: int = 15) -> list[st
             elif len(around) < limit:
                 around.append(hint)
     return (hints + around + comments)[:limit]
+
+
+# Group names of the classical key exchanges, as OpenSSL, Go (Traefik,
+# Caddy), Java, Erlang and the servers' own settings spell them, and of the
+# post-quantum ones.
+CLASSICAL_GROUP_RE = re.compile(r"\b(?:X25519|X448|P-?(?:256|384|521)|prime256v1|"
+                                r"secp(?:256|384|521)r1|CurveP(?:256|384|521)|"
+                                r"x25519|x448)\b")
+PQ_GROUP_RE = re.compile(r"mlkem|kyber", re.I)
+# Key-exchange lines that are not about a TLS server's groups: SSH, Go's
+# switch, and nginx's settings for its own connections to an upstream.
+NOT_TLS_GROUPS_RE = re.compile(r"KexAlgorithms|KeyExchanges|SSH_|disabled_algorithms|"
+                               r"setKeyExchangeFactories|tlsmlkem|\b(?:proxy|grpc|uwsgi)_ssl_",
+                               re.I)
+
+
+def classical_only_lines(hints: list[str]) -> list[str]:
+    """The find_config_hints lines that set a TLS group list naming only
+    classical groups (no ML-KEM hybrid), comments left out."""
+    found = []
+    for hint in hints:
+        text = hint.split(": ", 1)[1] if ": " in hint else hint
+        if (hint_rank(hint) == 0 and CLASSICAL_GROUP_RE.search(text)
+                and not PQ_GROUP_RE.search(text) and not NOT_TLS_GROUPS_RE.search(text)):
+            found.append(hint)
+    return found
+
+
+def untested_names_note(host: str) -> str:
+    """Note for a server that passed under pqassay's own name while its
+    configuration still lists only classical groups somewhere (the lines
+    are in the result's server_name_hints, shown in a code block): settings
+    for a host name (SNI) are not used for a name that matches none."""
+    return (f"Only the server name {host} was tested, and the configuration still lists only "
+            "classical groups (the lines under \"Server names not tested\"). If that setting "
+            "belongs to a host name (an nginx server block, a Traefik router's TLS options, an "
+            "HAProxy crt-list line, an Envoy filter chain), its clients still get a classical "
+            "group, which these checks do not see: set 'server-name' in the server: section to "
+            "the name clients use, to test that name instead.")

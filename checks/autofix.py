@@ -42,8 +42,9 @@ from dockerops import BASE_REGISTRIES
 from pq_config import _inside
 from pq_constants import HINT_FILE_NAMES, HINT_FILE_SUFFIXES
 from pq_errors import ConfigError, InfraError
+from pq_result import REPORTED_ONLY_ON_FAILURE, alpn_route_judged
 from pq_hints import is_pqassay_config
-from pq_text import code_block
+from pq_text import code_block, wrap_hints
 
 # Most changes proposed in one run; more than this means pqassay is probably
 # matching something it should not.
@@ -1646,10 +1647,10 @@ ENV_GODEBUG_RE = re.compile(r"""^(?P<pre>\s*ENV\s+GODEBUG(?:=|\s+))(?P<q>["']?)(
                             r"""(?P=q)\s*$""", re.IGNORECASE)
 EXPLAIN_GO_PROGRAM = (
     "Go crypto/tls: the program the container starts was built with X25519MLKEM768 off by "
-    "default (its go.mod declares a Go version older than 1.24, recorded in the binary as "
-    "DefaultGODEBUG tlsmlkem=0). GODEBUG=tlsmlkem=1 in its environment turns it on; nothing "
-    "else changes. For a program you build yourself, raising the go line in go.mod to 1.24 "
-    "or later does the same.")
+    "default (recorded in the binary as DefaultGODEBUG tlsmlkem=0: its go.mod declares a Go "
+    "version older than 1.24, or the module sets tlsmlkem=0 itself). GODEBUG=tlsmlkem=1 in "
+    "its environment turns it on; nothing else changes. For a program you build yourself, a "
+    "go line of 1.24 or later in go.mod and no tlsmlkem=0 setting do the same.")
 
 
 # A new ENV line keeps a GODEBUG the stage inherits (from its base image or
@@ -2023,7 +2024,13 @@ def judge(before: dict, after: dict) -> tuple[bool, list[dict]]:
     # that failed or warned must be seen to pass.
     after_ids = {c["id"] for c in after.get("checks", [])}
     for cid, was in before_status.items():
-        if cid not in after_ids:
+        if cid not in after_ids and cid in REPORTED_ONLY_ON_FAILURE and \
+                alpn_route_judged(after):
+            # Reported only when it fails, so its absence is its pass, once
+            # the run shows the route was judged (not a refused, broken or
+            # inconsistent ALPN handshake).
+            outcome.append({"id": cid, "before": was, "after": "pass"})
+        elif cid not in after_ids:
             outcome.append({"id": cid, "before": was, "after": None})
             if was != "pass":
                 regressed = True
@@ -2241,7 +2248,7 @@ def render(fixes: dict | None) -> list[str]:
             out.append(f"pqassay tried {tried}, but {why}.")
             if fixes.get("error_output"):
                 out += ["", "Output with the change:", "",
-                        *code_block(fixes["error_output"])]
+                        *code_block(wrap_hints("\n".join(fixes["error_output"])))]
         else:
             details = []
             if still:
