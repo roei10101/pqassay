@@ -1604,6 +1604,26 @@ class SandboxExceptionTest(unittest.TestCase):
         with self.assertRaisesRegex(pqassay.ConfigError, "'server.exec-tmp' must be true or false"):
             self.load("  exec-tmp: maybe\n")
 
+    def test_classical_ports(self):
+        role = self.load("  classical-ports: [9443, 8443/UDP 9443, 10443]\n").server
+        self.assertEqual(role.classical_ports, ("9443", "8443/udp", "10443"))
+        self.assertEqual(self.load("").server.classical_ports, ())
+        for value, error in (("443", "the port the checks test"),
+                             ("9443 http", "'http' is not a port such as 9443 or 8443/udp"),
+                             ("70000", "is not a port"), ("[]", "names no port")):
+            with self.assertRaisesRegex(pqassay.ConfigError, error):
+                self.load(f"  classical-ports: {value}\n")
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "pqassay.yml"
+            path.write_text("version: 0\nssh-server:\n  image: x:1\n  port: 2222\n"
+                            "  classical-ports: 2200\n")
+            self.assertEqual(pqassay.load_config(path).ssh_server.classical_ports, ("2200",))
+            path.write_text("version: 0\nssh-server:\n  image: x:1\n  port: 2222\n"
+                            "  classical-ports: 2200/udp\n")
+            with self.assertRaisesRegex(pqassay.ConfigError, "only the server: section"):
+                pqassay.load_config(path)
+
     def test_noexec_tmp_hint(self):
         # PyInstaller one-file binary and Elasticsearch, recorded 2026-12-22.
         for output in ("/usr/local/bin/tls-server: error while loading shared libraries: "
@@ -2718,7 +2738,7 @@ class ConfigErrorMessageTest(unittest.TestCase):
     def test_suggests_the_closest_section_key(self):
         msg = self.load("version: 0\nserver:\n  prot: 4433\n")
         self.assertIn("unknown keys in 'server': 'prot' (did you mean 'port'?)", msg)
-        self.assertIn("Allowed: cap-add, client-certificate, command, context, dockerfile, env, "
+        self.assertIn("Allowed: cap-add, classical-ports, client-certificate, command, context, dockerfile, env, "
                       "exec-tmp, image, max-handshake-bytes", msg)
 
     def test_client_has_no_port(self):
