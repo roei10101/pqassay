@@ -54,6 +54,7 @@ server:
   # max-handshake-bytes: 14000   # optional performance budget (docs/checks.md)
   # max-handshake-ms: 50         # optional performance budget (docs/checks.md)
   # starttls: postgres     # optional; postgres, mysql, ldap, smtp or imap: the server upgrades to TLS inside its protocol
+  # server-name: app.example.com   # optional; the name clients use, sent as SNI (see below)
 client:                    # optional; the client role
   dockerfile: Dockerfile.client
   context: .
@@ -111,6 +112,23 @@ TLS (for example NATS, which sends a plaintext `INFO` line first), pqassay
 stops with an error (exit code 2) that says so, instead of failing every
 check; set `starttls`, point `port` at a TLS port, or make the server start
 with TLS (NATS: `handshake_first: true`).
+`server-name` *(unreleased)* (TLS server role only) is the host name clients use to reach
+the server. Every probe sends it as the TLS server name (SNI) and, through a
+proxy, as the HTTP `Host`, and the server's container answers to it on the
+internal network. Set it when the server picks its TLS settings by name:
+Traefik TLS options per router, per-name settings in nginx, HAProxy or
+Envoy, or SNI routing to other listeners. Without it every probe sends
+`app-under-test`, which such a server serves with its default settings, so
+a migration of the default alone passes while the real site keeps its old
+groups (`examples/traefik-broken-sni-options`). It must be a host name, not
+an IP address, and not the name of a service or of `upstream.host`. The
+report's "How this was tested" names the server name the probes sent.
+Without `server-name`, a server that passes while its configuration still
+has a group list with only classical groups (found by the same text search
+as "Where to look", nginx's `proxy_ssl_*` settings for its upstream left
+out) gets a "Server names not tested" section with those lines: they may
+be the settings of a real host name. It is a note, not a warning, since the
+lines can also be unrelated (a TLS 1.2 fallback, a file not in use).
 `max-handshake-bytes` and `max-handshake-ms` (TLS server role only) set a
 performance budget and turn on the check `server.performance`; see
 [Performance budget](checks.md#performance-budget-optional).
@@ -332,7 +350,7 @@ An image that starts as root and drops privileges, or unpacks libraries to
 `/tmp`, stops under pqassay's restrictions; the error names the restriction.
 The same narrow exceptions as in the `server:` section are flags here:
 `--writable-root`, `--cap-add CAPS` (comma-separated, from
-the same allowed list) and `--exec-tmp`. The report and the reproduce
+the same allowed list), `--exec-tmp` and `--memory-mb MB` *(unreleased)*. The report and the reproduce
 command name them, for example:
 
 ```sh
@@ -380,7 +398,7 @@ on the command line). It knows these key exchange settings:
 - Go: `CurvePreferences`, `MaxVersion` below TLS 1.3, a `go.mod` go line older than 1.24,
   `tlsmlkem=0` in `go.mod`, `//go:debug` or a Dockerfile `ENV GODEBUG`; when the
   report finds that the program the container starts is a Go binary built with `tlsmlkem=0` as its
-  default (a prebuilt program whose `go.mod` is older than 1.24), `tlsmlkem=1` added to the
+  default (a prebuilt program whose `go.mod` is older than 1.24 or sets `tlsmlkem=0`), `tlsmlkem=1` added to the
   GODEBUG of the Dockerfile's built stage, keeping the settings it has or inherits
 - Node: `ecdhCurve`
 - Python: `set_ecdh_curve`, `set_groups`, `maximum_version` below TLS 1.3; if `set_groups` (Python 3.15+) does not verify, the `set_ecdh_curve` call is removed instead
@@ -845,8 +863,9 @@ service-db:
   that was used.
 - Each service runs with the same restrictions as the application (internal
   network, every capability dropped, read-only root, the same limits), and
-  may lift the same three, `writable-root`, `cap-add` and `exec-tmp`; the
-  report lists what each service lifted. `env` and `command` follow the
+  may lift the same three, `writable-root`, `cap-add` and `exec-tmp`, and
+  raise its memory limit with `memory-mb` (below); the report lists what
+  each service lifted. `env` and `command` follow the
   `server:` rules: literal values from this file, kept out of the report,
   so use test credentials for a throwaway container, never a real secret.
 - The services start once for each run (the pull request, the base branch
@@ -875,7 +894,20 @@ TLS to P-256).
   read-only root filesystem (with a writable `/tmp`), and limits of 512 MB of
   memory and 256 processes. Files written to `/tmp` are kept in memory and
   count against the limit, so a database that keeps its data there needs
-  small buffers (see `examples/mysql-good/my.cnf`). No secrets are passed
+  small buffers (see `examples/mysql-good/my.cnf`). An application or
+  service that needs more memory can raise its own limit with `memory-mb`
+  *(unreleased)* in its `server:`, `ssh-server:` or `service-NAME:` section,
+  from 512 up to 2048 (MB). A raised limit is the container's whole
+  allowance: it gets no swap on top. The default keeps Docker's swap
+  allowance, as in earlier versions: where the host has swap (GitHub's
+  runners do), a container may use as much swap again. The application and its services together may use at
+  most 4096, counting each container at its limit (the application behind
+  a proxy and a client role's container at 512), which leaves room for the
+  runner on a standard GitHub-hosted runner (8 GB for private
+  repositories). The report names a raised limit like the other
+  exceptions, and a container that Docker reports killed for memory gets a
+  hint that names the setting (`examples/python-memory-good`); exit code
+  137 without that report gets a hedged version. No secrets are passed
   to it, and no environment variables except the ones its `server:`
   section sets with `env` (below).
 - A server image that cannot be changed (a vendor's or a distribution's

@@ -1,0 +1,35 @@
+# Dynamic configuration. The migration removed curvePreferences from the
+# default TLS options, so Go's defaults (X25519MLKEM768 first) apply to
+# them, but the router of the real site still names its own "legacy"
+# options. Traefik picks a router's TLS options by the server name (SNI)
+# the client sends: clients of app.example.com get X25519, and only names
+# no router matches get the default options.
+#
+# Traefik has no built-in "answer with 200" handler, so the router points
+# at an always-down service: the check only needs the TLS handshake, and
+# the HTTP answer (503) does not matter.
+http:
+  routers:
+    app:
+      entryPoints: [websecure]
+      rule: "Host(`app.example.com`)"
+      service: app
+      tls:
+        options: legacy
+  services:
+    app:
+      loadBalancer:
+        servers:
+          - url: "http://127.0.0.1:9"
+tls:
+  stores:
+    default:
+      defaultCertificate:
+        certFile: /etc/traefik/tls/cert.pem
+        keyFile: /etc/traefik/tls/key.pem
+  options:
+    default:
+      minVersion: VersionTLS12
+    legacy:
+      minVersion: VersionTLS12
+      curvePreferences: [X25519, CurveP256]

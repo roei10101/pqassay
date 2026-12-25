@@ -168,6 +168,19 @@ def explain_old_openssl(cfg: Config, app_images: dict[str, str],
                 hints = [tls_library.go_hint(go)] + [h for h in hints if h]
                 if go.version >= tls_library.GO_FIRST_MLKEM:
                     cause = tls_library.GO_TLSMLKEM_OFF
+        else:
+            # A Rust program names its rustls version and crypto provider;
+            # rustls does not use the system OpenSSL either.
+            rust = tls_library.rust_program(app_images[role_name], getattr(role, "command", ()),
+                                            getattr(role, "env", ()))
+            if rust is not None:
+                environment[f"{role_name}_app_rust"] = rust.describe()
+                hints = [h for h in hints if h != tls_library.erlang_hint(erlang)]
+                if not rust.has_pq:
+                    hints = [tls_library.rust_hint(rust)] + [h for h in hints if h]
+                    # The system OpenSSL is not the cause either, so a newer
+                    # base image is not a fix to try (root_cause).
+                    cause = ""
         hint = "\n\n".join(h for h in hints if h)
         if gnutls is not None and gnutls.users:
             # A program that uses GnuTLS points at its psk_ke setting.
@@ -239,6 +252,26 @@ def check_load_balancers(root: Path, source_root: Path, strict: bool) -> CheckRe
         details = "\n".join(lines) + ("\nRead from the infrastructure code: a deployed load "
                                       "balancer can differ; check it with --endpoint.")
     return CheckResult("load-balancer.tls-policy", title, status, summary, details, probe)
+
+
+def untested_server_names(cfg: Config, checks: list[CheckResult],
+                          hints: list[str]) -> tuple[list[CheckResult], list[str]]:
+    """(checks, the result's server_name_hints). Without 'server-name' every
+    probe sent pqassay's own name, which a server that picks its settings by
+    name (SNI) answers with its defaults: a classical-only group list left in
+    the configuration may still apply to the real host name. Said when the
+    server passed interop, where nothing else would point at it."""
+    if cfg.server is None or cfg.server.server_name is not None:
+        return checks, []
+    interop = next((c for c in checks if c.id == "server.interop"), None)
+    if interop is None or interop.status != "pass":
+        return checks, []
+    untested = classical_only_lines(hints)
+    if not untested:
+        return checks, []
+    note = untested_names_note(cfg.server.host)
+    return ([replace(c, details=f"{c.details} {note}") if c is interop else c for c in checks],
+            untested[:5])
 
 
 def run_checks(cfg: Config, ref_image: str, legacy_image: str,
@@ -351,6 +384,12 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
     if roles:
         scope.append(f"TLS 1.3, {_tls_scope(cfg.server or cfg.client)}, application as "
                      f"{' and '.join(roles)}")
+        if cfg.server is not None:
+            # A server can pick its TLS settings by name (SNI), so the name
+            # tested is part of what a pass covers.
+            scope.append(f"every server probe sent the server name {cfg.server.host}"
+                         + ("" if cfg.server.server_name else
+                            " (set server-name to the name clients use)"))
         if cfg.server is not None and cfg.server.starttls:
             scope.append(f"server reached over STARTTLS ({cfg.server.starttls}): OpenSSL "
                          "clients only, no peer matrix or invalid key share probes")
@@ -426,6 +465,7 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
     for h in sorted((h for per in found for h in per), key=hint_rank):
         if h not in hints:
             hints.append(h)
+    checks, untested = untested_server_names(cfg, checks, hints)
     return {
         "schema_version": RESULT_SCHEMA_VERSION,
         "tool": "pqassay",
@@ -436,6 +476,7 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
         "checks": [{**asdict(c), "level": parameter_level(c.probe)} for c in checks],
         "environment": environment,
         "config_hints": hints[:15],
+        **({"server_name_hints": untested} if untested else {}),
         "app_log_tail": app_log[-4000:],
         **({"endpoint": cfg.endpoint.address} if cfg.endpoint is not None else {}),
         **({"policy": policy} if policy else {}),
@@ -685,6 +726,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--exec-tmp", action="store_true",
                     help="with --image: let the server run programs from /tmp (see "
                          "'exec-tmp' in docs/usage.md)")
+    ap.add_argument("--memory-mb", type=int, default=None, metavar="MB",
+                    help="with --image: raise the server's memory limit from 512 MB, at "
+                         "most 2048 (see 'memory-mb' in docs/usage.md)")
     ap.add_argument("--source", type=Path, default=None,
                     help="secure mode: directory with a checkout of the code under test; "
                          "the config file is read from the current (trusted) checkout")
@@ -783,9 +827,10 @@ def main(argv: list[str] | None = None) -> int:
         if getattr(args, "compliance_error", None):
             raise ConfigError(args.compliance_error)
         if (args.port is not None or args.starttls is not None or args.writable_root
-                or args.cap_add is not None or args.exec_tmp) and not args.image:
-            raise ConfigError("--port, --starttls, --writable-root, --cap-add and "
-                              "--exec-tmp go with --image")
+                or args.cap_add is not None or args.exec_tmp
+                or args.memory_mb is not None) and not args.image:
+            raise ConfigError("--port, --starttls, --writable-root, --cap-add, --exec-tmp "
+                              "and --memory-mb go with --image")
         if args.endpoint and args.image:
             raise ConfigError("use either --endpoint (a live server) or --image (a "
                               "prebuilt image), not both")
@@ -797,7 +842,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.source or args.compare_base:
                 raise ConfigError("--image cannot be combined with --source or --compare-base")
             cfg = image_config(args.image, args.port, args.starttls, args.writable_root,
-                               args.cap_add, args.exec_tmp)
+                               args.cap_add, args.exec_tmp, args.memory_mb)
         else:
             cfg = load_config(args.config, args.source)
             if args.compare_base and any(
@@ -912,6 +957,8 @@ def image_arguments(args: argparse.Namespace) -> list[str]:
         out += ["--cap-add", args.cap_add]
     if getattr(args, "exec_tmp", False):
         out.append("--exec-tmp")
+    if getattr(args, "memory_mb", None) is not None:
+        out += ["--memory-mb", str(args.memory_mb)]
     return out
 
 

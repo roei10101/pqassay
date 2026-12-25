@@ -42,6 +42,7 @@
     "go-net-http-broken-gomod-1.23": "verified",
     "go-net-http-broken-max-tls12": "verified",
     "traefik-broken-curve-preferences": "verified",
+    "traefik-broken-sni-options": "verified",
     "java-https-broken-named-groups": "verified",
     "elixir-ssl-broken-supported-groups": "verified",
     "python-ssl-broken-ecdh-curve": "verified",
@@ -801,6 +802,16 @@
           "        - X25519MLKEM768",
           "        - CurveP256",
           "        - X25519"
+        ]
+      }
+    ],
+    "traefik-broken-sni-options": [
+      {
+        "path": "examples/traefik-broken-sni-options/dynamic.yml",
+        "line": 35,
+        "template": "traefik-curve-preferences",
+        "new": [
+          "      curvePreferences: [X25519MLKEM768, X25519, CurveP256]"
         ]
       }
     ],

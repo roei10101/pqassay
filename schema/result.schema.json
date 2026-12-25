@@ -346,6 +346,13 @@
         "type": "string"
       }
     },
+    "server_name_hints": {
+      "description": "Configuration lines that list only classical groups while the server passed under the one server name tested (no server-name set): a server that picks its TLS settings by name may use them for its real host names.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
     "app_log_tail": {
       "type": "string"
     },
