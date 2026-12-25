@@ -1,0 +1,1 @@
+pqassay's hints after a start-up error are no longer cut off at 400 characters in the PR comment: they are wrapped at 100 characters and shown in full. The general note on pqassay's restrictions, for example, is over 500 characters and lost its last sentence, the one naming the setting to try.

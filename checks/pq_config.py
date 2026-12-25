@@ -18,7 +18,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from dockerops import _LIVE_DIRS, _LIVE_LOCK
-from pq_constants import (HYBRID_GROUP, MAX_STARTUP_TIMEOUT_S, POLICY_GROUPS,
+from pq_constants import (APP_MEMORY_LIMIT_MB, HYBRID_GROUP, MAX_MEMORY_MB,
+                          MAX_STARTUP_TIMEOUT_S, MAX_TOTAL_MEMORY_MB, POLICY_GROUPS,
                           POLICY_SIGNATURES, READY_TIMEOUT_S)
 import pq_dockerfile
 from pq_errors import ConfigError, InfraError
@@ -46,6 +47,8 @@ __all__ = [
     "_load_role",
     "ALLOWED_CAPABILITIES",
     "_cap_add",
+    "_memory_mb",
+    "_check_total_memory",
     "_bool_key",
     "sandbox_exceptions",
     "SANDBOX_ROLES",
@@ -76,7 +79,12 @@ __all__ = [
     "STARTTLS_PROTOCOLS",
     "HOST_RE",
     "_check_host",
+    "APP_HOST",
     "RESERVED_HOSTS",
+    "IPV4_RE",
+    "_server_name",
+    "_check_server_name",
+    "network_aliases",
     "REQUEST_PATH_RE",
     "_load_upstream",
     "_check_require_group",
@@ -153,6 +161,9 @@ class RoleConfig:
     # libraries (Java, Netty and JNA unpack native libraries there).
     exec_tmp: bool = False
     cap_add: tuple[str, ...] = ()
+    # pqassay.yml "memory-mb": the container's memory limit, raised from
+    # APP_MEMORY_LIMIT_MB for a heavy application (at most MAX_MEMORY_MB).
+    memory_mb: int = APP_MEMORY_LIMIT_MB
     # Server role only: environment variables for the application container
     # (pqassay.yml "env"), as (name, value) pairs. Values are configuration,
     # never secrets, and are never written to the report.
@@ -161,6 +172,17 @@ class RoleConfig:
     # an argument list that replaces the image's CMD; the ENTRYPOINT stays.
     # Never written to the report beyond its program and length.
     command: tuple[str, ...] = field(default=(), repr=False)
+    # TLS server role only: the host name clients use (pqassay.yml
+    # "server-name"). The application's container answers to it on the
+    # internal network, and every probe sends it as the TLS server name
+    # (SNI) and HTTP Host, so that a server that picks its settings by name
+    # is tested with the settings its real clients get. None: APP_HOST.
+    server_name: str | None = None
+
+    @property
+    def host(self) -> str:
+        """The name the probes connect to and send as the server name."""
+        return self.server_name or APP_HOST
 
 
 @dataclass
@@ -189,6 +211,7 @@ class ServiceConfig:
     writable_root: bool = False
     exec_tmp: bool = False
     cap_add: tuple[str, ...] = ()
+    memory_mb: int = APP_MEMORY_LIMIT_MB
     env: tuple[tuple[str, str], ...] = field(default=(), repr=False)
     command: tuple[str, ...] = field(default=(), repr=False)
 
@@ -425,8 +448,10 @@ def _load_role(base: Path, root: Path, name: str, section: object,
                       starttls=starttls, image=image,
                       writable_root=writable_root_raw == "true", cap_add=cap_add,
                       exec_tmp=_bool_key(section, name, "exec-tmp"),
+                      memory_mb=_memory_mb(section, name),
                       env=_load_env(name, section.get("env")),
-                      command=_load_command(name, section.get("command")))
+                      command=_load_command(name, section.get("command")),
+                      server_name=_server_name(section, name))
 
 
 def _startup_timeout(section: dict, name: str) -> int:
@@ -476,6 +501,23 @@ def _cap_add(where: str, raw: object) -> tuple[str, ...]:
     return tuple(sorted(caps))
 
 
+def _memory_mb(section: dict, name: str) -> int:
+    """pqassay.yml "memory-mb": the container's memory limit in MB, from
+    the default APP_MEMORY_LIMIT_MB up to MAX_MEMORY_MB."""
+    if "memory-mb" not in section:
+        return APP_MEMORY_LIMIT_MB
+    raw = section["memory-mb"]
+    try:
+        memory = int(str(raw))
+    except ValueError:
+        raise ConfigError(f"'{name}.memory-mb' must be a whole number of megabytes, "
+                          f"got {raw!r}") from None
+    if not APP_MEMORY_LIMIT_MB <= memory <= MAX_MEMORY_MB:
+        raise ConfigError(f"'{name}.memory-mb' must be between {APP_MEMORY_LIMIT_MB} (the "
+                          f"default) and {MAX_MEMORY_MB}, got {memory}")
+    return memory
+
+
 def _bool_key(section: dict, name: str, key: str) -> bool:
     raw = str(section.get(key, "false")).lower()
     if raw not in ("true", "false"):
@@ -492,6 +534,9 @@ def sandbox_exceptions(role: "RoleConfig") -> str:
         parts.append("programs may run from /tmp (exec-tmp)")
     if role.cap_add:
         parts.append(f"capabilities {', '.join(role.cap_add)} (cap-add)")
+    if role.memory_mb > APP_MEMORY_LIMIT_MB:
+        parts.append(f"memory limit {role.memory_mb} MB instead of {APP_MEMORY_LIMIT_MB} MB "
+                     "(memory-mb)")
     return "; ".join(parts)
 
 
@@ -586,6 +631,13 @@ def command_summary(role: "RoleConfig") -> str:
         return f"{len(role.command)} argument{'s' if len(role.command) != 1 else ''} for " \
                "the image's entrypoint (not shown)"
     return f"{Path(first).name} and {more} (not shown)" if rest else Path(first).name
+
+
+def network_aliases(role: RoleConfig) -> list[str]:
+    """docker run arguments that name the server role's container on its
+    network: always APP_HOST, and the pqassay.yml "server-name" too."""
+    names = [APP_HOST, *([role.server_name] if role.server_name else [])]
+    return [arg for name in names for arg in ("--network-alias", name)]
 
 
 @contextlib.contextmanager
@@ -790,11 +842,12 @@ def _load_profile(data: dict) -> str | None:
 ROLE_KEYS = {"server": {"dockerfile", "context", "target", "image", "port", "require-group",
                         "require-signature", "startup-timeout", "client-certificate",
                         "quic-port", "max-handshake-bytes", "max-handshake-ms", "starttls",
-                        "writable-root", "cap-add", "exec-tmp", "env", "command"},
+                        "writable-root", "cap-add", "exec-tmp", "memory-mb", "env",
+                        "command", "server-name"},
              "client": {"dockerfile", "context", "target", "image", "require-group", "require-signature",
                         "client-certificate", "quic", "grpc"},
              "ssh-server": {"dockerfile", "context", "target", "image", "port", "startup-timeout",
-                            "writable-root", "cap-add", "exec-tmp"},
+                            "writable-root", "cap-add", "exec-tmp", "memory-mb"},
              "ssh-client": {"dockerfile", "context", "target", "image"},
              "kat": {"dockerfile", "context", "target", "image"},
              "upstream": {"dockerfile", "context", "target", "port", "startup-timeout", "host", "path"},
@@ -819,8 +872,31 @@ def _check_host(host: str, where: str) -> str:
     return host.rstrip(".")
 
 
+# The application's name on its network when pqassay.yml sets no
+# "server-name": the probes connect to it and send it as the server name.
+APP_HOST = "app-under-test"
 # Container names the server role already uses on its network.
-RESERVED_HOSTS = {"app-under-test", "localhost"}
+RESERVED_HOSTS = {APP_HOST, "localhost"}
+IPV4_RE = re.compile(r"[0-9.]+")
+
+
+def _server_name(section: dict, name: str) -> str | None:
+    """pqassay.yml "server.server-name": a DNS name, sent as SNI. TLS
+    forbids an IP address there (RFC 6066, section 3)."""
+    if "server-name" not in section:
+        return None
+    value = str(section["server-name"])
+    where = f"'{name}.server-name'"
+    if not HOST_RE.fullmatch(value) or "*" in value:
+        raise ConfigError(f"{where} must be a host name such as app.example.com, got {value!r}")
+    host = value.rstrip(".").lower()
+    if IPV4_RE.fullmatch(host):
+        raise ConfigError(f"{where} must be a host name, not an IP address: TLS clients send "
+                          f"no server name for an address (RFC 6066, section 3), got {value!r}")
+    if host in RESERVED_HOSTS:
+        raise ConfigError(f"{where} must be a name other than "
+                          f"{', '.join(sorted(RESERVED_HOSTS))}, got {value!r}")
+    return host
 # An HTTP request path: no spaces, control characters or a second line.
 REQUEST_PATH_RE = re.compile(r"/[A-Za-z0-9._~!$&'()*+,;=:@%/?-]{0,199}")
 
@@ -841,7 +917,7 @@ def _load_upstream(base: Path, root: Path, section: object) -> UpstreamConfig:
 # the application's network (one lowercase DNS label).
 SERVICE_SECTION_RE = re.compile(r"service-([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)")
 SERVICE_KEYS = {"image", "port", "startup-timeout", "env", "command", "writable-root",
-                "cap-add", "exec-tmp"}
+                "cap-add", "exec-tmp", "memory-mb"}
 MAX_SERVICES = 3
 
 
@@ -886,6 +962,7 @@ def _load_service(key: str, section: object) -> ServiceConfig:
                          writable_root=writable_root,
                          exec_tmp=_bool_key(section, key, "exec-tmp"),
                          cap_add=_cap_add(f"'{key}.cap-add'", section.get("cap-add")),
+                         memory_mb=_memory_mb(section, key),
                          env=_load_env(key, section.get("env")),
                          command=_load_command(key, section.get("command")))
 
@@ -904,6 +981,20 @@ def _load_services(data: dict, upstream: "UpstreamConfig | None") -> tuple[Servi
         raise ConfigError(f"'service-{upstream.host.lower()}' and 'upstream.host' use the "
                           "same name; give one of them another")
     return services
+
+
+def _check_server_name(server: RoleConfig | None, upstream: "UpstreamConfig | None",
+                       services: tuple[ServiceConfig, ...]) -> None:
+    """The server's name must not be another container's name on its network."""
+    name = server.server_name if server is not None else None
+    if name is None:
+        return
+    if upstream is not None and upstream.host.lower() == name:
+        raise ConfigError("'server.server-name' and 'upstream.host' use the same name; "
+                          "give one of them another")
+    if name in {s.name for s in services}:
+        raise ConfigError(f"'server.server-name' and 'service-{name}' use the same name; "
+                          "give one of them another")
 
 
 def _check_require_group(name: str, value: str | None) -> None:
@@ -976,9 +1067,9 @@ def parse_endpoint(text: str) -> EndpointConfig:
 
 def image_config(image: str, port: int | None, starttls: str | None,
                  writable_root: bool = False, cap_add: str | None = None,
-                 exec_tmp: bool = False) -> Config:
+                 exec_tmp: bool = False, memory_mb: int | None = None) -> Config:
     """--image REF --port N [--starttls PROTOCOL] [--writable-root]
-    [--cap-add CAPS] [--exec-tmp]: the TLS server checks against a prebuilt
+    [--cap-add CAPS] [--exec-tmp] [--memory-mb MB]: the TLS server checks against a prebuilt
     image, without a pqassay.yml; the same as a configuration with only a
     'server:' section that has 'image:' and the same keys. The sandbox
     exceptions are as narrow, and as visible in the report, as there."""
@@ -995,6 +1086,8 @@ def image_config(image: str, port: int | None, starttls: str | None,
             raise ConfigError(f"--starttls must be one of {', '.join(STARTTLS_PROTOCOLS)}, "
                               f"got {starttls!r}")
         section["starttls"] = starttls
+    if memory_mb is not None:
+        section["memory-mb"] = memory_mb
     cwd = Path.cwd().resolve()
     role = _load_role(cwd, cwd, "server", section, True)
     role = replace(role, writable_root=writable_root, exec_tmp=exec_tmp,
@@ -1080,10 +1173,35 @@ def load_config(path: Path, source_root: Path | None = None) -> Config:
     load_balancers = (_load_load_balancers(base, root, data["load-balancers"])
                       if "load-balancers" in data else None)
     services = _load_services(data, upstream)
+    _check_server_name(server, upstream, services)
+    _check_total_memory(server, client, services, upstream)
     return Config(server=server, client=client, strict=strict_raw == "true",
                   source_root=root, ssh_server=ssh_server, ssh_client=ssh_client, kat=kat,
                   upstream=upstream, profile=profile, load_balancers=load_balancers,
                   services=services)
+
+
+def _check_total_memory(server: "RoleConfig | None", client: "RoleConfig | None",
+                        services: tuple[ServiceConfig, ...],
+                        upstream: "UpstreamConfig | None" = None) -> None:
+    """The application and its services run at the same time: together they
+    may use at most MAX_TOTAL_MEMORY_MB, counting every container at its
+    limit (the client role's container and the application behind a proxy
+    have the default limit). The server and client roles run one after the
+    other, so the larger of the two counts."""
+    if not services:
+        return
+    app = server.memory_mb if server is not None else 0
+    if server is not None and upstream is not None:
+        app += APP_MEMORY_LIMIT_MB          # the application behind the proxy
+    if client is not None:
+        app = max(app, APP_MEMORY_LIMIT_MB)
+    total = app + sum(s.memory_mb for s in services)
+    if total > MAX_TOTAL_MEMORY_MB:
+        raise ConfigError(f"the application and its services may use at most "
+                          f"{MAX_TOTAL_MEMORY_MB} MB together (the limit of each container, "
+                          f"'memory-mb' or {APP_MEMORY_LIMIT_MB} by default), got {total}: "
+                          "lower 'memory-mb' in one of the sections")
 
 
 def _load_load_balancers(base: Path, root: Path, section: object) -> Path:
