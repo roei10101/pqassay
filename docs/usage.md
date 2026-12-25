@@ -172,7 +172,11 @@ An entry that gives a post-quantum key exchange now, no longer speaks the
 protocol or is no longer open gets a stale note in the check's details, so
 that the exception does not quietly cover a port that comes back later. In
 secure mode the list comes from the base branch's `pqassay.yml`, like every
-other setting, so a pull request cannot exempt the port it weakens.
+other setting, so a pull request cannot exempt the port it weakens. The
+ports the checks test (`port`, and `quic-port` as `/udp`) cannot be listed,
+nor can any port with `profile: cnsa2-exclusive`, and the compliance report
+does not count a pass with such a port as evidence: the requirement that only
+acceptable algorithms are used gets "needs attention".
 `max-handshake-bytes` and `max-handshake-ms` (TLS server role only) set a
 performance budget and turn on the check `server.performance`; see
 [Performance budget](checks.md#performance-budget-optional).

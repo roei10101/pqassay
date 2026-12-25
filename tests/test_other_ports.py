@@ -113,6 +113,7 @@ class CheckTest(unittest.TestCase):
         # No quic-port advice for a QUIC listener kept classical on purpose.
         self.assertNotIn("set 'quic-port", check.details)
         self.assertNotIn("Stale", check.details)
+        self.assertEqual(check.probe["classical_on_purpose"], ["8443/udp", "9443"])
         # Another classical port still warns, and the listed one stays labelled.
         probes["9445"] = tls("X25519")
         check = pq_ports.check_other_ports("server", 8443, ports + ["9445"], probes, False,

@@ -269,6 +269,10 @@ def check_other_ports(section: str, port: int, ports: list[str], probes: dict[st
                                  sorted(stale.items(), key=lambda kv: _port_key(kv[0]))) + ".")
     shown = classical or speaking
     probe_data = asdict(speaking[sorted(shown, key=_port_key)[0]]) if shown else {}
+    if on_purpose:
+        # Read by the compliance report: a pass that keeps a classical port
+        # on purpose is not evidence that only acceptable algorithms are used.
+        probe_data["classical_on_purpose"] = sorted(on_purpose, key=_port_key)
     if not classical:
         if on_purpose:
             many = len(on_purpose) > 1

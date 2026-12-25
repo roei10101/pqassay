@@ -98,6 +98,11 @@
               "handshake_ok"
             ],
             "properties": {
+              "classical_on_purpose": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "server.other-ports and ssh-server.other-ports only: the other ports that gave a classical key exchange and are listed in the section's classical-ports (as \"9443\" or \"8443/udp\"). The check does not warn for them; the compliance report does not count such a pass as evidence."
+              },
               "peer": {
                 "type": "string"
               },

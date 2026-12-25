@@ -1637,6 +1637,15 @@ class SandboxExceptionTest(unittest.TestCase):
                             "  classical-ports: 2200/udp\n")
             with self.assertRaisesRegex(pqassay.ConfigError, "only the server: section"):
                 pqassay.load_config(path)
+            path.write_text("version: 0\nserver:\n  image: x:1\n  port: 8443\n"
+                            "  quic-port: 8443\n  classical-ports: 8443/udp\n")
+            with self.assertRaisesRegex(pqassay.ConfigError, "the quic-port the QUIC checks test"):
+                pqassay.load_config(path)
+            path.write_text("version: 0\nprofile: cnsa2-exclusive\nserver:\n  image: x:1\n"
+                            "  port: 8443\n  classical-ports: 9443\n")
+            with self.assertRaisesRegex(pqassay.ConfigError, "cannot be combined with "
+                                        "'server.classical-ports'"):
+                pqassay.load_config(path)
 
     def test_noexec_tmp_hint(self):
         # PyInstaller one-file binary and Elasticsearch, recorded 2026-12-22.

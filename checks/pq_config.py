@@ -458,16 +458,18 @@ def _load_role(base: Path, root: Path, name: str, section: object,
                       env=_load_env(name, section.get("env")),
                       command=_load_command(name, section.get("command")),
                       server_name=_server_name(section, name),
-                      classical_ports=_classical_ports(section, name, port))
+                      classical_ports=_classical_ports(section, name, port, quic_port))
 
 
 CLASSICAL_PORT_RE = re.compile(r"(\d{1,5})(/udp)?")
 
 
-def _classical_ports(section: dict, name: str, port: int | None) -> tuple[str, ...]:
+def _classical_ports(section: dict, name: str, port: int | None,
+                     quic_port: int | None = None) -> tuple[str, ...]:
     """pqassay.yml "classical-ports": the application's other ports that
     keep a classical key exchange on purpose (old clients), separated by
-    spaces or commas; "/udp" marks a QUIC port (server section only)."""
+    spaces or commas; "/udp" marks a QUIC port (server section only). The
+    ports the checks test (port, and quic-port over UDP) cannot be listed."""
     raw = section.get("classical-ports")
     if raw is None:
         return ()
@@ -486,6 +488,9 @@ def _classical_ports(section: dict, name: str, port: int | None) -> tuple[str, .
         if not m.group(2) and int(m.group(1)) == port:
             raise ConfigError(f"'{name}.classical-ports' lists {label}, the port the checks "
                               "test: list only the application's other ports")
+        if m.group(2) and int(m.group(1)) == quic_port:
+            raise ConfigError(f"'{name}.classical-ports' lists {label}, the quic-port the QUIC "
+                              "checks test: list only the application's other ports")
         if label not in ports:
             ports.append(label)
     if not ports:
@@ -861,7 +866,9 @@ def _check_exclusive(profile: str, name: str, role: RoleConfig | EndpointConfig)
     for key, attr in (("client-certificate", "client_certificate"),
                       ("quic-port", "quic_port"), ("quic", "quic"), ("grpc", "grpc"),
                       ("max-handshake-bytes", "max_handshake_bytes"),
-                      ("max-handshake-ms", "max_handshake_ms")):
+                      ("max-handshake-ms", "max_handshake_ms"),
+                      # CNSA 2.0 exclusive leaves no port classical on purpose.
+                      ("classical-ports", "classical_ports")):
         if getattr(role, attr, None):
             raise ConfigError(f"'profile: {profile}' cannot be combined with "
                               f"'{name}.{key}' yet")
