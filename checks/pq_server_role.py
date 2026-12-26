@@ -156,7 +156,7 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
                 checks = probe_tls_server(network, host, role.port, role, ref_image, legacy_image,
                                           strict, profiles=profiles, mtls=mtls_tmp is not None)
                 checks += other_tls_ports(network, ref_image, app, host, role.port, strict,
-                                          role.quic_port, environment)
+                                          role.quic_port, environment, role.classical_ports)
                 if upstream is not None:
                     forwarding = run_forwarding_probe(network, ref_image, host, role.port,
                                                       upstream.path)
@@ -186,7 +186,8 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
 
 def other_tls_ports(network: str, ref_image: str, app: str, host: str, port: int,
                     strict: bool, quic_port: int | None = None,
-                    environment: dict | None = None) -> list[CheckResult]:
+                    environment: dict | None = None,
+                    classical_ports: tuple[str, ...] = ()) -> list[CheckResult]:
     """server.other-ports, when the application listens on another TCP port
     that speaks TLS, or a UDP port other than quic_port that speaks QUIC
     (pq_ports.py). environment["server_other_ports"] says what every other
@@ -200,7 +201,8 @@ def other_tls_ports(network: str, ref_image: str, app: str, host: str, port: int
     dockerops.log("server role: other listening ports: " + summary)
     if environment is not None:
         environment["server_other_ports"] = summary
-    check = pq_ports.check_other_ports("server", port, ports or [], probes, strict)
+    check = pq_ports.check_other_ports("server", port, ports or [], probes, strict,
+                                       classical_ports if ports is not None else ())
     return [check] if check else []
 
 
