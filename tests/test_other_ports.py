@@ -98,6 +98,61 @@ class CheckTest(unittest.TestCase):
                                             True)
         self.assertEqual(strict.status, "fail")
 
+    def test_classical_ports_on_purpose_do_not_warn(self):
+        probes = {"9443": tls("X25519"), "9444": tls("X25519MLKEM768"),
+                  "8443/udp": tls("X25519")}
+        ports = ["9443", "9444", "8443/udp"]
+        check = pq_ports.check_other_ports("server", 8443, ports, probes, True,
+                                           ("9443", "8443/udp"))
+        self.assertEqual(check.status, "pass")
+        self.assertEqual("Ports 8443/udp, 9443 keep a classical key exchange on purpose "
+                         "(classical-ports in pqassay.yml); every other TLS port of the "
+                         "application gives a post-quantum one.", check.summary)
+        self.assertIn("- port 9443: X25519 (classical on purpose: classical-ports in "
+                      "pqassay.yml)", check.details)
+        # No quic-port advice for a QUIC listener kept classical on purpose.
+        self.assertNotIn("set 'quic-port", check.details)
+        self.assertNotIn("Stale", check.details)
+        self.assertEqual(check.probe["classical_on_purpose"], ["8443/udp", "9443"])
+        # Another classical port still warns, and the listed one stays labelled.
+        probes["9445"] = tls("X25519")
+        check = pq_ports.check_other_ports("server", 8443, ports + ["9445"], probes, False,
+                                           ("9443",))
+        self.assertEqual(check.status, "warn")
+        self.assertIn("listens on port 8443/udp, 9445, which", check.summary)
+        self.assertNotIn("9443", check.summary)
+        self.assertIn("- port 9443: X25519 (classical on purpose", check.details)
+        self.assertIn("list it in 'classical-ports' in the server: section", check.details)
+
+    def test_stale_classical_ports(self):
+        probes = {"9443": tls("X25519MLKEM768"), "8080": tls(None, ok=False)}
+        check = pq_ports.check_other_ports("server", 8443, ["8080", "9443"], probes, False,
+                                           ("9443", "8080", "9999"))
+        self.assertEqual(check.status, "pass")
+        self.assertIn("Some classical-ports entries are stale", check.summary)
+        self.assertIn("Stale classical-ports entries in the server: section of pqassay.yml",
+                      check.details)
+        self.assertIn("8080: it does not answer TLS; 9443: it gives a post-quantum key "
+                      "exchange now; 9999: the application does not listen on it.",
+                      check.details)
+        # Only stale entries, nothing else listening: still reported.
+        check = pq_ports.check_other_ports("server", 8443, [], {}, False, ("9443",))
+        self.assertEqual((check.status, check.probe), ("pass", {}))
+        self.assertIn("no other TLS port", check.summary)
+        # A listed port past the probe limit is not called stale.
+        ports = [str(p) for p in range(9000, 9000 + pq_ports.MAX_OTHER_PORTS + 1)]
+        probes = {p: tls("X25519MLKEM768") for p in ports[:pq_ports.MAX_OTHER_PORTS]}
+        check = pq_ports.check_other_ports("server", 8443, ports, probes, False, (ports[-1],))
+        self.assertNotIn("Stale", check.details)
+
+    def test_unread_sockets_ignore_classical_ports(self):
+        app_probe = mock.patch.object(pq_ports, "probe_other_ports", return_value=(None, {}))
+        with app_probe, mock.patch.object(dockerops, "log"):
+            self.assertEqual(pq_server_role.other_tls_ports(
+                "net", "ref", "app", "host", 8443, False, None, {}, ("9443",)), [])
+            self.assertEqual(ssh_kex.other_ssh_ports(
+                "net", "ref", "app", "host", 2222, False, {}, ("2200",)), [])
+
     def test_post_quantum_ports_pass(self):
         check = pq_ports.check_other_ports(
             "server", 8443, ["9443", "9444"],

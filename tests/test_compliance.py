@@ -251,6 +251,21 @@ class EvaluateTest(unittest.TestCase):
         warned = evaluate(with_check(CNSA_RESULT, "server.keyshare-preference", status="warn"))
         self.assertEqual(warned["omb.downgrade-resistance"]["status"], compliance.ATTENTION)
 
+    def test_a_port_kept_classical_on_purpose_is_not_compliant_evidence(self):
+        # classical-ports: server.other-ports passes, but the port is classical.
+        result = copy.deepcopy(CNSA_RESULT)
+        result["checks"].append({"id": "server.other-ports", "title": "t", "status": "pass",
+                                 "summary": "Port 9443 keeps a classical key exchange on "
+                                            "purpose.", "details": "",
+                                 "probe": {"peer": "reference", "role": "server",
+                                           "handshake_ok": True, "group": "X25519",
+                                           "classical_on_purpose": ["9443"]}})
+        reqs = evaluate(result)
+        self.assertEqual(reqs["omb.downgrade-resistance"]["status"], compliance.ATTENTION)
+        [row] = [r for e in reqs["omb.downgrade-resistance"]["evidence"] for r in e["results"]
+                 if r["source"] == "server.other-ports"]
+        self.assertEqual(row["status"], "warn")
+
     def test_context_never_fails(self):
         reqs = evaluate(with_check(CNSA_RESULT, "server.fallback", status="fail"))
         self.assertEqual(reqs["nist.classical-sunset"]["status"], compliance.CONTEXT)

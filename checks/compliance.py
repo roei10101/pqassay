@@ -189,7 +189,12 @@ def _evidence_rows(entry: dict, result: dict, has_cbom: bool) -> list[dict]:
             if "match" in entry and not _value_matches(probe.get(entry["match"]["field"]),
                                                        entry["match"]):
                 continue
-            rows.append({"source": c["id"], "status": c["status"], "summary": c["summary"]})
+            status = c["status"]
+            if status == "pass" and probe.get("classical_on_purpose"):
+                # classical-ports: the check does not warn, but a port kept
+                # classical on purpose is not compliant evidence.
+                status = "warn"
+            rows.append({"source": c["id"], "status": status, "summary": c["summary"]})
         elif kind == "observation":
             value = probe.get(entry["field"])
             if probe.get("handshake_ok") and _value_matches(value, entry):

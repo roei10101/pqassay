@@ -42,6 +42,13 @@ class HandshakeSizeTest(unittest.TestCase):
         self.assertIn("| server.interop | `SecP384r1MLKEM1024` | 1,800 | 2,100 |", out)
         self.assertNotIn("bytes from the client", out)
 
+    def test_other_ports_are_left_out(self):
+        other = check("server.other-ports", "prime256v1", 300, 900, title="Server: Other TLS ports")
+        out = "\n".join(pqassay._handshake_size_section([INTEROP, FALLBACK, other]))
+        self.assertNotIn("Other TLS ports", out)
+        self.assertNotIn("prime256v1", out)
+        self.assertEqual(pqassay._handshake_size_section([other]), [])
+
     def test_in_the_report(self):
         result = {"overall": "pass", "scope": "x", "checks": [INTEROP, FALLBACK],
                   "environment": {}}

@@ -47,6 +47,7 @@ __all__ = [
     "_load_role",
     "ALLOWED_CAPABILITIES",
     "_cap_add",
+    "_classical_ports",
     "_memory_mb",
     "_check_total_memory",
     "_bool_key",
@@ -172,6 +173,11 @@ class RoleConfig:
     # an argument list that replaces the image's CMD; the ENTRYPOINT stays.
     # Never written to the report beyond its program and length.
     command: tuple[str, ...] = field(default=(), repr=False)
+    # Server roles only: other ports of the application that are classical
+    # on purpose (pqassay.yml "classical-ports"), as "9443" or "8443/udp":
+    # server.other-ports and ssh-server.other-ports show them without a
+    # warning (pq_ports.py).
+    classical_ports: tuple[str, ...] = ()
     # TLS server role only: the host name clients use (pqassay.yml
     # "server-name"). The application's container answers to it on the
     # internal network, and every probe sends it as the TLS server name
@@ -451,7 +457,45 @@ def _load_role(base: Path, root: Path, name: str, section: object,
                       memory_mb=_memory_mb(section, name),
                       env=_load_env(name, section.get("env")),
                       command=_load_command(name, section.get("command")),
-                      server_name=_server_name(section, name))
+                      server_name=_server_name(section, name),
+                      classical_ports=_classical_ports(section, name, port, quic_port))
+
+
+CLASSICAL_PORT_RE = re.compile(r"(\d{1,5})(/udp)?")
+
+
+def _classical_ports(section: dict, name: str, port: int | None,
+                     quic_port: int | None = None) -> tuple[str, ...]:
+    """pqassay.yml "classical-ports": the application's other ports that
+    keep a classical key exchange on purpose (old clients), separated by
+    spaces or commas; "/udp" marks a QUIC port (server section only). The
+    ports the checks test (port, and quic-port over UDP) cannot be listed."""
+    raw = section.get("classical-ports")
+    if raw is None:
+        return ()
+    ports = []
+    for item in re.split(r"[\s,]+", str(raw).strip().strip("[]")):
+        if not item:
+            continue
+        m = CLASSICAL_PORT_RE.fullmatch(item.lower())
+        if not m or not 1 <= int(m.group(1)) <= 65535:
+            raise ConfigError(f"'{name}.classical-ports': {item!r} is not a port such as 9443"
+                              + (" or 8443/udp" if name == "server" else ""))
+        if m.group(2) and name != "server":
+            raise ConfigError(f"'{name}.classical-ports': {item!r}: only the server: section "
+                              "has QUIC (UDP) ports")
+        label = f"{int(m.group(1))}{m.group(2) or ''}"
+        if not m.group(2) and int(m.group(1)) == port:
+            raise ConfigError(f"'{name}.classical-ports' lists {label}, the port the checks "
+                              "test: list only the application's other ports")
+        if m.group(2) and int(m.group(1)) == quic_port:
+            raise ConfigError(f"'{name}.classical-ports' lists {label}, the quic-port the QUIC "
+                              "checks test: list only the application's other ports")
+        if label not in ports:
+            ports.append(label)
+    if not ports:
+        raise ConfigError(f"'{name}.classical-ports' names no port")
+    return tuple(ports)
 
 
 def _startup_timeout(section: dict, name: str) -> int:
@@ -822,7 +866,9 @@ def _check_exclusive(profile: str, name: str, role: RoleConfig | EndpointConfig)
     for key, attr in (("client-certificate", "client_certificate"),
                       ("quic-port", "quic_port"), ("quic", "quic"), ("grpc", "grpc"),
                       ("max-handshake-bytes", "max_handshake_bytes"),
-                      ("max-handshake-ms", "max_handshake_ms")):
+                      ("max-handshake-ms", "max_handshake_ms"),
+                      # CNSA 2.0 exclusive leaves no port classical on purpose.
+                      ("classical-ports", "classical_ports")):
         if getattr(role, attr, None):
             raise ConfigError(f"'profile: {profile}' cannot be combined with "
                               f"'{name}.{key}' yet")
@@ -843,11 +889,12 @@ ROLE_KEYS = {"server": {"dockerfile", "context", "target", "image", "port", "req
                         "require-signature", "startup-timeout", "client-certificate",
                         "quic-port", "max-handshake-bytes", "max-handshake-ms", "starttls",
                         "writable-root", "cap-add", "exec-tmp", "memory-mb", "env",
-                        "command", "server-name"},
+                        "command", "server-name", "classical-ports"},
              "client": {"dockerfile", "context", "target", "image", "require-group", "require-signature",
                         "client-certificate", "quic", "grpc", "server-name"},
              "ssh-server": {"dockerfile", "context", "target", "image", "port", "startup-timeout",
-                            "writable-root", "cap-add", "exec-tmp", "memory-mb"},
+                            "writable-root", "cap-add", "exec-tmp", "memory-mb",
+                            "classical-ports"},
              "ssh-client": {"dockerfile", "context", "target", "image", "server-name"},
              "kat": {"dockerfile", "context", "target", "image"},
              "upstream": {"dockerfile", "context", "target", "port", "startup-timeout", "host", "path"},
