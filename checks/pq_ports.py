@@ -36,6 +36,7 @@ from typing import Callable
 
 import dockerops
 import pq_probes
+import pq_starttls
 from pq_probes import Probe
 from pq_result import CheckResult, _is_pq
 
@@ -123,11 +124,18 @@ def run_tls_port_probe(network: str, image: str, host: str, port: int,
     from the first byte gets a second handshake that upgrades in that
     protocol first; its peer_args then say so ("-starttls", protocol)."""
     probe = _tls_port_handshake(network, image, host, port, [])
-    if starttls and not _speaks(probe):
-        upgraded = _tls_port_handshake(network, image, host, port, ["-starttls", starttls])
-        if _speaks(upgraded):
-            return upgraded
-    return probe
+    if not starttls or _speaks(probe):
+        return probe
+    # SMTP, IMAP and MySQL servers greet first: a port whose greeting is not
+    # the protocol's (an HTTP server sends nothing, a silent port neither)
+    # is not upgraded, so it does not wait out a second handshake. Reading
+    # the greeting takes at most 3 s, the upgrade up to TLS_PORT_TIMEOUT_S.
+    greeting = STARTTLS_GREETINGS.get(starttls)
+    if greeting is not None and not greeting.match(
+            pq_starttls.server_greeting(network, image, host, port)):
+        return probe
+    upgraded = _tls_port_handshake(network, image, host, port, ["-starttls", starttls])
+    return upgraded if _speaks(upgraded) else probe
 
 
 def _tls_port_handshake(network: str, image: str, host: str, port: int,
@@ -142,15 +150,27 @@ def _tls_port_handshake(network: str, image: str, host: str, port: int,
     return probe
 
 
+def _starttls_label(probe: Probe) -> str:
+    """"STARTTLS smtp" for a probe that upgraded first, else ""."""
+    args = list(getattr(probe, "peer_args", None) or [])
+    return f"STARTTLS {args[args.index('-starttls') + 1]}" if "-starttls" in args[:-1] else ""
+
+
 def _upgrade(label: str, probe: Probe) -> str:
     """" (QUIC)" for a UDP port, " (STARTTLS smtp)" for a port reached
     through an upgrade, else ""."""
     if label.endswith("/udp"):
         return " (QUIC)"
-    args = list(getattr(probe, "peer_args", None) or [])
-    if "-starttls" in args[:-1]:
-        return f" (STARTTLS {args[args.index('-starttls') + 1]})"
-    return ""
+    starttls = _starttls_label(probe)
+    return f" ({starttls})" if starttls else ""
+
+
+# The start of the greeting of the STARTTLS protocols whose servers speak
+# first (pq_starttls.server_greeting replaces bytes it cannot quote, so a
+# MySQL greeting packet is any non-empty line). PostgreSQL and LDAP servers
+# wait for the client: their ports are upgraded without this test.
+STARTTLS_GREETINGS = {"smtp": re.compile(r"220[ -]"), "imap": re.compile(r"\* (?:OK|PREAUTH)"),
+                      "mysql": re.compile(r".")}
 
 
 # Linux's default ip_local_port_range. A UDP socket that a client bound
@@ -219,8 +239,8 @@ def other_ports_summary(ports: list[str] | None, probes: dict[str, Probe]) -> st
                             else "") + ")")
         elif probe.handshake_ok:
             parts.append(f"{p} ({probe.group or 'unknown group'}{_client_certificate(probe)}"
-                         + ("" if p.endswith("/udp") else
-                            _upgrade(p, probe).replace(" (", ", ").rstrip(")")) + ")")
+                         + (f", {_starttls_label(probe)}" if _starttls_label(probe) else "")
+                         + ")")
         elif _speaks(probe):
             parts.append(f"{p} (no common key exchange)")
         else:

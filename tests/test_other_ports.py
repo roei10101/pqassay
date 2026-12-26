@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT / "checks"))
 import dockerops  # noqa: E402
 import pq_ports  # noqa: E402
 import pq_probes  # noqa: E402
+import pq_starttls  # noqa: E402
 import pq_server_role  # noqa: E402
 import ssh_kex  # noqa: E402
 from pq_probes import Probe  # noqa: E402
@@ -186,26 +187,41 @@ class TlsPortProbeTest(unittest.TestCase):
         # An SMTP server answers a ClientHello with its greeting, not TLS.
         smtp = subprocess.CompletedProcess([], 1, "CONNECTED(00000003)\n", (
             "error:0A00010B:SSL routines:ssl3_get_record:wrong version number\n"))
-        with mock.patch.object(dockerops, "docker_run_probe",
-                               side_effect=[smtp, ok]) as run:
-            probe = pq_ports.run_tls_port_probe("net", "ref", "mail", 25, "smtp")
+
+        def run(outcomes, greeting, port=25, starttls="smtp"):
+            with mock.patch.object(dockerops, "docker_run_probe",
+                                   side_effect=outcomes) as docker_run, \
+                    mock.patch.object(pq_starttls, "server_greeting",
+                                      return_value=greeting) as greet:
+                probe = pq_ports.run_tls_port_probe("net", "ref", "mail", port, starttls)
+            return probe, [c.args for c in docker_run.call_args_list], greet.call_count
+
+        probe, calls, greeted = run([smtp, ok], "220 mail.example.com ESMTP")
         self.assertEqual((probe.handshake_ok, probe.group), (True, "X25519"))
         self.assertEqual(probe.peer_args, ["-starttls", "smtp"])
-        first, second = (c.args for c in run.call_args_list)
-        self.assertNotIn("-starttls", first)
-        self.assertEqual(second[-2:], ("-starttls", "smtp"))
-        # A port that speaks TLS from the first byte gets no second handshake.
-        with mock.patch.object(dockerops, "docker_run_probe", return_value=ok) as run:
-            probe = pq_ports.run_tls_port_probe("net", "ref", "mail", 465, "smtp")
-        self.assertEqual((run.call_count, probe.peer_args), (1, []))
-        # Neither answers: the first probe is kept ("not TLS"), and without
-        # starttls no upgrade is tried.
-        with mock.patch.object(dockerops, "docker_run_probe", return_value=smtp) as run:
-            probe = pq_ports.run_tls_port_probe("net", "ref", "mail", 8080, "smtp")
-        self.assertEqual((run.call_count, probe.peer_args, probe.handshake_ok), (2, [], False))
-        with mock.patch.object(dockerops, "docker_run_probe", return_value=smtp) as run:
-            pq_ports.run_tls_port_probe("net", "ref", "mail", 25)
-        self.assertEqual(run.call_count, 1)
+        self.assertNotIn("-starttls", calls[0])
+        self.assertEqual(calls[1][-2:], ("-starttls", "smtp"))
+        self.assertEqual(greeted, 1)
+        # A port that speaks TLS from the first byte gets nothing more.
+        probe, calls, greeted = run([ok], "")
+        self.assertEqual((len(calls), greeted, probe.peer_args), (1, 0, []))
+        # No SMTP greeting (an HTTP server, a silent port): no second
+        # handshake, which would wait out TLS_PORT_TIMEOUT_S.
+        for greeting in ("", "SSH-2.0-OpenSSH_10.2"):
+            probe, calls, _ = run([smtp], greeting, port=8080)
+            self.assertEqual((len(calls), probe.peer_args, probe.handshake_ok), (1, [], False))
+        # The greeting matches but the upgrade fails: the first probe is kept.
+        probe, calls, _ = run([smtp, smtp], "220 mail ESMTP")
+        self.assertEqual((len(calls), probe.peer_args), (2, []))
+        # IMAP greets with "* OK"; PostgreSQL waits for the client, so its
+        # ports are upgraded without reading a greeting.
+        probe, _, _ = run([smtp, ok], "* OK [CAPABILITY IMAP4rev1] ready", 143, "imap")
+        self.assertEqual(probe.peer_args, ["-starttls", "imap"])
+        probe, _, greeted = run([smtp, ok], "", 5433, "postgres")
+        self.assertEqual((probe.peer_args, greeted), (["-starttls", "postgres"], 0))
+        # Without starttls no upgrade is tried.
+        probe, calls, greeted = run([smtp], "220 x", starttls=None)
+        self.assertEqual((len(calls), greeted), (1, 0))
 
     def test_upgraded_port_is_labelled(self):
         probe = Probe(peer="reference", peer_args=["-starttls", "smtp"], handshake_ok=True,

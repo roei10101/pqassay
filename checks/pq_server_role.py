@@ -24,6 +24,7 @@ import pq_probes
 import pq_session
 import pq_shares
 import pq_services
+import pq_starttls
 from pq_alpn import judge_alpn_route
 from pq_chain import chain_needs_check, check_certificate_chain
 from pq_config import (EndpointConfig, RoleConfig, UpstreamConfig, command_kept_out,
@@ -48,8 +49,7 @@ from pq_server_checks import (_blame_mldsa_only_certificate, check_cert_fallback
                               check_policy_group, check_policy_signature, check_quic_downgrade,
                               check_quic_fallback, check_quic_interop, cipher_offer)
 from pq_shares import check_hybrid_share_validation
-from pq_starttls import (http_reply, not_tls_reply, server_greeting, starttls_args,
-                         starttls_refusal)
+from pq_starttls import http_reply, not_tls_reply, starttls_args, starttls_refusal
 from pq_text import _clean_line
 
 __all__ = [
@@ -237,7 +237,7 @@ def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
     refusal = starttls_refusal(starttls, first)
     if refusal is None and not starttls and not_tls_reply(port, first):
         # Only now, to name the protocol: what the server sends unprompted.
-        greeting = server_greeting(network, ref_image, host, port)
+        greeting = pq_starttls.server_greeting(network, ref_image, host, port)
         # Nothing unprompted: maybe a plain HTTP server, which answers a request.
         http = "" if greeting else http_reply(network, ref_image, host, port)
         refusal = not_tls_reply(port, first, greeting, http)
