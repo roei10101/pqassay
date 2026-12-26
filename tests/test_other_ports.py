@@ -13,7 +13,6 @@ sys.path.insert(0, str(ROOT / "checks"))
 import dockerops  # noqa: E402
 import pq_ports  # noqa: E402
 import pq_probes  # noqa: E402
-import pq_starttls  # noqa: E402
 import pq_server_role  # noqa: E402
 import ssh_kex  # noqa: E402
 from pq_probes import Probe  # noqa: E402
@@ -185,43 +184,50 @@ class TlsPortProbeTest(unittest.TestCase):
             "CONNECTED(00000003)\nNegotiated TLS1.3 group: X25519\n"
             "New, TLSv1.3, Cipher is TLS_AES_256_GCM_SHA384\n"), "")
         # An SMTP server answers a ClientHello with its greeting, not TLS.
-        smtp = subprocess.CompletedProcess([], 1, "CONNECTED(00000003)\n", (
+        no_tls = subprocess.CompletedProcess([], 1, "CONNECTED(00000003)\n", (
             "error:0A00010B:SSL routines:ssl3_get_record:wrong version number\n"))
 
-        def run(outcomes, greeting, port=25, starttls="smtp"):
-            with mock.patch.object(dockerops, "docker_run_probe",
-                                   side_effect=outcomes) as docker_run, \
-                    mock.patch.object(pq_starttls, "server_greeting",
-                                      return_value=greeting) as greet:
-                probe = pq_ports.run_tls_port_probe("net", "ref", "mail", port, starttls)
-            return probe, [c.args for c in docker_run.call_args_list], greet.call_count
+        def greeting(raw):
+            # What the greeting container prints: the server's raw first
+            # line, quoted by the real server_greeting.
+            return subprocess.CompletedProcess([], 0, raw, "")
 
-        probe, calls, greeted = run([smtp, ok], "220 mail.example.com ESMTP")
+        def run(outcomes, port=25, starttls="smtp"):
+            with mock.patch.object(dockerops, "docker_run_probe",
+                                   side_effect=outcomes) as docker_run:
+                probe = pq_ports.run_tls_port_probe("net", "ref", "mail", port, starttls)
+            return probe, [c.args for c in docker_run.call_args_list]
+
+        probe, calls = run([no_tls, greeting("220 mail.example.com ESMTP\r\n"), ok])
         self.assertEqual((probe.handshake_ok, probe.group), (True, "X25519"))
         self.assertEqual(probe.peer_args, ["-starttls", "smtp"])
         self.assertNotIn("-starttls", calls[0])
-        self.assertEqual(calls[1][-2:], ("-starttls", "smtp"))
-        self.assertEqual(greeted, 1)
-        # A port that speaks TLS from the first byte gets nothing more.
-        probe, calls, greeted = run([ok], "")
-        self.assertEqual((len(calls), greeted, probe.peer_args), (1, 0, []))
-        # No SMTP greeting (an HTTP server, a silent port): no second
-        # handshake, which would wait out TLS_PORT_TIMEOUT_S.
-        for greeting in ("", "SSH-2.0-OpenSSH_10.2"):
-            probe, calls, _ = run([smtp], greeting, port=8080)
-            self.assertEqual((len(calls), probe.peer_args, probe.handshake_ok), (1, [], False))
-        # The greeting matches but the upgrade fails: the first probe is kept.
-        probe, calls, _ = run([smtp, smtp], "220 mail ESMTP")
-        self.assertEqual((len(calls), probe.peer_args), (2, []))
-        # IMAP greets with "* OK"; PostgreSQL waits for the client, so its
-        # ports are upgraded without reading a greeting.
-        probe, _, _ = run([smtp, ok], "* OK [CAPABILITY IMAP4rev1] ready", 143, "imap")
+        self.assertEqual(calls[2][-2:], ("-starttls", "smtp"))
+        probe, _ = run([no_tls, greeting("220-mx.example.com ESMTP postscreen\r\n"), ok])
+        self.assertEqual(probe.peer_args, ["-starttls", "smtp"])
+        # Dovecot's IMAP greeting, whose "*" and "[" the quoting replaces.
+        probe, _ = run([no_tls, greeting("* OK [CAPABILITY IMAP4rev1 STARTTLS] Dovecot ready."
+                                         "\r\n"), ok], 143, "imap")
         self.assertEqual(probe.peer_args, ["-starttls", "imap"])
-        probe, _, greeted = run([smtp, ok], "", 5433, "postgres")
-        self.assertEqual((probe.peer_args, greeted), (["-starttls", "postgres"], 0))
+        # A port that speaks TLS from the first byte gets nothing more.
+        probe, calls = run([ok])
+        self.assertEqual((len(calls), probe.peer_args), (1, []))
+        # Another protocol's greeting: no second handshake.
+        probe, calls = run([no_tls, greeting("SSH-2.0-OpenSSH_10.2\r\n")], port=2222)
+        self.assertEqual((len(calls), probe.peer_args, probe.handshake_ok), (2, [], False))
+        # No greeting within the read (a server that greets late on purpose,
+        # or an HTTP or silent port): the upgrade is still tried.
+        probe, calls = run([no_tls, greeting(""), ok])
+        self.assertEqual((len(calls), probe.peer_args), (3, ["-starttls", "smtp"]))
+        # The upgrade fails too: the first probe is kept ("not TLS").
+        probe, calls = run([no_tls, greeting(""), no_tls], port=8080)
+        self.assertEqual((len(calls), probe.peer_args), (3, []))
+        # PostgreSQL waits for the client: upgraded without reading a greeting.
+        probe, calls = run([no_tls, ok], 5433, "postgres")
+        self.assertEqual((len(calls), probe.peer_args), (2, ["-starttls", "postgres"]))
         # Without starttls no upgrade is tried.
-        probe, calls, greeted = run([smtp], "220 x", starttls=None)
-        self.assertEqual((len(calls), greeted), (1, 0))
+        probe, calls = run([no_tls], starttls=None)
+        self.assertEqual(len(calls), 1)
 
     def test_upgraded_port_is_labelled(self):
         probe = Probe(peer="reference", peer_args=["-starttls", "smtp"], handshake_ok=True,

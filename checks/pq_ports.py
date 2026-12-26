@@ -126,14 +126,17 @@ def run_tls_port_probe(network: str, image: str, host: str, port: int,
     probe = _tls_port_handshake(network, image, host, port, [])
     if not starttls or _speaks(probe):
         return probe
-    # SMTP, IMAP and MySQL servers greet first: a port whose greeting is not
-    # the protocol's (an HTTP server sends nothing, a silent port neither)
-    # is not upgraded, so it does not wait out a second handshake. Reading
-    # the greeting takes at most 3 s, the upgrade up to TLS_PORT_TIMEOUT_S.
-    greeting = STARTTLS_GREETINGS.get(starttls)
-    if greeting is not None and not greeting.match(
-            pq_starttls.server_greeting(network, image, host, port)):
-        return probe
+    # SMTP, IMAP and MySQL servers greet first: a port that greets with
+    # something else (an SSH banner, another protocol's greeting) is not
+    # upgraded, so it does not wait out a second handshake. A port with no
+    # greeting within the 3 s read is still upgraded: a server may greet
+    # late on purpose (sendmail's greet_pause, an Exim connect ACL delay),
+    # and skipping it would list a classical STARTTLS port as "not TLS".
+    expected = STARTTLS_GREETINGS.get(starttls)
+    if expected is not None:
+        greeting = pq_starttls.server_greeting(network, image, host, port)
+        if greeting and not expected.match(greeting):
+            return probe
     upgraded = _tls_port_handshake(network, image, host, port, ["-starttls", starttls])
     return upgraded if _speaks(upgraded) else probe
 
@@ -166,10 +169,12 @@ def _upgrade(label: str, probe: Probe) -> str:
 
 
 # The start of the greeting of the STARTTLS protocols whose servers speak
-# first (pq_starttls.server_greeting replaces bytes it cannot quote, so a
-# MySQL greeting packet is any non-empty line). PostgreSQL and LDAP servers
-# wait for the client: their ports are upgraded without this test.
-STARTTLS_GREETINGS = {"smtp": re.compile(r"220[ -]"), "imap": re.compile(r"\* (?:OK|PREAUTH)"),
+# first, as pq_starttls.server_greeting returns it: quoted, with every
+# character it cannot quote replaced by "?" (IMAP's "* OK [CAPABILITY ..."
+# becomes "? OK ?CAPABILITY ...", a MySQL greeting packet any non-empty
+# line). PostgreSQL and LDAP servers wait for the client: their ports are
+# upgraded without this test.
+STARTTLS_GREETINGS = {"smtp": re.compile(r"220[ -]"), "imap": re.compile(r"\? (?:OK|PREAUTH)"),
                       "mysql": re.compile(r".")}
 
 
