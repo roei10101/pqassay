@@ -709,6 +709,52 @@ class ReferenceTagTest(unittest.TestCase):
         self.assertEqual(java21.rsplit(":", 1)[1], java27.rsplit(":", 1)[1])
 
 
+def wsl_bash_launcher(which=None, os_name: str = os.name, system_root: str | None = None,
+                      paths=os.path) -> str | None:
+    """The path of the bash that subprocess finds, when it is Windows' WSL
+    launcher (System32's bash.exe, or the WindowsApps alias) rather than a
+    real bash such as Git for Windows' one; else None. Without a working
+    WSL distribution the launcher never runs the script, and a test that
+    waits on it hangs."""
+    import shutil
+    if os_name != "nt":
+        return None
+    path = (which or shutil.which)("bash")
+    if not path:
+        return None
+    root = system_root or os.environ.get("SystemRoot", r"C:\Windows")
+    folder = paths.normcase(paths.dirname(paths.abspath(path)))
+    launchers = {paths.normcase(paths.join(root, d)) for d in ("System32", "SysNative")}
+    if folder in launchers or folder.endswith(paths.normcase(r"\Microsoft\WindowsApps")):
+        return path
+    return None
+
+
+WSL_BASH = wsl_bash_launcher()
+# The readiness scripts run in Linux containers; these tests run them with
+# the local bash, which on Windows must be a real one (Git for Windows).
+skip_on_wsl_bash = unittest.skipIf(
+    WSL_BASH is not None,
+    f"'bash' is the WSL launcher ({WSL_BASH}), not a bash: put Git for Windows' bash "
+    "first in PATH to run this test")
+
+
+class WslBashLauncherTest(unittest.TestCase):
+    def test_only_the_wsl_launcher_is_recognised(self):
+        import ntpath
+
+        def check(path):
+            return wsl_bash_launcher(lambda _: path, "nt", r"C:\Windows", ntpath)
+        self.assertEqual(check(r"C:\Windows\System32\bash.exe"),
+                         r"C:\Windows\System32\bash.exe")
+        self.assertIsNotNone(check(r"c:\windows\system32\BASH.EXE"))
+        self.assertIsNotNone(check(
+            r"C:\Users\r\AppData\Local\Microsoft\WindowsApps\bash.exe"))
+        self.assertIsNone(check(r"C:\Program Files\Git\usr\bin\bash.exe"))
+        self.assertIsNone(check(None))
+        self.assertIsNone(wsl_bash_launcher(lambda _: "/usr/bin/bash", "posix"))
+
+
 class WaitUntilReadyTest(unittest.TestCase):
     """A readiness attempt that times out means "not ready yet": the wait
     goes on until its deadline instead of aborting the run."""
@@ -789,6 +835,7 @@ class WaitUntilReadyTest(unittest.TestCase):
         script = run[run.index("-c") + 1]
         self.assertRegex(script, r"timeout [123] openssl s_client")
 
+    @skip_on_wsl_bash
     def test_ready_scripts_parse_and_answer_only_in_their_protocol(self):
         import subprocess
         import pq_sandbox
@@ -804,6 +851,7 @@ class WaitUntilReadyTest(unittest.TestCase):
                 self.assertLessEqual(text.count("s_client"), 1)
                 self.assertNotIn("GET ", text)
 
+    @skip_on_wsl_bash
     def test_ready_scripts_against_local_servers(self):
         # The scripts as bash runs them, against throwaway local listeners.
         import shutil
