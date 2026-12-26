@@ -1,9 +1,9 @@
 # pqassay configuration (format version 0).
 # WEAK: the SMTP submission service on port 1587 is migrated, but a second
-# Dovecot instance for mail from other servers, on port 1025 (25 in
-# production), keeps ssl_curve_list X25519:prime256v1. Both upgrade with
-# STARTTLS, so server.other-ports upgrades on 1025 too and warns
-# (pqassay.strict.yml: fails).
+# SMTP listener with its own TLS settings (another Dovecot instance), on
+# port 1025 (25 in production), keeps ssl_curve_list X25519:prime256v1.
+# Both upgrade with STARTTLS, so server.other-ports upgrades on 1025 too
+# and warns (pqassay.strict.yml: fails).
 version: 0
 server:
   dockerfile: Dockerfile

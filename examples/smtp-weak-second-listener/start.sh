@@ -1,7 +1,7 @@
 #!/bin/sh
 # Starts two Dovecot instances as the dovecot user on a read-only root file
 # system: the submission service (dovecot.conf, port 1587) in the
-# foreground, and a second instance for mail from other servers
+# foreground, and a second SMTP listener with its own TLS settings
 # (dovecot-mx.conf, port 1025) in the background. Their runtime and state
 # directories live in /tmp.
 set -eu

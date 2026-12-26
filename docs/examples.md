@@ -176,7 +176,7 @@ smtp`). Dovecot runs without root, as pqassay's container requires:
 | `imap-broken-noble` | Dovecot 2.3 IMAP, Ubuntu 24.04 (OpenSSL 3.0) | interop and downgrade fail |
 | `smtp-good` | Dovecot 2.4 submission (SMTP, RFC 6409), Ubuntu 26.04, `ssl_curve_list = X25519MLKEM768 / X25519:P-256` | all pass |
 | `smtp-broken-curve-list` | the same with `ssl_curve_list = X25519:prime256v1` | interop and downgrade fail |
-| `smtp-weak-second-listener` | `smtp-good` on 1587, and a second Dovecot instance for mail from other servers on 1025 (25 in production) with `ssl_curve_list = X25519:prime256v1` | every check on 1587 passes; `server.other-ports` upgrades with STARTTLS on 1025 and warns (fails with `pqassay.strict.yml`, verified fix) |
+| `smtp-weak-second-listener` | `smtp-good` on 1587, and a second SMTP listener with its own TLS settings (another Dovecot instance) on 1025 (25 in production) with `ssl_curve_list = X25519:prime256v1` | every check on 1587 passes; `server.other-ports` upgrades with STARTTLS on 1025 and warns (fails with `pqassay.strict.yml`, verified fix) |
 
 Client role:
 
