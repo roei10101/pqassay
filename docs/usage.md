@@ -55,6 +55,7 @@ server:
   # max-handshake-ms: 50         # optional performance budget (docs/checks.md)
   # starttls: postgres     # optional; postgres, mysql, ldap, smtp or imap: the server upgrades to TLS inside its protocol
   # server-name: app.example.com   # optional; the name clients use, sent as SNI (see below)
+  # classical-ports: 9443  # optional; other ports kept classical on purpose (see below)
 client:                    # optional; the client role
   dockerfile: Dockerfile.client
   context: .
@@ -159,6 +160,23 @@ configuration still has a classical-only group list or `KexAlgorithms`
 line gets the same "Server names not tested" section, unless its
 `no-classical-retry` check warned or failed: that check already points at
 the retry's classical-only list.
+`classical-ports` *(unreleased)* (server and SSH server roles) lists the
+application's other ports that keep a classical key exchange on purpose,
+for example a legacy endpoint for clients that cannot be upgraded:
+`classical-ports: 9443`, separated by spaces or commas, with `/udp` for a
+QUIC listener (`8443/udp`, server role only). `server.other-ports` and
+`ssh-server.other-ports` (docs/checks.md) then show such a port as
+"classical on purpose" instead of warning, even with `strict: true`, and
+still warn for every port not listed (`examples/nginx-good-legacy-port`).
+An entry that gives a post-quantum key exchange now, no longer speaks the
+protocol or is no longer open gets a stale note in the check's details, so
+that the exception does not quietly cover a port that comes back later. In
+secure mode the list comes from the base branch's `pqassay.yml`, like every
+other setting, so a pull request cannot exempt the port it weakens. The
+ports the checks test (`port`, and `quic-port` as `/udp`) cannot be listed,
+nor can any port with `profile: cnsa2-exclusive`, and the compliance report
+does not count a pass with such a port as evidence: the requirement that only
+acceptable algorithms are used gets "needs attention".
 `max-handshake-bytes` and `max-handshake-ms` (TLS server role only) set a
 performance budget and turn on the check `server.performance`; see
 [Performance budget](checks.md#performance-budget-optional).

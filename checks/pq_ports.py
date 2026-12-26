@@ -262,49 +262,95 @@ def _port_key(label: str) -> tuple[int, str]:
 
 
 def check_other_ports(section: str, port: int, ports: list[str], probes: dict[str, Probe],
-                      strict: bool) -> CheckResult | None:
+                      strict: bool, intended: tuple[str, ...] = ()) -> CheckResult | None:
     """section.other-ports: every other port that speaks the role's protocol
     (TLS, QUIC for "N/udp" ports, or SSH) gives the reference client
     (post-quantum method first) a post-quantum key exchange. None when no
-    other port speaks it. A warning, or a failure with strict: true, since
-    pqassay cannot tell whether clients reach the port in production."""
+    other port speaks it and none is listed in intended. A warning, or a
+    failure with strict: true, since pqassay cannot tell whether clients
+    reach the port in production.
+
+    intended is the section's classical-ports list from the configuration
+    (trusted in secure mode): those ports are shown as classical on purpose
+    and do not warn. An entry that is no longer classical, no longer open or
+    no longer speaks the protocol gets a stale note, so that the list does
+    not keep an exception nobody needs. Pass intended only when the sockets
+    could be read: unread sockets say nothing about the entries."""
     ssh = section == "ssh-server"
     what = "SSH" if ssh else "TLS"
     method = "key exchange method" if ssh else "group"
     speaking = {p: probe for p, probe in probes.items() if _speaks(probe)}
-    if not speaking:
+    unprobed = [p for p in ports if p not in probes]
+    stale = {p: ("it gives a post-quantum key exchange now"
+                 if _is_pq(speaking[p].group) and speaking[p].handshake_ok else "")
+             if p in speaking else
+             (f"it does not answer {'QUIC' if p.endswith('/udp') else what}" if p in probes
+              else "" if p in unprobed else "the application does not listen on it")
+             for p in intended}
+    stale = {p: why for p, why in stale.items() if why}
+    if not speaking and not stale:
         return None
-    classical = {p: probe for p, probe in speaking.items() if not _is_pq(probe.group)}
+    on_purpose = {p for p in intended if p not in stale and p in speaking}
+    classical = {p: probe for p, probe in speaking.items()
+                 if not _is_pq(probe.group) and p not in on_purpose}
     title = f"{'SSH server' if ssh else 'Server'}: Other {what} ports"
     lines = []
     for p in sorted(speaking, key=_port_key):
         probe = speaking[p]
         quic = _upgrade(p, probe)
+        purpose = " (classical on purpose: classical-ports in pqassay.yml)" if p in on_purpose \
+            else ""
         if probe.handshake_ok:
             got = probe.group or f"an unknown {method}"
             # A port that asks for a client certificate still chose its key
             # exchange before it asked: the group is what its clients get.
             lines.append(f"- port {p}{quic}: {got}" + ("" if _is_pq(probe.group) else
+                                                       purpose or
                                                        f" (no post-quantum {method})")
                          + ("; it asks for a client certificate"
                             if getattr(probe, "client_certificate_requested", False) else ""))
         else:
-            lines.append(f"- port {p}{quic}: no {method} in common with the client")
-    unprobed = [p for p in ports if p not in probes]
+            lines.append(f"- port {p}{quic}: no {method} in common with the client{purpose}")
     if unprobed:
         lines.append(f"- not probed (more than {MAX_OTHER_PORTS} ports): " + ", ".join(unprobed))
-    quic_ports = [p for p in sorted(speaking, key=_port_key) if p.endswith("/udp")]
+    quic_ports = [p for p in sorted(speaking, key=_port_key)
+                  if p.endswith("/udp") and p not in on_purpose]
     if quic_ports:
         lines.append(f"Port {quic_ports[0]} answers QUIC (HTTP/3), which browsers switch to "
                      f"after an Alt-Svc header: set 'quic-port: {_port_key(quic_ports[0])[0]}' "
                      "in the server: section to run the QUIC checks and the quic-go peers "
                      "on it.")
-    worst = sorted(classical or speaking, key=_port_key)[0]
-    probe_data = asdict(speaking[worst])
+    if stale:
+        lines.append(f"Stale classical-ports entries in the {section}: section of "
+                     "pqassay.yml (remove them, so that the exception does not cover a "
+                     "port that comes back later): "
+                     + "; ".join(f"{p}: {why}" for p, why in
+                                 sorted(stale.items(), key=lambda kv: _port_key(kv[0]))) + ".")
+    shown = classical or speaking
+    probe_data = asdict(speaking[sorted(shown, key=_port_key)[0]]) if shown else {}
+    if on_purpose:
+        # Read by the compliance report: a pass that keeps a classical port
+        # on purpose is not evidence that only acceptable algorithms are used.
+        probe_data["classical_on_purpose"] = sorted(on_purpose, key=_port_key)
     if not classical:
-        return CheckResult(f"{section}.other-ports", title, "pass",
-                           f"Every other {what} port of the application gives a post-quantum "
-                           "key exchange too.", "\n".join(lines), probe_data)
+        if on_purpose:
+            many = len(on_purpose) > 1
+            summary = (f"Port{'s' if many else ''} "
+                       + ", ".join(sorted(on_purpose, key=_port_key))
+                       + f" keep{'' if many else 's'} a classical key exchange on purpose "
+                       "(classical-ports in pqassay.yml); "
+                       + (f"every other {what} port of the application gives a post-quantum "
+                          "one." if len(speaking) > len(on_purpose) else
+                          f"the application has no other {what} port."))
+        elif speaking:
+            summary = (f"Every other {what} port of the application gives a post-quantum "
+                       "key exchange too.")
+        else:
+            summary = f"The application has no other {what} port."
+        if stale:
+            summary += " Some classical-ports entries are stale (see details)."
+        return CheckResult(f"{section}.other-ports", title, "pass", summary,
+                           "\n".join(lines), probe_data)
     client = ("The reference OpenSSH 10 client, offering mlkem768x25519-sha256 first,"
               if ssh else "The reference client (OpenSSL 3.5), offering X25519MLKEM768 first,")
     names = ", ".join(sorted(classical, key=_port_key))
@@ -320,4 +366,6 @@ def check_other_ports(section: str, port: int, ports: list[str], probes: dict[st
         f"{port} alone do not reach {'it' if one else 'them'}. Give "
         f"{'it' if one else 'them'} the same key exchange settings as port {port}. pqassay "
         f"cannot tell whether clients reach {'it' if one else 'them'} in production, so this "
-        "is a warning (a failure with strict: true).", probe_data)
+        "is a warning (a failure with strict: true). If the port must stay classical on "
+        "purpose (clients that cannot be upgraded), list it in 'classical-ports' in the "
+        f"{section}: section; the check then shows it without a warning.", probe_data)

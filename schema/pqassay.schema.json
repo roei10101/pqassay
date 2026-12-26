@@ -174,7 +174,14 @@
         "writable-root": {"$ref": "#/$defs/writableRoot"},
         "exec-tmp": {"$ref": "#/$defs/execTmp"},
         "cap-add": {"$ref": "#/$defs/capAdd"},
-        "memory-mb": {"$ref": "#/$defs/memoryMb"}
+        "memory-mb": {"$ref": "#/$defs/memoryMb"},
+        "classical-ports": {
+          "type": ["string", "integer"],
+          "minimum": 1,
+          "maximum": 65535,
+          "pattern": "^\\[?\\s*(?:\\d{1,5}[\\s,]*)+\\]?$",
+          "description": "The application's other SSH ports that keep a classical key exchange on purpose (clients that cannot be upgraded), separated by spaces or commas, e.g. '2200'. ssh-server.other-ports shows them as classical on purpose instead of warning, and notes an entry that is no longer classical or no longer open. Not the port the checks test."
+        }
       }
     },
     "clientRole": {
@@ -246,6 +253,13 @@
         "exec-tmp": {"$ref": "#/$defs/execTmp"},
         "cap-add": {"$ref": "#/$defs/capAdd"},
         "memory-mb": {"$ref": "#/$defs/memoryMb"},
+        "classical-ports": {
+          "type": ["string", "integer"],
+          "minimum": 1,
+          "maximum": 65535,
+          "pattern": "^\\[?\\s*(?:\\d{1,5}(?:/[uU][dD][pP])?[\\s,]*)+\\]?$",
+          "description": "The application's other TLS ports that keep a classical key exchange on purpose (old clients that cannot be upgraded), separated by spaces or commas, e.g. '9443' or '9443 8443/udp' (/udp: a QUIC listener). server.other-ports shows them as classical on purpose instead of warning, and notes an entry that is no longer classical or no longer open. Not the port the checks test. In secure mode the list comes from the base branch, like the rest of this file."
+        },
         "env": {
           "type": "string",
           "description": "Environment variables for the server container, as NAME=value pairs separated by spaces (quote a value that has spaces), e.g. 'MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1 TLS_GROUPS=X25519MLKEM768:X25519'. Values are literal text from this file: never put a real secret here. The report names the variables, never the values. Names starting with PQASSAY_ are reserved."
