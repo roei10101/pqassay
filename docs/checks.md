@@ -59,8 +59,15 @@ role, with the OpenSSH 10.2 client) lists each port that speaks the
 protocol and warns when one gives a classical key exchange
 (`examples/nginx-weak-second-port`, `examples/ssh-weak-second-daemon`). It
 is a warning, a failure with `strict: true`, because pqassay cannot tell
-whether clients reach that port in production. Ports that do not speak the
-protocol (plain HTTP, metrics, a STARTTLS port such as SMTP; DNS, syslog
+whether clients reach that port in production. *(unreleased)* With
+`starttls:` set, a TCP port that does not answer TLS from the first byte
+gets a second handshake that upgrades in the same protocol first, so a mail
+server's other STARTTLS port (SMTP's port 25 next to submission on 587,
+which can have its own TLS settings) is judged too and shown as
+"STARTTLS smtp" (`examples/smtp-weak-second-listener`); a STARTTLS port of
+another protocol is not tried. Ports that do not speak the
+protocol (plain HTTP, metrics, a STARTTLS port when `starttls:` is not set
+or names another protocol; DNS, syslog
 or WireGuard over UDP) are only listed under "How this was tested" (`server_other_ports`,
 `ssh_server_other_ports` in the result's environment), with ports past the
 first 10, which are not probed (TCP and UDP share the limit). A UDP socket

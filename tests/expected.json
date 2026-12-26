@@ -274,6 +274,8 @@
   "imap-broken-curve-list": {"exit": 1, "checks": {"server.interop": "fail", "server.fallback": "pass", "server.downgrade": "fail", "server.keyshare-preference": "warn"}},
   "imap-broken-noble": {"exit": 1, "checks": {"server.interop": "fail", "server.fallback": "pass", "server.downgrade": "fail", "server.keyshare-preference": "warn"}},
   "smtp-good": {"exit": 0, "checks": {"server.interop": "pass", "server.fallback": "pass", "server.downgrade": "pass", "server.keyshare-preference": "pass", "server.session-keys": "pass"}},
+  "smtp-weak-second-listener": {"exit": 0, "checks": {"server.interop": "pass", "server.fallback": "pass", "server.downgrade": "pass", "server.keyshare-preference": "pass", "server.session-keys": "pass", "server.other-ports": "warn"}},
+  "smtp-weak-second-listener/pqassay.strict.yml": {"exit": 1, "checks": {"server.interop": "pass", "server.fallback": "pass", "server.downgrade": "pass", "server.keyshare-preference": "pass", "server.session-keys": "pass", "server.other-ports": "fail"}},
   "smtp-broken-curve-list": {"exit": 1, "checks": {"server.interop": "fail", "server.fallback": "pass", "server.downgrade": "fail", "server.keyshare-preference": "warn"}},
   "lb-aws-good": {"exit": 0, "checks": {"load-balancer.tls-policy": "pass"}},
   "lb-aws-broken-default": {"exit": 1, "checks": {"load-balancer.tls-policy": "fail"}},
