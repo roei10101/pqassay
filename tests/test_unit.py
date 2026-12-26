@@ -709,6 +709,82 @@ class ReferenceTagTest(unittest.TestCase):
         self.assertEqual(java21.rsplit(":", 1)[1], java27.rsplit(":", 1)[1])
 
 
+def windows_bash(os_name: str = os.name, system_root: str | None = None,
+                 exe_dir: str | None = None, cwd: str | None = None, exists=None,
+                 which=None, paths=os.path) -> str | None:
+    """On Windows, the bash.exe that subprocess runs for a bare "bash", or
+    None elsewhere or when there is none. CreateProcess does not search
+    PATH first: it tries the directory of the program (python.exe), the
+    current directory, System32, System and the Windows directory, and
+    only then PATH. So System32's bash.exe, the WSL launcher, wins over
+    Git for Windows' bash whatever PATH says."""
+    import shutil
+    if os_name != "nt":
+        return None
+    exists = exists or os.path.isfile
+    root = system_root or os.environ.get("SystemRoot", r"C:\Windows")
+    for folder in (exe_dir if exe_dir is not None else paths.dirname(sys.executable),
+                   cwd if cwd is not None else os.getcwd(),
+                   paths.join(root, "System32"), paths.join(root, "System"), root):
+        candidate = paths.join(folder, "bash.exe")
+        if exists(candidate):
+            return candidate
+    return (which or shutil.which)("bash")
+
+
+def wsl_bash_launcher(path: str | None, system_root: str | None = None,
+                      paths=os.path) -> bool:
+    """Whether path is Windows' WSL launcher (System32's or SysNative's
+    bash.exe, or the WindowsApps alias) rather than a real bash. Without a
+    working WSL distribution the launcher never runs the script, and a
+    test that waits on it hangs."""
+    if not path:
+        return False
+    root = system_root or os.environ.get("SystemRoot", r"C:\Windows")
+    folder = paths.normcase(paths.dirname(paths.abspath(path)))
+    launchers = {paths.normcase(paths.join(root, d)) for d in ("System32", "SysNative")}
+    return folder in launchers or folder.endswith(paths.normcase(r"\Microsoft\WindowsApps"))
+
+
+WINDOWS_BASH = windows_bash()
+# The readiness scripts run in Linux containers; these tests run them with
+# the local bash, which must be a real bash.
+skip_on_wsl_bash = unittest.skipIf(
+    wsl_bash_launcher(WINDOWS_BASH),
+    f"a bare 'bash' starts the WSL launcher ({WINDOWS_BASH}) here: Windows searches "
+    "System32 before PATH, so Git for Windows' bash is not used. These tests need a "
+    "real bash: run them on Linux or macOS (CI does), or in WSL with a working "
+    "distribution")
+
+
+class WslBashLauncherTest(unittest.TestCase):
+    def test_bare_bash_resolves_like_createprocess(self):
+        import ntpath
+        system32 = r"C:\Windows\System32\bash.exe"
+        git = r"C:\Program Files\Git\usr\bin\bash.exe"
+
+        def resolve(present, on_path=git):
+            return windows_bash("nt", r"C:\Windows", r"C:\Python313", r"C:\work",
+                                exists=lambda p: p in present, which=lambda _: on_path,
+                                paths=ntpath)
+        # System32 wins over Git's bash first in PATH.
+        self.assertEqual(resolve({system32}), system32)
+        self.assertEqual(resolve(set()), git)
+        self.assertEqual(resolve({r"C:\work\bash.exe", system32}), r"C:\work\bash.exe")
+        self.assertIsNone(windows_bash("posix"))
+
+    def test_only_the_wsl_launcher_is_recognised(self):
+        import ntpath
+
+        def check(path):
+            return wsl_bash_launcher(path, r"C:\Windows", ntpath)
+        self.assertTrue(check(r"C:\Windows\System32\bash.exe"))
+        self.assertTrue(check(r"c:\windows\system32\BASH.EXE"))
+        self.assertTrue(check(r"C:\Users\r\AppData\Local\Microsoft\WindowsApps\bash.exe"))
+        self.assertFalse(check(r"C:\Program Files\Git\usr\bin\bash.exe"))
+        self.assertFalse(check(None))
+
+
 class WaitUntilReadyTest(unittest.TestCase):
     """A readiness attempt that times out means "not ready yet": the wait
     goes on until its deadline instead of aborting the run."""
@@ -789,6 +865,7 @@ class WaitUntilReadyTest(unittest.TestCase):
         script = run[run.index("-c") + 1]
         self.assertRegex(script, r"timeout [123] openssl s_client")
 
+    @skip_on_wsl_bash
     def test_ready_scripts_parse_and_answer_only_in_their_protocol(self):
         import subprocess
         import pq_sandbox
@@ -804,6 +881,7 @@ class WaitUntilReadyTest(unittest.TestCase):
                 self.assertLessEqual(text.count("s_client"), 1)
                 self.assertNotIn("GET ", text)
 
+    @skip_on_wsl_bash
     def test_ready_scripts_against_local_servers(self):
         # The scripts as bash runs them, against throwaway local listeners.
         import shutil
