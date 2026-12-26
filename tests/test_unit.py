@@ -709,50 +709,80 @@ class ReferenceTagTest(unittest.TestCase):
         self.assertEqual(java21.rsplit(":", 1)[1], java27.rsplit(":", 1)[1])
 
 
-def wsl_bash_launcher(which=None, os_name: str = os.name, system_root: str | None = None,
-                      paths=os.path) -> str | None:
-    """The path of the bash that subprocess finds, when it is Windows' WSL
-    launcher (System32's bash.exe, or the WindowsApps alias) rather than a
-    real bash such as Git for Windows' one; else None. Without a working
-    WSL distribution the launcher never runs the script, and a test that
-    waits on it hangs."""
+def windows_bash(os_name: str = os.name, system_root: str | None = None,
+                 exe_dir: str | None = None, cwd: str | None = None, exists=None,
+                 which=None, paths=os.path) -> str | None:
+    """On Windows, the bash.exe that subprocess runs for a bare "bash", or
+    None elsewhere or when there is none. CreateProcess does not search
+    PATH first: it tries the directory of the program (python.exe), the
+    current directory, System32, System and the Windows directory, and
+    only then PATH. So System32's bash.exe, the WSL launcher, wins over
+    Git for Windows' bash whatever PATH says."""
     import shutil
     if os_name != "nt":
         return None
-    path = (which or shutil.which)("bash")
+    exists = exists or os.path.isfile
+    root = system_root or os.environ.get("SystemRoot", r"C:\Windows")
+    for folder in (exe_dir if exe_dir is not None else paths.dirname(sys.executable),
+                   cwd if cwd is not None else os.getcwd(),
+                   paths.join(root, "System32"), paths.join(root, "System"), root):
+        candidate = paths.join(folder, "bash.exe")
+        if exists(candidate):
+            return candidate
+    return (which or shutil.which)("bash")
+
+
+def wsl_bash_launcher(path: str | None, system_root: str | None = None,
+                      paths=os.path) -> bool:
+    """Whether path is Windows' WSL launcher (System32's or SysNative's
+    bash.exe, or the WindowsApps alias) rather than a real bash. Without a
+    working WSL distribution the launcher never runs the script, and a
+    test that waits on it hangs."""
     if not path:
-        return None
+        return False
     root = system_root or os.environ.get("SystemRoot", r"C:\Windows")
     folder = paths.normcase(paths.dirname(paths.abspath(path)))
     launchers = {paths.normcase(paths.join(root, d)) for d in ("System32", "SysNative")}
-    if folder in launchers or folder.endswith(paths.normcase(r"\Microsoft\WindowsApps")):
-        return path
-    return None
+    return folder in launchers or folder.endswith(paths.normcase(r"\Microsoft\WindowsApps"))
 
 
-WSL_BASH = wsl_bash_launcher()
+WINDOWS_BASH = windows_bash()
 # The readiness scripts run in Linux containers; these tests run them with
-# the local bash, which on Windows must be a real one (Git for Windows).
+# the local bash, which must be a real bash.
 skip_on_wsl_bash = unittest.skipIf(
-    WSL_BASH is not None,
-    f"'bash' is the WSL launcher ({WSL_BASH}), not a bash: put Git for Windows' bash "
-    "first in PATH to run this test")
+    wsl_bash_launcher(WINDOWS_BASH),
+    f"a bare 'bash' starts the WSL launcher ({WINDOWS_BASH}) here: Windows searches "
+    "System32 before PATH, so Git for Windows' bash is not used. These tests need a "
+    "real bash: run them on Linux or macOS (CI does), or in WSL with a working "
+    "distribution")
 
 
 class WslBashLauncherTest(unittest.TestCase):
+    def test_bare_bash_resolves_like_createprocess(self):
+        import ntpath
+        system32 = r"C:\Windows\System32\bash.exe"
+        git = r"C:\Program Files\Git\usr\bin\bash.exe"
+
+        def resolve(present, on_path=git):
+            return windows_bash("nt", r"C:\Windows", r"C:\Python313", r"C:\work",
+                                exists=lambda p: p in present, which=lambda _: on_path,
+                                paths=ntpath)
+        # System32 wins over Git's bash first in PATH.
+        self.assertEqual(resolve({system32}), system32)
+        self.assertEqual(resolve(set()), git)
+        self.assertEqual(resolve({r"C:\work\bash.exe", system32}), r"C:\work\bash.exe")
+        self.assertIsNone(windows_bash("posix"))
+
     def test_only_the_wsl_launcher_is_recognised(self):
         import ntpath
 
         def check(path):
-            return wsl_bash_launcher(lambda _: path, "nt", r"C:\Windows", ntpath)
-        self.assertEqual(check(r"C:\Windows\System32\bash.exe"),
-                         r"C:\Windows\System32\bash.exe")
-        self.assertIsNotNone(check(r"c:\windows\system32\BASH.EXE"))
-        self.assertIsNotNone(check(
-            r"C:\Users\r\AppData\Local\Microsoft\WindowsApps\bash.exe"))
-        self.assertIsNone(check(r"C:\Program Files\Git\usr\bin\bash.exe"))
-        self.assertIsNone(check(None))
-        self.assertIsNone(wsl_bash_launcher(lambda _: "/usr/bin/bash", "posix"))
+            return wsl_bash_launcher(path, r"C:\Windows", ntpath)
+        self.assertTrue(check(r"C:\Windows\System32\bash.exe"))
+        self.assertTrue(check(r"c:\windows\system32\BASH.EXE"))
+        self.assertTrue(check(r"C:\Users\r\AppData\Local\Microsoft\WindowsApps\bash.exe"))
+        self.assertFalse(check(r"C:\Program Files\Git\usr\bin\bash.exe"))
+        self.assertFalse(check(None))
 
 
 class WaitUntilReadyTest(unittest.TestCase):
