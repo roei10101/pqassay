@@ -179,11 +179,51 @@ class TlsPortProbeTest(unittest.TestCase):
         self.assertIn("app-under-test:9443", args)
 
 
+    def test_starttls_upgrade_after_no_tls(self):
+        ok = subprocess.CompletedProcess([], 0, (
+            "CONNECTED(00000003)\nNegotiated TLS1.3 group: X25519\n"
+            "New, TLSv1.3, Cipher is TLS_AES_256_GCM_SHA384\n"), "")
+        # An SMTP server answers a ClientHello with its greeting, not TLS.
+        smtp = subprocess.CompletedProcess([], 1, "CONNECTED(00000003)\n", (
+            "error:0A00010B:SSL routines:ssl3_get_record:wrong version number\n"))
+        with mock.patch.object(dockerops, "docker_run_probe",
+                               side_effect=[smtp, ok]) as run:
+            probe = pq_ports.run_tls_port_probe("net", "ref", "mail", 25, "smtp")
+        self.assertEqual((probe.handshake_ok, probe.group), (True, "X25519"))
+        self.assertEqual(probe.peer_args, ["-starttls", "smtp"])
+        first, second = (c.args for c in run.call_args_list)
+        self.assertNotIn("-starttls", first)
+        self.assertEqual(second[-2:], ("-starttls", "smtp"))
+        # A port that speaks TLS from the first byte gets no second handshake.
+        with mock.patch.object(dockerops, "docker_run_probe", return_value=ok) as run:
+            probe = pq_ports.run_tls_port_probe("net", "ref", "mail", 465, "smtp")
+        self.assertEqual((run.call_count, probe.peer_args), (1, []))
+        # Neither answers: the first probe is kept ("not TLS"), and without
+        # starttls no upgrade is tried.
+        with mock.patch.object(dockerops, "docker_run_probe", return_value=smtp) as run:
+            probe = pq_ports.run_tls_port_probe("net", "ref", "mail", 8080, "smtp")
+        self.assertEqual((run.call_count, probe.peer_args, probe.handshake_ok), (2, [], False))
+        with mock.patch.object(dockerops, "docker_run_probe", return_value=smtp) as run:
+            pq_ports.run_tls_port_probe("net", "ref", "mail", 25)
+        self.assertEqual(run.call_count, 1)
+
+    def test_upgraded_port_is_labelled(self):
+        probe = Probe(peer="reference", peer_args=["-starttls", "smtp"], handshake_ok=True,
+                      group="X25519")
+        check = pq_ports.check_other_ports("server", 587, ["25"], {"25": probe}, False)
+        self.assertEqual(check.status, "warn")
+        self.assertIn("- port 25 (STARTTLS smtp): X25519 (no post-quantum group)",
+                      check.details)
+        self.assertTrue(pq_ports.other_ports_summary(["25"], {"25": probe}).startswith(
+            "25 (X25519, STARTTLS smtp); "))
+
+
 class RoleTest(unittest.TestCase):
     def test_server_role_probes_every_other_port_with_its_name(self):
         seen = []
 
-        def probe(network, image, host, port):
+        def probe(network, image, host, port, starttls=None):
+            self.assertEqual(starttls, "smtp")
             seen.append((network, host, port))
             return tls("X25519" if port == 9443 else None, ok=port == 9443)
 
@@ -200,7 +240,7 @@ class RoleTest(unittest.TestCase):
             environment: dict = {}
             [check] = pq_server_role.other_tls_ports("net", "ref", "app", "app.example.com",
                                                      8443, False, quic_port=9443,
-                                                     environment=environment)
+                                                     environment=environment, starttls="smtp")
         # UDP 8443 is not the quic-port, so it is probed with QUIC.
         self.assertEqual(sorted(seen, key=str), sorted([
             ("net", "app.example.com", 9443), ("net", "app.example.com", 9901),

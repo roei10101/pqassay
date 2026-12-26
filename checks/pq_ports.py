@@ -18,6 +18,13 @@ gets one handshake from the reference client with its default offer
 (X25519MLKEM768 first), given up after TLS_PORT_TIMEOUT_S: a port that does not speak the role's protocol
 (plain HTTP, a database) proves nothing and is only listed. The check is
 reported only when at least one other port speaks the protocol.
+
+A server role with starttls: upgrades inside its protocol, and a mail
+server often has another port that does the same: SMTP's port 25 next to
+submission on 587, which Postfix serves with its own TLS settings
+(smtpd_tls_* in master.cf for each service). With starttls set, a TCP port
+that does not answer TLS from the first byte gets a second handshake that
+upgrades in the role's protocol first, so such a port is judged too.
 """
 
 from __future__ import annotations
@@ -108,17 +115,42 @@ def listening_sockets(app: str, image: str) -> tuple[list[int], list[int]] | Non
 TLS_PORT_TIMEOUT_S = 10
 
 
-def run_tls_port_probe(network: str, image: str, host: str, port: int) -> Probe:
+def run_tls_port_probe(network: str, image: str, host: str, port: int,
+                       starttls: str | None = None) -> Probe:
     """The reference client's default handshake with host:port, given up
-    after TLS_PORT_TIMEOUT_S, for ports that may not speak TLS at all."""
-    probe = Probe(peer="reference", peer_args=[])
+    after TLS_PORT_TIMEOUT_S, for ports that may not speak TLS at all. With
+    starttls (the server role's protocol), a port that does not answer TLS
+    from the first byte gets a second handshake that upgrades in that
+    protocol first; its peer_args then say so ("-starttls", protocol)."""
+    probe = _tls_port_handshake(network, image, host, port, [])
+    if starttls and not _speaks(probe):
+        upgraded = _tls_port_handshake(network, image, host, port, ["-starttls", starttls])
+        if _speaks(upgraded):
+            return upgraded
+    return probe
+
+
+def _tls_port_handshake(network: str, image: str, host: str, port: int,
+                        extra: list[str]) -> Probe:
+    probe = Probe(peer="reference", peer_args=list(extra))
     proc = dockerops.docker_run_probe(
         "-i", "--network", network, "--cap-drop", "ALL",
         "--security-opt", "no-new-privileges", "--entrypoint", "timeout", image,
         str(TLS_PORT_TIMEOUT_S), "openssl", "s_client", "-connect", f"{host}:{port}",
-        "-servername", host, timeout=TLS_PORT_TIMEOUT_S + 30, stdin="")
+        "-servername", host, *extra, timeout=TLS_PORT_TIMEOUT_S + 30, stdin="")
     pq_probes.parse_s_client(proc.stdout + "\n" + proc.stderr, probe)
     return probe
+
+
+def _upgrade(label: str, probe: Probe) -> str:
+    """" (QUIC)" for a UDP port, " (STARTTLS smtp)" for a port reached
+    through an upgrade, else ""."""
+    if label.endswith("/udp"):
+        return " (QUIC)"
+    args = list(getattr(probe, "peer_args", None) or [])
+    if "-starttls" in args[:-1]:
+        return f" (STARTTLS {args[args.index('-starttls') + 1]})"
+    return ""
 
 
 # Linux's default ip_local_port_range. A UDP socket that a client bound
@@ -186,7 +218,9 @@ def other_ports_summary(ports: list[str] | None, probes: dict[str, Probe]) -> st
                          + ("; an ephemeral port, perhaps a client socket" if _ephemeral_udp(p)
                             else "") + ")")
         elif probe.handshake_ok:
-            parts.append(f"{p} ({probe.group or 'unknown group'}{_client_certificate(probe)})")
+            parts.append(f"{p} ({probe.group or 'unknown group'}{_client_certificate(probe)}"
+                         + ("" if p.endswith("/udp") else
+                            _upgrade(p, probe).replace(" (", ", ").rstrip(")")) + ")")
         elif _speaks(probe):
             parts.append(f"{p} (no common key exchange)")
         else:
@@ -220,7 +254,7 @@ def check_other_ports(section: str, port: int, ports: list[str], probes: dict[st
     lines = []
     for p in sorted(speaking, key=_port_key):
         probe = speaking[p]
-        quic = " (QUIC)" if p.endswith("/udp") else ""
+        quic = _upgrade(p, probe)
         if probe.handshake_ok:
             got = probe.group or f"an unknown {method}"
             # A port that asks for a client certificate still chose its key

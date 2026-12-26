@@ -156,7 +156,7 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
                 checks = probe_tls_server(network, host, role.port, role, ref_image, legacy_image,
                                           strict, profiles=profiles, mtls=mtls_tmp is not None)
                 checks += other_tls_ports(network, ref_image, app, host, role.port, strict,
-                                          role.quic_port, environment)
+                                          role.quic_port, environment, role.starttls)
                 if upstream is not None:
                     forwarding = run_forwarding_probe(network, ref_image, host, role.port,
                                                       upstream.path)
@@ -186,14 +186,16 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
 
 def other_tls_ports(network: str, ref_image: str, app: str, host: str, port: int,
                     strict: bool, quic_port: int | None = None,
-                    environment: dict | None = None) -> list[CheckResult]:
+                    environment: dict | None = None,
+                    starttls: str | None = None) -> list[CheckResult]:
     """server.other-ports, when the application listens on another TCP port
-    that speaks TLS, or a UDP port other than quic_port that speaks QUIC
+    that speaks TLS (or, with starttls, upgrades to it in the role's
+    protocol), or a UDP port other than quic_port that speaks QUIC
     (pq_ports.py). environment["server_other_ports"] says what every other
     port gave, or that they could not be read."""
     ports, probes = pq_ports.probe_other_ports(
         app, ref_image, port,
-        lambda p: pq_ports.run_tls_port_probe(network, ref_image, host, p),
+        lambda p: pq_ports.run_tls_port_probe(network, ref_image, host, p, starttls),
         quic_probe=lambda p: pq_probes.run_quic_probe(network, ref_image, host, p, []),
         quic_port=quic_port)
     summary = pq_ports.other_ports_summary(ports, probes)
