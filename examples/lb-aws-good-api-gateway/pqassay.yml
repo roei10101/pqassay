@@ -1,0 +1,8 @@
+# pqassay configuration (format version 0).
+# GOOD: the Terraform REST API and its custom domain name are Regional and
+# use SecurityPolicy_TLS13_1_2_PQ_2025_09 (TLS 1.3 with hybrid ML-KEM key
+# exchange, TLS 1.2 still allowed), with an endpoint access mode as the
+# enhanced policies require. The private API uses the PQ FIPS policy.
+version: 0
+load-balancers:
+  path: infra
