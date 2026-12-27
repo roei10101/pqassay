@@ -554,8 +554,8 @@ class LoadBalancers:
 
 
 PROVIDER_WORDS = {"aws": ("AWS load balancer TLS listener", "AWS load balancer TLS listeners"),
-                  "apigateway": ("Amazon API Gateway REST API or domain name",
-                                 "Amazon API Gateway REST APIs or domain names"),
+                  "apigateway": ("Amazon API Gateway API or domain name",
+                                 "Amazon API Gateway APIs or domain names"),
                   "gcp": ("Google Cloud SSL policy", "Google Cloud SSL policies"),
                   "azure": ("Azure Front Door custom domain", "Azure Front Door custom domains"),
                   "ingress-nginx": ("ingress-nginx curve setting", "ingress-nginx curve settings"),

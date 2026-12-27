@@ -806,6 +806,85 @@ class ApiGatewayTest(unittest.TestCase):
             ("Domain", "SecurityPolicy_TLS13_1_2_PQ_2025_09", True, "pq", "REGIONAL"),
             ("implicit", "TLS_1_2", True, "classical", "EDGE")]))
 
+    def test_http_and_websocket_apis_are_classical(self):
+        """API Gateway v2 has only TLS_1_2, for APIs and domain names alike."""
+        tf = ('resource "aws_apigatewayv2_api" "http" {\n'
+              '  protocol_type = "HTTP"\n}\n'
+              'resource "aws_apigatewayv2_api" "off" {\n'
+              '  protocol_type                = "WEBSOCKET"\n'
+              '  disable_execute_api_endpoint = true\n}\n'
+              'resource "aws_apigatewayv2_domain_name" "d" {\n'
+              '  domain_name = "ws.example.com"\n'
+              '  domain_name_configuration {\n'
+              '    security_policy = "TLS_1_2"\n  }\n}\n')
+        self.assertEqual(self.scan({"main.tf": tf}), [
+            (1, "aws_apigatewayv2_api.http", "TLS_1_2", False, "classical", "REGIONAL"),
+            (8, "aws_apigatewayv2_domain_name.d", "TLS_1_2", False, "classical", "REGIONAL")])
+        template = (
+            "Transform: AWS::Serverless-2016-10-31\n"
+            "Resources:\n"
+            "  Http:\n"
+            "    Type: AWS::Serverless::HttpApi\n"
+            "    Properties:\n"
+            "      Domain:\n"
+            "        DomainName: h.example.com\n"
+            "  Ws:\n"
+            "    Type: AWS::ApiGatewayV2::Api\n"
+            "    Properties: {ProtocolType: WEBSOCKET}\n"
+            "  Fn:\n"
+            "    Type: AWS::Serverless::Function\n"
+            "    Properties:\n"
+            "      Events:\n"
+            "        Get:\n"
+            "          Type: HttpApi\n"
+            "        Named:\n"
+            "          Type: HttpApi\n"
+            "          Properties:\n"
+            "            ApiId: !Ref Http\n")
+        self.assertEqual([(line, kind, status) for line, kind, _, _, status, _ in
+                          self.scan({"template.yaml": template})], [
+            (3, "Http", "classical"), (3, "Domain", "classical"), (8, "Ws", "classical"),
+            (15, "implicit", "classical")])
+        as_json = json.dumps({"Resources": {
+            "F": {"Type": "AWS::Serverless::Function", "Properties": {
+                "Events": {"E": {"Type": "HttpApi"}}}},
+            "D": {"Type": "AWS::ApiGatewayV2::DomainName", "Properties": {
+                "DomainName": "d.example.com"}}}}, indent=1)
+        self.assertEqual(sorted(kind for _, kind, _, _, _, _ in
+                                self.scan({"template.json": as_json})), ["D", "implicit"])
+        described = iac_lb.Listener("t.tf", 1, "k", "TLS_1_2", False, "", "apigateway",
+                                    endpoint="REGIONAL", http_api=True).describe()
+        self.assertIn("AWS offers only TLS_1_2", described)
+        self.assertIn("HTTP API cannot be mapped", iac_lb.ADVICE["apigateway"])
+
+    def test_pq_policy_on_an_edge_endpoint_is_classical(self):
+        tf = ('resource "aws_api_gateway_rest_api" "e" {\n'
+              '  security_policy      = "SecurityPolicy_TLS13_1_2_PQ_2025_09"\n'
+              '  endpoint_access_mode = "BASIC"\n'
+              '  endpoint_configuration {\n    types = ["EDGE"]\n  }\n}\n')
+        [row] = self.scan({"main.tf": tf})
+        self.assertEqual(row[4:], ("classical", "EDGE"))
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "main.tf").write_text(tf)
+            [listener] = iac_lb.scan(Path(tmp))
+        self.assertIn("it needs a Regional endpoint", listener.describe())
+
+    def test_enhanced_policy_without_access_mode_is_noted(self):
+        tf = ('resource "aws_api_gateway_domain_name" "d" {\n'
+              '  security_policy = "SecurityPolicy_TLS13_1_2_PQ_2025_09"\n'
+              '  endpoint_configuration {\n    types = ["REGIONAL"]\n  }\n}\n')
+        yaml_text = ("Resources:\n  A:\n    Type: AWS::ApiGateway::RestApi\n"
+                     "    Properties:\n      EndpointConfiguration: {Types: [REGIONAL]}\n"
+                     "      SecurityPolicy: SecurityPolicy_TLS13_1_2_PQ_2025_09\n"
+                     "      EndpointAccessMode: STRICT\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "main.tf").write_text(tf)
+            (Path(tmp) / "t.yaml").write_text(yaml_text)
+            missing, present = iac_lb.scan(Path(tmp))
+        self.assertEqual((missing.status, present.status), ("pq", "pq"))
+        self.assertIn("AWS rejects a SecurityPolicy_ policy without one", missing.describe())
+        self.assertNotIn("endpoint access mode", present.describe())
+
     def test_report_names_the_edge_endpoint_and_the_advice(self):
         listener = iac_lb.Listener("t.yaml", 3, "k", "TLS_1_0", False, "", "apigateway",
                                    endpoint="EDGE")

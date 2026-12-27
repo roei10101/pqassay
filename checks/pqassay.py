@@ -219,7 +219,7 @@ UNREAD_FILES_SHOWN = 10
 
 def check_load_balancers(root: Path, source_root: Path, strict: bool) -> CheckResult:
     """load-balancer.tls-policy: the AWS ALB/NLB listeners, Amazon API
-    Gateway REST APIs and domain names, Google Cloud SSL policies, Azure
+    Gateway APIs and domain names, Google Cloud SSL policies, Azure
     Front Door custom domains and Kubernetes ingress or gateway key exchange
     lists configured under root (iac_lb.py) must allow
     post-quantum key exchange. Read from the files only: nothing is deployed or
@@ -255,8 +255,8 @@ def check_load_balancers(root: Path, source_root: Path, strict: bool) -> CheckRe
                            "pqassay.yml has a 'load-balancers:' section, but no Terraform "
                            "aws_lb_listener, aws_api_gateway_rest_api or "
                            "google_compute_ssl_policy, CloudFormation "
-                           "AWS::ElasticLoadBalancingV2::Listener or API Gateway REST API "
-                           "(SAM included), AWS Load Balancer "
+                           "AWS::ElasticLoadBalancingV2::Listener or API Gateway API "
+                           "(REST, HTTP or WebSocket, SAM included), AWS Load Balancer "
                            "Controller annotation with TLS, Azure Front Door custom "
                            "domain (ARM, Bicep, Terraform), or Kubernetes ingress or gateway "
                            f"key exchange list was found under {where}. Check "

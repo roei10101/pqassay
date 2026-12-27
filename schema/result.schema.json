@@ -166,7 +166,7 @@
               },
               "listeners": {
                 "type": "array",
-                "description": "load-balancer.tls-policy only: the AWS load balancer TLS listeners, Amazon API Gateway REST APIs and custom domain names, Google Cloud SSL policies, Azure Front Door custom domains and explicit Kubernetes ingress or gateway key exchange lists found in the infrastructure code.",
+                "description": "load-balancer.tls-policy only: the AWS load balancer TLS listeners, Amazon API Gateway APIs and custom domain names, Google Cloud SSL policies, Azure Front Door custom domains and explicit Kubernetes ingress or gateway key exchange lists found in the infrastructure code.",
                 "items": {
                   "type": "object",
                   "required": ["path", "line", "kind", "policy", "explicit", "status"],
