@@ -852,6 +852,20 @@ class CheckTest(unittest.TestCase):
         self.assertIn("default ELBSecurityPolicy-2016-08", check["details"])
         self.assertEqual(check["probe"]["listeners"][0]["path"], "infra/a.tf")
 
+    def test_api_gateway_reports_its_endpoint_and_advice(self):
+        tf = ('resource "aws_api_gateway_rest_api" "a" {\n  name = "a"\n}\n'
+              'resource "aws_lb_listener" "b" {\n'
+              '  protocol   = "HTTPS"\n'
+              '  ssl_policy = "ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09"\n}\n')
+        code, result = self.run_pqassay({"infra/a.tf": tf})
+        [check] = result["checks"]
+        self.assertEqual((code, check["status"]), (1, "fail"))
+        self.assertIn("default TLS_1_0", check["details"])
+        self.assertIn(iac_lb.APIGW_RECOMMENDED, check["details"])
+        self.assertNotIn("-PQ-<date>", check["details"])
+        self.assertEqual([(l["provider"], l.get("endpoint")) for l in check["probe"]["listeners"]],
+                         [("apigateway", "EDGE"), ("aws", None)])
+
     def test_google_cloud_deferred_fails_with_its_own_advice(self):
         tf = ('resource "google_compute_ssl_policy" "a" {\n'
               '  post_quantum_key_exchange = "DEFERRED"\n}\n'

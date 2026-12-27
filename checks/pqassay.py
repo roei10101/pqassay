@@ -245,7 +245,8 @@ def check_load_balancers(root: Path, source_root: Path, strict: bool) -> CheckRe
              "listeners": [{"path": (Path(where) / l.path).as_posix(), "line": l.line,
                             "kind": l.kind, "provider": l.provider, "policy": l.policy,
                             "explicit": l.explicit, "status": l.status,
-                            **({"groups": list(l.groups)} if l.groups is not None else {})}
+                            **({"groups": list(l.groups)} if l.groups is not None else {}),
+                            **({"endpoint": l.endpoint} if l.provider == "apigateway" else {})}
                            for l in listeners],
              **({"unread_files": shown} if unread else {})}
     if not listeners:
@@ -477,8 +478,9 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                      + " and ".join(ssh_roles))
     if cfg.load_balancers is not None:
         checks.append(check_load_balancers(cfg.load_balancers, cfg.source_root, cfg.strict))
-        scope.append("AWS, Google Cloud, Azure Front Door and Kubernetes ingress load "
-                     "balancer TLS policies in infrastructure code (not deployed)")
+        scope.append("AWS (load balancers and API Gateway), Google Cloud, Azure Front Door "
+                     "and Kubernetes ingress load balancer TLS policies in infrastructure "
+                     "code (not deployed)")
     if cfg.kat is not None:
         kat_checks = kat.run_kat(app_images["kat"])
         checks += kat_checks
