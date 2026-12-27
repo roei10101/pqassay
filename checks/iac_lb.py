@@ -168,9 +168,10 @@ ADVICE = {
                    "its execute-api endpoint off instead (disable_execute_api_endpoint, "
                    "DisableExecuteApiEndpoint). HTTP and WebSocket APIs (API Gateway v2) "
                    "have only TLS_1_2, and an HTTP API cannot be mapped to a domain name "
-                   "with a SecurityPolicy_ policy: serve those routes from a REST API with a "
-                   "_PQ_ policy, or end TLS in front of the API (for example CloudFront, "
-                   "which offers X25519MLKEM768)."),
+                   "with a SecurityPolicy_ policy: serve HTTP API routes from a REST API "
+                   "with a _PQ_ policy, or end TLS in front of the API (for example "
+                   "CloudFront, which offers X25519MLKEM768); for a WebSocket API, which a "
+                   "REST API cannot replace, the second is the only option."),
     "istio": ("Istio: add X25519MLKEM768 first to meshConfig.tlsDefaults.ecdhCurves and keep "
               "X25519 and P-256 for older clients; a Gateway server's maxProtocolVersion must "
               "allow TLSV1_3."),
