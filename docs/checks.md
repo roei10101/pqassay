@@ -727,9 +727,13 @@ ML-KEM key exchange, and they need an endpoint access mode (`BASIC` or
 edge-optimized policy has post-quantum key exchange. A REST API with no
 policy gets `TLS_1_0` (`TLS_1_2` when it is private), and a custom domain
 name gets `TLS_1_2`; none of them offers a post-quantum group. HTTP and
-WebSocket APIs (API Gateway v2) support only `TLS_1_2` and are not read.
-Sources: the API Gateway developer guide's security policy pages for
-[REST APIs](https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-security-policies-list.html),
+WebSocket APIs (API Gateway v2) support only `TLS_1_2`, and an HTTP API
+cannot be mapped to a domain name with an enhanced (`SecurityPolicy_`)
+policy, so their clients always get a classical key exchange.
+Sources: the API Gateway developer guide's
+[supported security policies](https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-security-policies-list.html),
+[security policies for REST APIs](https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-security-policies.html)
+and [custom domain security policy](https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-custom-domain-tls-version.html) pages,
 the Terraform AWS provider's `aws_api_gateway_rest_api` and
 `aws_api_gateway_domain_name` pages and the AWS SAM translator (checked
 2026-12-27).
@@ -764,7 +768,11 @@ TLS listeners in:
   (`SecurityPolicy`, `EndpointConfiguration`), and SAM
   `AWS::Serverless::Api` with its `Domain`, the `Globals` `Api` section, and
   the implicit `ServerlessRestApi` that an `Api` event without `RestApiId`
-  creates. A REST API with `disable_execute_api_endpoint` /
+  creates. HTTP and WebSocket APIs and their domain names
+  (`aws_apigatewayv2_api`, `aws_apigatewayv2_domain_name`,
+  `AWS::ApiGatewayV2::Api`, `AWS::ApiGatewayV2::DomainName`,
+  `AWS::Serverless::HttpApi` and the implicit `ServerlessHttpApi`) are
+  always reported as classical. An API with `disable_execute_api_endpoint` /
   `DisableExecuteApiEndpoint` set to true is not reported, since clients
   reach it only through its custom domain names;
 
@@ -798,7 +806,9 @@ those listeners take one.
 - **Pass**: every AWS listener names a `-PQ-` policy, no Google Cloud SSL
   policy defers post-quantum key exchange, and every Azure Front Door custom
   domain offers a hybrid group, and *(unreleased)* every API Gateway REST
-  API and custom domain name names a `_PQ_` policy. With `Enhanced`, or a `Custom` list without
+  API and custom domain name names a `_PQ_` policy on a Regional or private
+  endpoint (the report notes a `SecurityPolicy_` policy without an endpoint
+  access mode, which AWS rejects). With `Enhanced`, or a `Custom` list without
   `X25519MLKEM768`, the report notes that clients offering no other hybrid
   group fall back to classical key exchange. A Kubernetes list passes when it
   names an ML-KEM group.
@@ -807,8 +817,9 @@ those listeners take one.
   `DEFERRED`; or an Azure `Custom` policy lists no hybrid group; or a
   Kubernetes ingress or gateway list has no ML-KEM group; or *(unreleased)*
   an API Gateway REST API or custom domain name names a classical policy or
-  none (the report says when the endpoint is edge-optimized, which no policy
-  can fix: it needs a Regional endpoint). The report and code scanning point
+  none, or is edge-optimized (no edge-optimized policy is post-quantum: it
+  needs a Regional endpoint), or the repository has an HTTP or WebSocket
+  API. The report and code scanning point
   at the file and line, and say what to set.
 - **Warning** (failure with `strict: true`): a policy is not a literal (a
   Terraform variable, a CloudFormation `Ref`, a Bicep parameter, an ARM
@@ -820,15 +831,17 @@ those listeners take one.
 The check reads code; it deploys and contacts nothing. It says what the code
 configures, not what is running: to test a deployed load balancer, use
 [`endpoint:`](usage.md) against its address. Covered: AWS Application and
-Network Load Balancers, *(unreleased)* Amazon API Gateway REST APIs and
-custom domain names, Google Cloud SSL policies in Terraform, Azure
+Network Load Balancers, *(unreleased)* Amazon API Gateway REST, HTTP and
+WebSocket APIs and custom domain names, Google Cloud SSL policies in Terraform, Azure
 Front Door custom domains, and explicit key exchange lists of ingress-nginx,
 Envoy Gateway, Traefik and Istio. Not covered: AWS Classic Load Balancers, CDK or
 Pulumi programs (check their synthesized CloudFormation instead), Terraform
 modules fetched from elsewhere other than `terraform-aws-modules/alb`, Google
 Cloud policies created outside Terraform, Azure Application Gateway (it has no
-key exchange setting), and other ingress controllers (HAProxy, Contour, Kong,
-NGINX Inc.). `load-balancers:` can
+key exchange setting), other ingress controllers (HAProxy, Contour, Kong,
+NGINX Inc.), and *(unreleased)* an API Gateway security policy set only in an
+OpenAPI definition (`x-amazon-apigateway-security-policy`), which is reported
+as the default. `load-balancers:` can
 be the only section of `pqassay.yml`; then nothing is built and Docker is not
 needed. Examples: the `lb-aws-*`, `lb-gcp-*`, `lb-azure-*` and `lb-kubernetes-*`
 examples.
