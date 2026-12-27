@@ -62,6 +62,27 @@ Sources (checked 2026-12-21):
   (curvePreferences replaces Go's defaults, which include the hybrids)
 - istio/api mesh/v1alpha1/config.proto (tls_defaults, ecdh_curves)
 
+Amazon API Gateway REST APIs end TLS at API Gateway, whose security policy
+decides the key exchange. Only the enhanced policies whose names end in
+_PQ_<date> (SecurityPolicy_TLS13_1_2_PQ_2025_09, ..._PFS_PQ_2025_09,
+..._FIPS_PFS_PQ_2025_09) offer hybrid key exchange, and only Regional and
+private endpoints have them: no edge-optimized policy does. The defaults
+have none: TLS_1_0 for a Regional or edge-optimized API, TLS_1_2 for a
+private API and for every custom domain name. Read from Terraform
+(aws_api_gateway_rest_api, aws_api_gateway_domain_name) and CloudFormation
+or SAM (AWS::ApiGateway::RestApi, AWS::ApiGateway::DomainName,
+AWS::Serverless::Api with its Domain). An API whose execute-api endpoint is
+turned off is not reported. HTTP and WebSocket APIs support only TLS_1_2
+and are not read.
+
+Sources (checked 2026-12-27):
+- https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-security-policies-list.html
+- https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-security-policies.html
+- terraform-provider-aws website/docs/r/api_gateway_rest_api.html.markdown and
+  api_gateway_domain_name.html.markdown (security_policy, endpoint_access_mode)
+- AWS::ApiGateway::RestApi (SecurityPolicy, EndpointAccessMode) and
+  AWS::Serverless::Api (SecurityPolicy, Domain) template references
+
 This module reads files only: nothing is deployed or contacted, so the
 check says what the code configures, not what a live load balancer does
 (use `--endpoint` for that).
@@ -94,6 +115,14 @@ AZURE_HYBRID_GROUPS = ("X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM102
 AZURE_GROUPS = {*AZURE_HYBRID_GROUPS, "prime256v1", "secp384r1", "secp521r1", "X25519"}
 AZURE_DOMAIN_TYPE = "Microsoft.Cdn/profiles/customDomains"
 
+# Amazon API Gateway (REST APIs).
+APIGW_PQ_POLICY_RE = re.compile(r"^SecurityPolicy_[A-Za-z0-9_]*_PQ_\d{4}_\d{2}$")
+APIGW_POLICY_RE = re.compile(r"^(?:TLS_1_[02]|SecurityPolicy_[A-Za-z0-9_]+)$")
+APIGW_API_DEFAULT = "TLS_1_0"        # Regional and edge-optimized APIs
+APIGW_PRIVATE_DEFAULT = "TLS_1_2"    # private APIs and every custom domain name
+APIGW_RECOMMENDED = "SecurityPolicy_TLS13_1_2_PQ_2025_09"
+APIGW_ENDPOINT_TYPES = ("EDGE", "REGIONAL", "PRIVATE")
+
 ADVICE = {
     "aws": (f"Use a policy whose name ends in -PQ-<date>, for example {RECOMMENDED_POLICY} "
             f"({RECOMMENDED_FIPS_POLICY} where FIPS is required), which AWS recommends for "
@@ -122,6 +151,18 @@ ADVICE = {
     "traefik": ("Traefik: add X25519MLKEM768 to curvePreferences and keep X25519 and "
                 "CurveP256 for older clients, or remove the setting: Go's defaults include "
                 "the hybrid groups. A TLSOption's maxVersion must allow VersionTLS13."),
+    "apigateway": ("Amazon API Gateway: set the security policy of the REST API and of its "
+                   "custom domain name to one whose name ends in _PQ_<date>, for example "
+                   f"{APIGW_RECOMMENDED} (SecurityPolicy_TLS13_1_2_FIPS_PFS_PQ_2025_09 where "
+                   "FIPS is required), with an endpoint access mode, BASIC or STRICT "
+                   "(Terraform security_policy and endpoint_access_mode; CloudFormation and "
+                   "SAM SecurityPolicy and EndpointAccessMode). Only Regional and private "
+                   "endpoints have these policies, so an edge-optimized API or domain name "
+                   "needs a Regional endpoint first. The defaults, TLS_1_0 for an API and "
+                   "TLS_1_2 for a private API or a domain name, have no post-quantum key "
+                   "exchange. An API reached only through its custom domain name can turn "
+                   "its execute-api endpoint off instead (disable_execute_api_endpoint, "
+                   "DisableExecuteApiEndpoint)."),
     "istio": ("Istio: add X25519MLKEM768 first to meshConfig.tlsDefaults.ecdhCurves and keep "
               "X25519 and P-256 for older clients; a Gateway server's maxProtocolVersion must "
               "allow TLSV1_3."),
@@ -160,6 +201,8 @@ class Listener:
     # Kubernetes: a setting that allows nothing newer than TLS 1.2, as written
     # (post-quantum key exchange needs TLS 1.3, whatever the group list says)
     version_cap: str = ""
+    # API Gateway: EDGE, REGIONAL or PRIVATE; "" when not a literal
+    endpoint: str = ""
 
     @property
     def status(self) -> str:
@@ -176,6 +219,10 @@ class Listener:
             if self.policy != AZURE_CUSTOM or self.groups is None:
                 return "unknown"
             return "pq" if set(self.groups) & set(AZURE_HYBRID_GROUPS) else "classical"
+        if self.provider == "apigateway":
+            if self.policy is None or not APIGW_POLICY_RE.match(self.policy):
+                return "unknown"
+            return "pq" if APIGW_PQ_POLICY_RE.match(self.policy) else "classical"
         if self.provider == "gcp":
             value = (self.policy or "").upper()
             if value in GCP_PQ_ON:
@@ -201,6 +248,8 @@ class Listener:
             return f"{K8S_SETTINGS[self.provider]} {groups}: no post-quantum key exchange"
         if self.provider == "azure":
             return self._describe_azure(status)
+        if self.provider == "apigateway":
+            return self._describe_apigateway(status)
         if self.provider == "gcp":
             if not self.explicit:
                 return ("post_quantum_key_exchange not set: X25519MLKEM768 on by default "
@@ -217,6 +266,17 @@ class Listener:
         whose = "the module's default" if module else "the default"
         return (f"no policy set, so {whose} {self.policy} applies, "
                 "with no post-quantum key exchange")
+
+    def _describe_apigateway(self, status: str) -> str:
+        if status == "pq":
+            return f"security policy {self.policy} (post-quantum)"
+        text = (f"security policy {self.policy}, no post-quantum key exchange" if self.explicit
+                else f"no security policy set, so the default {self.policy} applies, with no "
+                     "post-quantum key exchange")
+        if self.endpoint == "EDGE":
+            text += ("; edge-optimized, and no edge-optimized policy has post-quantum key "
+                     "exchange: it needs a Regional endpoint")
+        return text
 
     def _describe_azure(self, status: str) -> str:
         if not self.explicit:
@@ -290,7 +350,9 @@ SETTING_MARKERS = (b"aws_lb_listener", b"aws_alb_listener", b"terraform-aws-modu
                    b"AWS::ElasticLoadBalancingV2::Listener", b"alb.ingress.kubernetes.io",
                    b"aws-load-balancer-ssl", b"IngressClassParams", b"ssl-ecdh-curve",
                    b"ecdhCurves", b"curvePreferences", b"ssl-protocols", b"maxVersion",
-                   b"maxProtocolVersion")
+                   b"maxProtocolVersion", b"aws_api_gateway_rest_api",
+                   b"aws_api_gateway_domain_name", b"AWS::ApiGateway::RestApi",
+                   b"AWS::ApiGateway::DomainName", b"AWS::Serverless::")
 MAX_MARKER_BYTES = 64 * 1024 * 1024
 
 
@@ -411,9 +473,12 @@ def _literal(value: str) -> str | None:
 
 TF_RESOURCE_RE = re.compile(r'^\s*resource\s+"(aws_lb_listener|aws_alb_listener|'
                             r'google_compute_ssl_policy|google_compute_region_ssl_policy|'
-                            r'azurerm_cdn_frontdoor_custom_domain|azapi_resource)"'
+                            r'azurerm_cdn_frontdoor_custom_domain|azapi_resource|'
+                            r'aws_api_gateway_rest_api|aws_api_gateway_domain_name)"'
                             r'\s+"([^"]+)"\s*\{')
-TF_ATTR_RE = re.compile(r"^\s*(protocol|ssl_policy|certificate_arn|post_quantum_key_exchange|type)"
+TF_ATTRS = ("protocol", "ssl_policy", "certificate_arn", "post_quantum_key_exchange", "type",
+            "security_policy", "disable_execute_api_endpoint")
+TF_ATTR_RE = re.compile(r"^\s*(" + "|".join(TF_ATTRS) + r")"
                         r"\s*=\s*(.+?)"
                         r"\s*(?:#.*|//.*)?$")
 
@@ -465,6 +530,12 @@ def _tf_resource(rtype: str, name: str, attrs: dict[str, str], rel: str, line: i
     its whole text, read for Azure's nested TLS settings, with sep between
     keys and values."""
     kind = f"Terraform {rtype}.{safe(name)}"
+    if rtype.startswith("aws_api_gateway_"):
+        configured = re.search(r'endpoint_configuration"?\s*(?:[=:]\s*)?[\[{]', block)
+        return _apigateway(rel, line, kind, rtype.endswith("domain_name"),
+                           attrs.get("security_policy"),
+                           _endpoint_type(block[configured.start():] if configured else None),
+                           _literal(attrs.get("disable_execute_api_endpoint", "false")) == "true")
     if rtype.startswith("az"):
         if rtype == "azurerm_cdn_frontdoor_custom_domain":
             # azurerm has no key exchange setting: the default applies.
@@ -490,7 +561,8 @@ def _tf_resource(rtype: str, name: str, attrs: dict[str, str], rel: str, line: i
 
 TF_RESOURCE_TYPES = ("aws_lb_listener", "aws_alb_listener", "google_compute_ssl_policy",
                      "google_compute_region_ssl_policy", "azurerm_cdn_frontdoor_custom_domain",
-                     "azapi_resource")
+                     "azapi_resource", "aws_api_gateway_rest_api",
+                     "aws_api_gateway_domain_name")
 
 
 def _json_blocks(value: object):
@@ -518,8 +590,7 @@ def _terraform_json(text: str, rel: str) -> list[Listener]:
                     for name, bodies in named.items():
                         for body in _json_blocks(bodies):
                             attrs = {k: json.dumps(v) for k, v in body.items()
-                                     if k in ("protocol", "ssl_policy", "certificate_arn",
-                                              "post_quantum_key_exchange", "type")}
+                                     if k in TF_ATTRS}
                             line = next((n + 1 for n, l in enumerate(lines)
                                          if f'"{name}"' in l), 1)
                             found += _tf_resource(rtype, name, attrs, rel, line,
@@ -651,7 +722,18 @@ def _cfn_json(text: str, rel: str) -> list[Listener]:
         return []
     found = []
     lines = text.splitlines()
+    sam_globals = (data.get("Globals") or {}).get("Api") if isinstance(
+        data.get("Globals"), dict) else None
+    sam_globals = sam_globals if isinstance(sam_globals, dict) else {}
     for name, res in resources.items():
+        if isinstance(res, dict) and res.get("Type") in CFN_APIGW_TYPES:
+            line = next((n + 1 for n, l in enumerate(lines) if f'"{name}"' in l), 1)
+            props = res.get("Properties")
+            props = props if isinstance(props, dict) else {}
+            if res["Type"] == "AWS::Serverless::Api":
+                props = {**sam_globals, **props}
+            found += _cfn_apigateway_json(rel, line, safe(name), res["Type"], props)
+            continue
         if not isinstance(res, dict) or res.get("Type") != "AWS::ElasticLoadBalancingV2::Listener":
             continue
         props = res.get("Properties") or {}
@@ -669,6 +751,10 @@ def _cfn_json(text: str, rel: str) -> list[Listener]:
                                   "" if policy else safe(json.dumps(value))))
         else:
             found.append(Listener(rel, line, kind, DEFAULT_POLICY, False))
+    if _sam_implicit_api_json(resources):
+        line = next((n + 1 for n, l in enumerate(lines) if '"Api"' in l), 1)
+        found += _cfn_apigateway_json(rel, line, SAM_IMPLICIT_API, "AWS::Serverless::Api",
+                                      sam_globals)
     return found
 
 
@@ -692,6 +778,10 @@ CFN_LISTENER_KEYS = ("Protocol", "SslPolicy", "Certificates")
 
 
 def _cfn_yaml(text: str, rel: str) -> list[Listener]:
+    return _cfn_listeners_yaml(text, rel) + _cfn_apigateway_yaml(text, rel)
+
+
+def _cfn_listeners_yaml(text: str, rel: str) -> list[Listener]:
     if "AWS::ElasticLoadBalancingV2::Listener" not in text:
         return []
     entries = list(_yaml_entries(text))
@@ -772,6 +862,207 @@ def _flow_mapping(lines: list[str], line: int) -> dict[str, str]:
             continue
         item.append(c)
     return pairs
+
+
+# --------------------------------------------------------------------------
+# Amazon API Gateway REST APIs (Terraform, CloudFormation, SAM)
+# --------------------------------------------------------------------------
+
+CFN_APIGW_TYPES = ("AWS::ApiGateway::RestApi", "AWS::ApiGateway::DomainName",
+                   "AWS::Serverless::Api")
+# The REST API that SAM creates for functions whose Api events name no
+# RestApiId, with the settings of Globals: Api:.
+SAM_IMPLICIT_API = "ServerlessRestApi (implicit, from Api events)"
+
+
+def _sam_implicit_api_json(resources: dict) -> bool:
+    """Whether a JSON template has a function Api event without RestApiId."""
+    for res in resources.values():
+        if not isinstance(res, dict) or res.get("Type") != "AWS::Serverless::Function":
+            continue
+        events = (res.get("Properties") or {}).get("Events")
+        for event in (events.values() if isinstance(events, dict) else []):
+            if isinstance(event, dict) and event.get("Type") == "Api" and \
+                    "RestApiId" not in (event.get("Properties") or {}):
+                return True
+    return False
+
+
+def _endpoint_type(text: str | None, default: str = "EDGE") -> str:
+    """The endpoint type in the text of an endpoint configuration (EDGE,
+    REGIONAL or PRIVATE), default when there is none (EDGE for REST APIs
+    and their domain names; SAM makes a Domain REGIONAL), or "" when it is
+    not a literal."""
+    if text is None:
+        return default
+    m = re.search(r"\b(" + "|".join(APIGW_ENDPOINT_TYPES) + r")\b", text[:400])
+    return m.group(1) if m else ""
+
+
+def _apigateway(rel: str, line: int, kind: str, domain: bool, policy: str | None,
+                endpoint: str, disabled: bool) -> list[Listener]:
+    """The security policy of one REST API (domain False) or custom domain
+    name, from its value as written (None: not set). An API whose
+    execute-api endpoint is turned off takes no connections."""
+    if disabled and not domain:
+        return []
+    if policy is None:
+        default = APIGW_PRIVATE_DEFAULT if domain or endpoint == "PRIVATE" else APIGW_API_DEFAULT
+        return [Listener(rel, line, kind, default, False, "", "apigateway", endpoint=endpoint)]
+    # Policy names have underscores, which _literal does not take unquoted.
+    m = re.fullmatch(r'"([^"$]*)"|\'([^\'$]*)\'|([A-Za-z0-9_]+)', policy.strip().rstrip(","))
+    literal = next(g for g in m.groups() if g is not None) if m else None
+    if literal is not None and not APIGW_POLICY_RE.match(literal):
+        literal = None
+    return [Listener(rel, line, kind, literal, True, "" if literal else safe(policy),
+                     "apigateway", endpoint=endpoint)]
+
+
+def _cfn_apigateway_json(rel: str, line: int, name: str, rtype: str,
+                         props: dict) -> list[Listener]:
+    """One AWS::ApiGateway::RestApi, ::DomainName or AWS::Serverless::Api
+    (and the custom domain name in its Domain) from a JSON template."""
+    def policy(values: dict) -> str | None:
+        if "SecurityPolicy" not in values:
+            return None
+        value = values["SecurityPolicy"]
+        return json.dumps(value) if isinstance(value, str) else "{...}"
+
+    def endpoint(values: dict, default: str = "EDGE") -> str:
+        return _endpoint_type(json.dumps(values["EndpointConfiguration"])
+                              if "EndpointConfiguration" in values else None, default)
+
+    domain = rtype.endswith("DomainName")
+    short = {"AWS::ApiGateway::RestApi": "REST API", "AWS::ApiGateway::DomainName":
+             "domain name", "AWS::Serverless::Api": "SAM API"}[rtype]
+    found = _apigateway(rel, line, f"CloudFormation {short} {name}", domain, policy(props),
+                        endpoint(props), props.get("DisableExecuteApiEndpoint") is True)
+    sam_domain = props.get("Domain") if rtype == "AWS::Serverless::Api" else None
+    if isinstance(sam_domain, dict):
+        found += _apigateway(rel, line, f"CloudFormation SAM API {name} Domain", True,
+                             policy(sam_domain), endpoint(sam_domain, "REGIONAL"), False)
+    return found
+
+
+def _yaml_subtree(entries: list, idx: int) -> list:
+    """The entries under entries[idx] (those after it with a larger indent)."""
+    indent = entries[idx][1]
+    out = []
+    for entry in entries[idx + 1:]:
+        if entry[1] <= indent:
+            break
+        out.append(entry)
+    return out
+
+
+def _yaml_children(entries: list, idx: int) -> dict[str, tuple[int, str, list]]:
+    """The direct children of the mapping at entries[idx]: key -> (line,
+    value, the child's own subtree)."""
+    subtree = _yaml_subtree(entries, idx)
+    if not subtree:
+        return {}
+    level = min(e[1] for e in subtree)
+    children = {}
+    for k, entry in enumerate(subtree):
+        if entry[1] == level and entry[2] not in children:
+            children[entry[2]] = (entry[0], entry[3], _yaml_subtree(subtree, k))
+    return children
+
+
+def _cfn_apigateway_yaml(text: str, rel: str) -> list[Listener]:
+    """The REST APIs, domain names and SAM APIs of a YAML template, and
+    SAM's implicit API."""
+    if not any(t in text for t in (*CFN_APIGW_TYPES, "AWS::Serverless::Function")):
+        return []
+    lines = text.splitlines()
+    entries = list(_yaml_entries(text))
+    found = []
+    # SAM's Globals: Api: settings apply to every AWS::Serverless::Api,
+    # the implicit one included; the resource's own settings win.
+    top = {e[2]: k for k, e in enumerate(entries) if e[1] == 0}
+    sam_globals: dict = {}
+    if "Globals" in top:
+        api = _yaml_children(entries, top["Globals"]).get("Api")
+        sam_globals = _yaml_mapping(api, entries, lines) if api else {}
+    implicit = None
+    for idx, (n, indent, key, value) in enumerate(entries):
+        rtype = value.strip("\"'")
+        if key != "Type":
+            continue
+        owner = next((k for k in range(idx - 1, -1, -1) if entries[k][1] < indent), None)
+        if rtype == "Api" and owner is not None and implicit is None:
+            # A function's Api event without RestApiId: SAM creates the
+            # implicit API (ServerlessRestApi) for it.
+            event = _yaml_children(entries, owner).get("Properties")
+            if "RestApiId" not in (_yaml_mapping(event, entries, lines) if event else {}):
+                implicit = entries[owner][0]
+        if rtype not in CFN_APIGW_TYPES or owner is None:
+            continue
+        properties = _yaml_children(entries, owner).get("Properties")
+        props = _yaml_mapping(properties, entries, lines) if properties else {}
+        if rtype == "AWS::Serverless::Api":
+            props = {**sam_globals, **props}
+        found += _cfn_apigateway_props(rel, entries[owner][0], safe(entries[owner][2]),
+                                       rtype, props, entries, lines)
+    if implicit is not None and "AWS::Serverless" in text:
+        found += _cfn_apigateway_props(rel, implicit, SAM_IMPLICIT_API, "AWS::Serverless::Api",
+                                       sam_globals, entries, lines)
+    return found
+
+
+def _yaml_mapping(child: tuple[int, str, list], entries: list,
+                  lines: list[str]) -> dict[str, tuple[int, str, list]]:
+    """The mapping that is the value of a child from _yaml_children, block
+    or flow style: key -> (line, value, subtree); flow values have no
+    subtree."""
+    line, value, _ = child
+    if value.startswith("{"):
+        return {k: (line, v, []) for k, v in _flow_mapping(lines, line).items()}
+    idx = next(k for k, e in enumerate(entries) if e[0] == line)
+    return _yaml_children(entries, idx)
+
+
+def _yaml_text(child: tuple[int, str, list], lines: list[str]) -> str:
+    """A YAML value as text: the value on its line and the lines under it
+    (list items included), up to the next line indented as far or less."""
+    line, value, _ = child
+    indent = len(lines[line - 1]) - len(lines[line - 1].lstrip())
+    under = []
+    for text in lines[line:]:
+        stripped = text.strip()
+        if stripped and not stripped.startswith("#"):
+            if len(text) - len(text.lstrip()) <= indent:
+                break
+        under.append(text)
+    return "\n".join([value, *under])
+
+
+def _cfn_apigateway_props(rel: str, line: int, name: str, rtype: str,
+                          props: dict[str, tuple[int, str, list]], entries: list,
+                          lines: list[str]) -> list[Listener]:
+    domain = rtype.endswith("DomainName")
+    short = {"AWS::ApiGateway::RestApi": "REST API", "AWS::ApiGateway::DomainName":
+             "domain name", "AWS::Serverless::Api": "SAM API"}[rtype]
+
+    def endpoint(values: dict, default: str = "EDGE") -> str:
+        if "EndpointConfiguration" not in values:
+            return _endpoint_type(None, default)
+        return _endpoint_type(_yaml_text(values["EndpointConfiguration"], lines))
+
+    def policy(values: dict) -> str | None:
+        if "SecurityPolicy" not in values:
+            return None
+        return values["SecurityPolicy"][1] or "a mapping on the next lines, such as Fn::If"
+
+    disabled = props.get("DisableExecuteApiEndpoint", (0, "", []))[1].lower() == "true"
+    found = _apigateway(rel, line, f"CloudFormation {short} {name}", domain, policy(props),
+                        endpoint(props), disabled)
+    if rtype == "AWS::Serverless::Api" and "Domain" in props:
+        values = _yaml_mapping(props["Domain"], entries, lines)
+        if values:
+            found += _apigateway(rel, line, f"CloudFormation SAM API {name} Domain", True,
+                                 policy(values), endpoint(values, "REGIONAL"), False)
+    return found
 
 
 @dataclass

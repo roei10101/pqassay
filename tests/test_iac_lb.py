@@ -641,6 +641,192 @@ class ScanTest(unittest.TestCase):
         self.assertEqual([s[-1] for s in self.scan({"fd.bicep": bicep})], ["classical"])
 
 
+class ApiGatewayTest(unittest.TestCase):
+    """Amazon API Gateway REST APIs and custom domain names."""
+
+    def scan(self, files: dict[str, str]):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name, text in files.items():
+                (root / name).write_text(text, encoding="utf-8")
+            return [(l.line, l.kind.rsplit(" ", 1)[-1] if "implicit" not in l.kind
+                     else "implicit", l.policy, l.explicit, l.status, l.endpoint)
+                    for l in iac_lb.scan(root)]
+
+    def test_policy_names(self):
+        for name, status in (("SecurityPolicy_TLS13_1_2_PQ_2025_09", "pq"),
+                             ("SecurityPolicy_TLS13_1_2_PFS_PQ_2025_09", "pq"),
+                             ("SecurityPolicy_TLS13_1_2_FIPS_PFS_PQ_2025_09", "pq"),
+                             ("SecurityPolicy_TLS13_1_3_2025_09", "classical"),
+                             ("SecurityPolicy_TLS13_2025_EDGE", "classical"),
+                             ("TLS_1_2", "classical"), ("TLS_1_0", "classical"),
+                             ("ELBSecurityPolicy-2016-08", "unknown")):
+            with self.subTest(name=name):
+                self.assertEqual(iac_lb.Listener("a", 1, "k", name, True, "",
+                                                 "apigateway").status, status)
+
+    def test_terraform(self):
+        tf = (
+            'resource "aws_api_gateway_rest_api" "default" {\n'
+            '  name = "default"\n'
+            '}\n'
+            'resource "aws_api_gateway_rest_api" "pq" {\n'
+            '  security_policy      = "SecurityPolicy_TLS13_1_2_PQ_2025_09"\n'
+            '  endpoint_access_mode = "BASIC"\n'
+            '  endpoint_configuration {\n'
+            '    types = ["REGIONAL"]\n'
+            '  }\n'
+            '}\n'
+            'resource "aws_api_gateway_rest_api" "private" {\n'
+            '  endpoint_configuration {\n'
+            '    types = ["PRIVATE"]\n'
+            '  }\n'
+            '}\n'
+            'resource "aws_api_gateway_rest_api" "off" {\n'
+            '  disable_execute_api_endpoint = true\n'
+            '}\n'
+            'resource "aws_api_gateway_domain_name" "api" {\n'
+            '  domain_name              = "api.example.com"\n'
+            '  regional_certificate_arn = var.cert\n'
+            '  security_policy          = var.policy\n'
+            '  endpoint_configuration {\n'
+            '    types = ["REGIONAL"]\n'
+            '  }\n'
+            '}\n'
+            'resource "aws_api_gateway_domain_name" "edge" {\n'
+            '  certificate_arn = var.cert\n'
+            '  security_policy = "TLS_1_2"\n'
+            '}\n')
+        self.assertEqual(self.scan({"main.tf": tf}), [
+            (1, "aws_api_gateway_rest_api.default", "TLS_1_0", False, "classical", "EDGE"),
+            (4, "aws_api_gateway_rest_api.pq", "SecurityPolicy_TLS13_1_2_PQ_2025_09", True,
+             "pq", "REGIONAL"),
+            # A private API defaults to TLS_1_2; an API whose execute-api
+            # endpoint is off is not reported.
+            (11, "aws_api_gateway_rest_api.private", "TLS_1_2", False, "classical", "PRIVATE"),
+            (19, "aws_api_gateway_domain_name.api", None, True, "unknown", "REGIONAL"),
+            (27, "aws_api_gateway_domain_name.edge", "TLS_1_2", True, "classical", "EDGE")])
+        tf_json = json.dumps({"resource": {"aws_api_gateway_rest_api": {"j": {
+            "security_policy": "SecurityPolicy_TLS13_1_2_PQ_2025_09",
+            "endpoint_configuration": {"types": ["REGIONAL"]}}}}}, indent=1)
+        [(_, _, policy, _, status, endpoint)] = self.scan({"main.tf.json": tf_json})
+        self.assertEqual((policy, status, endpoint),
+                         ("SecurityPolicy_TLS13_1_2_PQ_2025_09", "pq", "REGIONAL"))
+
+    def test_cloudformation_and_sam_yaml(self):
+        yaml_text = (
+            "Transform: AWS::Serverless-2016-10-31\n"
+            "Resources:\n"
+            "  Api:\n"
+            "    Type: AWS::Serverless::Api\n"
+            "    Properties:\n"
+            "      StageName: prod\n"
+            "      EndpointConfiguration: REGIONAL\n"
+            "      SecurityPolicy: SecurityPolicy_TLS13_1_2_PFS_PQ_2025_09  # PQ\n"
+            "      EndpointAccessMode: STRICT\n"
+            "      Domain:\n"
+            "        DomainName: api.example.com\n"
+            "        CertificateArn: !Ref Cert\n"
+            "  Rest:\n"
+            "    Type: AWS::ApiGateway::RestApi\n"
+            "    Properties: {Name: rest, SecurityPolicy: TLS_1_2}\n"
+            "  Dom:\n"
+            '    Type: "AWS::ApiGateway::DomainName"\n'
+            "    Properties:\n"
+            "      SecurityPolicy: !If [UsePq, SecurityPolicy_TLS13_1_2_PQ_2025_09, TLS_1_2]\n"
+            "      EndpointConfiguration:\n"
+            "        Types:\n"
+            "          - REGIONAL\n"
+            "  Off:\n"
+            "    Type: AWS::ApiGateway::RestApi\n"
+            "    Properties:\n"
+            "      DisableExecuteApiEndpoint: true\n")
+        self.assertEqual(self.scan({"template.yaml": yaml_text}), [
+            (3, "Api", "SecurityPolicy_TLS13_1_2_PFS_PQ_2025_09", True, "pq", "REGIONAL"),
+            # SAM makes a Domain Regional when it names no endpoint type.
+            (3, "Domain", "TLS_1_2", False, "classical", "REGIONAL"),
+            (13, "Rest", "TLS_1_2", True, "classical", "EDGE"),
+            (16, "Dom", None, True, "unknown", "REGIONAL")])
+
+    def test_sam_globals_and_implicit_api(self):
+        template = (
+            "Transform: AWS::Serverless-2016-10-31\n"
+            "Globals:\n"
+            "  Api:\n"
+            "    EndpointConfiguration: REGIONAL\n"
+            "    SecurityPolicy: SecurityPolicy_TLS13_1_2_PQ_2025_09\n"
+            "    EndpointAccessMode: BASIC\n"
+            "Resources:\n"
+            "  Fn:\n"
+            "    Type: AWS::Serverless::Function\n"
+            "    Properties:\n"
+            "      Events:\n"
+            "        Get:\n"
+            "          Type: Api\n"
+            "          Properties:\n"
+            "            Path: /\n"
+            "            Method: get\n"
+            "  Named:\n"
+            "    Type: AWS::Serverless::Api\n"
+            "    Properties:\n"
+            "      StageName: prod\n"
+            "      SecurityPolicy: TLS_1_2\n")
+        self.assertEqual(self.scan({"template.yaml": template}), [
+            (12, "implicit", "SecurityPolicy_TLS13_1_2_PQ_2025_09", True, "pq", "REGIONAL"),
+            # The resource's own setting wins over Globals.
+            (17, "Named", "TLS_1_2", True, "classical", "REGIONAL")])
+        # Without Globals, the implicit API is an edge-optimized TLS_1_0 API;
+        # an event with RestApiId uses that API instead.
+        plain = template.split("Resources:\n", 1)[1]
+        self.assertEqual(self.scan({"template.yaml": "Transform: AWS::Serverless-2016-10-31\n"
+                                    "Resources:\n" + plain.split("  Named:")[0]}),
+                         [(12 - 5, "implicit", "TLS_1_0", False, "classical", "EDGE")])
+        with_id = plain.split("  Named:")[0].replace(
+            "            Path: /\n", "            RestApiId: !Ref Named\n            Path: /\n")
+        self.assertEqual(self.scan({"template.yaml": "Resources:\n" + with_id}), [])
+
+    def test_cloudformation_json(self):
+        template = json.dumps({
+            "Globals": {"Api": {"SecurityPolicy": "TLS_1_2"}},
+            "Resources": {
+                "R": {"Type": "AWS::ApiGateway::RestApi", "Properties": {
+                    "EndpointConfiguration": {"Types": ["PRIVATE"]}}},
+                "S": {"Type": "AWS::Serverless::Api", "Properties": {
+                    "Domain": {"DomainName": "a.example.com",
+                               "SecurityPolicy": "SecurityPolicy_TLS13_1_2_PQ_2025_09"}}},
+                "F": {"Type": "AWS::Serverless::Function", "Properties": {
+                    "Events": {"E": {"Type": "Api", "Properties": {"Path": "/"}}}}}}},
+            indent=1)
+        rows = [(kind, policy, explicit, status, endpoint)
+                for _, kind, policy, explicit, status, endpoint in
+                self.scan({"template.json": template})]
+        self.assertEqual(sorted(rows), sorted([
+            ("R", "TLS_1_2", False, "classical", "PRIVATE"),
+            ("S", "TLS_1_2", True, "classical", "EDGE"),
+            ("Domain", "SecurityPolicy_TLS13_1_2_PQ_2025_09", True, "pq", "REGIONAL"),
+            ("implicit", "TLS_1_2", True, "classical", "EDGE")]))
+
+    def test_report_names_the_edge_endpoint_and_the_advice(self):
+        listener = iac_lb.Listener("t.yaml", 3, "k", "TLS_1_0", False, "", "apigateway",
+                                   endpoint="EDGE")
+        self.assertIn("no security policy set, so the default TLS_1_0 applies",
+                      listener.describe())
+        self.assertIn("edge-optimized, and no edge-optimized policy", listener.describe())
+        self.assertIn(iac_lb.APIGW_RECOMMENDED, iac_lb.ADVICE["apigateway"])
+        self.assertIn("Regional endpoint", iac_lb.ADVICE["apigateway"])
+        regional = iac_lb.Listener("t.yaml", 3, "k", "TLS_1_2", True, "", "apigateway",
+                                   endpoint="REGIONAL")
+        self.assertEqual(regional.describe(),
+                         "security policy TLS_1_2, no post-quantum key exchange")
+
+    def test_unread_large_template_is_named(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            big = Path(tmp) / "template.yaml"
+            big.write_text("Resources:\n  A:\n    Type: AWS::Serverless::Api\n"
+                           + "# pad\n" * (iac_lb.MAX_FILE_BYTES // 6 + 10))
+            self.assertEqual(iac_lb.unread_files(Path(tmp)), ["template.yaml"])
+
+
 class CheckTest(unittest.TestCase):
     def run_pqassay(self, files: dict[str, str], strict=False):
         with tempfile.TemporaryDirectory() as tmp:
