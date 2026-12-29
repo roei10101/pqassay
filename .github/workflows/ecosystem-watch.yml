@@ -122,7 +122,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch -c "$branch"
-          git add reference
+          git add reference docs README.md
           git commit -q -F - <<EOF
           Bump reference peers (ecosystem watch)
 

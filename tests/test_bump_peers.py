@@ -102,6 +102,32 @@ class BumpTest(unittest.TestCase):
         self.assertIn("rustls: 0.23.49 -> 0.23.60", manual[0])
         self.assertIn("feed down", manual[1])
 
+    def test_apply_keeps_the_docs_in_step(self):
+        old_commit = self.pins["boringssl"]
+        docs = self.root.parent / "docs"
+        docs.mkdir()
+        (docs / "checks.md").write_text(
+            f"| BoringSSL | commit `{old_commit[:12]}` |\n"
+            "| Go | Go 1.27.5 |\nVerified with Go 1.27.5.\n", encoding="utf-8")
+        rows = [watch.Row("BoringSSL", old_commit, COMMIT),
+                watch.Row("Go (crypto/tls, ssh-relay)", "1.27.5", "1.27.6")]
+
+        def go(old, new, root):
+            return []
+        updaters = dict(bump_peers.UPDATERS, **{"Go (crypto/tls, ssh-relay)": go})
+        bumped, manual, files = bump_peers.apply(rows, self.root, updaters)
+        text = (docs / "checks.md").read_text(encoding="utf-8")
+        # A commit hash can only be the pin: rewritten, and the file is part
+        # of the bump.
+        self.assertIn(f"commit `{COMMIT[:12]}`", text)
+        self.assertIn(docs / "checks.md", files)
+        self.assertIn("docs/checks.md", bumped[0])
+        # A version number may be a past observation: listed, not rewritten.
+        self.assertEqual(text.count("Go 1.27.5"), 2)
+        self.assertEqual(len(manual), 1)
+        self.assertIn("the docs still name 1.27.5 (docs/checks.md:2, docs/checks.md:3)",
+                      manual[0])
+
     def test_replace_refuses_a_missing_pin(self):
         with self.assertRaises(ValueError):
             bump_peers.replace(self.root / "boringssl" / "Dockerfile", r"^ARG NOPE=.*$", "x")
