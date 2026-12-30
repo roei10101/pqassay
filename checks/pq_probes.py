@@ -255,10 +255,16 @@ def run_probe(network: str, image: str, peer: str, host: str, port: int,
     probe = Probe(peer=peer, peer_args=client_args)
     s_client = ["-connect", f"{host}:{port}", "-servername", host, *client_args]
     if MTLS_CLIENT_DIR is None:
+        # No -i: the container's stdin is /dev/null, so s_client sees end of
+        # input from the kernel as soon as the handshake is done and exits.
+        # Through `docker run -i` with an empty stdin the end of input has to
+        # travel the CLI's attach stream to the container; when it does not
+        # arrive, s_client waits on stdin and s_server -www waits for a
+        # request, and the probe hangs after a completed handshake.
         proc = dockerops.docker_run_probe(
-            "-i", "--network", network, "--cap-drop", "ALL",
+            "--network", network, "--cap-drop", "ALL",
             "--security-opt", "no-new-privileges", image, "s_client", *s_client,
-            timeout=PROBE_TIMEOUT_S, stdin="",
+            timeout=PROBE_TIMEOUT_S,
         )
         parse_s_client(proc.stdout + "\n" + proc.stderr, probe)
         return probe
