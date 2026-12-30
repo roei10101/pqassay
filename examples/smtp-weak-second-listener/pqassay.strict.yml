@@ -1,0 +1,10 @@
+# pqassay configuration (format version 0).
+# As pqassay.yml, with strict: true: server.other-ports fails, since the
+# second SMTP listener on port 1025 gives a client offering X25519MLKEM768
+# a classical key exchange (X25519) after STARTTLS.
+version: 0
+strict: true
+server:
+  dockerfile: Dockerfile
+  port: 1587
+  starttls: smtp

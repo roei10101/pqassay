@@ -1,0 +1,10 @@
+# pqassay configuration (format version 0).
+# BROKEN: the REST API in infra/api.tf is Regional with the post-quantum
+# policy, but the HTTP API next to it (API Gateway v2) and its custom domain
+# name can only use TLS_1_2: AWS offers no other policy for HTTP and
+# WebSocket APIs, and an HTTP API cannot be mapped to a domain name with a
+# post-quantum policy. Its clients always get a classical key exchange.
+version: 0
+strict: true
+load-balancers:
+  path: infra

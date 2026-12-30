@@ -24,6 +24,7 @@ import pq_probes
 import pq_session
 import pq_shares
 import pq_services
+import pq_starttls
 from pq_alpn import judge_alpn_route
 from pq_chain import chain_needs_check, check_certificate_chain
 from pq_config import (EndpointConfig, RoleConfig, UpstreamConfig, command_kept_out,
@@ -48,8 +49,7 @@ from pq_server_checks import (_blame_mldsa_only_certificate, check_cert_fallback
                               check_policy_group, check_policy_signature, check_quic_downgrade,
                               check_quic_fallback, check_quic_interop, cipher_offer)
 from pq_shares import check_hybrid_share_validation
-from pq_starttls import (http_reply, not_tls_reply, server_greeting, starttls_args,
-                         starttls_refusal)
+from pq_starttls import http_reply, not_tls_reply, starttls_args, starttls_refusal
 from pq_text import _clean_line
 
 __all__ = [
@@ -156,7 +156,8 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
                 checks = probe_tls_server(network, host, role.port, role, ref_image, legacy_image,
                                           strict, profiles=profiles, mtls=mtls_tmp is not None)
                 checks += other_tls_ports(network, ref_image, app, host, role.port, strict,
-                                          role.quic_port, environment, role.classical_ports)
+                                          role.quic_port, environment, role.classical_ports,
+                                          role.starttls)
                 if upstream is not None:
                     forwarding = run_forwarding_probe(network, ref_image, host, role.port,
                                                       upstream.path)
@@ -187,14 +188,16 @@ def run_server_role(role: RoleConfig, ref_image: str, legacy_image: str,
 def other_tls_ports(network: str, ref_image: str, app: str, host: str, port: int,
                     strict: bool, quic_port: int | None = None,
                     environment: dict | None = None,
-                    classical_ports: tuple[str, ...] = ()) -> list[CheckResult]:
+                    classical_ports: tuple[str, ...] = (),
+                    starttls: str | None = None) -> list[CheckResult]:
     """server.other-ports, when the application listens on another TCP port
-    that speaks TLS, or a UDP port other than quic_port that speaks QUIC
+    that speaks TLS (or, with starttls, upgrades to it in the role's
+    protocol), or a UDP port other than quic_port that speaks QUIC
     (pq_ports.py). environment["server_other_ports"] says what every other
     port gave, or that they could not be read."""
     ports, probes = pq_ports.probe_other_ports(
         app, ref_image, port,
-        lambda p: pq_ports.run_tls_port_probe(network, ref_image, host, p),
+        lambda p: pq_ports.run_tls_port_probe(network, ref_image, host, p, starttls),
         quic_probe=lambda p: pq_probes.run_quic_probe(network, ref_image, host, p, []),
         quic_port=quic_port)
     summary = pq_ports.other_ports_summary(ports, probes)
@@ -237,7 +240,7 @@ def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
     refusal = starttls_refusal(starttls, first)
     if refusal is None and not starttls and not_tls_reply(port, first):
         # Only now, to name the protocol: what the server sends unprompted.
-        greeting = server_greeting(network, ref_image, host, port)
+        greeting = pq_starttls.server_greeting(network, ref_image, host, port)
         # Nothing unprompted: maybe a plain HTTP server, which answers a request.
         http = "" if greeting else http_reply(network, ref_image, host, port)
         refusal = not_tls_reply(port, first, greeting, http)

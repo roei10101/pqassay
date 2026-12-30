@@ -1,0 +1,9 @@
+# pqassay configuration (format version 0).
+# BROKEN: the SAM template in serverless/template.yaml serves its functions
+# through Amazon API Gateway. The custom domain name has the post-quantum
+# policy, but the implicit API that the Api event creates sets no security
+# policy: it is edge-optimized with the default TLS_1_0, and no
+# edge-optimized policy offers post-quantum key exchange.
+version: 0
+load-balancers:
+  path: serverless

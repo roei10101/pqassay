@@ -1,0 +1,50 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: Orders service behind Amazon API Gateway.
+
+Parameters:
+  CertificateArn:
+    Type: String
+
+Resources:
+  OrdersApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      StageName: prod
+      EndpointConfiguration: REGIONAL
+      SecurityPolicy: SecurityPolicy_TLS13_1_2_PQ_2025_09
+      EndpointAccessMode: BASIC
+      Domain:
+        DomainName: orders.example.com
+        CertificateArn: !Ref CertificateArn
+        SecurityPolicy: SecurityPolicy_TLS13_1_2_PQ_2025_09
+        EndpointAccessMode: BASIC
+
+  OrdersFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Runtime: python3.13
+      Handler: app.handler
+      CodeUri: src/
+      Events:
+        ListOrders:
+          Type: Api
+          Properties:
+            RestApiId: !Ref OrdersApi
+            Path: /orders
+            Method: get
+
+  # Added later for a status page: an Api event without RestApiId makes SAM
+  # create the implicit ServerlessRestApi, with none of the settings above.
+  HealthFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Runtime: python3.13
+      Handler: health.handler
+      CodeUri: src/
+      Events:
+        Health:
+          Type: Api
+          Properties:
+            Path: /health
+            Method: get
