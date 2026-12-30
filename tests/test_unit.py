@@ -1118,6 +1118,30 @@ class BinaryOutputTest(unittest.TestCase):
         self.assertEqual(probe.cipher, "TLS_AES_256_GCM_SHA384")
 
 
+class ProbeStdinTest(unittest.TestCase):
+    """The s_client probes that send nothing get /dev/null as stdin (no
+    -i): their end of input must not depend on docker's attach stream."""
+
+    def test_probes_do_not_attach_stdin(self):
+        import subprocess
+        from unittest import mock
+        import pq_ports
+        import pq_probes
+        calls = []
+
+        def fake(*args, **kwargs):
+            calls.append((args, kwargs))
+            return subprocess.CompletedProcess(args, 0, "", "")
+        with mock.patch.object(dockerops, "docker_run_probe", fake), \
+                mock.patch.object(pq_probes, "MTLS_CLIENT_DIR", None):
+            pq_probes.run_probe("net", "ref", "reference", "app", 8443, [])
+            pq_ports.run_tls_port_probe("net", "ref", "app", 9443)
+        self.assertEqual(len(calls), 2)
+        for args, kwargs in calls:
+            self.assertNotIn("-i", args)
+            self.assertIsNone(kwargs.get("stdin"))
+
+
 class ProbeRetryTest(unittest.TestCase):
     """docker_run_probe retries a timed-out probe once and removes it."""
 

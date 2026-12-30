@@ -144,11 +144,12 @@ def run_tls_port_probe(network: str, image: str, host: str, port: int,
 def _tls_port_handshake(network: str, image: str, host: str, port: int,
                         extra: list[str]) -> Probe:
     probe = Probe(peer="reference", peer_args=list(extra))
+    # stdin is /dev/null (no -i), as in pq_probes.run_probe.
     proc = dockerops.docker_run_probe(
-        "-i", "--network", network, "--cap-drop", "ALL",
+        "--network", network, "--cap-drop", "ALL",
         "--security-opt", "no-new-privileges", "--entrypoint", "timeout", image,
         str(TLS_PORT_TIMEOUT_S), "openssl", "s_client", "-connect", f"{host}:{port}",
-        "-servername", host, *extra, timeout=TLS_PORT_TIMEOUT_S + 30, stdin="")
+        "-servername", host, *extra, timeout=TLS_PORT_TIMEOUT_S + 30)
     pq_probes.parse_s_client(proc.stdout + "\n" + proc.stderr, probe)
     return probe
 
