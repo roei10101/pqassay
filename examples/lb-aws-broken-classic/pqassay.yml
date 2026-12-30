@@ -1,0 +1,9 @@
+# pqassay configuration (format version 0).
+# BROKEN: the Application Load Balancer in infra/alb.tf has the post-quantum
+# policy, but infra/legacy.tf still serves the old admin hostname from a
+# Classic Load Balancer with an HTTPS listener. Classic Load Balancers
+# support nothing newer than TLS 1.2, whatever the policy, so its clients
+# never get post-quantum key exchange.
+version: 0
+load-balancers:
+  path: infra

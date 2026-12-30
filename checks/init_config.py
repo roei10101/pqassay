@@ -554,6 +554,8 @@ class LoadBalancers:
 
 
 PROVIDER_WORDS = {"aws": ("AWS load balancer TLS listener", "AWS load balancer TLS listeners"),
+                  "aws-classic": ("AWS Classic Load Balancer HTTPS/SSL listener",
+                                  "AWS Classic Load Balancer HTTPS/SSL listeners"),
                   "apigateway": ("Amazon API Gateway API or domain name",
                                  "Amazon API Gateway APIs or domain names"),
                   "gcp": ("Google Cloud SSL policy", "Google Cloud SSL policies"),

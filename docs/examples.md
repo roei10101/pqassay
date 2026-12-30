@@ -367,6 +367,7 @@ AWS and Google Cloud load balancer TLS policies in infrastructure code
 | `lb-aws-good-api-gateway` | *(unreleased)* Terraform Regional REST API and custom domain name with `SecurityPolicy_TLS13_1_2_PQ_2025_09`, and a private REST API with the PQ FIPS policy, each with an endpoint access mode | pass |
 | `lb-aws-broken-api-gateway` | *(unreleased)* SAM template: the named API and its domain use the PQ policy, but an `Api` event without `RestApiId` creates the implicit `ServerlessRestApi`, edge-optimized with the default `TLS_1_0` | fails |
 | `lb-aws-broken-http-api` | *(unreleased)* Terraform Regional REST API with the PQ policy, next to an HTTP API (API Gateway v2) and its domain name, which have only `TLS_1_2` (`strict: true`) | fails |
+| `lb-aws-broken-classic` | *(unreleased)* Terraform ALB listener with the PQ policy, next to a Classic Load Balancer (`aws_elb`) HTTPS listener, which supports nothing newer than TLS 1.2 | fails |
 | `lb-gcp-good` | Google Cloud SSL policy with `post_quantum_key_exchange = "ENABLED"` on an HTTPS target proxy | pass |
 | `lb-gcp-broken-deferred` | regional Google Cloud SSL policy with `post_quantum_key_exchange = "DEFERRED"`: no hybrid until October 2027 | fails |
 | `lb-azure-good` | Azure Front Door custom domain (Bicep) with the `Standard` TLS key exchange policy (`X25519MLKEM768`, `SecP256r1MLKEM768`) | pass |
