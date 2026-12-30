@@ -5,7 +5,7 @@
 # Its default groups are X25519MLKEM768, X25519, P-256 and P-384, and its
 # default client sends key shares for X25519MLKEM768 and X25519, like
 # Chrome. The base image is pinned by digest so that runs are reproducible.
-ARG BORINGSSL_COMMIT=f825229291043d674fffa6bad2086ebdc2a0b936
+ARG BORINGSSL_COMMIT=f24cd3cd5e22fcfda0080cfe2da127db5b26e8d3
 
 # Registry that serves the Docker official images. The digest pin makes the
 # result identical whichever mirror is used; pqassay switches mirrors when
