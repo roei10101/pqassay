@@ -728,6 +728,97 @@ class ClassicLoadBalancerTest(unittest.TestCase):
         self.assertEqual(self.scan({"t.json": template}), [
             ("t.json", 1, "CloudFormation Classic Load Balancer J port 443", "classical")])
 
+    def test_dynamic_listener_blocks(self):
+        tf = ('resource "aws_elb" "a" {\n'
+              '  dynamic "listener" {\n'
+              '    for_each = { for l in var.listeners : l.port => l }\n'
+              '    content {\n'
+              '      lb_port            = listener.value.port\n'
+              '      lb_protocol        = listener.value.protocol\n'
+              '      ssl_certificate_id = lookup(listener.value, "cert", null)\n'
+              '    }\n'
+              '  }\n'
+              '}\n'
+              'resource "aws_elb" "b" {\n'
+              '  dynamic "listener" {\n'
+              '    for_each = var.ports\n'
+              '    content {\n'
+              '      lb_port     = listener.value\n'
+              '      lb_protocol = "https"\n'
+              '    }\n'
+              '  }\n'
+              '  dynamic "listener" {\n'
+              '    for_each = var.http_ports\n'
+              '    content {\n'
+              '      lb_port     = listener.value\n'
+              '      lb_protocol = "http"\n'
+              '    }\n'
+              '  }\n'
+              '}\n')
+        self.assertEqual(self.scan({"main.tf": tf}), [
+            ("main.tf", 2, "Terraform aws_elb.a dynamic listener", "unknown"),
+            ("main.tf", 12, "Terraform aws_elb.b dynamic listener", "classical")])
+        tf_json = json.dumps({"resource": {"aws_elb": {"j": {"dynamic": {"listener": {
+            "for_each": "${var.l}", "content": {"lb_protocol": "SSL"}}}}}}})
+        self.assertEqual(self.scan({"main.tf.json": tf_json}), [
+            ("main.tf.json", 1, "Terraform aws_elb.j dynamic listener", "classical")])
+
+    def test_elb_module(self):
+        tf = ('module "elb" {\n'
+              '  source  = "terraform-aws-modules/elb/aws"\n'
+              '  version = "~> 4.0"\n'
+              '  listener = [\n'
+              '    {\n'
+              '      instance_port     = 80\n'
+              '      instance_protocol = "HTTP"\n'
+              '      lb_port           = 80\n'
+              '      lb_protocol       = "HTTP"\n'
+              '    },\n'
+              '    { lb_port = 443, lb_protocol = "https", instance_port = 80,'
+              ' instance_protocol = "http", ssl_certificate_id = var.cert },\n'
+              '    {\n'
+              '      lb_port     = 8443\n'
+              '      lb_protocol = local.protocol\n'
+              '    },\n'
+              '  ]\n'
+              '}\n'
+              'module "elb2" {\n'
+              '  source   = "terraform-aws-modules/elb/aws"\n'
+              '  listener = var.listeners\n'
+              '}\n'
+              'module "other" {\n'
+              '  source   = "./modules/elb"\n'
+              '  listener = var.listeners\n'
+              '}\n')
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "main.tf").write_text(tf)
+            found = [(l.line, l.kind, l.status, l.raw) for l in iac_lb.scan(Path(tmp))]
+        self.assertEqual(found, [
+            (11, "Terraform module.elb listener port 443", "classical", ""),
+            (12, "Terraform module.elb listener port 8443", "unknown", "local.protocol"),
+            (20, "Terraform module.elb2 listener", "unknown", "var.listeners")])
+        tf_json = json.dumps({"module": {"m": {"source": "terraform-aws-modules/elb/aws",
+                                               "listener": [{"lb_protocol": "HTTPS"},
+                                                            {"lb_protocol": "HTTP"}]}}})
+        self.assertEqual(self.scan({"main.tf.json": tf_json}), [
+            ("main.tf.json", 1, "Terraform module.m listener", "classical")])
+
+    def test_cloudformation_json_fn_if(self):
+        template = json.dumps({"Resources": {"I": {
+            "Type": "AWS::ElasticLoadBalancing::LoadBalancer", "Properties": {"Listeners": {
+                "Fn::If": ["UseTls",
+                           [{"LoadBalancerPort": "443", "Protocol": "HTTPS",
+                             "SSLCertificateId": "arn"}],
+                           [{"LoadBalancerPort": "80", "Protocol": "HTTP"}]]}}},
+            "P": {"Type": "AWS::ElasticLoadBalancing::LoadBalancer", "Properties": {
+                "Listeners": [{"LoadBalancerPort": "80", "Protocol": "HTTP"},
+                              {"Fn::If": ["Tls", {"LoadBalancerPort": "465",
+                                                  "Protocol": "SSL"},
+                                          {"Ref": "AWS::NoValue"}]}]}}}})
+        self.assertEqual([kind for _, _, kind, _ in self.scan({"t.json": template})], [
+            "CloudFormation Classic Load Balancer I port 443",
+            "CloudFormation Classic Load Balancer P port 465"])
+
     def test_report_and_advice(self):
         listener = iac_lb.Listener("a.tf", 1, "k", None, True, "", "aws-classic")
         self.assertEqual(listener.status, "classical")

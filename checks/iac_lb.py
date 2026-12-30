@@ -248,7 +248,7 @@ class Listener:
                 return "unknown"
             return "pq" if set(self.groups) & set(AZURE_HYBRID_GROUPS) else "classical"
         if self.provider == "aws-classic":
-            return "classical"
+            return "unknown" if self.raw else "classical"
         if self.provider == "apigateway":
             if self.http_api:
                 return "classical"
@@ -269,7 +269,7 @@ class Listener:
 
     def describe(self) -> str:
         """What the setting means, for the report."""
-        if self.provider == "aws-classic":
+        if self.provider == "aws-classic" and not self.raw:
             return ("Classic Load Balancer HTTPS/SSL listener: Classic Load Balancers support "
                     "nothing newer than TLS 1.2, whatever the policy, so no post-quantum key "
                     "exchange (it needs TLS 1.3)")
@@ -656,6 +656,7 @@ def _terraform_json(text: str, rel: str) -> list[Listener]:
             for name, bodies in modules.items():
                 for body in _json_blocks(bodies):
                     found += _alb_module_json(name, body, rel, lines)
+                    found += _elb_module_json(name, body, rel, lines)
     return found
 
 
@@ -715,6 +716,74 @@ def _tf_depths(lines: list[str], start: int) -> list[tuple[int, int]]:
         if depth <= 0 and j > start:
             break
     return out
+
+
+ELB_MODULE_SOURCE_RE = re.compile(r"terraform-aws-modules/elb/aws|"
+                                  r"terraform-aws-modules/terraform-aws-elb")
+
+
+def _terraform_elb_modules(text: str, rel: str) -> list[Listener]:
+    """The HTTPS and SSL entries of the `listener` list of
+    terraform-aws-modules/elb module blocks (Classic Load Balancers)."""
+    if "module" not in text or not ELB_MODULE_SOURCE_RE.search(text):
+        return []
+    lines = text.splitlines()
+    found = []
+    for i, line in enumerate(lines):
+        m = TF_MODULE_RE.match(line)
+        if not m:
+            continue
+        block = _tf_depths(lines, i)
+        top = {a.group(1): (j, a.group(2)) for j, d in block if d == 1
+               for a in [re.match(r"^\s*(source|listener)\s*=\s*(.+?)\s*$", lines[j])] if a}
+        if not ELB_MODULE_SOURCE_RE.search(top.get("source", (0, ""))[1]) or "listener" not in top:
+            continue
+        kind = f"Terraform module.{safe(m.group(1))} listener"
+        start, value = top["listener"]
+        if not value.startswith("["):  # var.listener, a local or a for expression
+            found.append(_classic(rel, start + 1, kind, None, value))
+            continue
+        # The list's objects: { lb_protocol = "https", ... }, one per item.
+        text_from = "\n".join(lines[start:start + 400])
+        depth, obj_start, objects = 0, None, []
+        for k, c in enumerate(text_from[text_from.index("["):]):
+            pos = text_from.index("[") + k
+            if c in "[{":
+                depth += 1
+                if c == "{" and depth == 2:
+                    obj_start = pos
+            elif c in "]}":
+                depth -= 1
+                if c == "}" and depth == 1 and obj_start is not None:
+                    objects.append((obj_start, text_from[obj_start:pos + 1]))
+                if depth == 0:
+                    break
+        for pos, obj in objects:
+            attrs = dict(re.findall(r"(?:^|[\s{,])(lb_protocol|lb_port)\s*=\s*"
+                                    r"(\"[^\"]*\"|[^,\s}]+)", obj))
+            found += _classic_entry(rel, start + 1 + text_from[:pos].count("\n"), kind,
+                                    attrs.get("lb_protocol"), attrs.get("lb_port"))
+    return found
+
+
+def _elb_module_json(name: str, body: dict, rel: str, lines: list[str]) -> list[Listener]:
+    """The listener list of a terraform-aws-modules/elb module block in
+    Terraform JSON (see _terraform_elb_modules)."""
+    if not ELB_MODULE_SOURCE_RE.search(str(body.get("source", ""))) or "listener" not in body:
+        return []
+    kind = f"Terraform module.{safe(name)} listener"
+    line = next((n + 1 for n, l in enumerate(lines) if f'"{name}"' in l), 1)
+    listeners = body["listener"]
+    if not isinstance(listeners, list):
+        return [_classic(rel, line, kind, None, json.dumps(listeners))]
+    found = []
+    for item in listeners:
+        if isinstance(item, dict):
+            protocol = item.get("lb_protocol")
+            found += _classic_entry(rel, line, kind,
+                                    None if protocol is None else json.dumps(protocol),
+                                    item.get("lb_port"))
+    return found
 
 
 def _terraform_alb_modules(text: str, rel: str) -> list[Listener]:
@@ -794,7 +863,7 @@ def _cfn_json(text: str, rel: str) -> list[Listener]:
             props = res.get("Properties")
             listeners = props.get("Listeners") if isinstance(props, dict) else None
             line = next((n + 1 for n, l in enumerate(lines) if f'"{name}"' in l), 1)
-            for listener in listeners if isinstance(listeners, list) else []:
+            for listener in _cfn_if_items(listeners):
                 if isinstance(listener, dict) and _classic_tls(
                         json.dumps(listener.get("Protocol", "")),
                         "SSLCertificateId" in listener):
@@ -857,6 +926,26 @@ def _cfn_yaml(text: str, rel: str) -> list[Listener]:
 CFN_CLASSIC_TYPE = "AWS::ElasticLoadBalancing::LoadBalancer"
 
 
+def _cfn_if_items(value: object) -> list:
+    """The items of a CloudFormation list that may be written with Fn::If,
+    at the top or per item: the items of every branch, each once."""
+    out: list = []
+
+    def walk(v: object, top: bool) -> None:
+        if isinstance(v, dict) and len(v) == 1 and "Fn::If" in v:
+            branches = v["Fn::If"]
+            for branch in branches[1:] if isinstance(branches, list) else []:
+                walk(branch, top)
+        elif isinstance(v, list) and top:
+            for item in v:
+                walk(item, False)
+        elif isinstance(v, dict) and v != {"Ref": "AWS::NoValue"} and v not in out:
+            out.append(v)
+
+    walk(value, True)
+    return out
+
+
 def _classic_tls(protocol: str, has_certificate: bool) -> bool:
     """Whether a Classic Load Balancer listener ends TLS: its protocol
     (as written) is HTTPS or SSL, or it is not a literal and the listener
@@ -867,10 +956,23 @@ def _classic_tls(protocol: str, has_certificate: bool) -> bool:
     return has_certificate
 
 
-def _classic(rel: str, line: int, kind: str, port: object = None) -> Listener:
+def _classic(rel: str, line: int, kind: str, port: object = None, raw: str = "") -> Listener:
+    """A Classic Load Balancer HTTPS or SSL listener; with raw (the protocol
+    or listener list as written), one that may be one (unknown)."""
     port_text = _literal(str(port)) if isinstance(port, (str, int)) else None
     return Listener(rel, line, kind + (f" port {port_text}" if port_text else ""), None, True,
-                    "", "aws-classic")
+                    safe(raw), "aws-classic")
+
+
+def _classic_entry(rel: str, line: int, kind: str, protocol: str | None,
+                   port: object) -> list[Listener]:
+    """One listener generated from a collection (a dynamic block's content
+    or a module's listener list): its certificate may be null for HTTP
+    entries, so only a literal protocol decides; an expression is unknown."""
+    literal = _literal(protocol) if protocol is not None else None
+    if literal is not None:
+        return [_classic(rel, line, kind, port)] if literal.upper() in ("HTTPS", "SSL") else []
+    return [_classic(rel, line, kind, port, protocol or "lb_protocol not set")]
 
 
 def _tf_classic(rel: str, line: int, kind: str, block: str, sep: str) -> list[Listener]:
@@ -882,11 +984,29 @@ def _tf_classic(rel: str, line: int, kind: str, block: str, sep: str) -> list[Li
             body = json.loads(block)
         except ValueError:
             return []
-        for listener in _json_blocks(body.get("listener") if isinstance(body, dict) else None):
+        if not isinstance(body, dict):
+            return []
+        for listener in _json_blocks(body.get("listener")):
             if _classic_tls(json.dumps(listener.get("lb_protocol", "")),
                             "ssl_certificate_id" in listener):
                 found.append(_classic(rel, line, kind, listener.get("lb_port")))
+        for dynamic in _json_blocks(body.get("dynamic")):
+            for generated in _json_blocks(dynamic.get("listener")):
+                for content in _json_blocks(generated.get("content")):
+                    protocol = content.get("lb_protocol")
+                    found += _classic_entry(rel, line, kind + " dynamic listener",
+                                            None if protocol is None else json.dumps(protocol),
+                                            content.get("lb_port"))
         return found
+    # dynamic "listener" { for_each = ...; content { lb_protocol = ... } }
+    for m in re.finditer(r'\bdynamic\s+"listener"\s*\{', block):
+        at = line + block[:m.start()].count("\n")
+        content = re.compile(r"\bcontent\s*\{([^{}]*)\}").search(block, m.end())
+        body = content.group(1) if content else ""
+        attrs = dict(re.findall(r"(?m)^\s*(lb_protocol|lb_port)\s*=\s*(.+?)\s*(?:#.*|//.*)?$",
+                                body))
+        found += _classic_entry(rel, at, kind + " dynamic listener",
+                                attrs.get("lb_protocol"), attrs.get("lb_port"))
     for m in re.finditer(r"(?m)^\s*listener\s*\{([^{}]*)\}", block):
         attrs = dict(re.findall(r"(?m)^\s*(lb_protocol|lb_port|ssl_certificate_id)\s*=\s*"
                                 r"(.+?)\s*(?:#.*|//.*)?$", m.group(1)))
@@ -1690,7 +1810,8 @@ def scan(root: Path) -> list[Listener]:
         suffix = path.suffix.lower()
         if suffix == ".tf":
             code = _blank_comments(text, '"', hash_comments=True)
-            found += _terraform(code, rel) + _terraform_alb_modules(code, rel)
+            found += (_terraform(code, rel) + _terraform_alb_modules(code, rel)
+                      + _terraform_elb_modules(code, rel))
         elif path.name.lower().endswith(".tf.json"):
             found += _terraform_json(text, rel)
         elif suffix == ".json":
