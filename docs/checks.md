@@ -63,8 +63,15 @@ whether clients reach that port in production. *(unreleased)* A port that
 stays classical on purpose can be listed in `classical-ports`
 (docs/usage.md): it is then shown as classical on purpose without a
 warning, and an entry that is no longer classical or no longer open gets a
-stale note (`examples/nginx-good-legacy-port`). Ports that do not speak the
-protocol (plain HTTP, metrics, a STARTTLS port such as SMTP; DNS, syslog
+stale note (`examples/nginx-good-legacy-port`). *(unreleased)* With
+`starttls:` set, a TCP port that does not answer TLS from the first byte
+gets a second handshake that upgrades in the same protocol first, so a mail
+server's other STARTTLS port (SMTP's port 25 next to submission on 587,
+which can have its own TLS settings) is judged too and shown as
+"STARTTLS smtp" (`examples/smtp-weak-second-listener`); a STARTTLS port of
+another protocol is not tried. Ports that do not speak the
+protocol (plain HTTP, metrics, a STARTTLS port when `starttls:` is not set
+or names another protocol; DNS, syslog
 or WireGuard over UDP) are only listed under "How this was tested" (`server_other_ports`,
 `ssh_server_other_ports` in the result's environment), with ports past the
 first 10, which are not probed (TCP and UDP share the limit). A UDP socket
@@ -718,6 +725,26 @@ and later). `Standard`, the default for new and existing domains, offers
 [TLS key exchange policy](https://learn.microsoft.com/en-us/azure/frontdoor/tls-key-exchange-policy)
 page and the `Microsoft.Cdn` API specification (checked 2026-12-21).
 
+*(unreleased)* On Amazon API Gateway, a REST API's execute-api endpoint and a
+custom domain name each have a security policy. Only the policies whose name
+ends in `_PQ_<date>`, such as `SecurityPolicy_TLS13_1_2_PQ_2025_09` (or
+`SecurityPolicy_TLS13_1_2_FIPS_PFS_PQ_2025_09` for FIPS), offer hybrid
+ML-KEM key exchange, and they need an endpoint access mode (`BASIC` or
+`STRICT`). They exist for Regional and private endpoints only: no
+edge-optimized policy has post-quantum key exchange. A REST API with no
+policy gets `TLS_1_0` (`TLS_1_2` when it is private), and a custom domain
+name gets `TLS_1_2`; none of them offers a post-quantum group. HTTP and
+WebSocket APIs (API Gateway v2) support only `TLS_1_2`, and an HTTP API
+cannot be mapped to a domain name with an enhanced (`SecurityPolicy_`)
+policy, so their clients always get a classical key exchange.
+Sources: the API Gateway developer guide's
+[supported security policies](https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-security-policies-list.html),
+[security policies for REST APIs](https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-security-policies.html)
+and [custom domain security policy](https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-custom-domain-tls-version.html) pages,
+the Terraform AWS provider's `aws_api_gateway_rest_api` and
+`aws_api_gateway_domain_name` pages and the AWS SAM translator (checked
+2026-12-27).
+
 ```yaml
 load-balancers:
   path: infra            # default: the directory of pqassay.yml
@@ -741,6 +768,20 @@ TLS listeners in:
   Ingress whose `IngressClass` names it, also when they are in different
   files; and a Service with `service.beta.kubernetes.io/aws-load-balancer-ssl-cert` or
   `aws-load-balancer-ssl-negotiation-policy`;
+- *(unreleased)* Amazon API Gateway REST APIs and custom domain names:
+  Terraform `aws_api_gateway_rest_api` and `aws_api_gateway_domain_name`
+  (`security_policy`, `endpoint_configuration`), CloudFormation
+  `AWS::ApiGateway::RestApi` and `AWS::ApiGateway::DomainName`
+  (`SecurityPolicy`, `EndpointConfiguration`), and SAM
+  `AWS::Serverless::Api` with its `Domain`, the `Globals` `Api` section, and
+  the implicit `ServerlessRestApi` that an `Api` event without `RestApiId`
+  creates. HTTP and WebSocket APIs and their domain names
+  (`aws_apigatewayv2_api`, `aws_apigatewayv2_domain_name`,
+  `AWS::ApiGatewayV2::Api`, `AWS::ApiGatewayV2::DomainName`,
+  `AWS::Serverless::HttpApi` and the implicit `ServerlessHttpApi`) are
+  always reported as classical. An API with `disable_execute_api_endpoint` /
+  `DisableExecuteApiEndpoint` set to true is not reported, since clients
+  reach it only through its custom domain names;
 
 A listener whose protocol is a variable or a reference counts as HTTPS or TLS
 when it has a certificate (`certificate_arn`, `Certificates`), since only
@@ -771,15 +812,22 @@ those listeners take one.
 
 - **Pass**: every AWS listener names a `-PQ-` policy, no Google Cloud SSL
   policy defers post-quantum key exchange, and every Azure Front Door custom
-  domain offers a hybrid group. With `Enhanced`, or a `Custom` list without
+  domain offers a hybrid group, and *(unreleased)* every API Gateway REST
+  API and custom domain name names a `_PQ_` policy on a Regional or private
+  endpoint (the report notes a `SecurityPolicy_` policy without an endpoint
+  access mode, which AWS rejects). With `Enhanced`, or a `Custom` list without
   `X25519MLKEM768`, the report notes that clients offering no other hybrid
   group fall back to classical key exchange. A Kubernetes list passes when it
   names an ML-KEM group.
 - **Fail**: an AWS listener names a classical policy, or names none and so
   gets `ELBSecurityPolicy-2016-08`; or a Google Cloud SSL policy sets
   `DEFERRED`; or an Azure `Custom` policy lists no hybrid group; or a
-  Kubernetes ingress or gateway list has no ML-KEM group. The report and code scanning point at the file and line, and
-  say what to set.
+  Kubernetes ingress or gateway list has no ML-KEM group; or *(unreleased)*
+  an API Gateway REST API or custom domain name names a classical policy or
+  none, or is edge-optimized (no edge-optimized policy is post-quantum: it
+  needs a Regional endpoint), or the repository has an HTTP or WebSocket
+  API. The report and code scanning point
+  at the file and line, and say what to set.
 - **Warning** (failure with `strict: true`): a policy is not a literal (a
   Terraform variable, a CloudFormation `Ref`, a Bicep parameter, an ARM
   expression), so its value is unknown here;
@@ -790,14 +838,17 @@ those listeners take one.
 The check reads code; it deploys and contacts nothing. It says what the code
 configures, not what is running: to test a deployed load balancer, use
 [`endpoint:`](usage.md) against its address. Covered: AWS Application and
-Network Load Balancers, Google Cloud SSL policies in Terraform, Azure
+Network Load Balancers, *(unreleased)* Amazon API Gateway REST, HTTP and
+WebSocket APIs and custom domain names, Google Cloud SSL policies in Terraform, Azure
 Front Door custom domains, and explicit key exchange lists of ingress-nginx,
 Envoy Gateway, Traefik and Istio. Not covered: AWS Classic Load Balancers, CDK or
 Pulumi programs (check their synthesized CloudFormation instead), Terraform
 modules fetched from elsewhere other than `terraform-aws-modules/alb`, Google
 Cloud policies created outside Terraform, Azure Application Gateway (it has no
-key exchange setting), and other ingress controllers (HAProxy, Contour, Kong,
-NGINX Inc.). `load-balancers:` can
+key exchange setting), other ingress controllers (HAProxy, Contour, Kong,
+NGINX Inc.), and *(unreleased)* an API Gateway security policy set only in an
+OpenAPI definition (`x-amazon-apigateway-security-policy`), which is reported
+as the default. `load-balancers:` can
 be the only section of `pqassay.yml`; then nothing is built and Docker is not
 needed. Examples: the `lb-aws-*`, `lb-gcp-*`, `lb-azure-*` and `lb-kubernetes-*`
 examples.
