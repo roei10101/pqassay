@@ -641,6 +641,100 @@ class ScanTest(unittest.TestCase):
         self.assertEqual([s[-1] for s in self.scan({"fd.bicep": bicep})], ["classical"])
 
 
+class ClassicLoadBalancerTest(unittest.TestCase):
+    """AWS Classic Load Balancers: TLS 1.2 at most, whatever the policy."""
+
+    def scan(self, files: dict[str, str]):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, text in files.items():
+                (Path(tmp) / name).write_text(text, encoding="utf-8")
+            return [(l.path, l.line, l.kind, l.status) for l in iac_lb.scan(Path(tmp))
+                    if l.provider == "aws-classic"]
+
+    def test_terraform(self):
+        tf = ('resource "aws_elb" "legacy" {\n'
+              '  name = "legacy"\n'
+              '  listener {\n'
+              '    instance_port     = 8000\n'
+              '    instance_protocol = "http"\n'
+              '    lb_port           = 80\n'
+              '    lb_protocol       = "http"\n'
+              '  }\n'
+              '  listener {\n'
+              '    instance_port      = 8000\n'
+              '    instance_protocol  = "http"\n'
+              '    lb_port            = 443\n'
+              '    lb_protocol        = "HTTPS"\n'
+              '    ssl_certificate_id = var.cert\n'
+              '  }\n'
+              '  listener {\n'
+              '    instance_port      = 25\n'
+              '    instance_protocol  = "tcp"\n'
+              '    lb_port            = 465\n'
+              '    lb_protocol        = var.protocol  # with a certificate: TLS\n'
+              '    ssl_certificate_id = var.cert\n'
+              '  }\n'
+              '}\n'
+              'resource "aws_elb" "plain" {\n'
+              '  listener {\n'
+              '    instance_port     = 80\n'
+              '    instance_protocol = "http"\n'
+              '    lb_port           = 80\n'
+              '    lb_protocol       = var.protocol\n'
+              '  }\n'
+              '}\n')
+        self.assertEqual(self.scan({"main.tf": tf}), [
+            ("main.tf", 9, "Terraform aws_elb.legacy port 443", "classical"),
+            ("main.tf", 16, "Terraform aws_elb.legacy port 465", "classical")])
+        tf_json = json.dumps({"resource": {"aws_elb": {"j": {"listener": {
+            "lb_port": 443, "lb_protocol": "ssl", "instance_port": 80,
+            "instance_protocol": "tcp", "ssl_certificate_id": "arn"}}}}})
+        self.assertEqual(self.scan({"main.tf.json": tf_json}),
+                         [("main.tf.json", 1, "Terraform aws_elb.j port 443", "classical")])
+
+    def test_cloudformation(self):
+        yaml_text = (
+            "Resources:\n"
+            "  Legacy:\n"
+            "    Type: AWS::ElasticLoadBalancing::LoadBalancer\n"
+            "    Properties:\n"
+            "      Listeners:\n"
+            '        - LoadBalancerPort: "80"\n'
+            "          InstancePort: \"80\"\n"
+            "          Protocol: HTTP\n"
+            "        - LoadBalancerPort: \"443\"\n"
+            "          InstancePort: \"80\"\n"
+            "          InstanceProtocol: HTTPS  # not the front end\n"
+            "          Protocol: HTTPS\n"
+            "          SSLCertificateId: !Ref Cert\n"
+            "  Back:\n"
+            "    Type: AWS::ElasticLoadBalancing::LoadBalancer\n"
+            "    Properties:\n"
+            "      Listeners:\n"
+            "        - {LoadBalancerPort: 80, InstancePort: 443, InstanceProtocol: HTTPS, "
+            "Protocol: HTTP}\n"
+            "  Flow:\n"
+            "    Type: AWS::ElasticLoadBalancing::LoadBalancer\n"
+            "    Properties:\n"
+            "      Listeners: [{LoadBalancerPort: 80, Protocol: HTTP}, "
+            "{LoadBalancerPort: 465, Protocol: SSL, InstanceProtocol: TCP}]\n")
+        self.assertEqual(self.scan({"t.yaml": yaml_text}), [
+            ("t.yaml", 9, "CloudFormation Classic Load Balancer Legacy port 443", "classical"),
+            ("t.yaml", 22, "CloudFormation Classic Load Balancer Flow port 465", "classical")])
+        template = json.dumps({"Resources": {"J": {
+            "Type": "AWS::ElasticLoadBalancing::LoadBalancer", "Properties": {"Listeners": [
+                {"LoadBalancerPort": "443", "Protocol": "HTTPS", "SSLCertificateId": "arn"},
+                {"LoadBalancerPort": "80", "Protocol": "HTTP"}]}}}})
+        self.assertEqual(self.scan({"t.json": template}), [
+            ("t.json", 1, "CloudFormation Classic Load Balancer J port 443", "classical")])
+
+    def test_report_and_advice(self):
+        listener = iac_lb.Listener("a.tf", 1, "k", None, True, "", "aws-classic")
+        self.assertEqual(listener.status, "classical")
+        self.assertIn("nothing newer than TLS 1.2", listener.describe())
+        self.assertIn(iac_lb.RECOMMENDED_POLICY, iac_lb.ADVICE["aws-classic"])
+
+
 class ApiGatewayTest(unittest.TestCase):
     """Amazon API Gateway REST APIs and custom domain names."""
 
@@ -944,6 +1038,23 @@ class CheckTest(unittest.TestCase):
         self.assertNotIn("-PQ-<date>", check["details"])
         self.assertEqual([(l["provider"], l.get("endpoint")) for l in check["probe"]["listeners"]],
                          [("apigateway", "EDGE"), ("aws", None)])
+
+    def test_classic_load_balancer_fails_next_to_a_pq_listener(self):
+        tf = ('resource "aws_lb_listener" "a" {\n'
+              '  protocol   = "HTTPS"\n'
+              '  ssl_policy = "ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09"\n}\n'
+              'resource "aws_elb" "b" {\n'
+              '  listener {\n'
+              '    lb_port     = 443\n'
+              '    lb_protocol = "https"\n'
+              '  }\n}\n')
+        code, result = self.run_pqassay({"infra/a.tf": tf})
+        [check] = result["checks"]
+        self.assertEqual((code, check["status"]), (1, "fail"))
+        self.assertIn("Classic Load Balancer: its policies stop at TLS 1.2", check["details"])
+        self.assertEqual([(l["provider"], l["policy"]) for l in check["probe"]["listeners"]],
+                         [("aws", "ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09"),
+                          ("aws-classic", None)])
 
     def test_google_cloud_deferred_fails_with_its_own_advice(self):
         tf = ('resource "google_compute_ssl_policy" "a" {\n'

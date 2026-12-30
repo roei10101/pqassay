@@ -62,6 +62,14 @@ Sources (checked 2026-12-21):
   (curvePreferences replaces Go's defaults, which include the hybrids)
 - istio/api mesh/v1alpha1/config.proto (tls_defaults, ecdh_curves)
 
+Classic Load Balancers support nothing newer than TLS 1.2 with any security
+policy, predefined or custom, so an HTTPS or SSL listener on one never has
+post-quantum key exchange (it needs TLS 1.3). Read from Terraform aws_elb
+listener blocks and CloudFormation AWS::ElasticLoadBalancing::LoadBalancer
+Listeners. Sources (checked 2026-12-30):
+- https://docs.aws.amazon.com/elasticloadbalancing/latest/classic/elb-security-policy-table.html
+- https://docs.aws.amazon.com/elasticloadbalancing/latest/classic/elb-ssl-security-policy.html
+
 Amazon API Gateway APIs end TLS at API Gateway, whose security policy
 decides the key exchange. Only the enhanced policies whose names end in
 _PQ_<date> (SecurityPolicy_TLS13_1_2_PQ_2025_09, ..._PFS_PQ_2025_09,
@@ -155,6 +163,11 @@ ADVICE = {
     "traefik": ("Traefik: add X25519MLKEM768 to curvePreferences and keep X25519 and "
                 "CurveP256 for older clients, or remove the setting: Go's defaults include "
                 "the hybrid groups. A TLSOption's maxVersion must allow VersionTLS13."),
+    "aws-classic": ("AWS Classic Load Balancer: its policies stop at TLS 1.2, so no setting "
+                    "adds post-quantum key exchange. Move the listener to an Application or "
+                    "Network Load Balancer with a policy whose name ends in -PQ-<date>, for "
+                    f"example {RECOMMENDED_POLICY}, or end TLS in front of it (for example "
+                    "CloudFront, which offers X25519MLKEM768)."),
     "apigateway": ("Amazon API Gateway: set the security policy of the REST API and of its "
                    "custom domain name to one whose name ends in _PQ_<date>, for example "
                    f"{APIGW_RECOMMENDED} (SecurityPolicy_TLS13_1_2_FIPS_PFS_PQ_2025_09 where "
@@ -234,6 +247,8 @@ class Listener:
             if self.policy != AZURE_CUSTOM or self.groups is None:
                 return "unknown"
             return "pq" if set(self.groups) & set(AZURE_HYBRID_GROUPS) else "classical"
+        if self.provider == "aws-classic":
+            return "classical"
         if self.provider == "apigateway":
             if self.http_api:
                 return "classical"
@@ -254,6 +269,10 @@ class Listener:
 
     def describe(self) -> str:
         """What the setting means, for the report."""
+        if self.provider == "aws-classic":
+            return ("Classic Load Balancer HTTPS/SSL listener: Classic Load Balancers support "
+                    "nothing newer than TLS 1.2, whatever the policy, so no post-quantum key "
+                    "exchange (it needs TLS 1.3)")
         status = self.status
         if status == "unknown":
             return (f"`{self.raw or self.policy}` is not a value pqassay can read "
@@ -382,7 +401,8 @@ SETTING_MARKERS = (b"aws_lb_listener", b"aws_alb_listener", b"terraform-aws-modu
                    b"aws_api_gateway_domain_name", b"AWS::ApiGateway::RestApi",
                    b"AWS::ApiGateway::DomainName", b"AWS::Serverless::",
                    b"aws_apigatewayv2_api", b"aws_apigatewayv2_domain_name",
-                   b"AWS::ApiGatewayV2::Api", b"AWS::ApiGatewayV2::DomainName")
+                   b"AWS::ApiGatewayV2::Api", b"AWS::ApiGatewayV2::DomainName",
+                   b"aws_elb", b"AWS::ElasticLoadBalancing::LoadBalancer")
 MAX_MARKER_BYTES = 64 * 1024 * 1024
 
 
@@ -505,7 +525,7 @@ TF_RESOURCE_RE = re.compile(r'^\s*resource\s+"(aws_lb_listener|aws_alb_listener|
                             r'google_compute_ssl_policy|google_compute_region_ssl_policy|'
                             r'azurerm_cdn_frontdoor_custom_domain|azapi_resource|'
                             r'aws_api_gateway_rest_api|aws_api_gateway_domain_name|'
-                            r'aws_apigatewayv2_api|aws_apigatewayv2_domain_name)"'
+                            r'aws_apigatewayv2_api|aws_apigatewayv2_domain_name|aws_elb)"'
                             r'\s+"([^"]+)"\s*\{')
 TF_ATTRS = ("protocol", "ssl_policy", "certificate_arn", "post_quantum_key_exchange", "type",
             "security_policy", "disable_execute_api_endpoint", "endpoint_access_mode")
@@ -561,6 +581,8 @@ def _tf_resource(rtype: str, name: str, attrs: dict[str, str], rel: str, line: i
     its whole text, read for Azure's nested TLS settings, with sep between
     keys and values."""
     kind = f"Terraform {rtype}.{safe(name)}"
+    if rtype == "aws_elb":
+        return _tf_classic(rel, line, kind, block, sep)
     disabled = _literal(attrs.get("disable_execute_api_endpoint", "false")) == "true"
     if rtype.startswith("aws_apigatewayv2_"):
         return _http_api(rel, line, kind, rtype.endswith("domain_name"), disabled)
@@ -597,7 +619,7 @@ TF_RESOURCE_TYPES = ("aws_lb_listener", "aws_alb_listener", "google_compute_ssl_
                      "google_compute_region_ssl_policy", "azurerm_cdn_frontdoor_custom_domain",
                      "azapi_resource", "aws_api_gateway_rest_api",
                      "aws_api_gateway_domain_name", "aws_apigatewayv2_api",
-                     "aws_apigatewayv2_domain_name")
+                     "aws_apigatewayv2_domain_name", "aws_elb")
 
 
 def _json_blocks(value: object):
@@ -768,6 +790,18 @@ def _cfn_json(text: str, rel: str) -> list[Listener]:
             props = {**sam_globals.get(res["Type"], {}), **props}
             found += _cfn_apigateway_json(rel, line, safe(name), res["Type"], props)
             continue
+        if isinstance(res, dict) and res.get("Type") == CFN_CLASSIC_TYPE:
+            props = res.get("Properties")
+            listeners = props.get("Listeners") if isinstance(props, dict) else None
+            line = next((n + 1 for n, l in enumerate(lines) if f'"{name}"' in l), 1)
+            for listener in listeners if isinstance(listeners, list) else []:
+                if isinstance(listener, dict) and _classic_tls(
+                        json.dumps(listener.get("Protocol", "")),
+                        "SSLCertificateId" in listener):
+                    found.append(_classic(rel, line, f"CloudFormation Classic Load Balancer "
+                                                     f"{safe(name)}", listener.get(
+                                                         "LoadBalancerPort")))
+            continue
         if not isinstance(res, dict) or res.get("Type") != "AWS::ElasticLoadBalancingV2::Listener":
             continue
         props = res.get("Properties") or {}
@@ -812,7 +846,116 @@ CFN_LISTENER_KEYS = ("Protocol", "SslPolicy", "Certificates")
 
 
 def _cfn_yaml(text: str, rel: str) -> list[Listener]:
-    return _cfn_listeners_yaml(text, rel) + _cfn_apigateway_yaml(text, rel)
+    return (_cfn_listeners_yaml(text, rel) + _cfn_classic_yaml(text, rel)
+            + _cfn_apigateway_yaml(text, rel))
+
+
+# --------------------------------------------------------------------------
+# AWS Classic Load Balancers (TLS 1.2 at most, whatever the policy)
+# --------------------------------------------------------------------------
+
+CFN_CLASSIC_TYPE = "AWS::ElasticLoadBalancing::LoadBalancer"
+
+
+def _classic_tls(protocol: str, has_certificate: bool) -> bool:
+    """Whether a Classic Load Balancer listener ends TLS: its protocol
+    (as written) is HTTPS or SSL, or it is not a literal and the listener
+    has a certificate, which only HTTPS and SSL listeners take."""
+    literal = _literal(protocol)
+    if literal is not None:
+        return literal.upper() in ("HTTPS", "SSL")
+    return has_certificate
+
+
+def _classic(rel: str, line: int, kind: str, port: object = None) -> Listener:
+    port_text = _literal(str(port)) if isinstance(port, (str, int)) else None
+    return Listener(rel, line, kind + (f" port {port_text}" if port_text else ""), None, True,
+                    "", "aws-classic")
+
+
+def _tf_classic(rel: str, line: int, kind: str, block: str, sep: str) -> list[Listener]:
+    """The HTTPS and SSL listener blocks of a Terraform aws_elb (HCL, or the
+    JSON body of Terraform JSON when sep is ":")."""
+    found = []
+    if sep == ":":
+        try:
+            body = json.loads(block)
+        except ValueError:
+            return []
+        for listener in _json_blocks(body.get("listener") if isinstance(body, dict) else None):
+            if _classic_tls(json.dumps(listener.get("lb_protocol", "")),
+                            "ssl_certificate_id" in listener):
+                found.append(_classic(rel, line, kind, listener.get("lb_port")))
+        return found
+    for m in re.finditer(r"(?m)^\s*listener\s*\{([^{}]*)\}", block):
+        attrs = dict(re.findall(r"(?m)^\s*(lb_protocol|lb_port|ssl_certificate_id)\s*=\s*"
+                                r"(.+?)\s*(?:#.*|//.*)?$", m.group(1)))
+        if _classic_tls(attrs.get("lb_protocol", '""'), "ssl_certificate_id" in attrs):
+            at = m.start() + m.group(0).index("listener")
+            found.append(_classic(rel, line + block[:at].count("\n"), kind,
+                                  attrs.get("lb_port")))
+    return found
+
+
+def _cfn_classic_yaml(text: str, rel: str) -> list[Listener]:
+    """The HTTPS and SSL listeners of the Classic Load Balancers in a YAML
+    template, block or flow style."""
+    if CFN_CLASSIC_TYPE not in text:
+        return []
+    lines = text.splitlines()
+    entries = list(_yaml_entries(text))
+    found = []
+    for idx, (n, indent, key, value) in enumerate(entries):
+        if key != "Type" or value.strip("\"'") != CFN_CLASSIC_TYPE:
+            continue
+        owner = next((k for k in range(idx - 1, -1, -1) if entries[k][1] < indent), None)
+        if owner is None:
+            continue
+        properties = _yaml_children(entries, owner).get("Properties")
+        props = _yaml_mapping(properties, entries, lines) if properties else {}
+        if "Listeners" not in props:
+            continue
+        kind = f"CloudFormation Classic Load Balancer {safe(entries[owner][2])}"
+        for line, item in _yaml_list_items(props["Listeners"], lines):
+            protocol = re.search(r"(?<![A-Za-z])Protocol\s*:\s*([^,}\n#]+)", item)
+            port = re.search(r"LoadBalancerPort\s*:\s*([^,}\n#]+)", item)
+            if _classic_tls(protocol.group(1).strip() if protocol else '""',
+                            "SSLCertificateId" in item):
+                found.append(_classic(rel, line, kind, port.group(1).strip() if port else None))
+    return found
+
+
+def _yaml_list_items(child: tuple[int, str, list], lines: list[str]) -> list[tuple[int, str]]:
+    """The items of a YAML list value (block list of mappings or flow
+    sequence) as (line, text)."""
+    line, value, _ = child
+    text = _yaml_text(child, lines)
+    if value.startswith("["):
+        # A flow sequence of flow mappings: one item per {...}.
+        items, depth, start = [], 0, 0
+        for i, c in enumerate(text):
+            if c == "{":
+                depth += 1
+                if depth == 1:
+                    start = i
+            elif c == "}":
+                depth -= 1
+                if depth == 0:
+                    items.append((line + text[:start].count("\n"), text[start:i + 1]))
+        return items
+    items: list[tuple[int, list[str]]] = []
+    indent = None
+    for offset, raw in enumerate(text.split("\n")[1:], start=1):
+        stripped = raw.lstrip()
+        if stripped.startswith("- ") or stripped == "-":
+            here = len(raw) - len(stripped)
+            if indent is None or here <= indent:
+                indent = here
+                items.append((line + offset, [stripped[1:]]))
+                continue
+        if items:
+            items[-1][1].append(raw)
+    return [(n, "\n".join(body)) for n, body in items]
 
 
 def _cfn_listeners_yaml(text: str, rel: str) -> list[Listener]:
