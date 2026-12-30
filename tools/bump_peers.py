@@ -26,8 +26,9 @@ with Go 1.27.5"), so the docs lines that still name the old version are
 listed for a person instead of being rewritten.
 
 Usage: python3 tools/bump_peers.py [--summary-out FILE]
-Exit code 0 if files changed, 1 if nothing could be bumped, 2 on errors
-reading the feeds. Only the Python standard library is used.
+Exit code 0 if files changed and 1 if nothing could be bumped. A feed that
+could not be read does not stop the bumps the other feeds allow: the
+watch job reports it. Only the Python standard library is used.
 """
 
 from __future__ import annotations
@@ -242,8 +243,6 @@ def main(argv: list[str] | None = None) -> int:
     sys.stdout.write(text)
     if args.summary_out:
         args.summary_out.write_text(text, encoding="utf-8")
-    if any(r.status == "error" for r in rows):
-        return 2
     return 0 if bumped else 1
 
 

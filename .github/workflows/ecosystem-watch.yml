@@ -47,8 +47,10 @@ jobs:
           code=$?
           cat "$RUNNER_TEMP/watch.md" >> "$GITHUB_STEP_SUMMARY"
           echo "code=$code" >> "$GITHUB_OUTPUT"
-          # 0 current, 10 updates available: both are normal results.
-          [ "$code" = 0 ] || [ "$code" = 10 ] || [ "$code" = 2 ]
+          # 0 current, 10 updates available, 2 a feed could not be read,
+          # 12 both. A failed feed is reported by the last step, after the
+          # updates the other feeds found are recorded and bumped.
+          case "$code" in 0|2|10|12) ;; *) exit 1 ;; esac
       - name: Open, update or close the tracking issue
         env:
           GH_TOKEN: ${{ github.token }}
@@ -58,7 +60,7 @@ jobs:
           title="Reference peer updates available"
           number=$(gh issue list --state open --search "\"$title\" in:title" \
                      --json number,title --jq ".[] | select(.title == \"$title\") | .number" | head -n 1)
-          if [ "$CODE" = 10 ]; then
+          if [ "$CODE" = 10 ] || [ "$CODE" = 12 ]; then
             if [ -n "$number" ]; then
               gh issue edit "$number" --body-file "$RUNNER_TEMP/watch.md"
             else
@@ -68,14 +70,17 @@ jobs:
             gh issue close "$number" --comment "All pinned reference peers are current again."
           fi
       - name: Fail if a release feed could not be read
-        if: ${{ steps.watch.outputs.code == '2' }}
+        if: ${{ steps.watch.outputs.code == '2' || steps.watch.outputs.code == '12' }}
         run: |
           echo "::error::some release feeds could not be read; see the job summary"
           exit 1
 
   bump:
     needs: watch
-    if: ${{ needs.watch.outputs.code == '10' }}
+    # The watch job fails when a feed could not be read (code 12), and a job
+    # whose needs failed is skipped unless its condition names a status
+    # function; !cancelled() keeps the bumps the other feeds found.
+    if: ${{ !cancelled() && (needs.watch.outputs.code == '10' || needs.watch.outputs.code == '12') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

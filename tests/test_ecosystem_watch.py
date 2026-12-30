@@ -99,6 +99,31 @@ class EcosystemWatchTest(unittest.TestCase):
         self.assertIn("HTTP 503", rows["rustls"].error)
         self.assertEqual(rows["libssh"].status, "current")
 
+    def test_a_failing_feed_does_not_hide_updates(self):
+        def get(url):
+            if "crates.io" in url:
+                raise OSError("HTTP 503")
+            return feeds(go="1.28.0")(url)
+        rows = ew.collect(get, PINS)
+        text = ew.render(rows)
+        # Go and Java 21 (the canned Temurin feed is one release ahead).
+        self.assertIn("2 update(s) available. 1 release feed(s) could not be read", text)
+        self.assertNotIn("All pinned reference peers are current", text)
+        self.assertEqual(ew.exit_code(rows), 12)
+
+    def test_exit_codes(self):
+        pins = dict(PINS, java21="21.0.14_7")
+        self.assertEqual(ew.exit_code(ew.collect(feeds(), pins)), 0)
+        self.assertEqual(ew.exit_code(ew.collect(feeds(go="1.28.0"), pins)), 10)
+
+        def down(url):
+            if "crates.io" in url:
+                raise OSError("HTTP 503")
+            return feeds()(url)
+        rows = ew.collect(down, pins)
+        self.assertEqual(ew.exit_code(rows), 2)
+        self.assertIn("1 release feed(s) could not be read", ew.render(rows))
+
     def test_version_order(self):
         key = ew.version_key
         self.assertLess(key("1.27.5"), key("1.27.10"))
