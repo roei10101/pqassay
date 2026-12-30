@@ -253,9 +253,10 @@ def check_load_balancers(root: Path, source_root: Path, strict: bool) -> CheckRe
         return CheckResult("load-balancer.tls-policy", title, "fail" if strict else "warn",
                            f"No load balancer TLS setting found under {where}.",
                            "pqassay.yml has a 'load-balancers:' section, but no Terraform "
-                           "aws_lb_listener, aws_api_gateway_rest_api or "
+                           "aws_lb_listener, aws_elb, aws_api_gateway_rest_api or "
                            "google_compute_ssl_policy, CloudFormation "
-                           "AWS::ElasticLoadBalancingV2::Listener or API Gateway API "
+                           "AWS::ElasticLoadBalancingV2::Listener, Classic Load Balancer "
+                           "or API Gateway API "
                            "(REST, HTTP or WebSocket, SAM included), AWS Load Balancer "
                            "Controller annotation with TLS, Azure Front Door custom "
                            "domain (ARM, Bicep, Terraform), or Kubernetes ingress or gateway "
@@ -478,9 +479,9 @@ def run_checks(cfg: Config, ref_image: str, legacy_image: str,
                      + " and ".join(ssh_roles))
     if cfg.load_balancers is not None:
         checks.append(check_load_balancers(cfg.load_balancers, cfg.source_root, cfg.strict))
-        scope.append("AWS (load balancers and API Gateway), Google Cloud, Azure Front Door "
-                     "and Kubernetes ingress load balancer TLS policies in infrastructure "
-                     "code (not deployed)")
+        scope.append("AWS (load balancers, Classic Load Balancers and API Gateway), Google "
+                     "Cloud, Azure Front Door and Kubernetes ingress load balancer TLS "
+                     "policies in infrastructure code (not deployed)")
     if cfg.kat is not None:
         kat_checks = kat.run_kat(app_images["kat"])
         checks += kat_checks
