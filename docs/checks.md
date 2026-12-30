@@ -759,11 +759,14 @@ TLS listeners in:
   post-quantum group) when they set no `ssl_policy`;
 - CloudFormation, JSON or YAML: `AWS::ElasticLoadBalancingV2::Listener`
   (`SslPolicy`);
-- *(unreleased)* Classic Load Balancers: the `listener` blocks of a
-  Terraform `aws_elb` and the `Listeners` of a CloudFormation
-  `AWS::ElasticLoadBalancing::LoadBalancer` whose protocol is HTTPS or SSL
-  (or an expression, with a certificate). They are always reported as
-  classical;
+- *(unreleased)* Classic Load Balancers: the `listener` and
+  `dynamic "listener"` blocks of a Terraform `aws_elb`, the `listener` list
+  of the `terraform-aws-modules/elb` module, and the `Listeners` of a
+  CloudFormation `AWS::ElasticLoadBalancing::LoadBalancer` (both branches of
+  an `Fn::If`) whose protocol is HTTPS or SSL (or an expression, with a
+  certificate). They are always reported as classical; a generated listener
+  (dynamic block or module list) whose protocol is an expression, or a module
+  list set by a variable, is reported as unknown;
 - Kubernetes manifests for the AWS Load Balancer Controller: an Ingress with
   `alb.ingress.kubernetes.io/certificate-arn`, `ssl-policy`, or HTTPS in
   `listen-ports` (certificate discovery); the `spec.sslPolicy` of an
