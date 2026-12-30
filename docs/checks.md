@@ -700,6 +700,11 @@ default. Sources: the AWS security policy pages for
 and [Network](https://docs.aws.amazon.com/elasticloadbalancing/latest/network/describe-ssl-policies.html)
 Load Balancers, the Terraform AWS provider's `aws_lb_listener` page and the
 AWS Load Balancer Controller's annotation guides (checked 2026-12-20).
+*(unreleased)* Classic Load Balancers have no such policy: every Classic
+policy, predefined or custom, stops at TLS 1.2, so an HTTPS or SSL listener
+on one never offers a post-quantum group (it needs TLS 1.3). Source: AWS's
+[predefined SSL security policies for Classic Load Balancers](https://docs.aws.amazon.com/elasticloadbalancing/latest/classic/elb-security-policy-table.html)
+(checked 2026-12-30).
 
 On Google Cloud, Application Load Balancers and proxy Network Load Balancers
 negotiate `X25519MLKEM768` by default since October 2026. An SSL policy can
@@ -754,6 +759,11 @@ TLS listeners in:
   post-quantum group) when they set no `ssl_policy`;
 - CloudFormation, JSON or YAML: `AWS::ElasticLoadBalancingV2::Listener`
   (`SslPolicy`);
+- *(unreleased)* Classic Load Balancers: the `listener` blocks of a
+  Terraform `aws_elb` and the `Listeners` of a CloudFormation
+  `AWS::ElasticLoadBalancing::LoadBalancer` whose protocol is HTTPS or SSL
+  (or an expression, with a certificate). They are always reported as
+  classical;
 - Kubernetes manifests for the AWS Load Balancer Controller: an Ingress with
   `alb.ingress.kubernetes.io/certificate-arn`, `ssl-policy`, or HTTPS in
   `listen-ports` (certificate discovery); the `spec.sslPolicy` of an
@@ -813,7 +823,8 @@ those listeners take one.
   group fall back to classical key exchange. A Kubernetes list passes when it
   names an ML-KEM group.
 - **Fail**: an AWS listener names a classical policy, or names none and so
-  gets `ELBSecurityPolicy-2016-08`; or a Google Cloud SSL policy sets
+  gets `ELBSecurityPolicy-2016-08`, or *(unreleased)* is on a Classic Load
+  Balancer; or a Google Cloud SSL policy sets
   `DEFERRED`; or an Azure `Custom` policy lists no hybrid group; or a
   Kubernetes ingress or gateway list has no ML-KEM group; or *(unreleased)*
   an API Gateway REST API or custom domain name names a classical policy or
@@ -831,10 +842,14 @@ those listeners take one.
 The check reads code; it deploys and contacts nothing. It says what the code
 configures, not what is running: to test a deployed load balancer, use
 [`endpoint:`](usage.md) against its address. Covered: AWS Application and
-Network Load Balancers, *(unreleased)* Amazon API Gateway REST, HTTP and
+Network Load Balancers, *(unreleased)* Classic Load Balancers in Terraform and
+CloudFormation, *(unreleased)* Amazon API Gateway REST, HTTP and
 WebSocket APIs and custom domain names, Google Cloud SSL policies in Terraform, Azure
 Front Door custom domains, and explicit key exchange lists of ingress-nginx,
-Envoy Gateway, Traefik and Istio. Not covered: AWS Classic Load Balancers, CDK or
+Envoy Gateway, Traefik and Istio. Not covered: a Kubernetes Service that the
+legacy in-tree AWS cloud provider turns into a Classic Load Balancer (it is
+judged by its `aws-load-balancer-ssl-negotiation-policy` like a Network Load
+Balancer listener), CDK or
 Pulumi programs (check their synthesized CloudFormation instead), Terraform
 modules fetched from elsewhere other than `terraform-aws-modules/alb`, Google
 Cloud policies created outside Terraform, Azure Application Gateway (it has no
