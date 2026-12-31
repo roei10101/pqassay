@@ -71,12 +71,15 @@ errors fails.
 | Classic fallback | a client without PQC still connects over TLS 1.3 | OpenSSL 3.0 client, default settings | OpenSSL implements more classical groups than most stacks; covered by the peer matrix |
 | No downgrade | a default OpenSSL 3.5 client gets the hybrid group | default `s_client` | honest peers only, no active attacker |
 | Key-share preference (warning) | a client that supports the hybrid but sends an X25519 key share first is asked for the hybrid | `s_client -groups X25519:X25519MLKEM768` | a policy choice (HelloRetryRequest cost), hence a warning |
-| Certificate fallback (ML-DSA servers only) | a client without ML-DSA still gets a classical signature | `s_client` with classical `-sigalgs` | handshake signature only; no chain validation, no composite certificates |
+| Certificate fallback (ML-DSA servers only) | a client without ML-DSA still gets a classical signature | `s_client` with classical `-sigalgs` | handshake signature only; no composite certificates |
+| Certificate chain | no certificate a classical client gets is expired, not yet valid, RSA under 2048 bits or signed with SHA-1 or MD5; a P-256 CA key (Chrome distrusts them from 2027-03-15) or a leaf close to expiry warns | `s_client -showcerts` with classical `-sigalgs`, each certificate parsed by OpenSSL `x509` | no path validation to a trust store, no names, no revocation; a lone self-signed certificate is not judged |
 | QUIC (HTTP/3, optional): interop, default client, fallback | the same three claims as over TCP, for the UDP listener | `s_client -quic -alpn h3 -trace`; completed = client Finished sent and no CONNECTION_CLOSE with an error | OpenSSL and quic-go clients only; 0-RTT and connection migration not looked at |
 | Client certificate required (mTLS, optional) | a client without a certificate is refused, one with the test P-256 certificate is let in | `s_client` without and with `-cert`, each sending `GET /`; refused = alert, or a different or missing HTTP answer | non-HTTP servers that refuse after the handshake look like they let the client in |
 | ML-DSA client certificate (mTLS, warning) | a client authenticating with ML-DSA-65 is let in like the P-256 one | `s_client -cert` with an ML-DSA-65 certificate and CA | one parameter set; no composite certificates |
 | Policy group (optional) | the server accepts the required group and keeps it for a client that prefers it | `s_client` with only that group, then with it first | only the groups OpenSSL 3.5 implements |
-| Peer matrix | each listed real client gets what its row says | Go 1.27, rustls 0.23 (aws-lc-rs), Java 27 and 21, BoringSSL, each with and without PQC | pinned versions; a weekly job reports newer releases |
+| CNSA 2.0 cipher suite (`profile: cnsa2`) | the server selects `TLS_AES_256_GCM_SHA384` even when a client lists it last | `s_client` offering every TLS 1.3 suite, AES-256 last | |
+| CNSA 2.0 exclusive (`profile: cnsa2-exclusive`) | ML-KEM-1024 with AES-256 and ML-DSA-87 completes; other groups, cipher suites and signatures, TLS 1.2 and `psk_ke` resumption are refused | one `s_client` connection per refusal | only the alternatives OpenSSL 3.5 can offer |
+| Peer matrix | each listed real client gets what its row says | Go 1.27, rustls 0.23 (aws-lc-rs), Java 27 and 21, BoringSSL, OpenSSL 4.1, each with and without PQC, plus a Go client that splits its ClientHello across two TCP segments | pinned versions; a weekly job reports newer releases |
 
 ### TLS client
 
@@ -86,7 +89,13 @@ errors fails.
 | Classic fallback | the client connects to a server without PQC | OpenSSL 3.0 `s_server` | as above |
 | Prefers the hybrid | with a server that follows the client's order, the client ends up with the hybrid | `s_server` with one tuple of hybrid and classical groups | |
 | Policy group (optional) | the client offers the required group and chooses it when the server lets it | two `s_server` configurations | |
-| Peer matrix | each real server gets what its row says | Go, rustls, Java 27 and 21, BoringSSL servers | |
+| Rejects invalid hybrid key shares (warning) | the client aborts after a ServerHello whose share is one byte short, and after one with an all-zero X25519 key | hand-built Go ServerHellos, with a valid share as control | two malformations only; skipped when the client's first ClientHello carries no hybrid key share |
+| No classical retry (warning) | after rejecting an invalid share, and after a TCP reset or close of a connection whose ClientHello carries the hybrid share (middlebox personas), the client does not connect again without offering the hybrid | the same Go server, recording every ClientHello | a client that never retries passes; resets and closes only, no modified packets |
+| PSK modes (warning, reported only when it fires) | the client does not offer `psk_ke` (resumption with no key exchange) | the reference server's `-trace` of the first ClientHello | the offer only; whether a server accepts it is the server role's check |
+| Fresh key shares (reported only when a key repeats) | no ML-KEM or ECDH key appears in two runs (failure) or in two connections of one run (warning) | fingerprints of every key share the reference servers saw, over eight or more runs | reuse inside one long-lived process is seen only when the client retries |
+| Client certificate (mTLS, optional) | the client presents its P-256 certificate, and signs with ML-DSA-65 when given an ML-DSA-65 certificate (warning) | `s_server` requiring a certificate, read from its `-trace` | OpenSSL servers only |
+| CNSA 2.0 cipher suite (`profile: cnsa2`) | the client completes a handshake with a server that accepts only `TLS_AES_256_GCM_SHA384` | OpenSSL 3.5 `s_server` | |
+| Peer matrix | each real server gets what its row says | Go, rustls, Java 27 and 21, BoringSSL, OpenSSL 4.1 servers | |
 
 ### SSH server and client
 
@@ -123,16 +132,25 @@ is question 3.
    `go-split-clienthello` sends the ClientHello in two TCP segments, which
    catches servers that read it with one `recv`
    (`broken-clienthello-one-read`). Not covered: middleboxes and proxies
-   between real clients and the server, which pqassay never sees, and a
-   ClientHello split across several TLS records.
+   between real clients and the server, which pqassay never sees. A
+   ClientHello split across several TLS records has no check: all 20
+   server stacks among the examples, and HAProxy routing by SNI, accepted
+   one sent as three records, so such a check would catch only hand-written
+   parsers.
 3. **Few connections per probe.** In the server role, session resumption
    (`psk_ke` versus `psk_dhe_ke`) and reuse of the server's ephemeral X25519
-   share across two connections are checked (`server.session-keys`). Not
-   looked at: 0-RTT, ticket lifetime and rotation, and key reuse by clients.
-4. **TLS 1.2** is reported but not judged.
+   share across two connections are checked (`server.session-keys`). In the
+   client role, an offer of `psk_ke` (`client.psk-modes`) and keys reused
+   across runs or retries (`client.key-shares`) are checked. Not looked at:
+   0-RTT, ticket lifetime and rotation, and key reuse inside a long-lived
+   client process that never retries.
+4. **TLS 1.2** is reported but not judged, except that the
+   `cnsa2-exclusive` profile requires the server to refuse it.
 5. **Certificates:** ML-DSA is checked for the handshake signature in the
    server role, and, with `require-signature`, for a full ML-DSA chain in
-   the client role. Client certificates (mutual TLS) are checked in
+   the client role. The chain a classical client gets is checked for
+   expiry, weak keys and signatures and P-256 CA keys, but it is not
+   validated against a trust store. Client certificates (mutual TLS) are checked in
    both roles with `client-certificate: required`; in the server role,
    refusals after the handshake are recognised only for HTTP servers. Composite certificates
    (no peer supports them in TLS) are not. In the client role, mTLS is
