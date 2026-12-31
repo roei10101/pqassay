@@ -177,6 +177,7 @@ smtp`). Dovecot runs without root, as pqassay's container requires:
 | `imap-broken-noble` | Dovecot 2.3 IMAP, Ubuntu 24.04 (OpenSSL 3.0) | interop and downgrade fail |
 | `smtp-good` | Dovecot 2.4 submission (SMTP, RFC 6409), Ubuntu 26.04, `ssl_curve_list = X25519MLKEM768 / X25519:P-256` | all pass |
 | `smtp-broken-curve-list` | the same with `ssl_curve_list = X25519:prime256v1` | interop and downgrade fail |
+| `smtp-weak-second-listener` | `smtp-good` on 1587, and a second SMTP listener with its own TLS settings (another Dovecot instance) on 1025 (25 in production) with `ssl_curve_list = X25519:prime256v1` | every check on 1587 passes; `server.other-ports` upgrades with STARTTLS on 1025 and warns (fails with `pqassay.strict.yml`, verified fix) |
 
 Client role:
 
@@ -363,6 +364,9 @@ AWS and Google Cloud load balancer TLS policies in infrastructure code
 | `lb-aws-broken-terraform-json` | Terraform ALB listener with the PQ policy, and an NLB listener in Terraform JSON (`edge/listeners.tf.json`) with `ELBSecurityPolicy-TLS13-1-2-2021-06` | fails |
 | `lb-aws-broken-ingress-class-params` | Ingress with the PQ `ssl-policy` annotation, overridden by its IngressClassParams `spec.sslPolicy: ELBSecurityPolicy-TLS13-1-2-2021-06` | fails |
 | `lb-aws-warn-variable` | Terraform `ssl_policy = var.ssl_policy`: the value is not known from the code | warns |
+| `lb-aws-good-api-gateway` | *(unreleased)* Terraform Regional REST API and custom domain name with `SecurityPolicy_TLS13_1_2_PQ_2025_09`, and a private REST API with the PQ FIPS policy, each with an endpoint access mode | pass |
+| `lb-aws-broken-api-gateway` | *(unreleased)* SAM template: the named API and its domain use the PQ policy, but an `Api` event without `RestApiId` creates the implicit `ServerlessRestApi`, edge-optimized with the default `TLS_1_0` | fails |
+| `lb-aws-broken-http-api` | *(unreleased)* Terraform Regional REST API with the PQ policy, next to an HTTP API (API Gateway v2) and its domain name, which have only `TLS_1_2` (`strict: true`) | fails |
 | `lb-gcp-good` | Google Cloud SSL policy with `post_quantum_key_exchange = "ENABLED"` on an HTTPS target proxy | pass |
 | `lb-gcp-broken-deferred` | regional Google Cloud SSL policy with `post_quantum_key_exchange = "DEFERRED"`: no hybrid until October 2027 | fails |
 | `lb-azure-good` | Azure Front Door custom domain (Bicep) with the `Standard` TLS key exchange policy (`X25519MLKEM768`, `SecP256r1MLKEM768`) | pass |

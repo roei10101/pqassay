@@ -1063,7 +1063,9 @@ peers (Go, `golang.org/x/crypto`, rustls, Java 27 and 21, libssh, BoringSSL)
 with the newest releases from each project's own feed, and lists upstream
 OpenSSL, OpenSSH and Dropbear releases for information. When a peer is
 behind, it keeps one issue, "Reference peer updates available", up to date,
-and closes it once everything is current. Run it locally with
+and closes it once everything is current. A feed that cannot be read
+fails the run (job `feeds`) but does not hold back the issue or the bump
+for the updates the other feeds found. Run it locally with
 `python3 tools/ecosystem_watch.py`.
 
 It also opens a pull request, `ecosystem/bump-<date>`, that rewrites the

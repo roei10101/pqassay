@@ -18,6 +18,13 @@ gets one handshake from the reference client with its default offer
 (X25519MLKEM768 first), given up after TLS_PORT_TIMEOUT_S: a port that does not speak the role's protocol
 (plain HTTP, a database) proves nothing and is only listed. The check is
 reported only when at least one other port speaks the protocol.
+
+A server role with starttls: upgrades inside its protocol, and a mail
+server often has another port that does the same: SMTP's port 25 next to
+submission on 587, which Postfix serves with its own TLS settings
+(smtpd_tls_* in master.cf for each service). With starttls set, a TCP port
+that does not answer TLS from the first byte gets a second handshake that
+upgrades in the role's protocol first, so such a port is judged too.
 """
 
 from __future__ import annotations
@@ -29,6 +36,7 @@ from typing import Callable
 
 import dockerops
 import pq_probes
+import pq_starttls
 from pq_probes import Probe
 from pq_result import CheckResult, _is_pq
 
@@ -108,17 +116,66 @@ def listening_sockets(app: str, image: str) -> tuple[list[int], list[int]] | Non
 TLS_PORT_TIMEOUT_S = 10
 
 
-def run_tls_port_probe(network: str, image: str, host: str, port: int) -> Probe:
+def run_tls_port_probe(network: str, image: str, host: str, port: int,
+                       starttls: str | None = None) -> Probe:
     """The reference client's default handshake with host:port, given up
-    after TLS_PORT_TIMEOUT_S, for ports that may not speak TLS at all."""
-    probe = Probe(peer="reference", peer_args=[])
+    after TLS_PORT_TIMEOUT_S, for ports that may not speak TLS at all. With
+    starttls (the server role's protocol), a port that does not answer TLS
+    from the first byte gets a second handshake that upgrades in that
+    protocol first; its peer_args then say so ("-starttls", protocol)."""
+    probe = _tls_port_handshake(network, image, host, port, [])
+    if not starttls or _speaks(probe):
+        return probe
+    # SMTP, IMAP and MySQL servers greet first: a port that greets with
+    # something else (an SSH banner, another protocol's greeting) is not
+    # upgraded, so it does not wait out a second handshake. A port with no
+    # greeting within the 3 s read is still upgraded: a server may greet
+    # late on purpose (sendmail's greet_pause, an Exim connect ACL delay),
+    # and skipping it would list a classical STARTTLS port as "not TLS".
+    expected = STARTTLS_GREETINGS.get(starttls)
+    if expected is not None:
+        greeting = pq_starttls.server_greeting(network, image, host, port)
+        if greeting and not expected.match(greeting):
+            return probe
+    upgraded = _tls_port_handshake(network, image, host, port, ["-starttls", starttls])
+    return upgraded if _speaks(upgraded) else probe
+
+
+def _tls_port_handshake(network: str, image: str, host: str, port: int,
+                        extra: list[str]) -> Probe:
+    probe = Probe(peer="reference", peer_args=list(extra))
     proc = dockerops.docker_run_probe(
         "-i", "--network", network, "--cap-drop", "ALL",
         "--security-opt", "no-new-privileges", "--entrypoint", "timeout", image,
         str(TLS_PORT_TIMEOUT_S), "openssl", "s_client", "-connect", f"{host}:{port}",
-        "-servername", host, timeout=TLS_PORT_TIMEOUT_S + 30, stdin="")
+        "-servername", host, *extra, timeout=TLS_PORT_TIMEOUT_S + 30, stdin="")
     pq_probes.parse_s_client(proc.stdout + "\n" + proc.stderr, probe)
     return probe
+
+
+def _starttls_label(probe: Probe) -> str:
+    """"STARTTLS smtp" for a probe that upgraded first, else ""."""
+    args = list(getattr(probe, "peer_args", None) or [])
+    return f"STARTTLS {args[args.index('-starttls') + 1]}" if "-starttls" in args[:-1] else ""
+
+
+def _upgrade(label: str, probe: Probe) -> str:
+    """" (QUIC)" for a UDP port, " (STARTTLS smtp)" for a port reached
+    through an upgrade, else ""."""
+    if label.endswith("/udp"):
+        return " (QUIC)"
+    starttls = _starttls_label(probe)
+    return f" ({starttls})" if starttls else ""
+
+
+# The start of the greeting of the STARTTLS protocols whose servers speak
+# first, as pq_starttls.server_greeting returns it: quoted, with every
+# character it cannot quote replaced by "?" (IMAP's "* OK [CAPABILITY ..."
+# becomes "? OK ?CAPABILITY ...", a MySQL greeting packet any non-empty
+# line). PostgreSQL and LDAP servers wait for the client: their ports are
+# upgraded without this test.
+STARTTLS_GREETINGS = {"smtp": re.compile(r"220[ -]"), "imap": re.compile(r"\? (?:OK|PREAUTH)"),
+                      "mysql": re.compile(r".")}
 
 
 # Linux's default ip_local_port_range. A UDP socket that a client bound
@@ -186,7 +243,9 @@ def other_ports_summary(ports: list[str] | None, probes: dict[str, Probe]) -> st
                          + ("; an ephemeral port, perhaps a client socket" if _ephemeral_udp(p)
                             else "") + ")")
         elif probe.handshake_ok:
-            parts.append(f"{p} ({probe.group or 'unknown group'}{_client_certificate(probe)})")
+            parts.append(f"{p} ({probe.group or 'unknown group'}{_client_certificate(probe)}"
+                         + (f", {_starttls_label(probe)}" if _starttls_label(probe) else "")
+                         + ")")
         elif _speaks(probe):
             parts.append(f"{p} (no common key exchange)")
         else:
@@ -238,7 +297,7 @@ def check_other_ports(section: str, port: int, ports: list[str], probes: dict[st
     lines = []
     for p in sorted(speaking, key=_port_key):
         probe = speaking[p]
-        quic = " (QUIC)" if p.endswith("/udp") else ""
+        quic = _upgrade(p, probe)
         purpose = " (classical on purpose: classical-ports in pqassay.yml)" if p in on_purpose \
             else ""
         if probe.handshake_ok:

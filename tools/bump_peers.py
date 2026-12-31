@@ -18,9 +18,17 @@ Listed but left for a person, because they need a lock file rebuilt or a
 new directory: golang.org/x/crypto (go.sum), rustls (Cargo.lock), a new
 OpenSSL series.
 
+The docs name the pinned versions too (docs/checks.md: the peer matrix
+tables and the list of what the tests cover). A BoringSSL commit can mean
+nothing else, so its short hash is rewritten in the docs as well. For the
+other peers a version number may also be a past observation ("verified
+with Go 1.27.5"), so the docs lines that still name the old version are
+listed for a person instead of being rewritten.
+
 Usage: python3 tools/bump_peers.py [--summary-out FILE]
-Exit code 0 if files changed, 1 if nothing could be bumped, 2 on errors
-reading the feeds. Only the Python standard library is used.
+Exit code 0 if files changed and 1 if nothing could be bumped. A feed that
+could not be read does not stop the bumps the other feeds allow: the
+watch job reports it. Only the Python standard library is used.
 """
 
 from __future__ import annotations
@@ -149,9 +157,39 @@ UPDATERS: dict[str, Updater] = {
 }
 
 
+# Components whose short pinned version can only mean the pin, so the docs
+# can be rewritten without a person (a 12-digit commit hash).
+DOCS_REWRITTEN = {"BoringSSL"}
+
+
+def doc_files(base: Path) -> list[Path]:
+    return sorted((base / "docs").glob("*.md")) + [p for p in [base / "README.md"] if p.exists()]
+
+
+def doc_mentions(text: str, base: Path) -> list[str]:
+    """path:line of every docs line under base that contains text."""
+    hits = []
+    for path in doc_files(base):
+        for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if text in line:
+                hits.append(f"{path.relative_to(base)}:{n}")
+    return hits
+
+
+def rewrite_docs(old: str, new: str, base: Path) -> list[Path]:
+    changed = []
+    for path in doc_files(base):
+        text = path.read_text(encoding="utf-8")
+        if old in text:
+            path.write_text(text.replace(old, new), encoding="utf-8")
+            changed.append(path)
+    return changed
+
+
 def apply(rows: list[watch.Row], root: Path = REF,
           updaters: dict[str, Updater] = UPDATERS) -> tuple[list[str], list[str], list[Path]]:
-    """(bumped lines, left-for-a-person lines, changed files)."""
+    """(bumped lines, left-for-a-person lines, changed files). The docs are
+    those of root's parent directory, the repository."""
     bumped, manual, files = [], [], []
     for row in rows:
         if row.status != "update":
@@ -167,6 +205,14 @@ def apply(rows: list[watch.Row], root: Path = REF,
             manual.append(f"- {row.component}: {old} -> {new} not bumped: "
                           f"{type(exc).__name__}: {exc}"[:300])
             continue
+        if row.component in DOCS_REWRITTEN:
+            changed += rewrite_docs(old, new, root.parent)
+        else:
+            stale = doc_mentions(old, root.parent)
+            if stale:
+                manual.append(f"- {row.component}: the docs still name {old} "
+                              f"({', '.join(stale[:8])}{', ...' if len(stale) > 8 else ''}); "
+                              "update each line that states the pin, keep past observations")
         files += [p for p in changed if p not in files]
         where = ", ".join(str(p.relative_to(root.parent)) for p in changed)
         bumped.append(f"- {row.component}: {old} -> {new} ({where})")
@@ -197,8 +243,6 @@ def main(argv: list[str] | None = None) -> int:
     sys.stdout.write(text)
     if args.summary_out:
         args.summary_out.write_text(text, encoding="utf-8")
-    if any(r.status == "error" for r in rows):
-        return 2
     return 0 if bumped else 1
 
 

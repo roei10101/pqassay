@@ -7,7 +7,9 @@ groups offered first), so a stale pin means pqassay tests against clients
 users no longer run. This script reads the versions pinned in reference/,
 asks each project's official release feed for the newest one, and prints a
 Markdown table. Exit code 0 if everything is current, 10 if updates exist,
-and 2 if a feed could not be read (the table still lists what was checked).
+2 if a feed could not be read and no update was found, and 12 if updates
+exist and a feed could not be read. The table always lists what was
+checked, so one feed that is down never hides the updates the others found.
 
 OpenSSL is built from an upstream release and compared with the newest
 release of the same series (3.5 LTS); the peer matrix's newest-OpenSSL peer
@@ -222,9 +224,17 @@ def _short(component: str, version: str | None) -> str:
 
 def render(rows: list[Row]) -> str:
     updates = [r for r in rows if r.status == "update"]
+    errors = [r for r in rows if r.status == "error"]
     out = ["## pqassay reference peers: ecosystem watch", ""]
-    out.append(f"{len(updates)} update(s) available." if updates
-               else "All pinned reference peers are current.")
+    if errors:
+        headline = (f"{len(updates)} update(s) available. " if updates else "")
+        headline += (f"{len(errors)} release feed(s) could not be read, so those "
+                     "peers may be out of date too.")
+    elif updates:
+        headline = f"{len(updates)} update(s) available."
+    else:
+        headline = "All pinned reference peers are current."
+    out.append(headline)
     out += ["", "| Component | Pinned | Newest | Status | Where |", "| --- | --- | --- | --- | --- |"]
     for r in rows:
         newest_text = r.error.replace("|", "\\|") if r.error else _short(r.component, r.latest)
@@ -246,9 +256,14 @@ def main(argv: list[str] | None = None) -> int:
     sys.stdout.write(text)
     if args.markdown_out:
         args.markdown_out.write_text(text, encoding="utf-8")
-    if any(r.status == "error" for r in rows):
-        return 2
-    return 10 if any(r.status == "update" for r in rows) else 0
+    return exit_code(rows)
+
+
+def exit_code(rows: list[Row]) -> int:
+    """0 current, 10 updates, 2 a feed failed, 12 updates and a feed failed."""
+    updates = any(r.status == "update" for r in rows)
+    errors = any(r.status == "error" for r in rows)
+    return (10 if updates else 0) + (2 if errors else 0)
 
 
 if __name__ == "__main__":

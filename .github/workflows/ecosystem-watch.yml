@@ -47,8 +47,10 @@ jobs:
           code=$?
           cat "$RUNNER_TEMP/watch.md" >> "$GITHUB_STEP_SUMMARY"
           echo "code=$code" >> "$GITHUB_OUTPUT"
-          # 0 current, 10 updates available: both are normal results.
-          [ "$code" = 0 ] || [ "$code" = 10 ] || [ "$code" = 2 ]
+          # 0 current, 10 updates available, 2 a feed could not be read,
+          # 12 both. A failed feed is reported by the feeds job, so the
+          # updates the other feeds found are still recorded and bumped.
+          case "$code" in 0|2|10|12) ;; *) exit 1 ;; esac
       - name: Open, update or close the tracking issue
         env:
           GH_TOKEN: ${{ github.token }}
@@ -58,7 +60,7 @@ jobs:
           title="Reference peer updates available"
           number=$(gh issue list --state open --search "\"$title\" in:title" \
                      --json number,title --jq ".[] | select(.title == \"$title\") | .number" | head -n 1)
-          if [ "$CODE" = 10 ]; then
+          if [ "$CODE" = 10 ] || [ "$CODE" = 12 ]; then
             if [ -n "$number" ]; then
               gh issue edit "$number" --body-file "$RUNNER_TEMP/watch.md"
             else
@@ -67,15 +69,24 @@ jobs:
           elif [ "$CODE" = 0 ] && [ -n "$number" ]; then
             gh issue close "$number" --comment "All pinned reference peers are current again."
           fi
-      - name: Fail if a release feed could not be read
-        if: ${{ steps.watch.outputs.code == '2' }}
+
+  # A separate job, so the watch job itself succeeds and the bump job, which
+  # needs it, still runs on the updates the readable feeds found.
+  feeds:
+    needs: watch
+    if: ${{ needs.watch.outputs.code == '2' || needs.watch.outputs.code == '12' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Fail because a release feed could not be read
         run: |
-          echo "::error::some release feeds could not be read; see the job summary"
+          echo "::error::some release feeds could not be read; see the watch job's summary"
           exit 1
 
   bump:
     needs: watch
-    if: ${{ needs.watch.outputs.code == '10' }}
+    if: ${{ needs.watch.outputs.code == '10' || needs.watch.outputs.code == '12' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -122,7 +133,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch -c "$branch"
-          git add reference
+          git add reference docs README.md
           git commit -q -F - <<EOF
           Bump reference peers (ecosystem watch)
 
