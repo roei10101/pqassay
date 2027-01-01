@@ -6,8 +6,9 @@ a client that writes small records (a small send buffer, a record size
 limit of its own, tools that fragment on purpose) now sends it in several.
 The other probes send the ClientHello in one record. Servers that read the
 first record before the TLS library does, to route by SNI or pick a
-certificate, can drop such clients: Apache Tomcat up to 10.1.63, 11.0.30
-and 9.0.125 closes the connection (fixed in 10.1.64, 11.0.31 and 9.0.126).
+certificate, can drop such clients: Apache Tomcat 10.1.63, 11.0.30 and
+9.0.125 close the connection, and Tomcat's changelog lists the fix for
+10.1.64, 11.0.31 and 9.0.126 (not released on 2027-01-01).
 
 The probe is the reference client with its default groups and
 `-max_send_frag 512`, which sends the hybrid ClientHello as three records.
@@ -75,9 +76,11 @@ def check_split_records(split: Probe, downgrade: Probe, strict: bool) -> CheckRe
         f"records and {got}, twice, while the same client sending one record negotiated "
         f"{HYBRID_GROUP}. A server or proxy that reads the first record itself before the "
         "TLS library does (to route by SNI or pick a certificate) usually causes this: "
-        "Apache Tomcat up to 10.1.63, 11.0.30 and 9.0.125 closes these connections, fixed "
-        "in 10.1.64, 11.0.31 and 9.0.126. It is a warning because few clients write "
-        "records this small." + saw,
+        "Apache Tomcat up to 10.1.63, 11.0.30 and 9.0.125 closes these connections; "
+        "Tomcat's changelog lists the fix for 10.1.64, 11.0.31 and 9.0.126."
+        + ("" if strict else " It is a warning because few clients write records this small; "
+           "strict: true makes it a failure.")
+        + saw,
         asdict(split))
 
 

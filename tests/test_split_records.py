@@ -35,6 +35,10 @@ class SplitRecordsCheckTest(unittest.TestCase):
                                     "X25519MLKEM768.")
         self.assertIn("Tomcat up to 10.1.63, 11.0.30 and 9.0.125", c.details)
         self.assertTrue(c.details.endswith(" The client saw: unexpected eof while reading"))
+        self.assertIn("changelog lists the fix for 10.1.64", c.details)
+        self.assertIn("It is a warning", c.details)
+        self.assertNotIn("It is a warning",
+                         pqassay.check_split_records(CLOSED, HYBRID, strict=True).details)
         self.assertEqual(pqassay.check_split_records(CLOSED, HYBRID, strict=True).status,
                          "fail")
         # A different group for the split ClientHello is a finding too.
@@ -116,6 +120,24 @@ class SplitRecordsResultReadersTest(unittest.TestCase):
         c = pqassay.compare_results(judged, head)
         self.assertEqual(c["changes"]["server.split-records"],
                          {"base": "fail", "change": "fixed"})
+
+    def test_compare_base_warnings(self):
+        warned = self.result("pass", {"server.interop": "pass", "server.split-records": "warn"})
+        judged = self.result("pass", {"server.interop": "pass"}, pqassay.SPLIT_SAME)
+        # A new warning: absent and judged on the base, warning now.
+        c = pqassay.compare_results(warned, judged)
+        self.assertEqual(c["changes"]["server.split-records"]["warning_change"], "new-warning")
+        # A warning that clears (say, a Tomcat upgrade): warning on the base,
+        # absent and judged now.
+        c = pqassay.compare_results(judged, warned)
+        self.assertEqual(c["changes"]["server.split-records"],
+                         {"base": "warn", "change": "unchanged",
+                          "warning_change": "warning-cleared"})
+        self.assertEqual(c["counts"]["warning-cleared"], 1)
+        # Absent but not judged now: not a cleared warning.
+        unjudged = self.result("pass", {"server.interop": "pass"}, "not judged: x")
+        self.assertNotIn("server.split-records",
+                         pqassay.compare_results(unjudged, warned)["changes"])
 
 
 if __name__ == "__main__":

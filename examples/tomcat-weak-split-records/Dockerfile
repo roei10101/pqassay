@@ -3,7 +3,8 @@
 # X25519MLKEM768 gets it. But Tomcat reads the first TLS record itself, for
 # SNI, before JSSE does, and up to 10.1.63 (11.0.30, 9.0.125) it closes the
 # connection when the ClientHello continues in a second record:
-# server.split-records warns. Fixed in Tomcat 10.1.64, 11.0.31 and 9.0.126.
+# server.split-records warns. Tomcat's changelog lists the fix for 10.1.64,
+# 11.0.31 and 9.0.126, not released on 2027-01-01.
 # Registry that serves the Docker official images. The digest pin below makes
 # the result identical whichever mirror is used; pqassay switches mirrors
 # when one is rate-limited.
