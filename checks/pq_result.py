@@ -19,8 +19,13 @@ __all__ = [
     "CheckResult",
     "HTTP_ALPN",
     "ALPN_SAME",
+    "SPLIT_RECORD_SIZE",
+    "SPLIT_SAME",
     "REPORTED_ONLY_ON_FAILURE",
+    "JUDGED_ENVIRONMENT",
     "alpn_route_judged",
+    "judged_absent",
+    "split_reported",
     "_is_hybrid",
     "_is_pq",
     "_join",
@@ -151,15 +156,44 @@ GO_MLDSA_CHAIN_NOTE = ("Go 1.27 clients accept an ML-DSA handshake signature onl
                        "an OpenSSL server will not send them a certificate signed with ML-DSA")
 
 
-# server.alpn-route (pq_alpn.py) appears in a result only when it fails;
-# environment["server_alpn"] says what the client with ALPN got. These are
-# here for the readers of results (fix verification, the base comparison).
+# server.alpn-route (pq_alpn.py) and server.split-records
+# (pq_split_records.py) appear in a result only when they fail; the
+# environment says what their probe got (JUDGED_ENVIRONMENT: the key, and
+# the value that means the check was judged and passed). These are here for
+# the readers of results (fix verification, the base comparison).
 HTTP_ALPN = "h2,http/1.1"
 ALPN_SAME = f"{HYBRID_GROUP} with ALPN {HTTP_ALPN}, as without ALPN"
-REPORTED_ONLY_ON_FAILURE = frozenset({"server.alpn-route"})
+# 512-byte records carry a hybrid ClientHello (about 1.5 KB) in three.
+SPLIT_RECORD_SIZE = 512
+SPLIT_SAME = f"{HYBRID_GROUP} with the ClientHello in {SPLIT_RECORD_SIZE}-byte records, as in one"
+JUDGED_ENVIRONMENT = {
+    "server.alpn-route": ("server_alpn", ALPN_SAME),
+    "server.split-records": ("server_split_records", SPLIT_SAME),
+}
+REPORTED_ONLY_ON_FAILURE = frozenset(JUDGED_ENVIRONMENT)
+
+
+def judged_absent(result: dict, check_id: str) -> bool:
+    """Whether a result judged a check that is reported only when it fails
+    and found it passing, so that its absence is a pass rather than a check
+    that was not judged."""
+    key, passed = JUDGED_ENVIRONMENT[check_id]
+    return result.get("environment", {}).get(key) == passed
 
 
 def alpn_route_judged(result: dict) -> bool:
     """Whether a result's ALPN probe got the hybrid group, so that a missing
     server.alpn-route is a pass rather than a route that was not judged."""
-    return result.get("environment", {}).get("server_alpn") == ALPN_SAME
+    return judged_absent(result, "server.alpn-route")
+
+
+def split_reported(checks: list, check_id: str) -> tuple[list, str | None]:
+    """(checks without a passing or unjudged check_id, what its probe found
+    for the environment, or None without one). A failing or warning check
+    stays in the list."""
+    found = next((c for c in checks if c.id == check_id), None)
+    if found is None:
+        return checks, None
+    if found.status in ("fail", "warn"):
+        return checks, found.summary
+    return [c for c in checks if c is not found], found.summary
