@@ -4816,7 +4816,9 @@ class StartTlsTest(unittest.TestCase):
             checks = pqassay.probe_tls_server("net", "app", 5432, cfg.server, "ref", "legacy",
                                               strict=False)
         probes = [c for c in calls if c[0] not in ("session", "chain")]
-        self.assertEqual(len(probes), 6)
+        # Six probes plus the split-records probe, which upgrades first too.
+        self.assertEqual(len(probes), 7)
+        self.assertIn(["-starttls", "postgres", "-max_send_frag", "512"], probes)
         for args in probes:
             self.assertEqual(args[:2], ["-starttls", "postgres"], args)
         self.assertIn(["session", "postgres"], calls)
