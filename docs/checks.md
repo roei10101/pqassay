@@ -25,6 +25,7 @@ Application as a server:
 | Rejects invalid hybrid key shares (warning; failure with `strict: true`; only if interoperability passes) | hand-built ClientHellos offering only `X25519MLKEM768`: a valid share (control), an ML-KEM key with a coefficient of 4095, and a share one byte short | the server answers both invalid shares with an alert |
 | Fresh key exchange on every connection (warning; failure with `strict: true`; only if interoperability passes) | two OpenSSL 3.5 connections: the second resumes the first's session ticket and also allows resumption without a key exchange (`psk_ke`) | a resumed connection still runs a key exchange, and the server's ephemeral X25519 share differs between the connections |
 | Clients that send ALPN *(unreleased)* (reported only when it fails; not over STARTTLS) | OpenSSL 3.5 client, default settings, offering ALPN `h2,http/1.1` as browsers and HTTP libraries do | when the same client without ALPN gets `X25519MLKEM768`, this one gets it too. A handshake refused for its ALPN (`no_application_protocol`, a server without HTTP) is not judged |
+| ClientHello split across TLS records *(unreleased)* (reported only when it warns; warning, failure with `strict: true`) | OpenSSL 3.5 client, default settings, writing TLS records of at most 512 bytes (`-max_send_frag 512`), which sends the hybrid ClientHello in three | when the same client sending the ClientHello in one record gets `X25519MLKEM768`, this one gets it too |
 | Other TLS ports *(unreleased)* (reported only when another port speaks TLS or QUIC; warning, failure with `strict: true`) | OpenSSL 3.5 client, default settings, to every other TCP port the application listens on outside loopback, and with QUIC (`s_client -quic`, ALPN `h3`) to every UDP port other than `quic-port` (at most 10 ports, each given up after 10 seconds) | every other port that completes a TLS or QUIC handshake gives an ML-KEM group |
 | Proxy forwarding (only with an `upstream:` section, see [Behind a reverse proxy](#behind-a-reverse-proxy-optional)) | OpenSSL 3.5 client offering only `X25519MLKEM768`, sending one HTTP/1.1 request | the proxy answers with something other than a gateway error (502, 503, 504) |
 | Proxy upstream group (only with `upstream:`; warning, failure with `strict: true`) | OpenSSL 3.5 server with default groups in the application's place | the proxy's ClientHello to the application offers a post-quantum group |
@@ -43,6 +44,30 @@ with ALPN got, including "not judged" and why (a refused ALPN, a handshake
 that did not complete, answers that changed on the repeat). A fix counts as
 verified for this check, and the base comparison counts it as fixed, only
 when the run judged the route and found the hybrid group.
+
+*(unreleased)* The other probes also send the ClientHello in one TLS record.
+TLS lets a client split it across several (RFC 8446, section 5.1), and the
+hybrid key share makes it about 1.5 KB, so a client that writes small
+records now sends it in several where a classical ClientHello fitted in one.
+A server or proxy that reads the first record itself, before its TLS
+library does (to route by SNI or pick a certificate), can drop such a
+client. `server.split-records` sends the same default ClientHello in
+512-byte records and warns when the server drops it or picks another group
+there, confirmed by a second try like the ALPN check; it is a warning
+because few clients write records this small. Verified on 2027-01-01:
+Apache Tomcat 10.1.63, 11.0.30 and 9.0.125 (the newest releases of each
+line, on Java 21 and 25, and embedded in Spring Boot 4.2 with both JSSE and
+Tomcat's OpenSSL binding) close the connection, while a plain SunJSSE
+`HttpsServer` on Java 27 completes the handshake; Tomcat's changelog lists
+the fix for 10.1.64, 11.0.31 and 9.0.126, not released on that date
+(`examples/tomcat-weak-split-records`). lighttpd, nghttpx, stunnel,
+Dovecot (IMAP and SMTP over STARTTLS), etcd and the 20 server stacks
+tested on 2026-12-21 accept it, and so do SNI routers that read the
+ClientHello themselves: nginx stream with `ssl_preread`, HAProxy 3.2 with
+`req.ssl_sni`, Envoy 1.40 with `tls_inspector` and `server_names`, and
+Traefik 3.8 with a TCP `HostSNI` router in passthrough (checked on
+2027-01-02). "How this was tested" always says what the
+split ClientHello got, including "not judged" and why.
 
 The probes connect to the one port in `pqassay.yml`, but an application can
 listen on more: an admin or metrics endpoint with TLS of its own, a second

@@ -7,7 +7,7 @@ Moved out of pqassay.py unchanged; pqassay.py re-exports every name.
 
 from __future__ import annotations
 
-from pq_result import REPORTED_ONLY_ON_FAILURE, alpn_route_judged
+from pq_result import REPORTED_ONLY_ON_FAILURE, judged_absent
 
 __all__ = [
     "FAILING",
@@ -46,7 +46,7 @@ def compare_results(head: dict, base: dict) -> dict:
     for check in head.get("checks", []):
         before = base_status.get(check["id"])
         if before is None and check["id"] in REPORTED_ONLY_ON_FAILURE and \
-                alpn_route_judged(base):
+                judged_absent(base, check["id"]):
             # Reported only when it fails: its absence from a base run that
             # judged the route is its pass there.
             before = "pass"
@@ -75,11 +75,18 @@ def compare_results(head: dict, base: dict) -> dict:
         counts[change] = counts.get(change, 0) + 1
     head_ids = {c["id"] for c in head.get("checks", [])}
     for cid, before in base_status.items():
-        if (cid in REPORTED_ONLY_ON_FAILURE and cid not in head_ids and before in FAILING
-                and alpn_route_judged(head)):
-            # Failing on the base, absent now and judged now: fixed.
+        if (cid not in REPORTED_ONLY_ON_FAILURE or cid in head_ids
+                or not judged_absent(head, cid)):
+            continue
+        # Absent now and judged now, so passing now.
+        if before in FAILING:
             changes[cid] = {"base": before, "change": "fixed"}
             counts["fixed"] = counts.get("fixed", 0) + 1
+        elif before == "warn":
+            changes[cid] = {"base": before, "change": "unchanged",
+                            "warning_change": WARNING_CHANGES[("warn", "pass")]}
+            counts["unchanged"] = counts.get("unchanged", 0) + 1
+            counts["warning-cleared"] = counts.get("warning-cleared", 0) + 1
     comparison = {"base_overall": base.get("overall"), "changes": changes, "counts": counts}
     size = _handshake_size_change(base_probe.get("server.downgrade"),
                                   next((c.get("probe") for c in head.get("checks", [])

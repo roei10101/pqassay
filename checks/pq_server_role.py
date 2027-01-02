@@ -18,6 +18,7 @@ from pathlib import Path
 import cnsa_exclusive
 import dockerops
 import pq_alpn
+import pq_split_records
 import pq_chain
 import pq_ports
 import pq_probes
@@ -302,6 +303,8 @@ def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
     # The peers and the probes above send no ALPN; browsers and HTTP
     # libraries do, and a router can send them elsewhere.
     alpn = None if starttls else pq_alpn.run_alpn_probe(network, ref_image, host, port)
+    # The probes above send the ClientHello in one TLS record.
+    split = pq_split_records.run_split_probe(network, ref_image, host, port, tls)
     dockerops.log(f"server role: OpenSSL probes finished in {time.monotonic() - started:.1f}s")
     # Invalid hybrid shares only mean something for a server that accepts
     # the hybrid group at all.
@@ -339,6 +342,11 @@ def probe_tls_server(network: str, host: str, port: int, role: RoleConfig,
         checks.append(judge_alpn_route(alpn, downgrade, lambda: (
             pq_alpn.run_alpn_probe(network, ref_image, host, port),
             pq_probes.run_probe(network, ref_image, "reference", host, port, tls))))
+    # Kept only when it warns or fails, like the ALPN check
+    # (pq_result.split_reported).
+    checks.append(pq_split_records.judge_split_records(split, downgrade, strict, lambda: (
+        pq_split_records.run_split_probe(network, ref_image, host, port, tls),
+        pq_probes.run_probe(network, ref_image, "reference", host, port, tls))))
     if share_check is not None:
         checks.append(check_hybrid_share_validation(*share_check, strict))
     if session is not None:

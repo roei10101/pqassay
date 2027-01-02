@@ -316,6 +316,7 @@ def render_markdown(result: dict) -> str:
               "client_app_erlang": "Erlang/OTP in the application image (client)",
               "client_key_shares": "Client key shares",
               "server_alpn": "Client with ALPN (as browsers send it)",
+              "server_split_records": "Client with the ClientHello in several TLS records",
               "server_other_ports": "Other listening ports (TLS server)",
               "ssh_server_other_ports": "Other listening ports (SSH server)"}
     out += ["<details><summary>How this was tested</summary>", ""]

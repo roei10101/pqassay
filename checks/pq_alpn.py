@@ -22,7 +22,7 @@ from typing import Callable
 import pq_probes
 from pq_constants import HYBRID_GROUP
 from pq_probes import Probe
-from pq_result import ALPN_SAME, HTTP_ALPN, CheckResult, _is_hybrid
+from pq_result import ALPN_SAME, HTTP_ALPN, CheckResult, _is_hybrid, split_reported
 
 __all__ = [
     "ALPN_CHECK_ID",
@@ -111,9 +111,4 @@ def judge_alpn_route(first: Probe, downgrade: Probe,
 def split_alpn_route(checks: list[CheckResult]) -> tuple[list[CheckResult], str | None]:
     """(checks without a passing or unjudged server.alpn-route, what the
     ALPN probe found for environment["server_alpn"], or None without one)."""
-    found = next((c for c in checks if c.id == ALPN_CHECK_ID), None)
-    if found is None:
-        return checks, None
-    if found.status == "fail":
-        return checks, found.summary
-    return [c for c in checks if c is not found], found.summary
+    return split_reported(checks, ALPN_CHECK_ID)
