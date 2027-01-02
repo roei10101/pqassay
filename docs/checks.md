@@ -62,7 +62,11 @@ Tomcat's OpenSSL binding) close the connection, while a plain SunJSSE
 the fix for 10.1.64, 11.0.31 and 9.0.126, not released on that date
 (`examples/tomcat-weak-split-records`). lighttpd, nghttpx, stunnel,
 Dovecot (IMAP and SMTP over STARTTLS), etcd and the 20 server stacks
-tested on 2026-12-21 accept it. "How this was tested" always says what the
+tested on 2026-12-21 accept it, and so do SNI routers that read the
+ClientHello themselves: nginx stream with `ssl_preread`, HAProxy 3.2 with
+`req.ssl_sni`, Envoy 1.40 with `tls_inspector` and `server_names`, and
+Traefik 3.8 with a TCP `HostSNI` router in passthrough (checked on
+2027-01-02). "How this was tested" always says what the
 split ClientHello got, including "not judged" and why.
 
 The probes connect to the one port in `pqassay.yml`, but an application can
